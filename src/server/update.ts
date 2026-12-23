@@ -211,6 +211,8 @@ async function selectRelease(
       throw new Error("Invalid Miracle releases metadata.");
     for (const release of releases) {
       const version = publishedVersion(release, beta);
+      // 0.26.0 shipped after this preview and includes all its changes.
+      if (version?.version === "0.26.1-beta.1") continue;
       if (version && (!highest || compareVersions(version, highest) > 0))
         highest = version;
     }

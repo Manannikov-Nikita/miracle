@@ -202,6 +202,15 @@ describe("standalone text blocks", () => {
     document.nodes[0].data.text = "🎉";
     expect(boardDocumentSchema.safeParse(document).success).toBe(false);
   });
+
+  it("keeps validated inline styles on sticky notes", () => {
+    const input = textRunDocument({ start: 0, end: 2, bold: true });
+    const data = input.nodes[0].data;
+    const note = { ...input, nodes: [{ ...input.nodes[0], data: { ...data, kind: "note" } }] };
+    expect(boardDocumentSchema.parse(note)).toEqual(note);
+    note.nodes[0].data.text = "a";
+    expect(boardDocumentSchema.safeParse(note).success).toBe(false);
+  });
 });
 
 describe("text block persistence and copy", () => {

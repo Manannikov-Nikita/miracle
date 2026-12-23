@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { slideTableSchema } from "../shared/board-schema.js";
+import { linkedGridLayout, resolveChart } from "../shared/linked-charts.js";
 import {
   applyVisualTableLayout,
   resolveBoardSqlTable,
@@ -200,6 +201,8 @@ function tableChanges(
     args.newColumns ||
     args.columns?.some((c) => c.formula !== undefined || c.type !== undefined),
   );
+  if (editRows && data.linkedTableId)
+    throw invalid("Измените строки, формулы или типы столбцов в исходной таблице.");
   if (editRows && !grid) {
     if (data.view === "custom")
       throw invalid(
@@ -328,16 +331,26 @@ export async function patchBoardTable(
   let rowCount: number | undefined;
   // A slide-only edit leaves the sheet and its saved snapshot untouched.
   if (Object.keys(changes).some((key) => key !== "slideTable")) {
+    const { data } = resolveChart(node, board.document.nodes.find(n => n.id === node.data.linkedTableId));
     const result =
-      node.data.kind === "result" && node.data.resultSetId
-        ? await services.result(node.data.resultSetId)
+      data.kind === "result" && data.resultSetId
+        ? await services.result(data.resultSetId)
         : undefined;
-    Object.assign(patch, tableChanges(node.data, result, args, slide));
+    const next = tableChanges(data, result, args, slide);
+    if (data.linkedTableId) {
+      patch.linkedView = {
+        table: next.table,
+        grid: data.visualTable && next.visualTable
+          ? linkedGridLayout(data.visualTable, next.visualTable, data.linkedView?.grid)
+          : undefined,
+      };
+      if (next.tableFillHeight !== undefined) patch.tableFillHeight = next.tableFillHeight;
+    } else Object.assign(patch, next);
     // Check formulas and transformation conflicts before committing. Do not
     // hold an SQLite write transaction across DuckDB or a result read.
     const preview = await previewTableData(
       services,
-      { ...node.data, ...patch },
+      { ...data, ...next },
       {
         id,
         nodeId,

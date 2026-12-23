@@ -21,6 +21,7 @@ import {
   type VisualTableSpec,
 } from "../../shared/visual-table";
 import type { Column, ResultSet } from "../../shared/types";
+import type { BoardPadding } from "../../shared/board-padding";
 import type {
   TableColor,
   TableColumnOptions,
@@ -38,6 +39,7 @@ import { Select } from "../components/Select";
 import { isNumericColumn } from "./model";
 import { TableMappingColor, TableMappingSource } from "./TableMappingControls";
 import InspectorSection from "./InspectorSection";
+import { SurfacePaddingField } from "./ShapeSettings";
 import TableAppearanceSettings, {
   TableAlignment,
   TableSurfaceSettings,
@@ -1376,12 +1378,14 @@ export default function TableSettings({
   result,
   spec,
   onChange,
+  boardPadding,
   slide,
   disabled = false,
   grid,
   target,
   editExpression,
 }: {
+  boardPadding?: { value: BoardPadding; change: (value: BoardPadding) => void };
   slide?: SlideSurfaceControl;
   target?: TableSettingsTarget;
   editExpression?: (id: string) => void;
@@ -1459,6 +1463,17 @@ export default function TableSettings({
       )}
       {tab === "view" && (
         <>
+          {boardPadding && (
+            <div className="text-block-padding">
+              <span>Отступ таблицы</span>
+              <SurfacePaddingField
+                label="Отступ таблицы"
+                value={boardPadding.value}
+                disabled={disabled}
+                onChange={boardPadding.change}
+              />
+            </div>
+          )}
           {slide && (
             <TableSurfaceSettings
               slide={slide}

@@ -5,6 +5,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps } from "@xyflow/react";
 import type { Board } from "../src/shared/types";
+import { chatWorkColor } from "../src/shared/agent-work";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import PresentationScene from "../src/client/board/PresentationScene";
 import { WorkspaceCanvasTab } from "../src/client/components/WorkspaceFileTab";
@@ -145,7 +146,7 @@ async function open(selectMoving = true) {
       ),
     ),
   );
-  expect(host.querySelectorAll("textarea")).toHaveLength(2);
+  expect(host.querySelectorAll(".board-note-text")).toHaveLength(2);
   if (selectMoving) {
     await act(async () =>
       probe.flow.onNodesChange!([
@@ -200,7 +201,7 @@ it("moves a sticky note from the text and empty space until text editing starts"
   const node = host.querySelector<HTMLElement>(
     '.react-flow__node[data-id="moving"]',
   )!;
-  const text = node.querySelector("textarea")!;
+  const text = node.querySelector<HTMLElement>(".board-note-text")!;
   const surface = node.querySelector<HTMLElement>(".board-node-body")!;
   const position = () =>
     probe.flow.nodes!.find((item) => item.id === "moving")!.position;
@@ -213,43 +214,42 @@ it("moves a sticky note from the text and empty space until text editing starts"
   expect(position().x).toBeGreaterThan(afterText.x);
   const afterSurface = position();
   await click(text, "dblclick");
-  expect(text.readOnly).toBe(false);
-  await dragFrom(text);
+  const editor = text.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  expect(editor).not.toBeNull();
+  await dragFrom(editor);
   expect(position()).toEqual(afterSurface);
 });
 
 it("edits a sticky note on double-click and returns to display mode on blur or Escape", async () => {
   await open(false);
   const workspace = host.querySelector<HTMLElement>(".board-workspace")!;
-  const text = workspace.querySelector("textarea")!;
-  expect(text.readOnly).toBe(true);
+  const text = workspace.querySelector<HTMLElement>(".board-note-text")!;
+  const editor = () => text.querySelector<HTMLElement>('[contenteditable="true"]');
+  expect(editor()).toBeNull();
   expect(text.tabIndex).toBe(-1);
   await click(text, "click");
-  expect(text.readOnly).toBe(true);
+  expect(editor()).toBeNull();
 
   await click(text, "dblclick");
-  expect(text.readOnly).toBe(false);
-  expect(document.activeElement).toBe(text);
+  expect(editor()).not.toBeNull();
+  expect(document.activeElement).toBe(editor());
   await act(async () => {
-    Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      "value",
-    )!.set!.call(text, "Edited note");
-    text.dispatchEvent(new Event("input", { bubbles: true }));
+    editor()!.textContent = "Edited note";
+    editor()!.dispatchEvent(new Event("input", { bubbles: true }));
     await project.prepare();
   });
   expect(board.document.nodes[0].data.text).toBe("Edited note");
 
-  await act(async () => text.blur());
-  expect(text.readOnly).toBe(true);
+  await act(async () => editor()!.blur());
+  expect(editor()).toBeNull();
   expect(text.tabIndex).toBe(-1);
   await click(
     text.closest("article")!.querySelector<HTMLElement>("header")!,
     "dblclick",
   );
-  expect(document.activeElement).toBe(text);
+  expect(document.activeElement).toBe(editor());
   await act(async () =>
-    text.dispatchEvent(
+    editor()!.dispatchEvent(
       new KeyboardEvent("keydown", {
         key: "Escape",
         bubbles: true,
@@ -257,7 +257,7 @@ it("edits a sticky note on double-click and returns to display mode on blur or E
       }),
     ),
   );
-  expect(text.readOnly).toBe(true);
+  expect(editor()).toBeNull();
   expect(document.activeElement).toBe(workspace);
 });
 
@@ -686,7 +686,7 @@ it("keeps card actions current and displays undo changes after a drag", async ()
     pressCanvasHistory(host.querySelector<HTMLElement>(".board-workspace")!),
   );
   expect(
-    host.querySelector('article[aria-label="stationary"] textarea'),
+    host.querySelector('article[aria-label="stationary"] .board-note-text'),
   ).not.toBeNull();
   expect(probe.flow.nodes!.find((n) => n.id === "moving")!.position).toEqual({
     x: 123,
@@ -739,9 +739,9 @@ it("shows board work on the tab and blocks editing all cards until release witho
   expect(
     host.querySelector('[role="tab"] [role="status"]')?.getAttribute("title"),
   ).toBe("Агент работает с доской");
-  const text = host.querySelector<HTMLTextAreaElement>('article[aria-label="stationary"] textarea')!;
+  const text = host.querySelector<HTMLElement>('article[aria-label="stationary"] .board-note-text')!;
   await click(text, "dblclick");
-  expect(text.readOnly).toBe(true);
+  expect(text.querySelector("[contenteditable=true]")).toBeNull();
   await move(99);
   expect(probe.flow.nodes!.find((node) => node.id === "moving")!.position.x).toBe(0);
   await act(async () =>
@@ -749,7 +749,7 @@ it("shows board work on the tab and blocks editing all cards until release witho
   );
   expect(host.querySelector('[role="tab"] [role="status"]')).toBeNull();
   await click(text, "dblclick");
-  expect(text.readOnly).toBe(false);
+  expect(text.querySelector("[contenteditable=true]")).not.toBeNull();
 });
 
 it("locks one card without blocking its neighbor or copying and selection", async () => {
@@ -771,15 +771,15 @@ it("locks one card without blocking its neighbor or copying and selection", asyn
     }),
   );
   const locked = host.querySelector('article[aria-label="moving"]')!;
-  const lockedText = locked.querySelector("textarea")!;
-  const neighborText = host.querySelector<HTMLTextAreaElement>(
-    'article[aria-label="stationary"] textarea',
+  const lockedText = locked.querySelector<HTMLElement>(".board-note-text")!;
+  const neighborText = host.querySelector<HTMLElement>(
+    'article[aria-label="stationary"] .board-note-text',
   )!;
   expect(locked.classList.contains("agent-work-active")).toBe(true);
   await click(lockedText, "dblclick");
-  expect(lockedText.readOnly).toBe(true);
+  expect(lockedText.querySelector("[contenteditable=true]")).toBeNull();
   await click(neighborText, "dblclick");
-  expect(neighborText.readOnly).toBe(false);
+  expect(neighborText.querySelector("[contenteditable=true]")).not.toBeNull();
   expect(
     probe.flow.nodes!.find((node) => node.id === "moving")!.draggable,
   ).toBe(false);
@@ -807,10 +807,10 @@ it("locks one card without blocking its neighbor or copying and selection", asyn
     project.emit({ id: 11, type: "agent.work", data: { locks: [] } }),
   );
   await click(lockedText, "dblclick");
-  expect(lockedText.readOnly).toBe(false);
+  expect(lockedText.querySelector("[contenteditable=true]")).not.toBeNull();
 });
 
-it("gives simultaneous card owners distinct work colors and readable names", async () => {
+it("shows the chat color and emblem on delegated cards while keeping worker names", async () => {
   await open();
   await act(async () =>
     project.emit({
@@ -836,8 +836,9 @@ it("gives simultaneous card owners distinct work colors and readable names", asy
   const colors = cards.map((card) =>
     card.style.getPropertyValue("--agent-work-color"),
   );
-  expect(colors.every(Boolean)).toBe(true);
-  expect(new Set(colors).size).toBe(2);
+  expect(colors).toEqual([chatWorkColor("chat"), chatWorkColor("chat")]);
+  const emblem = cards[0].querySelector(".agent-emblem")!.outerHTML;
+  expect(cards[1].querySelector(".agent-emblem")!.outerHTML).toBe(emblem);
   expect(
     cards
       .find((card) => card.ariaLabel === "moving")
@@ -848,6 +849,18 @@ it("gives simultaneous card owners distinct work colors and readable names", asy
       .find((card) => card.ariaLabel === "stationary")
       ?.querySelector('[role="status"]')?.textContent,
   ).toContain("Проверка");
+  await act(async () => project.emit({
+    id: 11,
+    type: "agent.work",
+    data: { locks: [{
+      target: { kind: "board-node", boardId: board.id, id: "moving" },
+      turnId: "same-turn", chatId: "chat", chatTitle: "Отчёт", startedAt: "now",
+    }] },
+  }));
+  const parent = host.querySelector<HTMLElement>("article.agent-work-active")!;
+  expect(parent.style.getPropertyValue("--agent-work-color")).toBe(chatWorkColor("chat"));
+  expect(parent.querySelector(".agent-emblem")!.outerHTML).toBe(emblem);
+  expect(parent.querySelector('[role="status"]')?.textContent).toBe("Отчёт");
 });
 
 it("selects an explicitly focused connector by keyboard while a card is selected", async () => {
@@ -882,7 +895,7 @@ it("selects an explicitly focused connector by keyboard while a card is selected
   expect(project.context().boardNodes).toEqual([]);
 });
 
-async function pressFrameRemovalKey(key = "Backspace") {
+async function pressFocusedKey(key: string) {
   const target = document.activeElement!;
   const event = new KeyboardEvent("keydown", {
     key,
@@ -895,6 +908,46 @@ async function pressFrameRemovalKey(key = "Backspace") {
   );
   return event;
 }
+
+it("edits a clicked shape with Enter, keeps newlines local and returns focus on Escape", async () => {
+  vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
+  board.document.nodes.push({
+    id: "shape", type: "artifact", position: { x: 200, y: 400 },
+    width: 240, height: 160,
+    data: { kind: "shape", title: "Круг", shape: { type: "ellipse" }, text: "Итоги" },
+  });
+  await open(false);
+  const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+  const shape = canvas.querySelector<HTMLElement>(".board-shape-content")!;
+  const editor = () => shape.querySelector<HTMLTextAreaElement>("textarea");
+  await click(shape, "click");
+  expect(canvas.querySelector(".board-inspector")).not.toBeNull();
+  expect(editor()).toBeNull();
+  expect(document.activeElement === canvas).toBe(true);
+  expect((await pressFocusedKey("Enter")).defaultPrevented).toBe(true);
+  expect(editor()?.value).toBe("Итоги");
+  expect(document.activeElement).toBe(editor());
+  expect((await pressFocusedKey("Enter")).defaultPrevented).toBe(false);
+  expect((await pressFocusedKey("Escape")).defaultPrevented).toBe(true);
+  expect(editor()).toBeNull();
+  expect(document.activeElement === canvas).toBe(true);
+  await pressFocusedKey("Enter");
+  expect(document.activeElement).toBe(editor());
+});
+
+it("focuses a newly inserted shape for Enter when the shape menu closes", async () => {
+  vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
+  await open(false);
+  const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Добавить фигуру"]')!;
+  await act(async () => trigger.focus());
+  await pressFocusedKey("Enter");
+  const item = document.querySelector<HTMLElement>('[role="menuitem"][data-tool="rectangle"]')!;
+  await click(item, "click");
+  await act(() => vi.advanceTimersByTimeAsync(50));
+  expect(host.querySelector(".board-artifact-selected .board-shape-content")).not.toBeNull();
+  await pressFocusedKey("Enter");
+  expect(document.activeElement?.matches(".board-shape-editor")).toBe(true);
+});
 
 it.each(["Backspace", "Delete"])(
   "removes a clicked frame with %s and restores it with one undo",
@@ -934,11 +987,11 @@ it.each(["Backspace", "Delete"])(
 
     const name = canvas.querySelector<HTMLInputElement>(".board-inspector input")!;
     await act(async () => name.focus());
-    expect((await pressFrameRemovalKey(key)).defaultPrevented).toBe(false);
+    expect((await pressFocusedKey(key)).defaultPrevented).toBe(false);
     expect(frame.isConnected).toBe(true);
 
     await act(async () => canvas.focus());
-    expect((await pressFrameRemovalKey(key)).defaultPrevented).toBe(true);
+    expect((await pressFocusedKey(key)).defaultPrevented).toBe(true);
     await act(async () => project.prepare());
     expect(board.document.nodes).toEqual([child, sibling]);
     expect(board.document.edges).toEqual([unrelated]);
@@ -969,7 +1022,7 @@ it("keeps keyboard focus on the canvas after creating a frame from the toolbar",
     canvas.querySelectorAll(".board-artifact-frame.board-artifact-selected"),
   ).toHaveLength(1);
 
-  expect((await pressFrameRemovalKey()).defaultPrevented).toBe(true);
+  expect((await pressFocusedKey("Backspace")).defaultPrevented).toBe(true);
   await act(async () => project.prepare());
   expect(board.document.nodes).toEqual(initialNodes);
   expect(canvas.querySelector(".board-artifact-frame")).toBeNull();

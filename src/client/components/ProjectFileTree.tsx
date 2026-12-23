@@ -108,6 +108,8 @@ function indexWork(locks: AgentEntityWork[]) {
       }
     } else if (target.kind === "board" || target.kind === "query") {
       documents.set(target.kind + "/" + target.id, work);
+    } else if ("boardId" in target && !documents.has("board/" + target.boardId)) {
+      documents.set("board/" + target.boardId, work);
     }
   }
   const file = (path: string, document?: ProjectDocumentRef) => {

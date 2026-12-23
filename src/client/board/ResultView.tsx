@@ -403,7 +403,7 @@ export function ChartSettings(props: ChartSettingsProps) {
             )}
         </div>
       )}
-      {(spec.analysis || props.linked) && <AnalysisSettings columns={available} spec={spec}
+      {(spec.analysis || props.linked) && <AnalysisSettings linked={props.linked} columns={available} spec={spec}
         disabled={props.disabled} onChange={props.onChange} message={message ?? error?.message ?? preparationError} />}
       <ChartSettingsFields
         {...props}

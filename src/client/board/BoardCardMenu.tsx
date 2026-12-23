@@ -185,7 +185,7 @@ export default function BoardCardMenu({
                   Создать таблицу с фильтрами
                 </ContextMenu.Item>
               )}
-              {actions.createLinkedChart && actions.editable && !actions.presentation && (table || data.linkedTableId) && (
+              {table && actions.createLinkedChart && actions.editable && !actions.presentation && (
                 <ContextMenu.Item disabled={!editable || actions.canSwitchView?.(data) === false}
                   onSelect={() => {
                     focusAfterClose.current = "properties";
@@ -195,7 +195,7 @@ export default function BoardCardMenu({
                   Создать связанный график
                 </ContextMenu.Item>
               )}
-              {actions.switchView && !data.linkedTableId &&
+              {actions.switchView &&
                 actions.editable &&
                 (table || data.view === "chart") && (
                   <ContextMenu.Item

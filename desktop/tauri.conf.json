@@ -13,6 +13,12 @@
         "windows": ["launcher"],
         "permissions": ["allow-recent-projects", "allow-choose-project", "allow-open-recent"]
       }, {
+        "identifier": "project-trino-login",
+        "windows": ["project-*"],
+        "local": false,
+        "remote": { "urls": ["http://127.0.0.1:*"] },
+        "permissions": ["allow-open-trino-login"]
+      }, {
         "identifier": "macos-project-titlebar",
         "platforms": ["macOS"],
         "windows": ["project-*"],

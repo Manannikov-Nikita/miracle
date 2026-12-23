@@ -8,7 +8,7 @@ import { getNodeVisualBounds, type Point } from "../../shared/board-geometry";
 import { mapPadding } from "../../shared/board-padding";
 import { resolveShape } from "../../shared/shapes";
 import { resolveTextStyle } from "../../shared/text-style";
-import type { BoardDocument, BoardNode } from "../../shared/types";
+import type { BoardDocument, BoardEdge, BoardNode } from "../../shared/types";
 import type { ArtifactFlowNode } from "./ArtifactNode";
 
 /** Membership is local to one canvas. A partial selection picks up its peers. */
@@ -40,6 +40,89 @@ export function assignGroup(
     else delete updated.groupId;
     return updated;
   });
+}
+
+export function selectionEdges(nodes: BoardNode[], edges: BoardEdge[], ids: ReadonlySet<string>) {
+  if (!ids.size) return [];
+  const slideId = nodes.find(node => ids.has(node.id))?.slideId;
+  const groups = new Set(nodes.flatMap(node =>
+    node.groupId && ids.has(node.id) ? [node.groupId] : []));
+  return edges.filter(edge =>
+    edge.slideId === slideId &&
+    (!edge.source || ids.has(edge.source)) &&
+    (!edge.target || ids.has(edge.target)) &&
+    ((edge.source && edge.target) || (edge.groupId && groups.has(edge.groupId))));
+}
+
+/** Shift loose endpoints along with the group. Attached ends follow XYFlow handles. */
+export function moveGroupEdges(
+  before: BoardNode[],
+  after: BoardNode[],
+  edges: BoardEdge[],
+  changed: Set<string>,
+  slideId?: string,
+) {
+  if (!edges.some(edge => edge.groupId)) return edges;
+  const positions = new Map(after.map(node => [node.id, node.position]));
+  const deltas = new Map<string, Point>();
+  const removed = new Set<string>();
+  for (const node of before) {
+    if (!node.groupId || node.slideId !== slideId) continue;
+    const position = positions.get(node.id);
+    if (!position) {
+      removed.add(node.groupId);
+      continue;
+    }
+    deltas.set(node.groupId, {
+      x: position.x - node.position.x,
+      y: position.y - node.position.y,
+    });
+  }
+  let modified = false;
+  const result = edges.flatMap(edge => {
+    if (!edge.groupId || edge.slideId !== slideId) return [edge];
+    const delta = deltas.get(edge.groupId);
+    if (!delta && removed.has(edge.groupId)) {
+      modified = true;
+      changed.add(edge.id);
+      return [];
+    }
+    if (!delta || (!delta.x && !delta.y)) return [edge];
+    const move = (point: Point) => ({ x: point.x + delta.x, y: point.y + delta.y });
+    modified = true;
+    changed.add(edge.id);
+    return [{
+      ...edge,
+      sourcePoint: edge.sourcePoint && move(edge.sourcePoint),
+      targetPoint: edge.targetPoint && move(edge.targetPoint),
+    }];
+  });
+  return modified ? result : edges;
+}
+
+export function copyGroupEdge(
+  edge: BoardEdge,
+  ids: ReadonlyMap<string, string>,
+  groups: ReadonlyMap<string, string>,
+  scale = 1,
+  offset: Point = { x: 0, y: 0 },
+): BoardEdge {
+  const distance = (point: Point) => ({ x: point.x * scale, y: point.y * scale });
+  const position = (point: Point) => ({
+    x: offset.x + point.x * scale,
+    y: offset.y + point.y * scale,
+  });
+  return {
+    ...structuredClone(edge),
+    id: crypto.randomUUID(),
+    groupId: edge.groupId && groups.get(edge.groupId),
+    source: edge.source && ids.get(edge.source),
+    target: edge.target && ids.get(edge.target),
+    sourcePoint: edge.sourcePoint && position(edge.sourcePoint),
+    targetPoint: edge.targetPoint && position(edge.targetPoint),
+    bend: edge.bend && distance(edge.bend),
+    labelOffset: edge.labelOffset && distance(edge.labelOffset),
+  };
 }
 
 // XYFlow collects drag items synchronously on pointer down, before it sees the
@@ -146,6 +229,11 @@ export function resizeGroup(
           run.fontSize ? { ...run, fontSize: font(run.fontSize) } : run,
         ),
       };
+    } else if (data.kind === "note" && data.textRuns?.length) {
+      data = {
+        ...data,
+        textRuns: data.textRuns.map(run => run.fontSize ? { ...run, fontSize: font(run.fontSize) } : run),
+      };
     } else if (data.kind === "shape" && data.shape) {
       const style = resolveShape(data.shape);
       data = {
@@ -168,14 +256,17 @@ export function resizeGroup(
       height: (node.height ?? 300) * scale,
     };
   });
+  const selected = new Set(selectionEdges(document.nodes, document.edges, ids));
+  const point = (p: Point) => ({
+    x: anchor.x + (p.x - anchor.x) * scale,
+    y: anchor.y + (p.y - anchor.y) * scale,
+  });
   const edges = document.edges.map((edge) =>
-    edge.source &&
-    edge.target &&
-    ids.has(edge.source) &&
-    ids.has(edge.target) &&
-    (edge.bend || edge.labelOffset)
+    selected.has(edge) && (edge.bend || edge.labelOffset || edge.sourcePoint || edge.targetPoint)
       ? {
           ...edge,
+          sourcePoint: edge.sourcePoint && point(edge.sourcePoint),
+          targetPoint: edge.targetPoint && point(edge.targetPoint),
           bend: edge.bend && offset(edge.bend),
           labelOffset: edge.labelOffset && offset(edge.labelOffset),
         }

@@ -33,15 +33,17 @@ const sizingOptions = [
 
 export default function TextBlockSettings({
   textStyle,
+  ink,
   disabled,
   onChange,
 }: {
   textStyle?: TextStyleSpec;
+  ink?: string;
   disabled: boolean;
   onChange: (style: TextStyleSpec) => void;
 }) {
   const fontFamily = useBoardFont("text", textStyle?.fontFamily);
-  const resolved = resolveTextStyle({ ...textStyle, fontFamily });
+  const resolved = resolveTextStyle({ textColor: ink, ...textStyle, fontFamily });
   const updateStyle = (patch: TextStyleSpec) => {
     if (!disabled) onChange({ ...textStyle, ...patch });
   };

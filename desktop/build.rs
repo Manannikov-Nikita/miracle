@@ -3,6 +3,7 @@ fn main() {
         "recent_projects",
         "choose_project",
         "open_recent",
+        "open_trino_login",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("compile desktop resources");

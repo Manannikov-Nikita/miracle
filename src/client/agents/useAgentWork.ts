@@ -16,6 +16,8 @@ export function notebookFileLocks(locks: AgentEntityWork[], connectionId?: strin
     const { target } = work;
     if (target.kind === "notebook" && target.connectionId === connectionId)
       active.set(target.id, work);
+    else if (target.kind === "notebook-cell" && target.connectionId === connectionId && !active.has(target.path))
+      active.set(target.path, work);
   }
   return active;
 }

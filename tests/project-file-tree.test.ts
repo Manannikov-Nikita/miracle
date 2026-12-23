@@ -396,6 +396,51 @@ describe("project file tree", () => {
     expect(row("settings.json").title).toContain("Районы");
   });
 
+  it("summarizes individual board, slide and cell claims per document without making a file lock", async () => {
+    const project = new ProjectSync();
+    const claim = (target: AgentEntityWork["target"]): AgentEntityWork => ({
+      chatId: "a", turnId: "turn", startedAt: "now", target,
+    });
+    const boardId = "reports";
+    const path = "reports/data.ipynb";
+    const block = claim({ kind: "board-node", boardId, id: "n" });
+    const edge = {
+      ...claim({ kind: "board-edge", boardId, id: "e" }),
+      worker: { id: "worker", name: "Связи", color: 2 },
+    };
+    const cell = claim({ kind: "notebook-cell", connectionId: "j", path, id: "c" });
+    project.receiveWorkSnapshot({ revision: 1, locks: [
+      block, edge, cell,
+      claim({ kind: "notebook-cell", connectionId: "j", path, id: "d" }),
+      claim({ kind: "board-slide", boardId: "slides", id: "s" }),
+      claim({ kind: "board-node", boardId: "a42a2cad-d6f2", id: "n" }),
+      { ...claim({ kind: "file", id: "unrelated" }), chatId: "b" },
+    ] });
+    await act(async () => root.render(createElement(
+      ProjectSyncContext.Provider, { value: project },
+      createElement(AgentLockedFiles, { chatId: "a", canvasTabs: [{ id: boardId, name: "Отчёт" }] }),
+    )));
+    const rows = () => [...container.querySelectorAll(".agent-locked-files li")].map(row => row.textContent);
+    expect(rows()).toEqual([
+      "reports/data.ipynb · ячейки", "Отчёт · блоки, связи",
+      "Презентация slides · слайды", "Доска a42a2cad · блоки",
+    ]);
+    expect(container.querySelector("summary")?.textContent).toContain("+3");
+    expect(project.workSnapshot().locks.filter(lock => lock.chatId === "a")
+      .some(lock => ["file", "board", "notebook"].includes(lock.target.kind))).toBe(false);
+    await act(async () => project.receiveWorkSnapshot({ revision: 2, locks: [
+      block, edge, cell,
+      claim({ kind: "board", id: boardId }),
+      claim({ kind: "file", id: "reports/daily.board.json" }),
+      claim({ kind: "notebook", connectionId: "j", id: path }),
+    ] }));
+    expect(rows()).toEqual(["reports/daily.board.json", path]);
+    await act(async () => project.receiveWorkSnapshot({ revision: 3, locks: [edge] }));
+    expect(rows()).toEqual(["Отчёт · связи"]);
+    await act(async () => project.receiveWorkSnapshot({ revision: 4, locks: [] }));
+    expect(container.querySelector(".agent-locked-files")).toBeNull();
+  });
+
   it("uses natural names for equal times and keeps invalid dates last", () => {
     const entries = [
       { name: "Файл10", value: "2026-01-01T03:00:00+03:00" },

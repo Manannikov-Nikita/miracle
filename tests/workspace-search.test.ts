@@ -348,6 +348,54 @@ it("searches registered documents once and rereads external files on the next se
   ).toEqual(["file:plain.sql", `file:${path}`]);
 });
 
+it.each([
+  ["board", "boards", "daily.board.json"],
+  ["presentation", "presentations", "daily.presentation.json"],
+  ["query", "sql", "daily.sql"],
+] as const)("finds a registered %s by its current relative path without opening a second file", async (kind, group, name) => {
+  store.documents = new ProjectDocuments(store, new WorkspaceOperations(store, async () => {}));
+  const title = "Сводка";
+  const path = `reports/${name}`;
+  const id = kind === "query" ? randomUUID() : board(title, {
+    schemaVersion: 1, kind, nodes: [], edges: [],
+  });
+  if (kind === "query")
+    db.query("INSERT INTO queries(id,name,source) VALUES(?1,?2,?3)", [
+      id, title, { connectionId: randomUUID(), sql: "SELECT 1" },
+    ]);
+  db.query("INSERT INTO project_documents(id,kind,title,path) VALUES(?1,?2,?3,?4)",
+    [id, kind, title, path]);
+  file(path, "disk copy");
+  const hit = { title, group, subtitle: path, target: { kind, id, revision: 1 } };
+  for (const search of [path.toUpperCase(), "reports/daily", title]) {
+    const results = await items(search);
+    expect(results).toMatchObject([hit]);
+    expect(results[0].target.match).toBeUndefined();
+  }
+  expect(fs.open).not.toHaveBeenCalled();
+
+  // Moving a binding does not require changing the document revision.
+  const moved = `archive/${name}`;
+  rmSync(join(root, path));
+  file(moved, "disk copy");
+  db.query("UPDATE project_documents SET path=?2 WHERE id=?1", [id, moved]);
+  expect(await items("reports/")).toEqual([]);
+  expect(await items(moved)).toMatchObject([{ ...hit, subtitle: moved }]);
+});
+
+it("keeps an exact registered path above longer prefix matches at the result cap", async () => {
+  store.documents = new ProjectDocuments(store, new WorkspaceOperations(store, async () => {}));
+  const register = (title: string, name: string) => {
+    const id = board(title, { schemaVersion: 1, nodes: [], edges: [] });
+    db.query("INSERT INTO project_documents(id,kind,title,path) VALUES(?1,'board',?2,?3)",
+      [id, title, `reports/${name}.board.json`]);
+    return id;
+  };
+  for (let n = 0; n < 21; n++) register(`A${n}`, `daily-${n}`);
+  const id = register("Z", "daily");
+  expect((await items("reports/daily"))[0]?.target).toMatchObject({ kind: "board", id });
+});
+
 it("ranks meaningful word coverage above partial titles regardless of word order", async () => {
   const empty = { schemaVersion: 1, nodes: [], edges: [] };
   board("Выручка за месяц", empty);

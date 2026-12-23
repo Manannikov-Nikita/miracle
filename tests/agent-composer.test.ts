@@ -309,6 +309,32 @@ it("keeps the latest reply visible on viewport resize, without moving a reader w
   expect(log.scrollTop).toBe(200);
 });
 
+it("follows a lazy widget resize at the bottom and releases it on the first upward wheel step", async () => {
+  const observed = new Map<Element, () => void>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: () => void) {}
+    observe(target: Element) { observed.set(target, this.callback); }
+    disconnect() {}
+  });
+  await render(state());
+  const log = host.querySelector<HTMLElement>('[role="log"]')!;
+  const resize = observed.get(log.querySelector(".agent-log-content")!)!;
+  expect(resize).toBeTypeOf("function");
+  Object.defineProperties(log, {
+    scrollHeight: { value: 900, configurable: true },
+    clientHeight: { value: 400 },
+  });
+  log.scrollTop = 500;
+  await act(async () => log.dispatchEvent(new Event("scroll")));
+  Object.defineProperty(log, "scrollHeight", { value: 940 });
+  await act(async () => resize());
+  expect(log.scrollTop).toBeGreaterThanOrEqual(540);
+  log.scrollTop = 527;
+  await act(async () => log.dispatchEvent(new Event("scroll")));
+  await act(async () => resize());
+  expect(log.scrollTop).toBe(527);
+});
+
 it("preserves an unfinished answer and the reader's scroll position during suspension", async () => {
   const chat = state();
   chat.active = { chatId: "chat", id: "turn", status: "waiting" } as NonNullable<AgentChatState["active"]>;

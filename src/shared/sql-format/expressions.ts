@@ -80,7 +80,7 @@ export function formatSqlExpressions(
   options: SqlFormatPreferences,
 ) {
   const formatParens =
-    (engine === "clickhouse" && /\s\(/.test(sql)) ||
+    /[ \t]\(/.test(sql) ||
     options.spaceBeforeCall ||
     options.spaceInsideCall ||
     options.spaceInsideParens ||
@@ -139,34 +139,33 @@ export function formatSqlExpressions(
         engine === "clickhouse" && name && tokens[group.end + 1]?.text === "(";
       const composed =
         engine === "clickhouse" && name && hasClickhouseCombinator(word);
+      // Classify by expression position, not by a list of known built-ins.
+      // Some dialects tokenize callable names as keywords or identifiers.
       const call =
         argumentsOnly ||
         (name &&
-          !/^(IN|NOT|AND|OR|WHEN|THEN|ELSE|EXISTS|SELECT|WHERE|ON|HAVING)$/.test(
+          !/^(IN|NOT|AND|OR|WHEN|THEN|ELSE|EXISTS|SELECT|WHERE|ON|HAVING|DISTINCT|ALL|ANY|SOME|CASE|BY|FROM|JOIN|WITH|BETWEEN|IS|LIKE|AS|SETS|UNION|EXCEPT|INTERSECT)$/.test(
             word,
           ) &&
           (composed ||
             parameters ||
             gaps[start] === "" ||
-            /^(SELECT|FROM|WHERE|WHEN|THEN|ELSE|AND|OR|ON|HAVING)$/.test(
+            /^(SELECT|DISTINCT|ALL|FROM|JOIN|WHERE|WHEN|THEN|ELSE|AND|OR|ON|HAVING|BY|WITH|NOT|BETWEEN|RETURNING|QUALIFY|PREWHERE)$/.test(
               keyword(beforeName),
             ) ||
-            /^[.(,=+*/-]$/.test(beforeName?.text ?? "")));
+            /^[.(,=+*/%<>!?:|-]$/.test(beforeName?.text ?? "")));
       if (
         types.has(word) ||
         /^(SELECT|WITH|FROM|VALUES)$/.test(keyword(tokens[start + 1])) ||
         /^(OVER|AS|VALUES|USING|FILTER)$/.test(word) ||
-        (composed || parameters
-          ? declaresColumns(tokens, start, group.end)
-          : /^(TABLE|INTO|WITH|VIEW|INDEX)$/.test(keyword(beforeName)))
+        declaresColumns(tokens, start, group.end)
       ) {
         spans.delete(start);
         continue;
       }
       if (call && parameters) argumentLists.add(group.end + 1);
       if (argumentsOnly) space(start, 0);
-      else if (call && (composed || parameters || options.spaceBeforeCall))
-        space(start, options.spaceBeforeCall ? 1 : 0);
+      else if (call) space(start, options.spaceBeforeCall ? 1 : 0);
       if (
         group.end > start + 1 &&
         (call ? options.spaceInsideCall : options.spaceInsideParens)

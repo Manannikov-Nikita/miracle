@@ -390,6 +390,19 @@ describe("release updater", () => {
     expect(f.fetchRelease).toHaveBeenCalledTimes(1);
     expect(f.run).not.toHaveBeenCalled();
   });
+  it("does not offer the superseded 0.26.1 preview to stable 0.26.0 users", async () => {
+    const f = await fixture("0.26.0");
+    f.fetchRelease.mockResolvedValueOnce(Response.json([
+      { tag_name: "v0.26.0", draft: false, prerelease: false },
+      { tag_name: "v0.26.1-beta.1", draft: false, prerelease: true },
+    ]));
+    await updateInstallation(
+      { installRoot: f.root, packageRoot: f.packageRoot, currentVersion: f.current, args: ["--beta"] },
+      { fetch: f.fetchRelease, run: f.run, log: f.log },
+    );
+    expect(f.log).toHaveBeenCalledWith("Miracle 0.26.0 is already up to date.");
+    expect(f.run).not.toHaveBeenCalled();
+  });
   it("refuses an older default stable release from an installed beta", async () => {
     const f = await fixture("0.5.0-beta.1");
     await expect(

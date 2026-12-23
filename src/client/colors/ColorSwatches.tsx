@@ -31,22 +31,35 @@ function Swatches({
   current,
   select,
   name,
+  transparentLabel,
 }: {
   label: string;
   colors: string[];
   current: string | null;
   select: (color: string) => void;
   name: (hex: string, index: number) => string;
+  transparentLabel?: string;
 }) {
+  const columns = transparentLabel ? 7 : colors.length === 5 ? 5 : 6;
   return (
     <div
       className="miracle-color-swatches"
       role="group"
       aria-label={label}
       style={{
-        gridTemplateColumns: `repeat(${colors.length === 5 ? 5 : 6}, minmax(0, 1fr))`,
+        gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
       }}
     >
+      {transparentLabel && (
+        <button
+          type="button"
+          className="miracle-color-swatch is-transparent"
+          aria-label={transparentLabel}
+          title={transparentLabel}
+          aria-pressed={current === "transparent"}
+          onClick={() => select("transparent")}
+        />
+      )}
       {colors.map((hex, index) => {
         const title = name(hex.toUpperCase(), index);
         return (
@@ -71,11 +84,13 @@ export function ColorSwatches({
   select,
   saved,
   paletteId,
+  transparentLabel,
 }: {
   current: string | null;
   select: (color: string) => void;
   saved: SavedColor[];
   paletteId?: string;
+  transparentLabel?: string;
 }) {
   const active = useContext(ColorPaletteContext);
   const { palettes } = useSavedPalettes();
@@ -142,6 +157,7 @@ export function ColorSwatches({
         <Swatches
           label="Базовые цвета"
           colors={BASE_COLORS}
+          transparentLabel={transparentLabel}
           name={(hex) => `Базовый цвет ${hex}`}
           current={current}
           select={select}

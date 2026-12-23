@@ -16,7 +16,7 @@ import type { SlideTableSpec, TableSpec } from "./tableTypes.js";
 import type { CustomChartSpec } from "./custom-charts.js";
 import type { ShapeSpec } from "./shapes.js";
 import type { TextStyleRun, TextStyleSpec } from "./text-style.js";
-import type { VisualTableSpec } from "./visual-table.js";
+import type { LinkedGridLayout, VisualTableSpec } from "./visual-table.js";
 export type { ShapeKind, ShapeSpec } from "./shapes.js";
 export type { TextStyleRun, TextStyleSpec } from "./text-style.js";
 export type { SlideTableSpec, TableSpec, TableAppearance, TableColumnOptions } from "./tableTypes.js";
@@ -276,6 +276,7 @@ export type BoardNodeData = BoardArtifactFields &
 interface BoardArtifactFields {
   /** One canonical table per family. Links never embed rows or SQL. */
   linkedTableId?: string;
+  linkedView?: { table: TableSpec; grid?: LinkedGridLayout };
   sourceOnly?: boolean;
   title: string;
   subtitle?: string;
@@ -334,6 +335,8 @@ export interface BoardEdgePoint {
 export interface BoardEdge {
   id: string;
   slideId?: string;
+  /** Loose endpoints need explicit membership. Attached edges inherit it from their nodes. */
+  groupId?: string;
   source?: string;
   target?: string;
   sourcePoint?: BoardEdgePoint;

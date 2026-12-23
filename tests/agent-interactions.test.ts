@@ -220,9 +220,8 @@ it("keeps claims and shared profile protection until their owning chats finish",
   expect(changeProfile().name).toBe("Updated");
 });
 
-it("schedules overlapping board workers across chat scopes and releases only their own locks", async () => {
-  // Codex workers only submit read-only proposals.
-  const profile = store.saveProfile({ name: "Writer", provider: "claude", command: "claude" });
+it.each(["codex", "claude"] as const)("schedules overlapping %s writers across chat scopes and releases only their own locks", async provider => {
+  const profile = store.saveProfile({ name: "Writer", provider, command: provider });
   const writer = store.createChat({ profileId: profile.id });
   const other = store.createChat({ profileId: profile.id });
   const board = manager.operations.createBoard({
@@ -271,12 +270,52 @@ it("schedules overlapping board workers across chat scopes and releases only the
   ).resolves.toMatchObject({ status: "running" });
   expect(store.work.snapshot().locks).toMatchObject([
     { chatId: other.id, target: { kind: "board-node", boardId: board.id, id: "note" } },
-    { chatId: other.id, target: { kind: "board", id: board.id } },
   ]);
   expect(workerB.cancel).not.toHaveBeenCalled();
   await manager.close();
   expect(workerB.cancel).toHaveBeenCalledTimes(1);
   expect(store.work.snapshot().locks).toEqual([]);
+});
+
+it("keeps Codex worker approvals scoped to Miracle even in an auto-approved chat", async () => {
+  independentProcess();
+  const writer = independentProcess();
+  const reader = independentProcess();
+  await start();
+  const active = manager.active!;
+  const board = manager.operations.createBoard({
+    name: "Assignments", document: { schemaVersion: 1, nodes: [{
+      id: "n", type: "artifact", position: { x: 0, y: 0 },
+      data: { kind: "note", title: "Test", text: "Initial" },
+    }], edges: [] },
+  });
+  const assignment = { id: board.id, nodeIds: ["n"], name: "Writer", task: "Edit note" };
+  const task = manager.startBoardTask(active, { ...assignment, mutationId: randomUUID() });
+  manager.startBoardTask(active, { ...assignment, proposalOnly: true, mutationId: randomUUID() });
+  const [write, read] = vi.mocked(startAgentTurn).mock.calls.slice(-2).map(([call]) => call);
+  expect(write).toMatchObject({ workerMode: "edit", managedFiles: true });
+  expect(read).toMatchObject({ workerMode: "read", managedFiles: true });
+  const request = (id: string, method = "mcpServer/elicitation/request", serverName = "miracle") => ({
+    type: "approval" as const, id, message: "Confirm write", details: { method, serverName },
+  });
+  write.onEvent(request("external", "mcpServer/elicitation/request", "other"));
+  write.onEvent(request("native", "item/fileChange/requestApproval"));
+  write.onEvent(request("shell", "item/commandExecution/requestApproval"));
+  read.onEvent(request("read-only"));
+  expect(writer.respond.mock.calls).toEqual([["external", "deny"], ["native", "deny"], ["shell", "deny"]]);
+  expect(reader.respond).toHaveBeenCalledWith("read-only", "deny");
+  expect(active.approvals.size).toBe(0);
+  manager.updateChat(chatId, { autoApprove: false });
+  write.onEvent(request("pending"));
+  expect(writer.respond).not.toHaveBeenCalledWith("pending", "allow");
+  const approval = store.conversation(chatId).messages.find(m => m.role === "approval")!;
+  expect(approval.details).toMatchObject({
+    worker: { id: task.id }, scope: { boardId: board.id, nodeIds: ["n"] },
+  });
+  await manager.cancelBoardTask(active, { taskId: task.id });
+  expect(writer.respond).toHaveBeenCalledWith("pending", "deny");
+  expect(() => manager.respond(approval.details!.approvalId as string, "allow")).toThrow();
+  expect(writer.respond).not.toHaveBeenCalledWith("pending", "allow");
 });
 
 const viewId = randomUUID();

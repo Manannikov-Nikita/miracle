@@ -1309,8 +1309,7 @@ function SqlColumn({
                 ["running", "cancelling", "paused"].includes(
                   runs[t.id]?.status || "",
                 ) ||
-                fileSaving.has(t.id) ||
-                Boolean(work)
+                fileSaving.has(t.id)
               }
               onClick={() => {
                 if (file) closeProjectFile(file);
@@ -1349,7 +1348,7 @@ function SqlColumn({
             <IconButton
               data-close-tab
               label={`Закрыть вкладку ${file.name}`}
-              disabled={fileSaving.has(file.id) || Boolean(work)}
+              disabled={fileSaving.has(file.id)}
               onClick={() => closeProjectFile(file)}
             >
               <X size={12} />
@@ -2048,10 +2047,7 @@ function SqlColumn({
           </button>
           <button
             className="button"
-            disabled={Boolean(
-              closeFileId &&
-              (fileSaving.has(closeFileId) || workForId(closeFileId)),
-            )}
+            disabled={Boolean(closeFileId && fileSaving.has(closeFileId))}
             onClick={() => {
               if (closeFileId) void closeDocumentTab(closeFileId, true);
             }}

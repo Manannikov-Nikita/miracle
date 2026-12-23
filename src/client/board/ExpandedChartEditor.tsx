@@ -82,7 +82,7 @@ export default function ExpandedChartEditor({
             inferBindings={!draft}
             onChange={setDraft}
             linked={linked}
-            onTableChange={linked ? undefined : setLayout}
+            onTableChange={setLayout}
           />
         </aside>
       </div>

@@ -7,7 +7,6 @@ import {
   Fragment,
   useContext,
   type ContextType,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -15,6 +14,7 @@ import type { ReactFlowProps } from "@xyflow/react";
 import type { Board, ResultSet } from "../src/shared/types";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { BoardActions } from "../src/client/board/ArtifactNode";
+import { cardPlacementTrigger } from "../src/client/board/board-actions";
 import ResultCanvasActions from "../src/client/components/ResultCanvasActions";
 import { createResultVisualTable } from "../src/shared/visual-table";
 
@@ -241,158 +241,234 @@ describe("board clipboard", () => {
     });
   }
 
-  const preview = () => host.querySelector(".board-linked-chart-preview");
-  async function startPlacement() {
-    // The ReactFlow mock only exposes BoardActions. Stand in for the table button.
-    flow.shortcut = createElement("button", {
-      className: "board-add-linked-chart",
-      onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) =>
-        flow.actions!.startLinkedChart!("a", event),
-    });
-    await openChartSource();
-    const canvas = host.querySelector(".board-canvas")!;
-    const plus = canvas.querySelector(".board-add-linked-chart")!;
-    flow.setCenter.mockClear();
-    await pointer(plus, "pointerdown", 840, 320);
-    expect(preview()).not.toBeNull();
-    expect(nodes()).toHaveLength(3);
-    return { canvas, plus };
-  }
+  const filterInput = () =>
+    host.querySelector<HTMLInputElement>('[aria-label="Значение фильтра 1"]');
 
-  it("places a chart using the keyboard from the center of the active canvas", async () => {
-    flow.shortcut = createElement("button", {
-      className: "board-add-linked-chart",
-      onClick: (event: React.MouseEvent<HTMLButtonElement>) =>
-        flow.actions!.startLinkedChart!("a", event),
-    });
-    await openChartSource();
-    const plus = host.querySelector<HTMLButtonElement>(".board-add-linked-chart")!;
-    await act(async () => plus.click());
-    expect(preview()).not.toBeNull();
-    for (const key of ["ArrowRight", "ArrowUp", "Enter"]) {
-      await act(async () => {
-        plus.dispatchEvent(new KeyboardEvent("keydown", {
-          key, shiftKey: key === "ArrowRight", bubbles: true, cancelable: true,
-        }));
+  describe.each([
+    { kind: "chart" as const, width: 520, height: 340 },
+    { kind: "filtered-table" as const, width: 400, height: 200 },
+  ])("$kind placement", ({ kind, width, height }) => {
+    const preview = () =>
+      host.querySelector<HTMLElement>(
+        ".board-card-placement .board-card-anchor .board-card-preview",
+      );
+
+    async function startPlacement({
+      keyboard = false,
+      measuredHeight = height,
+    } = {}) {
+      // The ReactFlow mock only exposes BoardActions. Stand in for the table button.
+      flow.shortcut = createElement("button", {
+        className: "test-table-shortcut",
+        ...cardPlacementTrigger("a", kind, vi.fn(), (...args) =>
+          flow.actions!.startCardPlacement!(...args),
+        ),
       });
-    }
-    // The canvas center is (600, 500) on screen. Move right 40 and up 10.
-    expect(preview()).toBeNull();
-    expect(nodes()).toHaveLength(4);
-    expect(nodes().at(-1)?.position).toEqual({ x: 60, y: 75 });
-  });
-
-  it("does not place a chart on top of board controls", async () => {
-    const { canvas } = await startPlacement();
-    const panel = document.createElement("div");
-    panel.className = "react-flow__minimap";
-    canvas.append(panel);
-    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => panel });
-    try {
-      await pointer(panel, "pointerup", 1020, 265);
-      expect(preview()).toBeNull();
+      const owner = await openChartSource();
+      if (kind === "filtered-table")
+        await act(async () =>
+          flow.actions!.sourceCapability!(owner.data.resultSetId!, true),
+        );
+      if (measuredHeight !== height)
+        await act(async () =>
+          flow.props.onNodesChange!([
+            {
+              type: "dimensions",
+              id: owner.id,
+              dimensions: { width, height: measuredHeight },
+            },
+          ]),
+        );
+      const canvas = host.querySelector(".board-canvas")!;
+      const button = canvas.querySelector<HTMLButtonElement>(
+        ".test-table-shortcut",
+      )!;
+      flow.setCenter.mockClear();
+      if (keyboard) await act(async () => button.click());
+      else await pointer(button, "pointerdown", 840, 320);
+      expect(preview()?.dataset.kind).toBe(kind);
+      expect(preview()?.style.width).toBe(`${width}px`);
+      expect(preview()?.style.height).toBe(`${measuredHeight}px`);
       expect(nodes()).toHaveLength(3);
-    } finally {
-      Reflect.deleteProperty(document, "elementFromPoint");
-      panel.remove();
+      expect(filterInput()).toBeNull();
+      return { canvas, button };
     }
-  });
 
-  it.each(["drag", "click"])(
-    "places one linked chart at the chosen board point by %s without moving the camera",
-    async (mode) => {
-      const { canvas, plus } = await startPlacement();
-      if (mode === "click") {
-        await pointer(plus, "pointerup", 840, 320);
+    function expectPlaced(
+      centerX: number,
+      centerY: number,
+      visibleHeight = height,
+    ) {
+      expect(preview()).toBeNull();
+      expect(nodes()).toHaveLength(4);
+      const owner = boards[0].document.nodes[0];
+      const copy = nodes().at(-1)!;
+      expect(copy.id).not.toBe(owner.id);
+      expect(copy.position).toEqual({
+        x: centerX - width / 2,
+        y: centerY - visibleHeight / 2,
+      });
+      expect(flow.setCenter).not.toHaveBeenCalled();
+      if (kind === "filtered-table") {
+        expect(copy.data).toMatchObject({
+          view: "table",
+          resultSetId: owner.data.resultSetId,
+        });
+        expect(nodes()[0].data).toEqual(owner.data);
+        expect(filterInput()?.disabled).toBe(false);
+      } else {
+        expect(copy.data).toMatchObject({
+          linkedTableId: owner.id,
+          view: "chart",
+        });
+        expect(filterInput()).toBeNull();
+      }
+    }
+
+    it("places a card using the keyboard from the center of the active canvas", async () => {
+      const { button } = await startPlacement({ keyboard: true });
+      for (const key of ["ArrowRight", "ArrowUp", "Enter"]) {
         await act(async () => {
-          plus.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, detail: 1 }),
+          button.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key,
+              shiftKey: key === "ArrowRight",
+              bubbles: true,
+              cancelable: true,
+            }),
           );
         });
       }
-      await pointer(canvas, "pointermove", 730, 580, mode === "drag" ? 1 : 0);
-      await act(async () => vi.advanceTimersByTimeAsync(32));
-      expect(preview()).not.toBeNull();
-      expect(nodes()).toHaveLength(3);
-      expect(writes).toBe(0);
-      if (mode === "click") await pointer(canvas, "pointerdown", 960, 780);
-      await pointer(canvas, "pointerup", 960, 780);
-      expect(preview()).toBeNull();
-      expect(nodes()).toHaveLength(4);
-      // At 2× zoom the release maps to (480, 390), the center of the new card.
-      expect(nodes().at(-1)).toMatchObject({
-        position: { x: 220, y: 220 },
-        data: { linkedTableId: "a", view: "chart" },
+      // The canvas center is (600, 500) on screen. Move right 40 and up 10 at 2× zoom.
+      expectPlaced(320, 245);
+    });
+
+    it("does not place a card on top of board controls", async () => {
+      const { canvas } = await startPlacement();
+      const panel = document.createElement("div");
+      panel.className = "react-flow__minimap";
+      canvas.append(panel);
+      Object.defineProperty(document, "elementFromPoint", {
+        configurable: true,
+        value: () => panel,
       });
-      expect(flow.setCenter).not.toHaveBeenCalled();
-      await act(async () => vi.advanceTimersByTimeAsync(10_100));
-      expect(writes).toBe(1);
-      const saved = boards[0].document.nodes.at(-1)!;
-      expect(saved).toMatchObject({ width: 520, height: 340 });
-      expect(saved.data).not.toHaveProperty("resultSetId");
-      await history();
-      expect(nodes()).toHaveLength(3);
-    },
-  );
-
-  it.each([false, true])(
-    "matches the linked chart drop to the preview's alignment guides (Alt=%s)",
-    async (altKey) => {
-      const { canvas } = await startPlacement();
-      const guides = () => canvas.querySelector(".board-alignment-guides");
-      // At 2× zoom the free corner (202, 2) is within 4 screen pixels of
-      // the source table's vertical center line and top edge.
-      await pointer(canvas, "pointermove", 924, 344, 1);
-      await act(async () => vi.advanceTimersByTimeAsync(32));
-      expect(preview()).not.toBeNull();
-      expect(guides()?.querySelector('line[x1="400"][x2="400"]')).toBeTruthy();
-      expect(guides()?.querySelector('line[y1="0"][y2="0"]')).toBeTruthy();
-      if (altKey) {
-        await pointer(canvas, "pointermove", 924, 344, 1, true);
-        await act(async () => vi.advanceTimersByTimeAsync(32));
-        expect(guides()).toBeNull();
-        expect(preview()).not.toBeNull();
+      try {
+        await pointer(panel, "pointerup", 1020, 265);
+        expect(preview()).toBeNull();
+        expect(nodes()).toHaveLength(3);
+      } finally {
+        Reflect.deleteProperty(document, "elementFromPoint");
+        panel.remove();
       }
-      expect(nodes()).toHaveLength(3);
-      await pointer(canvas, "pointerup", 924, 344, 0, altKey);
-      expect(guides()).toBeNull();
-      expect(preview()).toBeNull();
-      expect(nodes()).toHaveLength(4);
-      expect(nodes().at(-1)?.position).toEqual(
-        altKey ? { x: 202, y: 2 } : { x: 200, y: 0 },
-      );
-    },
-  );
+    });
 
-  it.each(["Escape", "blur", "pointercancel", "outside"])(
-    "discards the linked chart preview on %s without a document edit",
-    async (reason) => {
-      const { canvas } = await startPlacement();
-      await pointer(canvas, "pointermove", 750, 620, 1);
-      if (reason === "outside")
-        await pointer(document.body, "pointerup", 50, 50);
-      else if (reason === "pointercancel")
-        await pointer(canvas, reason, 750, 620);
-      else
-        await act(async () => {
-          if (reason === "blur") window.dispatchEvent(new Event("blur"));
-          else
-            canvas.dispatchEvent(
-              new KeyboardEvent("keydown", {
-                key: "Escape",
-                bubbles: true,
-                cancelable: true,
-              }),
+    it.each(["drag", "click"])(
+      "places one card by %s centered on the chosen board point without moving the camera",
+      async (mode) => {
+        // A short table can render below its saved maximum height. Center
+        // its visible rows while retaining that maximum in the document.
+        const measuredHeight =
+          kind === "filtered-table" && mode === "click" ? 120 : height;
+        const { canvas, button } = await startPlacement({ measuredHeight });
+        if (mode === "click") {
+          await pointer(button, "pointerup", 840, 320);
+          await act(async () => {
+            button.dispatchEvent(
+              new MouseEvent("click", { bubbles: true, detail: 1 }),
             );
-        });
-      expect(preview()).toBeNull();
-      // A late pointerup must not resurrect the cancelled gesture.
-      await pointer(canvas, "pointerup", 930, 700);
-      await act(async () => vi.advanceTimersByTimeAsync(10_100));
-      expect(nodes()).toHaveLength(3);
-      expect(writes).toBe(0);
-    },
-  );
+          });
+        }
+        await pointer(canvas, "pointermove", 730, 580, mode === "drag" ? 1 : 0);
+        await act(async () => vi.advanceTimersByTimeAsync(32));
+        expect(preview()?.dataset.kind).toBe(kind);
+        expect(filterInput()).toBeNull();
+        expect(nodes()).toHaveLength(3);
+        expect(writes).toBe(0);
+        if (mode === "click") await pointer(canvas, "pointerdown", 960, 780);
+        await pointer(canvas, "pointerup", 960, 780);
+        // At 2× zoom the release maps to (480, 390), the center of the new card.
+        expectPlaced(480, 390, measuredHeight);
+        await act(async () => vi.advanceTimersByTimeAsync(10_100));
+        expect(writes).toBe(1);
+        const saved = boards[0].document.nodes.at(-1)!;
+        expect(saved).toMatchObject({ width, height });
+        if (kind === "chart")
+          expect(saved.data).not.toHaveProperty("resultSetId");
+        else
+          expect(saved.data).toMatchObject({
+            resultSetId: boards[0].document.nodes[0].data.resultSetId,
+            title: "Result · фильтры",
+          });
+        await history();
+        expect(nodes()).toHaveLength(3);
+      },
+    );
+
+    it.each([false, true])(
+      "matches the drop to the preview's alignment guides (Alt=%s)",
+      async (altKey) => {
+        const { canvas } = await startPlacement();
+        const guides = () => canvas.querySelector(".board-alignment-guides");
+        // At 2× zoom the free corner (202, 2) is within 4 screen pixels of
+        // the source table's vertical center line and top edge.
+        const x = 404 + width;
+        const y = 4 + height;
+        await pointer(canvas, "pointermove", x, y, 1);
+        await act(async () => vi.advanceTimersByTimeAsync(32));
+        expect(preview()).not.toBeNull();
+        expect(
+          guides()?.querySelector('line[x1="400"][x2="400"]'),
+        ).toBeTruthy();
+        expect(guides()?.querySelector('line[y1="0"][y2="0"]')).toBeTruthy();
+        if (altKey) {
+          await pointer(canvas, "pointermove", x, y, 1, true);
+          await act(async () => vi.advanceTimersByTimeAsync(32));
+          expect(guides()).toBeNull();
+          expect(preview()).not.toBeNull();
+        }
+        expect(nodes()).toHaveLength(3);
+        await pointer(canvas, "pointerup", x, y, 0, altKey);
+        expect(guides()).toBeNull();
+        expect(preview()).toBeNull();
+        expect(nodes()).toHaveLength(4);
+        expect(nodes().at(-1)?.position).toEqual(
+          altKey ? { x: 202, y: 2 } : { x: 200, y: 0 },
+        );
+      },
+    );
+
+    it.each(["Escape", "blur", "pointercancel", "outside"])(
+      "discards the preview on %s without a document edit",
+      async (reason) => {
+        const { canvas } = await startPlacement();
+        await pointer(canvas, "pointermove", 750, 620, 1);
+        if (reason === "outside")
+          await pointer(document.body, "pointerup", 50, 50);
+        else if (reason === "pointercancel")
+          await pointer(canvas, reason, 750, 620);
+        else
+          await act(async () => {
+            if (reason === "blur") window.dispatchEvent(new Event("blur"));
+            else
+              canvas.dispatchEvent(
+                new KeyboardEvent("keydown", {
+                  key: "Escape",
+                  bubbles: true,
+                  cancelable: true,
+                }),
+              );
+          });
+        expect(preview()).toBeNull();
+        // A late pointerup must not resurrect the cancelled gesture.
+        await pointer(canvas, "pointerup", 930, 700);
+        await act(async () => vi.advanceTimersByTimeAsync(10_100));
+        expect(nodes()).toHaveLength(3);
+        expect(filterInput()).toBeNull();
+        expect(flow.setCenter).not.toHaveBeenCalled();
+        expect(writes).toBe(0);
+      },
+    );
+  });
 
   it("opens a new filter on a separate view without changing the source", async () => {
     const owner = await openChartSource();
@@ -402,7 +478,7 @@ describe("board clipboard", () => {
     expect(copy.id).not.toBe(owner.id);
     expect(copy.data.resultSetId).toBe(owner.data.resultSetId);
     expect(copy.position.x).toBeGreaterThan(owner.position.x);
-    const input = host.querySelector<HTMLInputElement>('[aria-label="Значение фильтра 1"]')!;
+    const input = filterInput()!;
     expect(input.disabled).toBe(false);
     await act(async () => {
       input.focus();
@@ -441,12 +517,12 @@ describe("board clipboard", () => {
     const row = host.querySelector(".linked-chart-row")!;
     expect(row.querySelector('[aria-label="Источник графика"]')?.textContent).toContain("Result");
     expect(row.querySelector(".linked-chart-count")?.textContent).toBe("1");
-    expect(row.querySelector('[aria-label="Создать связанный график"]')).not.toBeNull();
+    expect(row.querySelector('[aria-label="Создать связанный график"]')).toBeNull();
     expect(row.querySelector('[aria-label="Сделать независимым"]')).not.toBeNull();
     await act(async () => sourceAction()!.click());
     expect(sourceAction()).toBeNull();
     expect(highlighted()).toEqual([chartId]);
-    expect(host.querySelectorAll(".linked-chart-create")).toHaveLength(1);
+    expect(host.querySelector('.linked-chart-row [aria-label="Создать связанный график"]')).toBeNull();
     expect(host.querySelector(".linked-chart-settings")?.textContent).toContain(
       "Связанные графики",
     );
@@ -469,6 +545,66 @@ describe("board clipboard", () => {
     expect(stored.find((n) => n.id === "a")?.data.sourceOnly).toBe(true);
     await history();
     expect(nodes()).toHaveLength(4);
+  });
+
+  it("keeps source identity when switching the linked view and creating a second chart", async () => {
+    const owner = await openChartSource();
+    await act(async () => flow.actions!.createLinkedChart!("a"));
+    const first = nodes().at(-1)!.id;
+    await act(async () => flow.actions!.switchView!(first, "table"));
+    expect(nodes().at(-1)?.data).toMatchObject({ view: "table", linkedTableId: "a" });
+    await act(async () => flow.actions!.createLinkedChart!(first));
+    expect(nodes().at(-1)?.data).toMatchObject({ view: "chart", linkedTableId: "a" });
+    await act(async () => flow.actions!.switchView!(first, "chart"));
+    expect(nodes().find(n => n.id === first)?.data.view).toBe("chart");
+    await act(async () => vi.advanceTimersByTimeAsync(10100));
+    const stored = boards[0].document.nodes;
+    expect(stored.filter(n => n.data.linkedTableId === owner.id)).toHaveLength(2);
+    expect(stored.filter(n => n.data.resultSetId)).toHaveLength(1);
+  });
+
+  it("preserves saved filters and chart settings through view switches and detachment", async () => {
+    const source = boards[0].document.nodes[0];
+    const sourceSchema = JSON.stringify([["value", "Продажи", "Double"]]);
+    source.data.table = {
+      version: 1, sourceSchema, filters: [{ column: "value", op: "gt", value: "10" }],
+    };
+    const local = {
+      version: 1 as const, sourceSchema,
+      sort: { column: "value", direction: "desc" as const },
+      filters: [{ column: "value", op: "gte" as const, value: "25" }],
+    };
+    const chart = {
+      kind: "histogram" as const, x: "value", y: [], legend: false,
+      analysis: { filter: { column: "value", value: "35" } },
+    };
+    boards[0].document.nodes.push({
+      id: "linked", type: "artifact", position: { x: 30, y: 450 },
+      data: {
+        kind: "table", view: "chart", title: "Срез", linkedTableId: source.id,
+        linkedView: { table: local }, chart,
+      },
+    });
+    await openChartSource();
+    for (const view of ["table", "chart"] as const) {
+      await act(async () => flow.actions!.switchView!("linked", view));
+      expect(nodes().at(-1)?.data).toMatchObject({
+        view, linkedTableId: source.id, table: local, chart,
+      });
+      expect(host.querySelector('.linked-chart-row [aria-label="Создать связанный график"]')).toBeNull();
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(10100));
+    const saved = boards[0].document.nodes.at(-1)!.data;
+    expect(saved).toMatchObject({ chart, linkedView: { table: local }, linkedTableId: source.id });
+    expect(saved).not.toHaveProperty("resultSetId");
+    const detach = host.querySelector<HTMLButtonElement>('[aria-label="Сделать независимым"]')!;
+    await act(async () => detach.click());
+    await act(async () => vi.advanceTimersByTimeAsync(10100));
+    const detached = boards[0].document.nodes.at(-1)!.data;
+    expect(detached).toMatchObject({ chart, table: local, resultSetId: source.data.resultSetId });
+    expect(detached).not.toHaveProperty("linkedTableId");
+    expect(detached).not.toHaveProperty("linkedView");
+    expect(boards[0].document.nodes[0].data).toEqual(source.data);
   });
   async function select(ids: string[]) {
     await act(async () =>

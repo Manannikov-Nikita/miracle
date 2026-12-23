@@ -194,7 +194,7 @@ export function canEditVisualTableCell(
       Boolean(table.rows?.some((row) => row.id === rowId)))
   );
 }
-export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = z
+const visualTableFields = z
   .object({
     version: z.literal(1),
     sourceResultSetId: z.uuid().optional(),
@@ -275,7 +275,20 @@ export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = z
       .strict()
       .optional(),
   })
-  .strict()
+  .strict();
+
+// Linked views own presentation and query settings only. Rows, formulas and
+// cell overrides always come from the single source sheet.
+export const linkedGridLayoutSchema = visualTableFields
+  .pick({ sort: true, filters: true })
+  .extend({
+    columns: z.array(visualTableFields.shape.columns.element.pick({
+      id: true, name: true, width: true, summary: true,
+    })).max(VISUAL_TABLE_LIMITS.columns).optional(),
+  });
+export type LinkedGridLayout = z.infer<typeof linkedGridLayoutSchema>;
+
+export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = visualTableFields
   .overwrite(normalizeBooleanCells)
   .superRefine((table, context) => {
     const fail = (message: string) =>

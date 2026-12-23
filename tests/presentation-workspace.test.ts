@@ -425,9 +425,9 @@ describe("presentation workspace routing", () => {
         expect(preview?.style.width).toBe(`${width}px`);
         expect(preview?.style.height).toBe(`${height}px`);
         if (kind === "note") {
-          const editor = preview!.querySelector("textarea")!;
-          expect(editor.value).toBe("");
-          expect(editor.placeholder).toBe("");
+          const note = preview!.querySelector(".board-note-text")!;
+          expect(note.textContent).toBe("");
+          expect(note.querySelector("[contenteditable=true]")).toBeNull();
         }
         expect(
           preview?.querySelector(`.board-artifact-${kind}`),
@@ -584,7 +584,7 @@ describe("presentation workspace routing", () => {
       expect.objectContaining({
         slideId: "first",
         position: { x: 130, y: 140 },
-        data: expect.objectContaining({ shape: { type: "rectangle" } }),
+        data: expect.objectContaining({ shape: { type: "rectangle", fill: "transparent" } }),
       }),
     ]);
   });
@@ -633,7 +633,7 @@ describe("presentation workspace routing", () => {
     const filled = document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Фигурная стрелка"]')!;
     await act(async () => filled.click());
     const shape = flow.board.nodes?.find((node) => node.data.kind === "shape")!;
-    expect(shape.data.shape).toEqual({ type: "arrow" });
+    expect(shape.data.shape).toEqual({ type: "arrow", fill: "transparent" });
     const convert = panel.querySelector<HTMLButtonElement>(".shape-convert-connector button")!;
     await act(async () => convert.click());
     expect(flow.board.nodes?.some((node) => node.id === shape.id)).toBe(false);
@@ -676,8 +676,10 @@ describe("presentation workspace routing", () => {
     ).toEqual([
       expect.objectContaining({
         slideId: "first",
-        position: { x: 150, y: 165 },
-        data: expect.objectContaining({ shape: { type: "ellipse" } }),
+        position: { x: 180, y: 155 },
+        width: 180,
+        height: 180,
+        data: expect.objectContaining({ shape: { type: "ellipse", fill: "transparent" } }),
       }),
     ]);
 
@@ -736,7 +738,7 @@ describe("presentation workspace routing", () => {
       flow.board.nodes?.filter((node) => node.data.kind === "shape"),
     ).toEqual([
       expect.objectContaining({
-        data: expect.objectContaining({ shape: { type: "ellipse" } }),
+        data: expect.objectContaining({ shape: { type: "ellipse", fill: "transparent" } }),
       }),
     ]);
   });
@@ -930,9 +932,14 @@ describe("presentation workspace routing", () => {
           position: { x: 620, y: 390 },
         });
       else expect(text.dragHandle).toBe(".board-text-content");
-      if (kind === "presentation") {
+      expect(panel.querySelector('[aria-label="Свойства блока"]')).toBeNull();
+      if (kind === "presentation") await toggleDeckProperties();
+      else {
+        await act(async () => controller.onNodeClick?.(
+          { target: panel } as any, text,
+        ));
         expect(panel.querySelector('[aria-label="Свойства блока"]')).toBeNull();
-        await toggleDeckProperties();
+        await act(async () => boardTool("Свойства").click());
       }
       const inspector = panel.querySelector('[aria-label="Свойства блока"]')!;
       expect(

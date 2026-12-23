@@ -1,13 +1,53 @@
 import { useSyncExternalStore } from "react";
+import { normalizeHex } from "./colors/color-values";
 
 export const appearances = {
   miracle: "Miracle",
+  blueprint: "Чертёж",
   "material-dark": "Material Dark",
   "material-light": "Material Light",
 } as const;
 
 export type Appearance = keyof typeof appearances;
 const storageKey = "miracle.appearance";
+const boardKey = "miracle.board.background";
+
+function readBoardBackground() {
+  try {
+    return normalizeHex(window.localStorage.getItem(boardKey) ?? "") ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function saveBoardBackground(value?: string) {
+  const color = value === undefined ? undefined : normalizeHex(value);
+  if (color === null) return false;
+  try {
+    if (color) window.localStorage.setItem(boardKey, color);
+    else window.localStorage.removeItem(boardKey);
+  } catch {
+    return false;
+  }
+  window.dispatchEvent(new Event(boardKey));
+  return true;
+}
+
+function subscribeBoardBackground(listener: () => void) {
+  const changed = (event: StorageEvent) => {
+    if (event.key === null || event.key === boardKey) listener();
+  };
+  window.addEventListener(boardKey, listener);
+  window.addEventListener("storage", changed);
+  return () => {
+    window.removeEventListener(boardKey, listener);
+    window.removeEventListener("storage", changed);
+  };
+}
+
+export function useBoardBackground() {
+  return useSyncExternalStore(subscribeBoardBackground, readBoardBackground, () => undefined);
+}
 
 export function readAppearance(): Appearance {
   try {

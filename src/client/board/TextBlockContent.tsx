@@ -59,6 +59,7 @@ function computedTextColor(editor: HTMLElement) {
 
 export default function TextBlockContent({
   text,
+  label = "Текст блока",
   textStyle,
   textRuns,
   editable,
@@ -68,6 +69,7 @@ export default function TextBlockContent({
   onHistory,
 }: {
   text: string;
+  label?: string;
   textStyle?: TextStyleSpec;
   textRuns?: TextStyleRun[];
   editable: boolean;
@@ -395,7 +397,7 @@ export default function TextBlockContent({
           className="board-text-editor nodrag nopan nowheel nokey"
           style={contentStyle}
           role="textbox"
-          aria-label="Текст блока"
+          aria-label={label}
           aria-multiline="true"
           contentEditable
           onInput={(event) => {

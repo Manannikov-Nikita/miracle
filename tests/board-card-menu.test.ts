@@ -184,57 +184,80 @@ it.each([false, true])(
   },
 );
 
-it("offers one chart shortcut at the table edge on an editable board only", async () => {
+it("offers both table shortcuts on editable boards and falls back to direct creation without placement", async () => {
   const createLinkedChart = vi.fn();
-  await renderFrameCanvas({ createLinkedChart });
-  const shortcut = ".board-add-linked-chart";
-  expect(host.querySelectorAll(shortcut)).toHaveLength(1);
-  const button = host.querySelector<HTMLButtonElement>(shortcut)!;
-  expect(button.getAttribute("aria-label")).toBe("Создать связанный график");
-  expect(button.closest(".board-artifact-table")).not.toBeNull();
-  await act(async () => button.click());
+  const createFilteredTable = vi.fn();
+  const actions = { createLinkedChart, createFilteredTable };
+  await renderFrameCanvas(actions);
+  const shortcut = ".board-artifact-table .board-table-shortcuts button";
+  const buttons = host.querySelectorAll<HTMLButtonElement>(shortcut);
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) {
+    expect(button.textContent).toBe("");
+    expect(button.querySelector("svg")).not.toBeNull();
+    await act(async () => button.click());
+  }
   expect(createLinkedChart).toHaveBeenCalledExactlyOnceWith("table");
-  await renderFrameCanvas({ createLinkedChart, editable: false });
+  expect(createFilteredTable).toHaveBeenCalledExactlyOnceWith("table");
+  await renderFrameCanvas({ ...actions, editable: false });
   expect(host.querySelector(shortcut)).toBeNull();
-  await renderFrameCanvas({ createLinkedChart, canEditNode: () => false });
+  await renderFrameCanvas({ ...actions, canEditNode: () => false });
   expect(host.querySelector(shortcut)).toBeNull();
-  await renderFrameCanvas({ createLinkedChart, presentation: true });
+  await renderFrameCanvas({ ...actions, presentation: true });
   expect(host.querySelector(shortcut)).toBeNull();
 });
 
-it("starts placement once per pointer press or keyboard activation of the table plus", async () => {
-  const startLinkedChart = vi.fn();
-  const createLinkedChart = vi.fn();
-  await renderFrameCanvas({ startLinkedChart, createLinkedChart });
-  const button = host.querySelector<HTMLButtonElement>(
-    ".board-add-linked-chart",
-  )!;
-  const pointer = {
-    bubbles: true,
-    cancelable: true,
-    pointerId: 1,
-    pointerType: "mouse",
-    isPrimary: true,
-  };
-  await act(async () => {
-    button.dispatchEvent(
-      new PointerEvent("pointerdown", { ...pointer, buttons: 1 }),
+const tableShortcuts = [
+  ["chart", "Создать связанный график"],
+  ["filtered-table", "Создать таблицу с фильтрами"],
+] as const;
+
+it.each(tableShortcuts)(
+  "starts %s placement once per pointer press or keyboard activation",
+  async (kind, label) => {
+    const startCardPlacement = vi.fn();
+    const createLinkedChart = vi.fn();
+    const createFilteredTable = vi.fn();
+    await renderFrameCanvas({
+      startCardPlacement,
+      createLinkedChart,
+      createFilteredTable,
+    });
+    const button = host.querySelector<HTMLButtonElement>(
+      `.board-table-shortcuts button[aria-label="${label}"]`,
+    )!;
+    const pointer = {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+    };
+    await act(async () => {
+      button.dispatchEvent(
+        new PointerEvent("pointerdown", { ...pointer, buttons: 1 }),
+      );
+      button.dispatchEvent(new PointerEvent("pointerup", pointer));
+      button.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, detail: 1 }),
+      );
+    });
+    expect(startCardPlacement).toHaveBeenCalledExactlyOnceWith(
+      "table",
+      kind,
+      expect.objectContaining({ type: "pointerdown" }),
     );
-    button.dispatchEvent(new PointerEvent("pointerup", pointer));
-    button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
-  });
-  expect(startLinkedChart).toHaveBeenCalledExactlyOnceWith(
-    "table",
-    expect.objectContaining({ type: "pointerdown" }),
-  );
-  await act(async () => button.click());
-  expect(startLinkedChart).toHaveBeenCalledTimes(2);
-  expect(startLinkedChart).toHaveBeenLastCalledWith(
-    "table",
-    expect.objectContaining({ type: "click" }),
-  );
-  expect(createLinkedChart).not.toHaveBeenCalled();
-});
+    await act(async () => button.click());
+    expect(startCardPlacement).toHaveBeenCalledTimes(2);
+    expect(startCardPlacement).toHaveBeenLastCalledWith(
+      "table",
+      kind,
+      expect.objectContaining({ type: "click" }),
+    );
+    expect(createLinkedChart).not.toHaveBeenCalled();
+    expect(createFilteredTable).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps frame properties available on a read-only board", async () => {
   await renderFrameCanvas({ editable: false });
@@ -305,6 +328,27 @@ it("focuses the title when properties are already open for a different chart", a
 });
 
 const manualTable: BoardNodeData = { kind: "table", title: "Каталог" };
+
+it.each(tableShortcuts)(
+  "creates a %s directly from the context menu when shortcuts support placement",
+  async (kind, label) => {
+    const startCardPlacement = vi.fn();
+    const createLinkedChart = vi.fn();
+    const createFilteredTable = vi.fn();
+    const items = await open({
+      data: manualTable,
+      startCardPlacement,
+      createLinkedChart,
+      createFilteredTable,
+    });
+    const action = items.find((item) => item.textContent === label)!;
+    await act(async () => action.click());
+    const create = kind === "chart" ? createLinkedChart : createFilteredTable;
+    expect(create).toHaveBeenCalledExactlyOnceWith(id);
+    expect(startCardPlacement).not.toHaveBeenCalled();
+  },
+);
+
 function Commands({ items }: { items: BoardTableMenuItem[] }) {
   useBoardTableMenu(items);
   return null;

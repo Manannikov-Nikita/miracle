@@ -599,6 +599,39 @@ it.each([{ metaKey: true }, { shiftKey: true }])("moves immediately and preserve
   expect(workspace.document!.content.cells[0].execution_count).toBe(1);
 });
 
+it("keeps running source editable, saves a sibling for execution and allows appending cells", async () => {
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  executionGate = first.promise;
+  await focusEditor(0);
+  await press("Enter", { ctrlKey: true });
+  expect(workspace.runningCell).toBe(0);
+  expect(editor(0).contentDOM.getAttribute("aria-readonly")).toBe("false");
+  await act(async () => editor(0).dispatch({ changes: { from: 5, insert: " draft" } }));
+  expect(workspace.dirty).toBe(true);
+  expect(workspace.canSave).toBe(false);
+  await focusEditor(1);
+  await act(async () => editor(1).dispatch({ changes: { from: 4, insert: " changed" } }));
+  executionGate = second.promise;
+  await press("Enter", { ctrlKey: true });
+  expect(workspace.queuedCells).toEqual([1]);
+  expect(executions).toEqual(["alpha", "beta changed"]);
+  expect(stored.cells.map(cell => cell.source)).toEqual(["alpha", "beta changed"]);
+  const add = host.querySelector<HTMLButtonElement>(".jupyter-add-cell")!;
+  expect(add.disabled).toBe(false);
+  await act(async () => add.click());
+  expect(sources()).toEqual(["alpha draft", "beta changed", ""]);
+  expect(workspace.deleteCell(0)).toBe(false);
+  await act(async () => first.resolve());
+  await act(async () => second.resolve());
+  expect(sources()).toEqual(["alpha draft", "beta changed", ""]);
+  expect(output(0)).toBe("alpha");
+  expect(workspace.dirty).toBe(true);
+  await act(async () => { expect(await workspace.save()).toBe(true); });
+  expect(stored.cells.map(cell => cell.source)).toEqual(["alpha draft", "beta changed", ""]);
+  expect(stored.cells[0].outputs).toMatchObject([{ text: "alpha" }]);
+});
+
 it("selects the appended cell and allows Enter to edit it before the final cell finishes", async () => {
   const pending = Promise.withResolvers<void>();
   executionGate = pending.promise;

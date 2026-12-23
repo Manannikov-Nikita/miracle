@@ -23,6 +23,7 @@ export type ShapeTransformPatch = {
 
 type Props = {
   rotation: number;
+  ellipse?: boolean;
   zoom: number;
   rectangle: ResizeRectangle;
   onStart: () => boolean;
@@ -88,6 +89,7 @@ const resizeHandles: {
 
 export default function ShapeTransformControls({
   rotation,
+  ellipse,
   zoom,
   rectangle,
   onStart,
@@ -133,7 +135,7 @@ export default function ShapeTransformControls({
               y: (latestPointer.y - startPointer.y) / scale,
             },
             40,
-            shift,
+            shift && ellipse ? "circle" : shift,
           ),
         });
       } else if (

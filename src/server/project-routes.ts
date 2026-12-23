@@ -98,7 +98,11 @@ export function registerProjectRoutes(
     need(req);
     assertProjectGitIdle(store.context);
     const input = z
-      .object({ directory: z.string().max(4096), name: z.string().max(255) })
+      .object({
+        directory: z.string().max(4096),
+        name: z.string().max(255),
+        createParents: z.boolean().optional(),
+      })
       .parse(req.body);
     const file = createProjectFile(
       store.context,

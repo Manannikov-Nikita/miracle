@@ -399,6 +399,22 @@ describe("agent transcript", () => {
     ).toBe(false);
   });
 
+  it("distinguishes simultaneous worker approvals with the same MCP prompt", async () => {
+    const requests = ["Таблица", "График"].map((name, i) =>
+      message("request-" + i, "approval", "MCP · miracle", {
+        approvalId: "approve-" + i,
+        worker: { id: "worker-" + i, name },
+      }),
+    );
+    await render(requests, "waiting");
+    const approvals = host.querySelectorAll("article.approval");
+    expect(approvals).toHaveLength(2);
+    expect(approvals[0].querySelector(".agent-approval-worker")?.textContent).toBe("Помощник «Таблица»");
+    expect(approvals[1].querySelector(".agent-approval-worker")?.textContent).toBe("Помощник «График»");
+    await act(async () => approvals[1].querySelector<HTMLButtonElement>(".agent-approval-actions button")!.click());
+    expect(approve).toHaveBeenCalledExactlyOnceWith("approve-1", "allow");
+  });
+
   it("keeps permission details collapsed in the pending region while its decisions remain available", async () => {
     const permission = message("approval", "approval", "Run a local command?", {
       approvalId: "approve-1",

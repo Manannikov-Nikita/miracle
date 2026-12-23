@@ -9,17 +9,25 @@ import BoardWorkspace from "../src/client/board/BoardWorkspace";
 
 // Keep the actual workspace, history and persistence; jsdom cannot perform
 // XYFlow's measured canvas drag, so deliver its documented change sequence.
-const flow = vi.hoisted(() => ({ props: {} as ReactFlowProps }));
+const flow = vi.hoisted(() => ({
+  props: {} as ReactFlowProps,
+  startMarquee: (_x: number, _y: number) => {},
+}));
 vi.mock("@xyflow/react", async (original) => {
   const actual = await original<typeof import("@xyflow/react")>();
   const controller = {
     getZoom: () => 1,
+    screenToFlowPosition: (p: { x: number; y: number }) => p,
     setViewport: async () => true,
     fitView: async () => true,
   };
   return {
     ...actual,
     ReactFlow: (props: ReactFlowProps) => {
+      const store = actual.useStoreApi();
+      flow.startMarquee = (x, y) => store.setState({
+        userSelectionRect: { startX: x, startY: y, x, y, width: 0, height: 0 },
+      });
       flow.props = props;
       return props.children;
     },
@@ -298,6 +306,7 @@ describe("Option drag copies board blocks", () => {
   });
 
   it("preserves a marquee node group when XYFlow also selects its internal edge, while explicit edge clicks replace that group", async () => {
+    board.document.edges[0].bend = { x: 900, y: 30 };
     await open();
     await act(async () => {
       flow.props.onNodesChange!([
@@ -316,6 +325,10 @@ describe("Option drag copies board blocks", () => {
     expect(
       flow.props.edges!.find((edge) => edge.id === "internal")!.selected,
     ).toBe(false);
+    expect(flow.props.edges![0].data?.inSelection).toBe(true);
+    expect(flow.props.edges![1].data?.inSelection).toBe(false);
+    const box = host.querySelector<HTMLElement>(".board-group-bounds")!;
+    expect(parseFloat(box.style.width)).toBeGreaterThan(1399);
     await act(async () =>
       flow.props.onEdgeClick?.(
         new MouseEvent("click") as any,
@@ -326,6 +339,51 @@ describe("Option drag copies board blocks", () => {
     expect(
       flow.props.edges!.find((edge) => edge.id === "internal")!.selected,
     ).toBe(true);
+  });
+
+  it("includes loose arrows entirely inside the marquee and moves them with their group", async () => {
+    board.document.edges.push(
+      { id: "inside", sourcePoint: { x: 50, y: 120 }, targetPoint: { x: 550, y: 150 } },
+      { id: "outside", sourcePoint: { x: 50, y: 120 }, targetPoint: { x: 1500, y: 150 } },
+    );
+    await open();
+    await act(async () => {
+      flow.startMarquee(-10, -10);
+      flow.props.onSelectionStart!(new MouseEvent("mousedown") as any);
+      flow.props.onNodesChange!([
+        { type: "select", id: "a", selected: true },
+        { type: "select", id: "b", selected: true },
+      ]);
+      flow.props.onSelectionEnd!(new MouseEvent("mouseup", { clientX: 1100, clientY: 400 }) as any);
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Сгруппировать"]')!.click());
+    const arrow = (id: string) => flow.props.edges!.find(e => e.id === id)!.data!;
+    expect(arrow("inside").grouped).toBe(true);
+    expect(arrow("outside").grouped).toBe(false);
+    await position(["a"], 100, 40, true);
+    await position(["a"], 100, 40, false);
+    expect(arrow("inside").edge).toMatchObject({
+      sourcePoint: { x: 150, y: 160 }, targetPoint: { x: 650, y: 190 },
+    });
+    expect(arrow("outside").edge).toMatchObject({ sourcePoint: { x: 50, y: 120 } });
+  });
+
+  it("uses a grouped arrow to reselect both blocks and keeps external links independent", async () => {
+    await open();
+    await act(async () => flow.props.onNodesChange!([
+      { type: "select", id: "a", selected: true },
+      { type: "select", id: "b", selected: true },
+    ]));
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Сгруппировать"]')!.click());
+    await act(async () => flow.props.onPaneClick!(new MouseEvent("click") as any));
+    expect(nodes().filter(node => node.selected)).toHaveLength(0);
+    expect(flow.props.edges![0].data?.grouped).toBe(true);
+    await act(async () => flow.props.onEdgeClick!(new MouseEvent("click") as any, flow.props.edges![0]));
+    expect(nodes().filter(node => node.selected).map(node => node.id)).toEqual(["a", "b"]);
+    expect(flow.props.edges![0].data?.inSelection).toBe(true);
+    expect(flow.props.edges![1].data?.inSelection).toBe(false);
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Разгруппировать"]')!.click());
+    expect(flow.props.edges![0].data?.grouped).toBe(false);
   });
 
   it("does not copy on Option-click or Option keyboard moves, and normal dragging still moves the original", async () => {

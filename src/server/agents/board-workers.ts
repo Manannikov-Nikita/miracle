@@ -12,6 +12,15 @@ import type { BoardWorkerScope } from "./entity-work.js";
 import type { ActiveAgent } from "./manager.js";
 
 const entityIds = z.array(z.string().min(1).max(200)).max(100).default([]);
+export const notebookTaskInput = z.strictObject({
+  mutationId: z.uuid(),
+  name: z.string().trim().min(1).max(80),
+  task: z.string().trim().min(1).max(4000),
+  connectionId: z.uuid(),
+  path: z.string().min(1).max(4096).endsWith(".ipynb"),
+  cellIds: z.array(z.string().min(1).max(200)).min(1).max(100),
+  proposalOnly: z.boolean().optional(),
+});
 const assignment = z
   .object({
     id: z.uuid(),
@@ -120,13 +129,18 @@ export class BoardWorkers {
       onReady: () => void,
     ) => AgentProcess,
     private readonly revoke: (active: ActiveAgent) => void,
-    private readonly boardProposalsOnly: boolean,
   ) {
     this.pool = pools.get(store) ?? { running: new Set<Task>(), owners: new Set<BoardWorkers>() };
     pools.set(store, this.pool);
     this.pool.owners.add(this);
     store.events.on("event", this.onEvent);
+    store.events.on("notebook.activityEnded", this.onNotebookActivityEnded);
   }
+
+  private readonly onNotebookActivityEnded = () => {
+    if ([...this.tasks.values()].some(task => task.scope.notebook && task.status === "queued"))
+      this.pump();
+  };
 
   private readonly onEvent = ({ type }: { type: string }) => {
     if (type === "agent.work") this.pump();
@@ -137,12 +151,14 @@ export class BoardWorkers {
       ...workerIdentity(task.scope),
       ...(task.scope.review
         ? { review: task.scope.review.kind }
-        : { boardId: task.scope.boardId }),
+        : task.scope.notebook ? { notebook: true } : { boardId: task.scope.boardId }),
       status: task.status,
       ...(task.scope.proposalOnly
         ? {
             proposalOnly: true,
-            next: "After all proposals finish, review them, claim the requested IDs, read fresh content and save approved changes yourself in one board_patch. Verify the saved items.",
+            next: task.scope.notebook
+              ? "Review proposals, read the current cells and apply approved edits yourself with jupyter_edit_cell."
+              : "After all proposals finish, review them, claim the requested IDs, read fresh content and save approved changes yourself in one board_patch. Verify the saved items.",
           }
         : !task.scope.review && {
             confirmedEdits: task.active.confirmedEdits ?? 0,
@@ -186,10 +202,14 @@ export class BoardWorkers {
   }
 
   start(input: unknown) {
-    const request = assignment.parse(input);
+    return this.enqueue(assignment.parse(input));
+  }
+
+  notebook(input: unknown) {
+    const request = notebookTaskInput.parse(input);
     return this.enqueue({
       ...request,
-      proposalOnly: this.boardProposalsOnly || request.proposalOnly === true,
+      cellIds: [...new Set(request.cellIds)].sort(),
     });
   }
 
@@ -198,22 +218,28 @@ export class BoardWorkers {
   }
 
   private enqueue(
-    parsed: z.infer<typeof assignment> | z.infer<typeof reviewInput>,
+    parsed: z.infer<typeof assignment> | z.infer<typeof reviewInput> | z.infer<typeof notebookTaskInput>,
   ) {
     if (this.root.economical) throw problem(409, "В экономном режиме помощники отключены.");
     const review = "target" in parsed ? parsed.target : undefined;
     const boardId = "id" in parsed ? parsed.id : undefined;
+    const notebook = "cellIds" in parsed ? Object.freeze({
+      connectionId: parsed.connectionId, path: parsed.path, cellIds: Object.freeze(parsed.cellIds),
+    }) : undefined;
     const nodeIds =
       "nodeIds" in parsed ? [...new Set(parsed.nodeIds)].sort() : [];
     const edgeIds =
       "edgeIds" in parsed ? [...new Set(parsed.edgeIds)].sort() : [];
-    if (Buffer.byteLength(JSON.stringify([nodeIds, edgeIds])) > selectionBudget)
+    if (Buffer.byteLength(JSON.stringify(notebook?.cellIds ?? [nodeIds, edgeIds])) > selectionBudget)
       throw problem(
         400,
         "Список назначенных объектов слишком длинный",
         "BOARD_TASK_SCOPE_LIMIT",
       );
-    const signature = JSON.stringify({ ...parsed, nodeIds, edgeIds });
+    const signature = JSON.stringify({
+      ...parsed, nodeIds, edgeIds,
+      proposalOnly: "proposalOnly" in parsed && parsed.proposalOnly === true,
+    });
     const previous = this.requests.get(parsed.mutationId);
     if (previous) {
       if (previous.signature !== signature)
@@ -230,8 +256,11 @@ export class BoardWorkers {
         "Лимит задач исполнителей на этот ход исчерпан",
         "BOARD_TASK_LIMIT",
       );
-    const targets: AgentWorkTarget[] =
-      boardId === undefined
+    const targets: AgentWorkTarget[] = notebook
+      ? notebook.cellIds.map(id => ({
+          kind: "notebook-cell", connectionId: notebook.connectionId, path: notebook.path, id,
+        }))
+      : boardId === undefined
         ? []
         : [
             ...nodeIds.map((id) => ({
@@ -245,12 +274,13 @@ export class BoardWorkers {
               boardId,
             })),
           ];
-    const expanded = this.store.work.boardReservation(targets);
+    const expanded = this.store.work.reservationTargets(targets);
     const scope: BoardWorkerScope = Object.freeze({
       id: randomUUID(),
       name: parsed.name,
       color: this.tasks.size,
       boardId,
+      notebook,
       ...(review && { review: Object.freeze(review) }),
       ...("proposalOnly" in parsed &&
         parsed.proposalOnly && { proposalOnly: true }),
@@ -287,7 +317,7 @@ export class BoardWorkers {
       scope,
       signature,
       instruction: parsed.task,
-      targets: scope.proposalOnly ? [] : expanded,
+      targets: scope.proposalOnly ? [] : notebook ? targets : expanded,
       keys: scope.proposalOnly ? [] : expanded.map(agentWorkKey),
       status: "queued",
       completion,
@@ -387,10 +417,13 @@ export class BoardWorkers {
   private pump() {
     if (this.closing || this.root.cancelled || this.root.ending) return;
     if (this.pool.running.size >= maxRunning) return;
+    // The parent and its helpers share access. Competing assignments (including
+    // shared edges or cell aliases) still wait for the active helper to finish.
     const blocked = new Set(
       this.store.work
         .snapshot()
-        .locks.map(({ target }) => agentWorkKey(target)),
+        .locks.filter(lock => lock.worker || lock.turnId !== this.root.turn.id || lock.chatId !== this.root.turn.chatId)
+        .map(({ target }) => agentWorkKey(target)),
     );
     for (const task of this.tasks.values()) {
       if (this.pool.running.size >= maxRunning) break;
@@ -421,7 +454,10 @@ export class BoardWorkers {
         active.process = this.launch(active, task.instruction, () => clearTimeout(task.startTimer));
       } catch (error) {
         const code = (error as { code?: string }).code;
-        if (code === "ENTITY_AGENT_LOCKED") continue;
+        if (code === "ENTITY_AGENT_LOCKED" || code === "NOTEBOOK_WRITE_PENDING") {
+          for (const key of task.keys) blocked.add(key);
+          continue;
+        }
         this.settle(task, "failed", this.errorText(task, error));
         continue;
       }
@@ -512,6 +548,7 @@ export class BoardWorkers {
     this.closing = true;
     this.pool.owners.delete(this);
     this.store.events.off("event", this.onEvent);
+    this.store.events.off("notebook.activityEnded", this.onNotebookActivityEnded);
     await Promise.all(
       [...this.tasks.values()].map((task) =>
         this.stopTask(task, "cancelled", "Родительская задача завершена"),

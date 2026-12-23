@@ -1,5 +1,31 @@
-/* Material 3 surface, primary and outline roles. Preview swatches inherit
-   the same roles as the application, including when previewing another theme. */
+/* Preview swatches inherit the same roles as the application. */
+:root[data-appearance="blueprint"],
+[data-appearance="blueprint"] {
+  color-scheme: dark;
+  --bg: #172033;
+  --surface: #1d2b42;
+  --surface-raised: #263752;
+  --control-bg: #22324b;
+  --hover: #304664;
+  --border: #475f7d;
+  --border-subtle: #30415b;
+  --muted: #bbcee3;
+  --text-quiet: #9cacc6;
+  --text: #f4f8ff;
+  --accent: #9edfff;
+  --accent-hover: #d3f0ff;
+  --accent-text: #102037;
+  --mint: #85decf;
+  --danger: #ffa9a3;
+  --warning: #ffce82;
+  --syntax-keyword: #99dcff;
+  --syntax-string: #9ce5d2;
+  --syntax-number: #ffd391;
+  --syntax-type: #c3baff;
+  --syntax-property: #d5e6f9;
+  --editor-selection: #345477;
+}
+
 :root[data-appearance="material-dark"],
 [data-appearance="material-dark"] {
   color-scheme: dark;
@@ -54,7 +80,7 @@
   --editor-selection: #e1d5f4;
 }
 
-:root[data-appearance^="material-"] {
+:root:is([data-appearance^="material-"], [data-appearance="blueprint"]) {
   --menu-bg: var(--surface);
   --menu-border: var(--border);
   --menu-text: var(--text);
@@ -81,7 +107,7 @@
 }
 
 /* The original Miracle palette keeps its distinctive status and agent colors. */
-:root[data-appearance^="material-"] {
+:root:is([data-appearance^="material-"], [data-appearance="blueprint"]) {
   .button.danger, .sql-toolbar .run-button.stopping, .error-box, .toast-error {
     color: var(--danger);
     background: var(--status-error-bg);
@@ -165,6 +191,10 @@
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
 }
+.appearance-board-background {
+  justify-content: space-between;
+  cursor: default;
+}
 
 .appearance-choice input {
   margin: 0;
@@ -194,5 +224,10 @@
   background: var(--surface-raised);
 }
 .appearance-preview i:first-child { border-radius: 3px 0 0 3px; }
+.appearance-preview[data-appearance="blueprint"] i:first-child {
+  background:
+    radial-gradient(circle, #ffffffbb 0.75px, transparent 1px) center / 5px 5px,
+    var(--bg);
+}
 .appearance-preview i:nth-child(2) { background: var(--accent); }
 .appearance-preview i:last-child { background: var(--text); border-radius: 0 3px 3px 0; }

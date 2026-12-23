@@ -9,7 +9,7 @@ import ShapeContent from "./ShapeContent";
 import TextBlockContent from "./TextBlockContent";
 import StickyNoteEditor from "./StickyNoteEditor";
 import MarkdownEditor from "./MarkdownEditor";
-import { presentationColors } from "./presentation-colors";
+import { chartSurfaceColors } from "./chart-surface";
 import { boardTableGridDimensions } from "./table-content-size";
 import "./canvas-tool-preview.css";
 
@@ -20,7 +20,7 @@ export default function CanvasToolPreview({
   point,
   zoom,
   presentation = false,
-  background = "#ffffff",
+  background,
 }: {
   tool: CanvasTool;
   point: CanvasPoint;
@@ -28,7 +28,7 @@ export default function CanvasToolPreview({
   presentation?: boolean;
   background?: string;
 }) {
-  const colors = presentation ? presentationColors(background) : undefined;
+  const colors = background || presentation ? chartSurfaceColors(background ?? "#ffffff") : undefined;
   const node = useMemo(
     () =>
       createToolNode(
@@ -108,6 +108,7 @@ export default function CanvasToolPreview({
               width={node.width}
               height={node.height}
               shape={node.data.shape}
+              ink={colors?.text}
               text={node.data.text ?? ""}
               editable={false}
               onChange={ignoreChange}

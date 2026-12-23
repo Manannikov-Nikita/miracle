@@ -188,6 +188,7 @@ describe("chart source SQL tabs", () => {
     props.metadata.dispose();
     container.remove();
     localStorage.clear();
+    sessionStorage.clear();
     Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
     Reflect.deleteProperty(Range.prototype, "getClientRects");
     Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
@@ -781,6 +782,49 @@ describe("chart source SQL tabs", () => {
     );
     expect(props.onCollapse).not.toHaveBeenCalled();
     expect(tabs()).toHaveLength(0);
+  });
+
+  it("closes a query tab while the agent still owns the saved query", async () => {
+    seed("draft.sql", { queryId: "saved-query", revision: 1 });
+    const sync = new ProjectSync();
+    await renderPane(sync);
+    await readyEditor();
+    await clickTab("draft.sql");
+    await act(async () => sync.receiveWorkSnapshot({
+      revision: 1, locks: [{
+        target: { kind: "query", id: "saved-query" }, turnId: "turn", chatId: "chat", startedAt: "now",
+      }],
+    }));
+    expect(closeButton("draft.sql").disabled).toBe(false);
+    await act(async () => closeButton("draft.sql").click());
+    expect(closeButton("draft.sql")).toBeNull();
+    expect(closeButton("other.sql")).not.toBeNull();
+    expect(sync.workSnapshot().locks).toHaveLength(1);
+    const shared = await (await fetch("/api/editor-documents")).json();
+    expect(shared).toContainEqual(expect.objectContaining({ id: "existing" }));
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await renderPane(sync);
+    await readyEditor();
+    expect(closeButton("draft.sql")).toBeNull();
+    expect(closeButton("other.sql")).not.toBeNull();
+    await act(async () => sync.receiveWorkSnapshot({ revision: 2, locks: [] }));
+    expect(closeButton("draft.sql")).toBeNull();
+  });
+
+  it.each(["notes.md", "report.sql"])("allows closing a native %s opened during an agent edit", async (name) => {
+    const sync = new ProjectSync();
+    const path = "docs/" + name;
+    sync.receiveWorkSnapshot({
+      revision: 1, locks: [{
+        target: { kind: "file", id: path }, turnId: "turn", chatId: "chat", startedAt: "now",
+      }],
+    });
+    await openProjectFile(path, "example", sync);
+    expect(closeButton(name).disabled).toBe(false);
+    await act(async () => closeButton(name).click());
+    expect(closeButton(name)).toBeNull();
+    expect(sync.workSnapshot().locks).toHaveLength(1);
   });
 
   it("locks a linked saved query without blocking navigation to another SQL tab", async () => {

@@ -1330,9 +1330,10 @@ export default function SqlTableView(props: Props) {
   }
   const boardCard = useBoardTableMenu(menuItems, columnMenu);
   const inlineControls = !boardCard || expanded;
-  const showInsertControls = inlineControls || !!presentationBackground;
+  const showEdgeButtons = inlineControls || !!presentationBackground;
   const hasPages = (evaluation.data?.totalRowCount ?? 0) > 500;
-  const draggableHeader = boardCard && !expanded && editable;
+  // A linked view can be moved even though its source cells are read-only.
+  const draggableHeader = boardCard && !expanded && (editable || !presentationBackground);
   const focusCard = () =>
     gridHost.current
       ?.closest<HTMLElement>(".react-flow__node")
@@ -1689,9 +1690,9 @@ export default function SqlTableView(props: Props) {
         }
       >
         <SqlTableGridFrame
-          onInsertRow={showInsertControls && editable && canAddRow ? addRow : undefined}
+          onInsertRow={editable && canAddRow ? addRow : undefined}
           onInsertColumn={
-            showInsertControls && editable && canAddColumn
+            editable && canAddColumn
               ? (position, button) => openColumnEditor(null, button, position)
               : undefined
           }
@@ -1725,9 +1726,9 @@ export default function SqlTableView(props: Props) {
             }
           />
         </SqlTableGridFrame>
-        {showInsertControls && !expanded && addColumnButton}
+        {showEdgeButtons && !expanded && addColumnButton}
       </div>
-      {showInsertControls && !expanded && addRowButton}
+      {showEdgeButtons && !expanded && addRowButton}
       {rowNotice && (
         <div className="sql-table-row-notice" role="status">
           <span>{rowNotice}</span>

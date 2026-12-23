@@ -53,26 +53,69 @@ fn show_launcher(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn open_link(url: &Url) {
-    if !matches!(url.scheme(), "http" | "https") {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    let command = std::process::Command::new("/usr/bin/open");
-    #[cfg(windows)]
-    let command = {
-        let Some(root) = std::env::var_os("SystemRoot") else {
-            return;
-        };
-        std::process::Command::new(PathBuf::from(root).join("explorer.exe"))
+// Ask the OS to launch the default handler even when there is no browser
+// process. Keep the SSO URL out of subprocess arguments and error messages.
+#[cfg(target_os = "macos")]
+fn system_browser(url: &Url) -> bool {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+    NSURL::URLWithString(&NSString::from_str(url.as_str()))
+        .is_some_and(|target| NSWorkspace::sharedWorkspace().openURL(&target))
+}
+
+#[cfg(windows)]
+fn system_browser(url: &Url) -> bool {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let target: Vec<u16> = url.as_str().encode_utf16().chain([0]).collect();
+    // SAFETY: target is a live NUL-terminated UTF-16 URL. The optional
+    // arguments are null and the return value is only a status code.
+    let status = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            target.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
     };
-    tauri::async_runtime::spawn_blocking({
-        let url = url.to_string();
-        let mut command = command;
-        move || {
-            let _ = command.arg(url).status();
-        }
-    });
+    status as isize > 32
+}
+
+fn open_link(url: &Url) {
+    if matches!(url.scheme(), "http" | "https") {
+        system_browser(url);
+    }
+}
+
+fn login_target(url: &str) -> Option<Url> {
+    Url::parse(url).ok().filter(|target| {
+        target.scheme() == "https"
+            && target.host().is_some()
+            && target.username().is_empty()
+            && target.password().is_none()
+            && target.fragment().is_none()
+    })
+}
+
+#[tauri::command]
+fn open_trino_login(url: String) -> bool {
+    login_target(&url).is_some_and(|target| system_browser(&target))
+}
+
+#[test]
+fn desktop_login_accepts_only_https_challenges() {
+    assert!(login_target("https://sso.example/login?state=123").is_some());
+    for bad in [
+        "http://example.org",
+        "file:///tmp/test",
+        "https://user@example.org/",
+        "https://example.org/#secret",
+        "invalid",
+    ] {
+        assert!(login_target(bad).is_none());
+    }
 }
 
 fn workspace(app: &AppHandle, url: Url, title: &str) -> tauri::Result<()> {
@@ -308,7 +351,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             recent_projects,
             choose_project,
-            open_recent
+            open_recent,
+            open_trino_login
         ])
         .setup(|app| {
             let mut args = std::env::args_os().skip(1);

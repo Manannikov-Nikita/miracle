@@ -6,6 +6,7 @@ type LoginResponse = {
   id: string;
   status: "pending" | "authenticated";
   redirectUrl?: string;
+  browserLaunchFailed?: boolean;
 };
 type LoginState =
   | { status: "idle" | "starting" }
@@ -103,8 +104,21 @@ export function useTrinoLogin(
       }
       attempt.id = result.id;
       setState(result);
-      if (result.status === "pending")
+      if (result.status === "pending") {
         attempt.timer = setTimeout(() => void poll(), 1000);
+        // A desktop WebView can suppress a new window before the default
+        // browser has started. Launch via the OS and keep the link as fallback.
+        const desktop = (window as Window & {
+          __TAURI__?: { core?: { invoke: (name: string, args: { url: string }) => Promise<boolean> } };
+        }).__TAURI__?.core;
+        if (desktop && result.redirectUrl) {
+          const opened = await desktop.invoke("open_trino_login", { url: result.redirectUrl })
+            .catch(() => false);
+          if (!opened && current())
+            setState(value => value.status === "pending" && value.id === result.id
+              ? { ...value, browserLaunchFailed: true } : value);
+        }
+      }
     } catch (error) {
       fail(error);
     }

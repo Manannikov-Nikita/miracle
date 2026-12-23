@@ -563,7 +563,7 @@ export default function TableView({
     <div
       className={
         boardGrid
-          ? `board-sql-table ${inTableCard && onChange && !expanded ? "board-table-draggable-grid" : "nodrag"} nopan nowheel nokey`
+          ? `board-sql-table ${inTableCard && !expanded ? "board-table-draggable-grid" : "nodrag"} nopan nowheel nokey`
           : `board-result table-view${spec.wrap ? " table-view-wrap" : ""}`
       }
       ref={setHost}

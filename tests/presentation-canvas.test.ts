@@ -5,7 +5,7 @@ import {
 } from "../src/client/board/agent-work";
 import type { AgentEntityWork } from "../src/shared/agent-work";
 import type { Board, BoardNode } from "../src/shared/types";
-import { resizeGroup, groupDragChanges } from "../src/client/board/board-groups";
+import { resizeGroup, groupDragChanges, moveGroupEdges } from "../src/client/board/board-groups";
 import { boardDocumentSchema } from "../src/shared/board-schema";
 import {
   createBoardFragment,
@@ -238,6 +238,41 @@ describe("presentation canvas documents", () => {
     expect(groupDragChanges(source.nodes, [
       { type: "position", id: "a", position: { x: 40, y: 30 }, dragging: true },
     ], id => id !== "b")).toEqual([]);
+  });
+
+  it("moves loose arrows with their group and remaps them on duplicate, copy and resize", () => {
+    const source = deck();
+    const { nodes, edges } = source.document;
+    nodes[0].groupId = nodes[1].groupId = edges[1].groupId = "pair";
+    edges[1].labelOffset = { x: 4, y: 8 };
+    const movedNodes = nodes.map(node => ({
+      ...node, position: { x: node.position.x + 15, y: node.position.y - 20 },
+    }));
+    const changed = new Set<string>();
+    const moved = moveGroupEdges(nodes, movedNodes, edges, changed, "slide-a");
+    expect(changed).toEqual(new Set(["free"]));
+    expect(moved[1]).toMatchObject({
+      sourcePoint: { x: 25, y: -10 }, targetPoint: { x: 35, y: 0 },
+      labelOffset: { x: 4, y: 8 },
+    });
+    const resized = resizeGroup(source.document, new Set(["a", "b"]), { x: 0, y: 10 }, .5);
+    expect(resized.edges[1]).toMatchObject({
+      sourcePoint: { x: 5, y: 10 }, targetPoint: { x: 10, y: 15 },
+      labelOffset: { x: 2, y: 4 },
+    });
+    const copy = duplicatePresentationSlide(source.document, "slide-a");
+    const duplicated = presentationSlideContent(copy.document, copy.slide.id);
+    expect(duplicated.edges[1].groupId).toBe(duplicated.nodes[0].groupId);
+    expect(duplicated.edges[1].groupId).not.toBe("pair");
+    const fragment = createBoardFragment(source, "workspace", new Set(["a"]), "slide-a")!;
+    expect(fragment.document.edges).toHaveLength(2);
+    const target: Board = { ...source, id: "other", document: { schemaVersion: 1, nodes: [], edges: [] } };
+    const result = pasteBoardFragment(fragment, target, { x: 2000, y: 500 }, 0);
+    const arrow = result.document.edges[1];
+    expect(arrow.groupId).toBe(result.document.nodes[0].groupId);
+    expect(arrow.groupId).not.toBe("pair");
+    expect(arrow.sourcePoint!.x - result.document.nodes[0].position.x).toBe(10);
+    expect(boardDocumentSchema.parse(result.document).edges[1].groupId).toBe(arrow.groupId);
   });
 
   it("removes exactly one slide and prevents deleting the final slide", () => {

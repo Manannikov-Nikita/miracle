@@ -40,6 +40,7 @@ it("keeps SQL relation colors independent of saved colors and readable in each t
     expect(colors()).toEqual(original);
     for (const [theme, background] of [
       ["miracle", "#27292d"],
+      ["blueprint", "#1d2b42"],
       ["material-dark", "#211f26"],
       ["material-light", "#f3edf7"],
     ] as const) {

@@ -1,22 +1,24 @@
 # Miracle
 
-Miracle — локальная среда для работы с данными. Напишите запрос, проверьте результат в Python и соберите отчёт или презентацию. SQL, ноутбуки, доски и чат открываются в соседних вкладках настольного браузера.
+Miracle — локальная среда для работы с данными. Напишите запрос, проверьте результат в Python и соберите отчёт или презентацию. SQL, ноутбуки, доски и чат открываются в соседних вкладках приложения или браузера.
 
 [Сайт](https://manannikov-nikita.github.io/miracle/) · [Установка](docs/local-installation.md) · [Руководство](docs/usage.md) · [История выпусков](https://github.com/Manannikov-Nikita/miracle/releases) · [Разработка](CONTRIBUTING.md)
 
 ![Доска с динамикой цен, сравнением районов и выводами по синтетическим сделкам](docs/assets/screenshots/board.webp)
 
-**[Тестовый выпуск 0.26.1-beta.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.26.1-beta.1)** устанавливается отдельно. Доступны [приложения для macOS и Windows с WSL 2](docs/desktop.md). Для проверки используйте копию проекта. С 0.25.3 или 0.26.0-beta.1 можно перейти командой `miracle update --beta --to 0.26.1-beta.1` и вернуть CLI командой `miracle rollback`. [Первая установка и ограничения отката](docs/local-installation.md#тестовая-версия-0261-beta1).
-
 ## Быстрый старт
 
-Для macOS на Apple Silicon, GNU/Linux x64 и ARM64, а также Windows через WSL 2. Установщик загружает [стабильную версию 0.25.3](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.25.3) вместе с Node.js.
+**[Miracle 0.26.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.26.0)** доступен как [настольное приложение](docs/desktop.md) и как локальный сервер с интерфейсом в браузере.
+
+- **Mac с Apple Silicon.** [Установите Miracle.app](docs/desktop.md#macos-на-apple-silicon) и выберите папку проекта. Сервер уже внутри приложения.
+- **Windows x64.** [Установите CLI в WSL 2](docs/desktop.md#windows-x64-с-wsl-2), распакуйте ZIP для Windows и запустите `Miracle.exe`.
+- **Браузер.** На macOS с Apple Silicon, GNU/Linux x64 или ARM64 и в WSL 2 выполните в терминале команду ниже. Установщик загрузит стабильную версию CLI вместе с Node.js.
 
 ```sh
 curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/latest/download/install.sh | sh
 ```
 
-Перейдите в папку своего проекта и выполните `~/.local/bin/miracle`. Откроется рабочая область на локальном адресе. В WSL 2 откройте напечатанную ссылку в браузере Windows. Если команда `miracle` недоступна по короткому имени, [добавьте её в PATH](docs/local-installation.md#если-терминал-пишет-miracle-command-not-found).
+После установки CLI перейдите в папку своего проекта и выполните `~/.local/bin/miracle`. Откроется рабочая область на локальном адресе. В WSL 2 откройте напечатанную ссылку в браузере Windows. Если команда `miracle` недоступна по короткому имени, [добавьте её в PATH](docs/local-installation.md#если-терминал-пишет-miracle-command-not-found).
 
 Команда `miracle list` из любой папки покажет запущенные проекты, их ID и ссылки для браузера. Для остановки выбранного проекта выполните `miracle stop --id ID` из любой папки.
 
@@ -67,7 +69,9 @@ Miracle хранит данные проекта локально. При обр
 
 В **Настройки → Хранилище** можно проверить квоту снимков SQL, удалить временные результаты, очистить кэши и сжать базу. Перед подтверждением Miracle показывает объём данных и объясняет последствия каждого действия.
 
-Перед обновлением остановите проект и сохраните резервную копию. Команда `backup` сохраняет базу Miracle и ключ из `.miracle/`. Обычные файлы проекта и настройки провайдера скопируйте отдельно. При первом открытии проекта из 0.24.1 в 0.25.x схема SQLite обновится до версии 13. При обновлении с версий 0.25.0–0.25.2 до 0.25.3 схема остаётся прежней. Для [возврата на 0.24.1](docs/local-installation.md#переход-на-0250) понадобится копия до обновления.
+Перед обновлением сохраните изменения и [сделайте резервную копию](docs/local-installation.md#резервное-копирование-и-восстановление). Команда `backup` сохраняет базу Miracle, ключ и зарегистрированные документы. Обычные файлы проекта скопируйте отдельно.
+
+Для обновления **с CLI 0.25.3 или 0.26.0-beta.1** выполните эти команды в папке проекта.
 
 ```sh
 miracle stop
@@ -75,6 +79,8 @@ miracle backup ../miracle-backup
 miracle update --check
 miracle update
 ```
+
+Для перехода **с CLI 0.26.1-beta.1** [используйте установщик 0.26.0](docs/local-installation.md#переход-на-0260). Команда `miracle update` в этой бете считает 0.26.0 более ранней версией. [Как обновить Desktop](docs/desktop.md#обновление-desktop).
 
 [Установка и восстановление](docs/local-installation.md) · [Эксплуатация](docs/operations.md) · [Тестовый стенд](docs/test-stand.md) · [Безопасность](SECURITY.md) · [Сообщить об ошибке](https://github.com/Manannikov-Nikita/miracle/issues/new/choose)
 

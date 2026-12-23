@@ -48,7 +48,8 @@ export interface AgentAdapterOptions {
   images?: AgentProviderImage[];
   resumeSessionId?: string;
   resumedClaudeContext?: { model: string; contextWindow?: number };
-  boardOnly?: boolean;
+  // Both worker modes isolate native tools. Editing goes through scoped Miracle MCP.
+  workerMode?: "read" | "edit";
   managedFiles?: boolean;
   canContinue?: () => boolean;
   modelSettings?: AgentModelSettings;

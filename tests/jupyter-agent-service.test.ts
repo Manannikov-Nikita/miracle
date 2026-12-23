@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,10 +10,14 @@ import * as protocol from "../src/server/jupyter-kernel.js";
 import { JupyterService } from "../src/server/jupyter-service.js";
 import { createJupyterAgentService } from "../src/server/jupyter-agent.js";
 import { callJupyterTool } from "../src/server/agents/jupyter-tools.js";
-import type {
-  ActiveAgent,
+import {
+  type ActiveAgent,
   AgentManager,
+  type AgentToolServices,
 } from "../src/server/agents/manager.js";
+import * as adapter from "../src/server/agents/adapter.js";
+import { callMiracleTool } from "../src/server/agents/tools.js";
+import { resolveMcpCall } from "../src/server/agents/tool-search.js";
 import { WorkspaceOperations } from "../src/server/workspace-operations.js";
 import { parseAgentObjectLink } from "../src/shared/agent-object-link.js";
 
@@ -89,6 +93,275 @@ async function setup(store?: ProjectStore) {
 }
 afterEach(() => vi.restoreAllMocks());
 
+const notebookProviders = ["claude", "codex"] as const;
+const notebookCases = (scenarios: string[]) =>
+  notebookProviders.flatMap(provider => scenarios.map(scenario => ({ provider, scenario })));
+
+async function notebookChats(provider: typeof notebookProviders[number]) {
+  const dir = mkdtempSync(join(tmpdir(), "miracle-notebook-access-"));
+  vi.stubEnv("MIRACLE_INSTALL_ROOT", join(dir, "install"));
+  const db = new Database(join(dir, ".miracle"));
+  migrate(db, () => {});
+  const store = new ProjectStore(db, new SecretBox(Buffer.alloc(32)), {
+    projectRoot: dir, dataDir: db.dataDir, workspaceId: crypto.randomUUID(), instanceId: crypto.randomUUID(),
+  });
+  const { runtime, agent, model, connectionId } = await setup(store);
+  const manager = new AgentManager(
+    store, new WorkspaceOperations(store, async () => {}),
+    { jupyter: agent } as AgentToolServices, () => "http://127.0.0.1",
+  );
+  onTestFinished(async () => {
+    await manager.close();
+    await runtime.close();
+    store.close();
+    db.close();
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  // Exercise actual capability issuance, tool authorization, writes and lock
+  // lifetimes, replacing only the CLI processes, SSH tunnel and Python kernel.
+  const finish: (() => void)[] = [];
+  const processes = vi.spyOn(adapter, "startAgentTurn").mockImplementation(() => {
+    const done = Promise.withResolvers<{ sessionId?: string }>();
+    finish.push(() => done.resolve({}));
+    return {
+      completion: done.promise, cancel: async () => done.resolve({}),
+      respond: vi.fn(), steer: vi.fn(), answerQuestion: vi.fn(),
+    };
+  });
+  const python = vi.spyOn(protocol, "executeRemoteCell").mockResolvedValue({
+    executionCount: 1, outputs: [{ output_type: "stream", text: "4" }],
+  });
+  const profile = store.saveProfile({ name: "Notebook fixture", provider, command: "fixture" });
+  const start = () => manager.start(store.createChat({ profileId: profile.id }).id, {
+    content: "Check notebook", clientRequestId: crypto.randomUUID(),
+  });
+  const auth = (index: number) => manager.authenticate("Bearer " + processes.mock.calls[index][0].mcp.token);
+  const book = { connectionId, path: model.path };
+  const cell = { kind: "notebook-cell", ...book, id: "a" };
+  const whole = { kind: "notebook", connectionId, id: model.path };
+  const denied = { code: "AGENT_WORK_SCOPE", statusCode: 403 };
+  const gateway = async (active: ActiveAgent, tool: "read_tool" | "call_tool", name: string, args: object) => {
+    const action = resolveMcpCall(manager.availableTools(active), tool, { name, arguments: args });
+    return callMiracleTool(manager, active, action.name, action.input);
+  };
+  const edit = (active: ActiveAgent, cellId: string, source: string, conn = connectionId) =>
+    callMiracleTool(manager, active, "jupyter_edit_cell", {
+      ...book, connectionId: conn, cellId, source, expectedLastModified: model.last_modified,
+      mutationId: crypto.randomUUID(),
+    });
+  const run = (active: ActiveAgent) => callMiracleTool(manager, active, "jupyter_run_cell", {
+    ...book, cellId: "a", kernelName: "ds", expectedLastModified: model.last_modified,
+    mutationId: crypto.randomUUID(),
+  });
+  model.content.cells.push({ ...model.content.cells[0], id: "b", source: "other" });
+  const parentTurn = start();
+  const locked = { code: "ENTITY_AGENT_LOCKED", statusCode: 423, lockedBy: { chatId: parentTurn.chatId } };
+  start();
+  await Promise.resolve();
+  const connectAlias = () => runtime.connect({
+    sshHost: "remote", token: "secret", baseUrl: "https://jupyter.example/user/alice",
+  });
+  return {
+    manager, store, model, python, auth, finish, book, cell, whole, locked, denied, edit, run, gateway,
+    parentTurn, parent: auth(0), other: auth(1), connectAlias,
+  };
+}
+
+it.each(notebookCases(["cell", "notebook"]))("$provider keeps a chat's $scenario reservation through two notebook reviews and isolates a second chat", async ({ provider, scenario: kind }) => {
+  const {
+    manager, store, model, python, auth, book, cell, whole, locked, denied, edit, run,
+    parentTurn, parent, other, connectAlias,
+  } = await notebookChats(provider);
+  const target = kind === "cell" ? cell : whole;
+  await callMiracleTool(manager, parent, "begin_entity_work", { entities: [target] });
+  const { id: alias } = await connectAlias();
+  expect(alias).not.toBe(book.connectionId);
+  const reviews = ["Review A", "Review B"].map(name => manager.startReview(parent, {
+    name, target: { kind: "notebook", ...book }, task: "Verify cell a",
+    mutationId: crypto.randomUUID(),
+  }));
+  await Promise.resolve();
+  const readers = [auth(2), auth(3)];
+  expect(new Set(readers.map(reader => reader.worker!.id)).size).toBe(2);
+  await expect(edit(parent, "a", "1 + 3")).resolves.toMatchObject({ lastModified: "t2" });
+  for (const active of [parent, ...readers, other])
+    await expect(callMiracleTool(manager, active, "jupyter_read_notebook", { ...book, cellId: "a" }))
+      .resolves.toMatchObject({ cells: [{ source: "1 + 3" }] });
+  for (const reader of readers) {
+    expect(reader.turn.chatId).toBe(parentTurn.chatId);
+    expect(manager.availableTools(reader).some(tool => tool.name === "jupyter_edit_cell")).toBe(false);
+    await expect(edit(reader, "a", "not allowed")).rejects.toMatchObject(denied);
+    await expect(run(reader)).rejects.toMatchObject(denied);
+    await expect(callMiracleTool(manager, reader, "end_entity_work", { entities: [target] }))
+      .rejects.toMatchObject(denied);
+    await expect(callMiracleTool(manager, reader, "jupyter_read_notebook", { ...book, connectionId: alias }))
+      .rejects.toMatchObject(denied);
+    await expect(callMiracleTool(manager, reader, "jupyter_read_notebook", { ...book, path: "other.ipynb" }))
+      .rejects.toMatchObject(denied);
+  }
+  await expect(edit(other, "a", "wrong chat", alias)).rejects.toMatchObject(locked);
+  await expect(run(other)).rejects.toMatchObject(locked);
+  await expect(callMiracleTool(manager, other, "begin_entity_work", { entities: [whole] }))
+    .rejects.toMatchObject(locked);
+  expect(python).not.toHaveBeenCalled();
+  if (kind === "cell")
+    await expect(edit(other, "b", "sibling", alias)).resolves.toMatchObject({ lastModified: "t3" });
+  else
+    await expect(edit(other, "b", "sibling", alias)).rejects.toMatchObject(locked);
+  await manager.cancelBoardTask(parent, { taskId: reviews[0].id });
+  await expect(callMiracleTool(manager, readers[1], "jupyter_read_notebook", book))
+    .resolves.toMatchObject({ path: model.path });
+  await expect(run(parent)).resolves.toMatchObject({ status: "ok" });
+  expect(python).toHaveBeenCalledOnce();
+  await manager.cancelBoardTask(parent, { taskId: reviews[1].id });
+  await expect(edit(other, "a", "still wrong")).rejects.toMatchObject(locked);
+  const owned = store.work.snapshot().locks.filter(lock => lock.chatId === parentTurn.chatId);
+  expect(owned.map(lock => lock.target)).toEqual([target, { ...target, connectionId: alias }]);
+  // Sharing a chat's reservation does not grant notebook privileges to
+  // another delegate whose assignment allows writing to a board.
+  const board = manager.operations.createBoard({
+    name: "Review", document: { schemaVersion: 1, nodes: [{
+      id: "n", type: "artifact", position: { x: 0, y: 0 }, data: { kind: "note", title: "Test" },
+    }], edges: [] },
+  });
+  manager.startBoardTask(parent, {
+    id: board.id, nodeIds: ["n"], name: "Writer", task: "Edit note", mutationId: crypto.randomUUID(),
+  });
+  await Promise.resolve();
+  const writer = auth(4);
+  await expect(callMiracleTool(manager, writer, "jupyter_read_notebook", book)).rejects.toMatchObject(denied);
+  await expect(edit(writer, "a", "out of scope")).rejects.toMatchObject(denied);
+  await manager.cancel(parentTurn.id);
+  await expect(edit(other, "a", "new owner", alias)).resolves.toMatchObject({ cell: { source: "new owner" } });
+  expect(model.content.cells[1].source).toBe(kind === "cell" ? "sibling" : "other");
+});
+
+it.each(notebookCases(["whole notebook", "both cells", "only cell b"]))("$provider shares the parent's claim on $scenario with two scoped Jupyter writers", async ({ provider, scenario: reservation }) => {
+  const {
+    manager, store, model, python, auth, finish, book, cell, whole, locked, denied, edit, run, gateway,
+    parentTurn, parent, other, connectAlias,
+  } = await notebookChats(provider);
+  model.content.cells.push({ ...model.content.cells[0], id: "c", source: "free" });
+  const entire = reservation === "whole notebook";
+  const entities = entire ? [whole] : [cell, { ...cell, id: "b" }];
+  const { id: alias } = await connectAlias();
+  // When the worker claims A first, the parent's later edit must retain A
+  // independently of the worker's lifetime.
+  await callMiracleTool(manager, parent, "begin_entity_work", {
+    entities: reservation === "only cell b" ? entities.slice(1) : entities,
+  });
+  const delegate = (cellId: string) => gateway(parent, "call_tool", "delegate_notebook_task", {
+    ...book, cellIds: [cellId], name: "Writer " + cellId, task: "Edit the assigned cell",
+    mutationId: crypto.randomUUID(),
+  });
+  await expect(delegate("a")).resolves.toMatchObject({ status: "running" });
+  await expect(delegate("b")).resolves.toMatchObject({ status: "running" });
+  const left = auth(2), right = auth(3);
+  expect(left.worker!.id).not.toBe(right.worker!.id);
+  for (const active of [parent, other]) {
+    const assigned = (id: string, worker: ActiveAgent) => expect.objectContaining({
+      chatId: parentTurn.chatId, own: active === parent,
+      target: { ...cell, id }, worker: { id: worker.worker!.id, name: "Writer " + id },
+    });
+    await expect(gateway(active, "read_tool", "inspect_entity_work", { entities: [whole], offset: 0 }))
+      .resolves.toMatchObject({ items: expect.arrayContaining([assigned("a", left), assigned("b", right)]) });
+  }
+  const read = (active: ActiveAgent, input: object) =>
+    gateway(active, "read_tool", "jupyter_read_notebook", input);
+  const write = (active: ActiveAgent, cellId: string, source: string, expectedLastModified: string) =>
+    gateway(active, "call_tool", "jupyter_edit_cell", {
+      ...book, cellId, source, expectedLastModified, mutationId: crypto.randomUUID(),
+    });
+  for (const [writer, id, sibling] of [[left, "a", "b"], [right, "b", "a"]] as const) {
+    expect(writer.turn.chatId).toBe(parentTurn.chatId);
+    const actions = manager.availableTools(writer).map(tool => tool.name).filter(name => name.startsWith("jupyter_"));
+    expect(actions.sort()).toEqual(["jupyter_edit_cell", "jupyter_read_notebook"]);
+    await expect(read(writer, { ...book, cellId: id })).resolves.toMatchObject({ lastModified: "t1" });
+    await expect(read(writer, book)).rejects.toMatchObject(denied);
+    await expect(read(writer, { ...book, cellId: sibling })).rejects.toMatchObject(denied);
+    await expect(read(writer, { ...book, cellId: id, path: "other.ipynb" })).rejects.toMatchObject(denied);
+    await expect(write(writer, sibling, "overwrite sibling", "t1")).rejects.toMatchObject(denied);
+    await expect(edit(writer, id, "via alias", alias)).rejects.toMatchObject(denied);
+    for (const ref of [{ ...book, cellIndex: 2 }, { ...book, path: "other.ipynb", cellId: id }])
+      await expect(callMiracleTool(manager, writer, "jupyter_edit_cell", {
+        ...ref, source: "outside", expectedLastModified: "t1", mutationId: crypto.randomUUID(),
+      })).rejects.toMatchObject(denied);
+    await expect(callMiracleTool(manager, writer, "jupyter_run_cell", {
+      ...book, cellId: id, kernelName: "ds", expectedLastModified: "t1", mutationId: crypto.randomUUID(),
+    })).rejects.toMatchObject(denied);
+    await expect(edit(other, id, "unrelated chat", alias)).rejects.toMatchObject(locked);
+  }
+  await expect(run(other)).rejects.toMatchObject(locked);
+  expect(python).not.toHaveBeenCalled();
+  // The shared reservation does not relax optimistic revision checks.
+  await expect(write(left, "a", "left", "t1")).resolves.toMatchObject({ lastModified: "t2" });
+  await expect(write(right, "b", "stale", "t1")).rejects.toMatchObject({ code: "REVISION_CONFLICT", statusCode: 409 });
+  await expect(read(right, { ...book, cellId: "b" })).resolves.toMatchObject({ lastModified: "t2" });
+  await expect(write(right, "b", "right", "t2")).resolves.toMatchObject({ lastModified: "t3" });
+  await expect(write(parent, "a", "parent", "t3")).resolves.toMatchObject({ lastModified: "t4" });
+  await expect(read(left, { ...book, cellId: "a" })).resolves.toMatchObject({ cells: [{ source: "parent" }] });
+  if (!entire)
+    await expect(edit(other, "c", "free sibling", alias)).resolves.toMatchObject({ lastModified: "t5" });
+  else
+    await expect(edit(other, "c", "not free", alias)).rejects.toMatchObject(locked);
+  for (const [index, writer, id] of [[2, left, "a"], [3, right, "b"]] as const) {
+    finish[index]();
+    await writer.completion;
+    await expect(manager.boardTaskStatus(parent, { taskId: writer.worker!.id }))
+      .resolves.toMatchObject({ status: "completed", confirmedEdits: 1 });
+    await expect(edit(other, id, "still reserved", alias)).rejects.toMatchObject(locked);
+  }
+  expect(model.content.cells.map(c => c.source)).toEqual([
+    "parent", "right", entire ? "free" : "free sibling",
+  ]);
+  const retained = store.work.snapshot().locks.filter(lock => lock.chatId === parentTurn.chatId);
+  expect(retained.every(lock => !lock.worker)).toBe(true);
+  for (const target of entities)
+    expect(retained).toContainEqual(expect.objectContaining({ target, turnId: parentTurn.id }));
+  await manager.cancel(parentTurn.id);
+  await expect(edit(other, "a", "after release", alias)).resolves.toMatchObject({ cell: { source: "after release" } });
+});
+
+it.each(notebookCases(["execution", "save"]))("$provider starts a queued helper when a temporary notebook $scenario finishes", async ({ provider, scenario: activity }) => {
+  const { manager, store, book, parent, auth, edit } = await notebookChats(provider);
+  const entered = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  const wait = () => {
+    entered.resolve();
+    return done.promise;
+  };
+  const pending = activity === "execution"
+    ? store.work.duringNotebookExecution(book.connectionId, book.path, "a", "py", undefined, wait)
+    : store.work.duringNotebookWrite(book.connectionId, [book.path], wait);
+  await entered.promise;
+  const task = await callMiracleTool(manager, parent, "delegate_notebook_task", {
+    ...book, cellIds: ["a"], name: "Writer", task: "Edit source", mutationId: crypto.randomUUID(),
+  }) as { id: string; status: string };
+  done.resolve();
+  await pending;
+  expect(task.status).toBe("queued");
+  await expect(manager.boardTaskStatus(parent, { taskId: task.id }))
+    .resolves.toMatchObject({ status: "running" });
+  await expect(edit(auth(2), "a", "ready")).resolves.toMatchObject({ lastModified: "t2" });
+});
+
+it.each(notebookProviders)("%s keeps explicit proposalOnly notebook assignments read-only while the parent can apply their proposals", async provider => {
+  const { manager, auth, book, whole, denied, edit, parent, gateway } = await notebookChats(provider);
+  await callMiracleTool(manager, parent, "begin_entity_work", { entities: [whole] });
+  await expect(callMiracleTool(manager, parent, "delegate_notebook_task", {
+    ...book, cellIds: ["a"], proposalOnly: true, name: "Review", task: "Propose code", mutationId: crypto.randomUUID(),
+  })).resolves.toMatchObject({ status: "running", proposalOnly: true });
+  const reader = auth(2);
+  expect(manager.availableTools(reader).some(tool => tool.name === "jupyter_edit_cell")).toBe(false);
+  await expect(gateway(reader, "read_tool", "jupyter_read_notebook", { ...book, cellId: "a" }))
+    .resolves.toMatchObject({ cells: [{ source: "2+2" }] });
+  await expect(gateway(reader, "call_tool", "jupyter_edit_cell", { ...book, cellId: "a" }))
+    .rejects.toMatchObject({ code: "TOOL_NOT_FOUND" });
+  await expect(edit(reader, "a", "not allowed")).rejects.toMatchObject(denied);
+  await expect(edit(parent, "a", "proposal")).resolves.toMatchObject({ lastModified: "t2" });
+});
+
 it("runs a notebook with metadata checks between cells and persists every completed output", async () => {
   const { runtime, agent, model, remote, connectionId } = await setup();
   model.content.cells.push({ ...model.content.cells[0], id: "b", source: "3+3" });
@@ -152,6 +425,55 @@ it.each(["browser", "agent"])("holds a %s execution through the output write bef
     expect(python).toHaveBeenCalledTimes(first === "browser" ? 1 : 2);
     expect(model.content.cells[0].outputs).toEqual([{ output_type: "stream", text: uiKernel.id }]);
   } finally { releasePut.resolve(); await runtime.close(); }
+});
+
+it("reserves only the running agent cell and merges a sibling browser save with its output", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "miracle-agent-cell-"));
+  const db = new Database(join(dir, ".miracle"));
+  migrate(db, () => {});
+  const store = new ProjectStore(db, new SecretBox(Buffer.alloc(32)), {
+    projectRoot: dir, dataDir: db.dataDir, workspaceId: crypto.randomUUID(), instanceId: crypto.randomUUID(),
+  });
+  const { runtime, agent, model, connectionId } = await setup(store);
+  const actor = { turnId: crypto.randomUUID(), chatId: "chat", isActive: () => true };
+  const { path } = model;
+  model.content.cells.push({ ...model.content.cells[0], id: "b", source: "other" });
+  const began = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  const python = vi.spyOn(protocol, "executeRemoteCell").mockImplementation(async () => {
+    began.resolve();
+    await done.promise;
+    return { executionCount: 1, outputs: [{ output_type: "stream", text: "ok" }] };
+  });
+  try {
+    const execution = store.work.runAs(actor, () => agent.agentAction("chat", {
+      action: "run", path, connectionId, cellId: "a", kernelName: "ds", expectedLastModified: "t1", mutationId: "run",
+    }));
+    await began.promise;
+    const target = { kind: "notebook-cell", connectionId, path, id: "a" };
+    expect(store.work.snapshot().locks.map(lock => lock.target)).toEqual([target]);
+    const changed = structuredClone(model.content);
+    changed.cells[0].source = "overwrite";
+    await expect(runtime.saveNotebook(connectionId, path, changed, "t1"))
+      .rejects.toMatchObject({ statusCode: 423 });
+    changed.cells[0].source = "2+2";
+    changed.cells[1].source = "new draft";
+    await expect(runtime.saveNotebook(connectionId, path, changed, "t1"))
+      .resolves.toMatchObject({ lastModified: "t2" });
+    done.resolve();
+    await expect(execution).resolves.toMatchObject({ status: "ok", lastModified: "t3" });
+    expect(python).toHaveBeenCalledOnce();
+    expect(model.content.cells[0].outputs).toMatchObject([{ text: "ok" }]);
+    expect(model.content.cells[1].source).toBe("new draft");
+    expect(store.work.snapshot().locks.map(lock => lock.target)).toEqual([target]);
+  } finally {
+    done.resolve();
+    store.work.releaseTurn(actor.turnId);
+    await runtime.close();
+    store.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it("runs the newly saved source of a legacy cell queued during an edit, accepts its own subsequent output revisions, and refuses an unknown revision", async () => {

@@ -115,7 +115,7 @@ describe("saved shapes", () => {
     { fill: "red" },
     { fill: "#abc" },
     { fill: "url(https://example.invalid/color)" },
-    { stroke: "transparent" },
+    { stroke: "none" },
     { stroke: "#12345678" },
     { textColor: "currentColor" },
     { strokeWidth: -0.1 },
@@ -172,6 +172,13 @@ describe("saved shapes", () => {
       cornerRadius: 50,
       fontSize: 144,
     });
+  });
+
+  it("round-trips an absent stroke independently from the fill and line thickness", () => {
+    const input = shapeDocument({
+      type: "rectangle", stroke: "transparent", strokeWidth: 3, fill: "#fdfdfd",
+    });
+    expect(boardDocumentSchema.parse(input)).toEqual(input);
   });
 
   it("retains the 200000-character text and 200-node document limits", () => {

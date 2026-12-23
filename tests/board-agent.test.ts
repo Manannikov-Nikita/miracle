@@ -477,6 +477,33 @@ function researchBoard() {
   });
 }
 
+it("filters a linked table through the native table patch without changing the source", async () => {
+  const source = boardAgent.tableGuide.example.node;
+  const view = {
+    id: "local", type: "artifact", position: { x: 550, y: 30 },
+    data: { kind: "table", title: "Срез", view: "table", linkedTableId: source.id },
+  };
+  const { id, revision } = ops.createBoard({
+    name: "Sales", document: { schemaVersion: 1, nodes: [source, view], edges: [] },
+  });
+  const request = { id, nodeId: view.id, mutationId: randomUUID(), baseRevision: revision };
+  const filtered = await boardAgent.patchBoardTable(ops, noSql, {
+    ...request, filters: [{ column: "orders", op: "gt", value: "100" }],
+  });
+  expect(filtered.rowCount).toBe(1);
+  const [original, linked] = ops.board(id).document.nodes;
+  expect(original.data.visualTable?.filters).toBeUndefined();
+  expect(linked.data.visualTable).toBeUndefined();
+  expect(linked.data.linkedView?.grid?.filters).toEqual([{ columnId: "orders", op: "gt", value: "100" }]);
+  expect(await boardAgent.previewBoardTable(ops, noSql, {
+    id, nodeId: view.id, limit: 10, format: "display",
+  })).toMatchObject({ rows: [["North", "120", "1k", "12.0%"]] });
+  await expect(boardAgent.patchBoardTable(ops, noSql, {
+    ...request, mutationId: randomUUID(), baseRevision: filtered.revision,
+    cells: [{ rowId: "r1", columnId: "orders", value: 0 }],
+  })).rejects.toMatchObject({ code: "BOARD_TABLE_INVALID" });
+});
+
 it("edits a manual sheet by ID, computes quoted references, formats cells, and keeps pages on the pinned revision", async () => {
   const { id, revision } = researchBoard();
   const query = { id, nodeId: "conversion", limit: 1, format: "display" };

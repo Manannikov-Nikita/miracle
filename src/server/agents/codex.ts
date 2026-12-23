@@ -26,16 +26,17 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
   const command = buildAgentCommand("codex", options.command);
   const args = [
     ...command.args,
-    ...codexMcpOverrides(options.mcpSettings, options.boardOnly),
+    ...codexMcpOverrides(options.mcpSettings, !!options.workerMode),
     ...(options.modelSettings?.economical
       ? ["-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false"]
       : []),
     "-c",
     'sandbox_mode="read-only"',
-    ...(options.boardOnly
+    // Writers use the parent's profile policy. A forced "never" also rejects
+    // legitimate MCP confirmations before they can reach the chat.
+    ...(options.workerMode === "read" ? ["-c", 'approval_policy="never"'] : []),
+    ...(options.workerMode
       ? [
-          "-c",
-          'approval_policy="never"',
           "-c",
           "features.shell_tool=false",
           "-c",
@@ -586,7 +587,7 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     if (options.compact)
       return finish(compacted ? undefined : agentError("Codex не подтвердил сжатие контекста"));
     deferredCompletion = undefined;
-    if (settled || cancelled || options.boardOnly || questions.size || approvals.size || options.canContinue?.() === false)
+    if (settled || cancelled || options.workerMode || questions.size || approvals.size || options.canContinue?.() === false)
       return finish();
     if ([...commands.values()].some(command => command.polled)) {
       waitingForCommand = true;

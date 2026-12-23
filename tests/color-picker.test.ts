@@ -104,6 +104,7 @@ describe("color picker", () => {
     expect(element("HEX").matches(":disabled")).toBe(true);
     expect(element("Насыщенность и яркость").tabIndex).toBe(-1);
     expect(dialog.querySelector('[aria-label="Сохранённые цвета"]')).toBeNull();
+    expect(dialog.querySelector('[aria-label="Без заливки"]')).toBeNull();
     expect(
       dialog.querySelector('[role="group"]')?.getAttribute("aria-label"),
     ).toBe("Палитра «Стандартная»");
@@ -330,8 +331,18 @@ describe("color picker", () => {
   it("allows transparency only when requested and honors disabled state", async () => {
     await render("#ff0000", { allowTransparent: true });
     await click("Цвет");
+    const base = element("Базовые цвета");
+    const clear = element("Без заливки");
+    expect(base.firstElementChild).toBe(clear);
+    expect(clear.title).toBe("Без заливки");
+    expect(clear.getAttribute("aria-pressed")).toBe("false");
+    expect(document.querySelector(".miracle-color-no-fill")).toBeNull();
     await click("Без заливки");
     expect(current).toBe("transparent");
+    expect(clear.getAttribute("aria-pressed")).toBe("true");
+    await click("Базовый цвет #FFFFFF");
+    expect(current).toBe("#ffffff");
+    expect(clear.getAttribute("aria-pressed")).toBe("false");
     await click("Закрыть выбор цвета");
     await render("#ff0000", { disabled: true });
     await click("Цвет");

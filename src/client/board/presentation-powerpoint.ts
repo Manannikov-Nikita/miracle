@@ -847,12 +847,12 @@ async function buildPowerPointDeck(board: Board) {
             },
           );
         else if (data.kind === "shape") {
-          const shape = resolveShape(data.shape);
+          const shape = resolveShape(data.shape, presentationColors(surface).text);
           shape.fontFamily = data.shape?.fontFamily ?? fonts.shape;
           const line: pptxgen.ShapeLineProps = {
-            color: hex(shape.stroke),
+            color: shape.stroke === "transparent" ? undefined : hex(shape.stroke),
             width: (shape.strokeWidth * 72) / units,
-            transparency: shape.strokeWidth ? (1 - shape.opacity) * 100 : 100,
+            transparency: shape.strokeWidth && shape.stroke !== "transparent" ? (1 - shape.opacity) * 100 : 100,
             dashType:
               shape.strokeStyle === "dashed"
                 ? "dash"
@@ -922,7 +922,7 @@ async function buildPowerPointDeck(board: Board) {
           });
           const text = data.text ?? "";
           const formatted =
-            data.kind === "text" && data.textRuns?.length
+            (data.kind === "text" || data.kind === "note") && data.textRuns?.length
               ? powerPointTextRuns(text, data.textRuns, style)
               : undefined;
           const runs = formatted?.length ? formatted : undefined;

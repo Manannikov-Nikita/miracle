@@ -59,17 +59,17 @@
   -webkit-user-select: none;
 }
 /* With the sidebar closed, extend the first tab strip behind all three controls. */
-[data-miracle-macos] .workspace-body:has(> .activity-bar + .workbench .column-heading[data-leading])::before {
+[data-miracle-macos] .workspace-body[data-tab-strip]::before {
   content: "";
   position: absolute;
   inset: 0 auto auto 0;
   width: var(--activity-bar-width);
   height: var(--mac-title-height);
   box-sizing: border-box;
-  border-bottom: 1px solid var(--border-subtle);
+  box-shadow: inset 0 -1px var(--border-subtle);
   background: var(--surface);
 }
-[data-miracle-macos] .workspace-body:has(.column-heading[data-leading][data-active-column="true"])::before {
+[data-miracle-macos] .workspace-body[data-tab-strip="active"]::before {
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
 }
 [data-miracle-macos] .workspace-tabs .query-tab {

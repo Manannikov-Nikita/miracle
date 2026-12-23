@@ -235,7 +235,7 @@ it("records creation and subsequent board edits as one new file", () => {
   expect(store.work.fileChanges()).toMatchObject([{ path, chatId, before: null, after: current }]);
 });
 
-it("retains a worker's board file for its parent and records only successful projected writes", () => {
+it("projects a worker's block edit without claiming the entire file and protects it against replacement", () => {
   const docs = attachDocuments();
   const base = board();
   const file = { kind: "file" as const, id: docs.documentPath(base.id)! };
@@ -248,20 +248,27 @@ it("retains a worker's board file for its parent and records only successful pro
     expect(store.work.fileChanges()).toEqual([]);
     return save(base, edit(base.document, "c", "worker"));
   });
-  store.work.releaseOwner(worker.id);
-  const snapshot = store.work.snapshot();
-  expect(snapshot.locks.map(({ target }) => target)).toEqual([{ kind: "board", id: base.id }, file]);
-  expect(snapshot.locks.every((item) => !item.worker && item.turnId === actor.turnId)).toBe(true);
+  expect(store.work.snapshot().locks.map(({ target }) => target)).toEqual([
+    { kind: "board-node", boardId: base.id, id: "c" },
+  ]);
+  expect(() => store.work.check([file])).toThrow(denied);
+  expect(() => store.work.checkProjectFileEntries([docs.folders().board], true)).toThrow(denied);
+  expect(() => store.work.runAs(other, () => store.work.begin([file]))).toThrow(denied);
+  expect(() => save(saved, edit(saved.document, "c", "user"))).toThrow(denied);
   expect(() => store.work.runAs(other, () =>
     store.work.begin([{ kind: "board-node", boardId: base.id, id: "a" }]),
-  )).toThrow(denied);
-  expect(() => store.work.check([file])).toThrow(denied);
-  expect(() => save(saved, edit(saved.document, "a", "user"))).toThrow(denied);
+  )).not.toThrow();
+  store.work.releaseTurn(other.turnId);
+  const user = save(saved, edit(saved.document, "b", "user"));
+  expect(user.document.nodes.find(node => node.id === "c")?.data.text).toBe("worker");
+  store.work.releaseOwner(worker.id);
+  expect(store.work.snapshot().locks).toEqual([]);
   const first = store.work.fileChanges();
   expect(first).toMatchObject([{ path: file.id, chatId, before: expect.any(String), after: expect.any(String) }]);
   store.work.runAs(actor, () => save(saved, edit(saved.document, "a", "parent")));
   store.work.releaseTurn(actor.turnId);
-  expect(store.work.fileChanges()).toMatchObject([{ path: file.id, chatId, before: first[0].before }]);
+  // A user projection between agent saves must break the attribution chain.
+  expect(store.work.fileChanges()[0].before).not.toBe(first[0].before);
   expect(store.work.fileChanges()[0].after).not.toBe(first[0].after);
   expect(() => store.work.check([file])).not.toThrow();
 });
@@ -303,7 +310,7 @@ it("merges stale full saves of different blocks while rejecting stale edits of t
   expect(operations.board(base.id)).toEqual(merged);
 });
 
-it("locks the entire board on the first child claim and releases it on completion", async () => {
+it("locks only the claimed block and incident edges until completion", async () => {
   const base = board();
   const active = await start({ boardId: base.id });
   save(base, edit(base.document, "c", "context stays editable"));
@@ -315,9 +322,10 @@ it("locks the entire board on the first child claim and releases it on completio
     expect.objectContaining({ statusCode: 423, code: "ENTITY_AGENT_LOCKED" }),
   );
   for (const id of ["b", "c"])
-    expect(() => save(current, edit(current.document, id, "blocked"))).toThrow(
-      expect.objectContaining({ code: "ENTITY_AGENT_LOCKED" }),
-    );
+    expect(() => save(current, edit(current.document, id, "editable"))).not.toThrow();
+  expect(() => store.work.check([{ kind: "board", id: base.id }])).toThrow(
+    expect.objectContaining({ code: "ENTITY_AGENT_LOCKED" }),
+  );
   expect(() =>
     save(current, {
       ...current.document,
@@ -339,11 +347,10 @@ it("locks the entire board on the first child claim and releases it on completio
     .filter((e) => e.type === "agent.work")
     .at(-1)!;
   expect((snapshot.data as any).locks.map((l: any) => l.target)).toEqual(
-    expect.arrayContaining([
-      { kind: "board", id: base.id },
+    [
       { kind: "board-node", boardId: base.id, id: "a" },
       { kind: "board-edge", boardId: base.id, id: "ab" },
-    ]),
+    ],
   );
   finish();
   await active.completion;
@@ -394,7 +401,7 @@ it("keeps board claim receipts small and distinguishes lock revisions from edita
     compact: true,
     lockRevision: expect.any(Number),
     requestedCount: 1,
-    heldByCaller: { board: 1, "board-node": 1, "board-edge": 1 },
+    heldByCaller: { "board-node": 1, "board-edge": 1 },
   });
   const details = await call("begin_entity_work", {
     entities,
@@ -405,7 +412,7 @@ it("keeps board claim receipts small and distinguishes lock revisions from edita
     locks: store.work.snapshot().locks,
   });
   expect(await call("end_entity_work", { entities })).toMatchObject({
-    heldByCaller: { board: 1 },
+    heldByCaller: {},
   });
 });
 
@@ -723,14 +730,14 @@ it("releases a node's dependent claims without releasing independently claimed e
   await call("end_entity_work", {
     entities: [{ kind: "board-node", boardId: base.id, id: "a" }],
   });
-  expect(store.work.snapshot().locks.map((lock) => lock.target.kind).sort()).toEqual(["board", "board-edge"]);
+  expect(store.work.snapshot().locks.map((lock) => lock.target.kind).sort()).toEqual(["board-edge"]);
   expect(() => save(base, { ...base.document, edges: [] })).toThrow(
     expect.objectContaining({ code: "ENTITY_AGENT_LOCKED" }),
   );
   await call("end_entity_work", {
     entities: [{ kind: "board-edge", boardId: base.id, id: "ab" }],
   });
-  expect(store.work.snapshot().locks).toMatchObject([{ target: { kind: "board", id: base.id } }]);
+  expect(store.work.snapshot().locks).toEqual([]);
   finish();
   await active.completion;
   expect(save(base, { ...base.document, edges: [] }).document.edges).toEqual(
@@ -873,24 +880,29 @@ it("creates, filters, and patches slides through MCP using revisioned operations
 it.each([
   { kind: "board-node", id: "block-a" },
   { kind: "board-slide", id: "a" },
-])("locks every slide, block and ordering on a $kind claim", async (target) => {
+])("protects the claimed $kind and slide structure while letting another slide change", async (target) => {
   const deck = presentation();
   await start({ boardId: deck.id, slideId: "a" });
   await call("begin_entity_work", {
     entities: [{ ...target, boardId: deck.id }],
   });
   const denied = expect.objectContaining({ statusCode: 423, code: "ENTITY_AGENT_LOCKED" });
-  expect(() => save(deck, edit(deck.document, "block-b", "blocked"))).toThrow(denied);
+  const edited = save(deck, edit(deck.document, "block-b", "editable"));
+  const updated = operations.patchBoard(deck.id, patch(edited, [
+    { type: "update_slide", id: "b", patch: { title: "unrelated" } },
+  ]));
+  const blocked = target.kind === "board-node"
+    ? () => save(updated, edit(updated.document, "block-a", "blocked"))
+    : () => operations.patchBoard(deck.id, patch(updated, [{ type: "update_slide", id: "a", patch: { title: "blocked" } }]));
+  expect(blocked).toThrow(denied);
   for (const operation of [
     { type: "reorder_slides", slideIds: ["b", "a"] },
-    { type: "update_slide", id: "a", patch: { title: "blocked" } },
-    { type: "update_slide", id: "b", patch: { title: "unrelated" } },
     { type: "remove_slide", id: "a" },
     { type: "remove_slide", id: "b" },
   ]) {
-    expect(() => operations.patchBoard(deck.id, patch(deck, [operation]))).toThrow(denied);
+    expect(() => operations.patchBoard(deck.id, patch(updated, [operation]))).toThrow(denied);
   }
-  expect(operations.board(deck.id)).toEqual(deck);
+  expect(operations.board(deck.id)).toEqual(updated);
 });
 
 it("rejects a stale slide removal after a remote child is added", () => {
@@ -953,11 +965,11 @@ it("loads each board once per ownership operation and sees new incident edges on
   const ids = (items: { id: string }[]) => items.map(({ id }) => id).sort();
   const expected = ["a", "a", "ab", "ab", "b", "b", "c"];
   try {
-    expect(ids(store.work.boardReservation(targets))).toEqual(expected);
+    expect(ids(store.work.reservationTargets(targets))).toEqual(expected);
     expect(boardReads()).toEqual([base.id, other.id]);
     queried.mockClear();
     const claimed = store.work.runAs(actor, () => store.work.begin(targets));
-    expect(ids(claimed.locks.map(({ target }) => target))).toEqual([...expected, base.id, other.id].sort());
+    expect(ids(claimed.locks.map(({ target }) => target))).toEqual(expected);
     expect(boardReads()).toEqual([base.id, other.id]);
 
     store.work.releaseTurn(actor.turnId);
@@ -971,8 +983,6 @@ it("loads each board once per ownership operation and sees new incident edges on
     queried.mockClear();
     const next = store.work.runAs(actor, () => store.work.begin(targets));
     expect(ids(next.locks.map(({ target }) => target))).toEqual([
-      base.id,
-      other.id,
       "a",
       "a",
       "ab",
@@ -1036,7 +1046,7 @@ it("acknowledges committed high-fanout claims and releases without sending unrel
   expect(claim).toMatchObject({
     compact: true,
     requestedCount: 3,
-    heldByCaller: { "board-node": 3, "board-edge": 720 },
+    heldByCaller: { "board-node": 4, "board-edge": 720 },
   });
   expect(JSON.stringify(claim)).not.toContain("private");
   expect(JSON.stringify(claim).length).toBeLessThan(512);
@@ -1044,9 +1054,9 @@ it("acknowledges committed high-fanout claims and releases without sending unrel
   expect(release).toMatchObject({
     compact: true,
     requestedCount: 1,
-    heldByCaller: { "board-node": 2, "board-edge": 720 },
+    heldByCaller: { "board-node": 3, "board-edge": 720 },
   });
-  expect(store.work.snapshot().locks).toHaveLength(725);
+  expect(store.work.snapshot().locks).toHaveLength(723);
   const small = await call("end_entity_work", {
     entities: targets.slice(0, 2),
     response: "locks",
@@ -1055,8 +1065,6 @@ it("acknowledges committed high-fanout claims and releases without sending unrel
     revision: expect.any(Number),
     locks: [
       { target: target(first.id, "private-worker-node") },
-      { target: { kind: "board", id: first.id } },
-      { target: { kind: "board", id: second.id } },
     ],
   });
 });
@@ -1107,7 +1115,7 @@ it("retains a browser's cell reservation through persistence before admitting a 
   expect(events.at(-1)).toBe("next run");
 });
 
-it("parks browser runs of sibling cells until the turn ends and admits its owner", async () => {
+it("runs sibling cells and lets the owner execute its claimed cell while another invocation waits", async () => {
   const work = store.work, actor = notebookActor("editor");
   work.registerNotebookConnection(connectionId, "remote");
   await work.runAs(actor, () => work.beginWhenIdle([notebookTarget("a")]));
@@ -1117,13 +1125,10 @@ it("parks browser runs of sibling cells until the turn ends and admits its owner
   const parked = run("a", "parked");
   const sibling = run("b", "sibling");
   await work.runAs(actor, () => run("a", "owner"));
-  expect(events).toEqual(["owner"]);
-  work.runAs(actor, () => work.end([notebookTarget(), notebookTarget("a")]));
-  await tickAdmission();
-  expect(events).toEqual(["owner"]);
-  work.releaseTurn(actor.turnId);
+  expect(events).toEqual(["sibling", "owner"]);
+  work.runAs(actor, () => work.end([notebookTarget("a")]));
   await Promise.all([parked, sibling]);
-  expect(events).toEqual(["owner", "parked", "sibling"]);
+  expect(events).toEqual(["sibling", "owner", "parked"]);
 });
 
 it("serializes unaddressed raw execution with the whole notebook and releases parked invocations on cancellation or disconnect", async () => {
@@ -1155,21 +1160,49 @@ it("serializes unaddressed raw execution with the whole notebook and releases pa
   expect(work.snapshot().locks).toEqual([]);
 });
 
-it("preserves notebook ownership across disconnect and reconnect until turn completion", async () => {
+it("keeps a single shared cell on reconnect and releases the two holders independently", () => {
+  const work = store.work, parent = notebookActor("parent");
+  const cell = notebookTarget("a");
+  const worker = {
+    id: randomUUID(), name: "Writer", color: 0, nodeIds: [], edgeIds: [],
+    notebook: { connectionId, path: notebookPath, cellIds: ["a"] },
+  };
+  work.registerNotebookConnection(connectionId, "remote");
+  work.runAs(parent, () => work.begin([cell]));
+  work.runAs({ ...parent, worker }, () => work.begin([cell]));
+  expect(work.snapshot().locks).toMatchObject([{ target: cell, worker: { id: worker.id } }]);
+  // Neither a chat ID nor a turn ID alone is authority to reuse the claim.
+  for (const actor of [{ ...parent, turnId: randomUUID() }, { ...parent, chatId: randomUUID() }]) {
+    expect(() => work.runAs(actor, () => work.begin([cell]))).toThrow(
+      expect.objectContaining({ code: "ENTITY_AGENT_LOCKED" }));
+  }
+  const alias = randomUUID();
+  work.registerNotebookConnection(alias, "remote");
+  expect(work.inspect([cell])).toMatchObject([{ target: cell, chatId: parent.chatId }]);
+  work.releaseNotebookConnection(connectionId);
+  const next = notebookTarget("a", alias);
+  work.runAs(parent, () => work.end([next]));
+  expect(work.snapshot().locks).toMatchObject([{ target: next, worker: { id: worker.id } }]);
+  work.releaseOwner(worker.id);
+  expect(work.snapshot().locks).toEqual([]);
+});
+
+it("preserves individual cell ownership across disconnect, allowing other agents to claim siblings", async () => {
   const work = store.work, a = notebookActor("left"), b = notebookActor("right");
   work.registerNotebookConnection(connectionId, "remote");
   await work.runAs(a, () => work.beginWhenIdle([notebookTarget("a")]));
-  await expect(work.runAs(b, () => work.beginWhenIdle([notebookTarget("b")])))
+  await expect(work.runAs(b, () => work.beginWhenIdle([notebookTarget("a")])))
     .rejects.toMatchObject({ statusCode: 423, code: "ENTITY_AGENT_LOCKED" });
   work.releaseNotebookConnection(connectionId);
   const alias = randomUUID();
   work.registerNotebookConnection(alias, "remote");
   const sibling = notebookTarget("b", alias);
-  await expect(work.runAs(b, () => work.beginWhenIdle([sibling])))
+  await expect(work.runAs(b, () => work.beginWhenIdle([notebookTarget("a", alias)])))
     .rejects.toMatchObject({ statusCode: 423, code: "ENTITY_AGENT_LOCKED" });
-  expect(() => work.notebookSaveGuards(alias, notebookPath)).toThrow();
-  work.releaseTurn(a.turnId);
   await work.runAs(b, () => work.beginWhenIdle([sibling]));
+  expect(work.notebookSaveGuards(alias, notebookPath)).toEqual([notebookTarget("a", alias), sibling]);
+  work.releaseTurn(a.turnId);
+  expect(work.notebookSaveGuards(alias, notebookPath)).toEqual([sibling]);
   expect(work.snapshot().locks).toContainEqual(expect.objectContaining({ target: sibling, turnId: b.turnId }));
 });
 

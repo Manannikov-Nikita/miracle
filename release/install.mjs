@@ -184,7 +184,10 @@ async function install() {
       if (activeVersion !== options[1] ||
           import.meta.url !== pathToFileURL(await realpath(join(root, "versions", activeVersion, "install.mjs"))).href)
         throw new Error("The active installation changed. Rollback cancelled.");
-    } else if (activeVersion !== undefined) {
+    } else if (activeVersion !== undefined &&
+               !(version === "0.26.0" && activeVersion === "0.26.1-beta.1")) {
+      // The final 0.26.0 includes the later-numbered public preview.
+      // All other installs must advance in normal version order.
       const active = versionParts(activeVersion);
       for (let index = 0; index < targetVersion.length; index++) {
         if (targetVersion[index] < active[index])

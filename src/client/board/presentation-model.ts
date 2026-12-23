@@ -1,4 +1,5 @@
 import { copyFrameNode } from "../../shared/board-frames";
+import { copyGroupEdge } from "./board-groups";
 import type { BoardDocument, PresentationSlide } from "../../shared/types";
 import {
   DEFAULT_PRESENTATION_GRID,
@@ -92,11 +93,8 @@ export function copyPresentationSlide(
       slideId: slide.id,
     })),
     edges: content.edges.map((edge) => ({
-      ...structuredClone(edge),
-      id: crypto.randomUUID(),
+      ...copyGroupEdge(edge, ids, groupIds),
       slideId: slide.id,
-      source: edge.source ? ids.get(edge.source) : undefined,
-      target: edge.target ? ids.get(edge.target) : undefined,
     })),
   };
 }

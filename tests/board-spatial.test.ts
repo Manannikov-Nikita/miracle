@@ -444,7 +444,7 @@ it("requires fixing a legacy dimension that has collapsed below its stroke width
   expect(ops.board(base.id)).toEqual(base);
 });
 
-it("keeps free-frame membership editable only by the agent holding the board", () => {
+it("allows unrelated membership changes while a free-frame child is reserved", () => {
   const frame = {
     background: "#ddeeff",
     layout: "free" as const,
@@ -477,11 +477,8 @@ it("keeps free-frame membership editable only by the agent holding the board", (
         },
       ],
     });
-  expect(() => members(base.revision, ["a", "b"])).toThrow(
-    expect.objectContaining({ code: "ENTITY_AGENT_LOCKED" }),
-  );
-  const result = store.work.runAs(owner, () => members(base.revision, ["a", "b"]));
+  const result = members(base.revision, ["a", "b"]);
   expect(result.document.nodes[0].data.frame?.childIds).toEqual(["a", "b"]);
-  expect(() => members(result.revision, ["b"])).toThrow();
+  expect(() => members(result.revision, ["b"])).toThrow(expect.objectContaining({ code: "ENTITY_AGENT_LOCKED" }));
   expect(ops.board(base.id).revision).toBe(result.revision);
 });

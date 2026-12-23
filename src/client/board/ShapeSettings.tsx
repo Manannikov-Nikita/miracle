@@ -25,12 +25,16 @@ export function ColorField({
   value,
   disabled,
   allowTransparent = false,
+  transparentLabel,
+  showHex = true,
   onChange,
 }: {
   label: string;
   value: string;
   disabled: boolean;
   allowTransparent?: boolean;
+  transparentLabel?: string;
+  showHex?: boolean;
   onChange: (value: string) => void;
 }) {
   const transparent = value === "transparent";
@@ -45,10 +49,11 @@ export function ColorField({
           value={value}
           disabled={disabled}
           allowTransparent={allowTransparent}
+          transparentLabel={transparentLabel}
           compact
           onChange={onChange}
         />
-        <input
+        {showHex && <input
           className="shape-color-hex"
           aria-label={`HEX · ${label}`}
           aria-invalid={
@@ -72,7 +77,7 @@ export function ColorField({
               event.currentTarget.blur();
             }
           }}
-        />
+        />}
       </div>
     </div>
   );
@@ -266,10 +271,12 @@ export function TextSettings({
   value,
   disabled,
   update,
+  showColor = true,
 }: {
   value: ReturnType<typeof resolveTextStyle>;
   disabled: boolean;
   update: (patch: TextStyleSpec) => void;
+  showColor?: boolean;
 }) {
   return (
     <fieldset className="shape-settings-section">
@@ -323,12 +330,14 @@ export function TextSettings({
           <u>Ч</u>
         </Toggle>
       </div>
-      <ColorField
-        label="Текст"
-        value={value.textColor}
-        disabled={disabled}
-        onChange={(textColor) => update({ textColor })}
-      />
+      {showColor && (
+        <ColorField
+          label="Текст"
+          value={value.textColor}
+          disabled={disabled}
+          onChange={(textColor) => update({ textColor })}
+        />
+      )}
       <div className="shape-settings-grid shape-settings-alignment">
         <div
           className="shape-settings-segments"
@@ -397,24 +406,26 @@ export function TextSettings({
 
 export default function ShapeSettings({
   shape,
+  ink,
   disabled,
   onChange,
   onConvert,
 }: {
   shape: ShapeSpec;
+  ink?: string;
   disabled: boolean;
   onChange: (shape: ShapeSpec) => void;
   onConvert?: () => void;
 }) {
   const fontFamily = useBoardFont("shape", shape.fontFamily);
-  const value = resolveShape({ ...shape, fontFamily });
+  const value = resolveShape({ ...shape, fontFamily }, ink);
   const isLine = value.type === "line";
   const update = (patch: Partial<ShapeSpec>) => {
     if (!disabled) onChange({ ...shape, ...patch });
   };
   return (
     <div
-      className="shape-settings nokey"
+      className="shape-settings shape-inspector nokey"
       onKeyDown={(event) => event.stopPropagation()}
       onKeyUp={(event) => event.stopPropagation()}
       onCopy={(event) => event.stopPropagation()}
@@ -457,22 +468,37 @@ export default function ShapeSettings({
         </fieldset>
       )}
       <fieldset className="shape-settings-section">
-        <legend>Оформление фигуры</legend>
-        {!isLine && (
+        <legend>Фигура</legend>
+        <div className={isLine ? undefined : "shape-colors"}>
+          {!isLine && (
+            <ColorField
+              label="Заливка"
+              showHex={false}
+              value={value.fill}
+              disabled={disabled}
+              allowTransparent
+              onChange={(fill) => update({ fill })}
+            />
+          )}
           <ColorField
-            label="Заливка"
-            value={value.fill}
+            label="Обводка"
+            showHex={false}
+            value={value.stroke}
             disabled={disabled}
             allowTransparent
-            onChange={(fill) => update({ fill })}
+            transparentLabel="Без обводки"
+            onChange={(stroke) => update({ stroke })}
           />
-        )}
-        <ColorField
-          label="Обводка"
-          value={value.stroke}
-          disabled={disabled}
-          onChange={(stroke) => update({ stroke })}
-        />
+          {!isLine && (
+            <ColorField
+              label="Текст"
+              showHex={false}
+              value={value.textColor}
+              disabled={disabled}
+              onChange={(textColor) => update({ textColor })}
+            />
+          )}
+        </div>
         <div className="shape-settings-grid">
           <label>
             Стиль обводки
@@ -522,7 +548,7 @@ export default function ShapeSettings({
         </div>
       </fieldset>
       {!isLine && (
-        <TextSettings value={value} disabled={disabled} update={update} />
+        <TextSettings value={value} disabled={disabled} update={update} showColor={false} />
       )}
     </div>
   );

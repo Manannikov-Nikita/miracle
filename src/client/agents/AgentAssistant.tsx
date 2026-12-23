@@ -15,6 +15,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import AgentChatView from "./AgentChatView";
 import { AgentEmblem } from "./AgentWorkIndicator";
 import { AgentLockedFiles } from "./AgentLockedFiles";
+import type { CanvasTab } from "../canvas-tabs";
 import { ErrorBox, Spinner } from "../components/UI";
 import AgentProfiles from "./AgentProfiles";
 import { turnEnded, useAgentChat } from "./useAgentChat";
@@ -35,6 +36,7 @@ import { waitingForAnswer } from "./AgentQuestion";
 import { ThinkingOrb } from "thinking-orbs";
 export default function AgentAssistant({
   notebookConnectionId,
+  canvasTabs,
   onOpenRun,
   composerRef,
   docked = false,
@@ -50,6 +52,7 @@ export default function AgentAssistant({
   onOpenHistory,
 }: {
   notebookConnectionId?: string;
+  canvasTabs?: readonly CanvasTab[];
   composerRef?: Ref<AgentHandle>;
   tab?: AgentTab;
   inactive?: boolean;
@@ -526,7 +529,7 @@ export default function AgentAssistant({
                   </button>
                 </header>
               )}
-              {state.selected && <AgentLockedFiles key={state.selected} chatId={state.selected} />}
+              {state.selected && <AgentLockedFiles key={state.selected} chatId={state.selected} canvasTabs={canvasTabs} />}
               {state.error && (
                 <div className="agent-error">
                   <ErrorBox>{state.error}</ErrorBox>

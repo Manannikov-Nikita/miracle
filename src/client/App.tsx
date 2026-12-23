@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { TerminalWindow } from "@phosphor-icons/react";
 import { Group, Panel, Separator, useGroupRef } from "react-resizable-panels";
 import type {
   BoardKind,
@@ -34,7 +33,7 @@ import {
 import { createMetadataStore } from "./metadata-store";
 import { workspaceStorageId } from "./workspace-storage";
 import { closedDocuments, type ClosedDocument } from "./closed-documents";
-import { Brand, ErrorBox, IconButton, Spinner, Toasts } from "./components/UI";
+import { Brand, ErrorBox, Spinner, Toasts } from "./components/UI";
 import { deferredDocument } from "./components/DeferredContent";
 import { prepareSqlEditor } from "./components/DeferredEditor";
 import Connections from "./components/Connections";
@@ -67,7 +66,6 @@ import { useJupyterFileTabs } from "./jupyter/JupyterFileTabs";
 import type { JupyterFileTarget, JupyterNotebookRename } from "../shared/jupyter";
 import WorkspaceRail, { type RailSection } from "./components/WorkspaceRail";
 import WorkspaceColumn, {
-  documentChoices,
   paneTabDragType,
   type NewDocumentKind,
 } from "./components/WorkspaceColumn";
@@ -172,7 +170,7 @@ export default function App() {
         name: editor?.document?.name ?? path.split("/").pop() ?? path,
         dirty: !!editor?.dirty,
         busy: !!editor?.busy,
-        work: editor?.agentWork,
+        work: editor?.tabWork,
       };
     },
   );
@@ -485,6 +483,10 @@ export default function App() {
     : activeColumn;
   if (!isChatPane(activePane)) lastContentPane.current = activePane;
   function showLauncher(pane: Pane, trigger?: HTMLButtonElement, returnFocus?: HTMLElement) {
+    if (paneMode === "none" && emptySearchHost) {
+      emptySearchHost.querySelector("input")?.focus();
+      return;
+    }
     setLauncher({
       pane, trigger, returnFocus,
       recent: closed.suggestions(listWorkspaceWindows(), jupyter.connection?.id),
@@ -1572,7 +1574,7 @@ export default function App() {
   }
   function createInColumn(kind: NewDocumentKind | "terminal" | "chat", pane: Pane, trigger?: HTMLButtonElement) {
     if (kind === "chat") {
-      agents.open({ target: pane });
+      agents.open({ target: paneMode === "none" ? undefined : pane });
       setExplorerDrawer(false);
       return;
     }
@@ -2092,7 +2094,10 @@ export default function App() {
         {workspaceError && (
           <ErrorBox error={workspaceError} actions={reloadActions} />
         )}
-        <div className="workspace-body">
+        <div className="workspace-body"
+          data-tab-strip={visiblePanes.length && (!explorer || narrow)
+            ? visiblePanes.length === 2 && activeColumn === 0 ? "active" : "normal"
+            : undefined}>
           <WorkspaceRail
             mode={paneMode}
             viewMode={canvases.visibleMode ?? ""}
@@ -2295,22 +2300,6 @@ export default function App() {
               >
                 <div className="macos-empty-titlebar" data-tauri-drag-region="" />
                 <div className="workbench-search-host" ref={setEmptySearchHost} />
-                <div className="workbench-create-tiles" role="group" aria-label="Создать документ">
-                  <IconButton label="Открыть терминал" onClick={() => createInColumn("terminal", "sql")}>
-                    <TerminalWindow size={24} aria-hidden="true" />
-                    Терминал
-                  </IconButton>
-                  {documentChoices.map(({ kind, label, action, Icon }) => (
-                    <IconButton
-                      key={kind}
-                      label={action}
-                      onClick={(event) => createInColumn(kind, kind, event.currentTarget)}
-                    >
-                      <Icon size={24} aria-hidden="true" />
-                      {label}
-                    </IconButton>
-                  ))}
-                </div>
               </div>
             )}
             <div
@@ -2345,19 +2334,20 @@ export default function App() {
                 <WorkspaceSearch
                   key={`search:${workspaceId}`}
                   workspaceId={workspaceId}
-                  inlineHost={emptySearchHost}
+                  inlineHost={paneMode === "none" ? emptySearchHost : null}
                   open={searchOpen}
                   onOpenChange={changeSearchOpen}
-                  launcher={launcher && {
-                    trigger: launcher.trigger,
-                    returnFocus: launcher.returnFocus,
-                    recent: launcher.recent,
+                  launcher={launcher || paneMode === "none" ? {
+                    trigger: launcher?.trigger,
+                    returnFocus: launcher?.returnFocus,
+                    recent: launcher?.recent ?? closed.suggestions(listWorkspaceWindows(), jupyter.connection?.id),
                     reopen: async (document, signal) => {
                       const target = await resolveDocument(document, signal);
                       return openSearchFile(target, true, signal);
                     },
-                    create: kind => createInColumn(kind, launcher.pane, launcher.trigger),
-                  }}
+                    create: kind => createInColumn(kind, launcher?.pane ?? "sql", launcher?.trigger),
+                    onFileCreated: projectFilesChanged,
+                  } : undefined}
                   onNavigate={() => setExplorerDrawer(false)}
                   notebookContext={notebookContext}
                   onOpenNotebook={async (navigation, append) => {
@@ -2661,6 +2651,7 @@ export default function App() {
             <AgentAssistant
               key={tab.key}
               tab={tab}
+              canvasTabs={canvases.layout.tabs}
               notebookConnectionId={jupyter.connection?.id}
               composerRef={handle => {
                 if (handle) agents.handles.current.set(tab.key, handle);

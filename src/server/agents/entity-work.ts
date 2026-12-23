@@ -72,6 +72,7 @@ export interface AgentWorkActor {
 export type BoardWorkerScope = Readonly<
   AgentWorkWorker & {
     boardId?: string;
+    notebook?: Readonly<{ connectionId: string; path: string; cellIds: readonly string[] }>;
     proposalOnly?: boolean;
     review?: Readonly<
       | { kind: "result" | "board"; id: string }
@@ -81,15 +82,30 @@ export type BoardWorkerScope = Readonly<
     edgeIds: readonly string[];
   }
 >;
+// One visible reservation per object. Parent roots and a running assignment
+// have independent lifetimes, even when both use the same object.
 type HeldWork = AgentEntityWork & { roots?: string[] };
 const failure = (statusCode: number, message: string, code: string) =>
   Object.assign(new Error(message), { statusCode, code });
-const owner = (work: Pick<AgentEntityWork, "turnId" | "worker">) =>
-  work.worker?.id ?? work.turnId;
+type Group = Pick<AgentEntityWork, "chatId" | "turnId">;
+const sameGroup = (a: Group, b: Group) => a.chatId === b.chatId && a.turnId === b.turnId;
+const owner = ({ chatId, turnId }: Group) => JSON.stringify([chatId, turnId]);
 const isNotebookTarget = (target: AgentWorkTarget): target is Extract<AgentWorkTarget, { connectionId: string }> =>
   "connectionId" in target;
 const notebookPath = (target: Extract<AgentWorkTarget, { connectionId: string }>) =>
   target.kind === "notebook" ? target.id : target.path;
+
+export class EntityLockedError extends Error {
+  readonly statusCode = 423;
+  readonly code = "ENTITY_AGENT_LOCKED";
+  readonly target: AgentWorkTarget;
+  readonly lockedBy: Pick<AgentEntityWork, "chatId" | "chatTitle" | "worker">;
+  constructor({ target, chatId, chatTitle, worker }: AgentEntityWork) {
+    super(`Объект занят чатом «${chatTitle || chatId}»${worker ? ` (исполнитель «${worker.name}»)` : ""}. Дождитесь окончания работы.`);
+    this.target = target;
+    this.lockedBy = { chatId, chatTitle, worker };
+  }
+}
 
 function locked(target: AgentWorkTarget, message = "Агент работает с этим объектом. Дождитесь завершения работы"): never {
   throw Object.assign(
@@ -127,17 +143,17 @@ export class EntityWork {
     const actor = this.assertActor();
     return actor ? this.actor.run({ ...actor, importing: true }, run) : run();
   }
-  // Internal projection to disk happens after the entity write was checked.
-  // A scoped worker may only project the board already held by its parent.
+  // The merged board was checked in the same transaction. Projecting it back
+  // to its existing path must not promote a block edit to a file reservation.
   stageDocument(id: string, paths: string[]) {
     const actor = this.assertActor();
     const targets = paths.map((id) => ({ kind: "file" as const, id }));
-    if (actor?.worker) {
-      if (actor.worker.boardId !== id || paths.some((path) =>
-        this.store.documents?.lookup(path)?.id !== id))
-        throw failure(403, "Файл вне назначенной области работы", "AGENT_WORK_SCOPE");
-      this.check(targets);
-    } else if (actor && !actor.importing) this.write(targets);
+    const binding = paths.length === 1 && this.store.documents?.lookup(paths[0]);
+    const board = binding && binding.id === id && binding.kind !== "query";
+    if (actor?.worker && (!board || actor.worker.boardId !== id))
+      throw failure(403, "Файл вне назначенной области работы", "AGENT_WORK_SCOPE");
+    if (board) this.ensureAvailable(targets.map(target => this.canonical(target)), this.held(), actor);
+    else if (actor && !actor.importing) this.write(targets);
     else this.check(targets);
   }
   runAs<T>(actor: AgentWorkActor, run: () => T): T {
@@ -204,9 +220,15 @@ export class EntityWork {
       connections: targets.map((target) => target.connectionId),
       kernel: kernelKey && JSON.stringify([this.notebookServers.get(targets[0].connectionId), kernelKey]),
       owner: actor && owner(actor),
+      workerId: actor?.worker?.id,
       turnId: actor?.turnId,
       active: actor?.isActive,
-    }, signal, run);
+    }, signal, run).finally(() => this.notebookActivityEnded());
+  }
+  // Temporary admissions are not persisted as agent.work events. Wake any
+  // pending assignments after kernel cleanup or a remote write has settled.
+  private notebookActivityEnded() {
+    queueMicrotask(() => this.store.events.emit("notebook.activityEnded"));
   }
   duringNotebookExecution<T>(
     connectionId: string, path: string, cellId: string | undefined, kernelKey: string,
@@ -227,6 +249,7 @@ export class EntityWork {
     finally {
       for (const key of keys) this.pendingNotebookWrites.delete(key);
       this.executions.changed();
+      this.notebookActivityEnded();
     }
   }
   notebookConnections(id: string) {
@@ -273,28 +296,26 @@ export class EntityWork {
   }
   private ensureScope(targets: AgentWorkTarget[], actor?: AgentWorkActor) {
     const worker = actor?.worker;
-    if (
-      worker &&
-      targets.some(
-        (target) =>
-          !!worker.review ||
-          worker.proposalOnly ||
-          !("boardId" in target) ||
-          target.boardId !== worker.boardId ||
-          !(
-            (target.kind === "board-node" &&
-              worker.nodeIds.includes(target.id)) ||
-            (target.kind === "board-edge" && worker.edgeIds.includes(target.id))
-          ),
-      )
-    )
+    if (!worker) return;
+    const assigned = (target: AgentWorkTarget) => {
+      if (worker.review || worker.proposalOnly) return false;
+      if (worker.notebook) {
+        const { connectionId, path, cellIds } = worker.notebook;
+        return target.kind === "notebook-cell" && target.connectionId === connectionId &&
+          target.path === path && cellIds.includes(target.id);
+      }
+      if (!("boardId" in target) || target.boardId !== worker.boardId) return false;
+      return (target.kind === "board-node" && worker.nodeIds.includes(target.id)) ||
+        (target.kind === "board-edge" && worker.edgeIds.includes(target.id));
+    };
+    if (!targets.every(assigned))
       throw failure(
         403,
         "Объект вне назначенной области работы",
         "AGENT_WORK_SCOPE",
       );
   }
-  boardReservation(targets: AgentWorkTarget[]): AgentWorkTarget[] {
+  reservationTargets(targets: AgentWorkTarget[]): AgentWorkTarget[] {
     const documents = new Map<string, BoardDocument | undefined>();
     const expanded = targets.flatMap((target) =>
       this.expand(target, true, true, documents),
@@ -370,8 +391,8 @@ export class EntityWork {
     }
     return [...result.values()];
   }
-  // The scheduler reserves individual nodes for workers. File ownership is
-  // broader, belongs to the parent turn and survives worker completion.
+  // Only whole-document claims acquire file aliases. Child reservations
+  // conflict with a whole-document claim, never with unrelated siblings.
   private fileScope(targets: AgentWorkTarget[]): AgentWorkTarget[] {
     const files = new Set<string>();
     const boards = new Set<string>();
@@ -385,9 +406,7 @@ export class EntityWork {
         if (doc) (doc.kind === "query" ? queries : boards).add(doc.id);
       } else if (target.kind === "query") queries.add(target.id);
       else if (target.kind === "board") boards.add(target.id);
-      else if ("boardId" in target) boards.add(target.boardId);
-      else if (isNotebookTarget(target))
-        add({ kind: "notebook", connectionId: target.connectionId, id: notebookPath(target) });
+      else if (target.kind === "notebook") add(target);
     }
     for (const id of boards) add({ kind: "board", id });
     for (const id of queries) {
@@ -403,36 +422,46 @@ export class EntityWork {
     for (const id of files) add({ kind: "file", id });
     return [...result.values()];
   }
-  private ensureAvailable(
-    targets: AgentWorkTarget[],
-    held: HeldWork[],
-    actor?: AgentWorkActor,
-  ) {
+  private matches(targets: AgentWorkTarget[]) {
     const keys = new Set(targets.map(agentWorkKey));
+    const boards = new Set(targets.flatMap(target => target.kind === "board" ? [target.id] : []));
+    const parts = new Set(targets.flatMap(target => "boardId" in target ? [target.boardId] : []));
     const notebooks = targets.filter(isNotebookTarget);
     const files = targets.filter((target) => target.kind === "file");
-    const lock = held.find(
-      (item) => {
-        if (actor && owner(item) === owner(actor)) return false;
-        const heldTarget = item.target;
-        if (actor && actor.turnId === item.turnId && !item.worker &&
-            (heldTarget.kind === "file" || heldTarget.kind === "board")) return false;
-        if (heldTarget.kind === "file" && files.some((file) =>
-          file.id.normalize().toLowerCase() === heldTarget.id.normalize().toLowerCase() &&
-          (file.id === heldTarget.id || projectEntryWorkMatcher(this.store.context, file.id, false)(heldTarget.id))
-        )) return true;
-        return keys.has(agentWorkKey(heldTarget)) || (isNotebookTarget(heldTarget) &&
-          notebooks.some((target) => target.connectionId === heldTarget.connectionId &&
-            notebookPath(target) === notebookPath(heldTarget) &&
-            (target.kind === "notebook" || heldTarget.kind === "notebook")));
-      },
-    );
-    if (lock) locked(lock.target, lock.chatTitle
-      ? "Файл редактирует агент «" + lock.chatTitle + "». Дождитесь окончания работы."
-      : undefined);
+    return ({ target: heldTarget }: HeldWork) => {
+      if (heldTarget.kind === "board" && parts.has(heldTarget.id)) return true;
+      if ("boardId" in heldTarget && boards.has(heldTarget.boardId)) return true;
+      if (heldTarget.kind === "file" && files.some((file) =>
+        file.id.normalize().toLowerCase() === heldTarget.id.normalize().toLowerCase() &&
+        (file.id === heldTarget.id || projectEntryWorkMatcher(this.store.context, file.id, false)(heldTarget.id))
+      )) return true;
+      return keys.has(agentWorkKey(heldTarget)) || (isNotebookTarget(heldTarget) &&
+        notebooks.some((target) => target.connectionId === heldTarget.connectionId &&
+          notebookPath(target) === notebookPath(heldTarget) &&
+          (target.kind === "notebook" || heldTarget.kind === "notebook")));
+    };
   }
-  // A notebook PUT carries every cell. A durable claim covers the file,
-  // while a transient browser execution still protects just its outputs.
+  inspect(targets: AgentWorkTarget[]) {
+    const actor = this.assertActor();
+    this.ensureScope(targets, actor);
+    const documents = new Map<string, BoardDocument | undefined>();
+    // Notebook holds already exist on each alias. Report only the connection
+    // requested, so a second open tab doesn't duplicate each cell.
+    const expanded = targets.flatMap(target =>
+      isNotebookTarget(target) ? [target] : this.expand(target, false, true, documents));
+    const matches = this.matches([...expanded, ...this.fileScope(expanded)]);
+    return this.held().filter(matches).map(lock => ({
+      target: lock.target, chatId: lock.chatId, chatTitle: lock.chatTitle, worker: lock.worker,
+      own: !!actor && sameGroup(lock, actor),
+    }));
+  }
+  private ensureAvailable(targets: AgentWorkTarget[], held: HeldWork[], actor?: AgentWorkActor) {
+    const matches = this.matches(targets);
+    const lock = held.find(item => (!actor || !sameGroup(item, actor)) && matches(item));
+    if (lock) throw new EntityLockedError(lock);
+  }
+  // A notebook PUT carries every cell. Guard the cells of other writers,
+  // including pending execution outputs, even on a sibling-only save.
   notebookSaveGuards(connectionId: string, path: string): NotebookCellTarget[] {
     const actor = this.assertActor();
     const notebook = this.notebookWriteKey(connectionId, path);
@@ -453,9 +482,11 @@ export class EntityWork {
       targets: this.expand(target, validate, Boolean(actor), documents),
     }));
     const expanded = groups.flatMap((group) => group.targets);
-    this.ensureScope(expanded, actor);
+    // Validate the requested connection before mirroring a notebook reservation
+    // onto other connections to the same physical server.
+    this.ensureScope(actor?.worker?.notebook ? targets : expanded, actor);
     const scope = this.fileScope(expanded);
-    this.checkNotebookJobs(scope);
+    this.checkNotebookJobs(expanded);
     this.ensureAvailable([...expanded, ...scope], held, actor);
     if (!actor || actor.importing) return this.snapshotOf(held);
     for (const target of scope)
@@ -464,13 +495,21 @@ export class EntityWork {
       "SELECT title FROM agent_chats WHERE id=?1", [actor.chatId],
     ).rows[0]?.title;
     const byKey = new Map(held.map((item) => [agentWorkKey(item.target), item]));
+    const worker = actor.worker && {
+      id: actor.worker.id, name: actor.worker.name, color: actor.worker.color,
+    };
     let changed = false;
     for (const group of groups)
       for (const target of group.targets) {
         const key = agentWorkKey(target);
         const existing = byKey.get(key);
         if (existing) {
-          if (validate && !existing.roots?.includes(group.root)) {
+          if (worker && existing.worker?.id !== worker.id) {
+            // Overlapping managed assignments are serialized by the pool.
+            if (existing.worker) throw new EntityLockedError(existing);
+            existing.worker = worker;
+            changed = true;
+          } else if (!worker && (validate || !existing.roots?.length) && !existing.roots?.includes(group.root)) {
             existing.roots = [...(existing.roots || []), group.root];
             changed = true;
           }
@@ -483,16 +522,8 @@ export class EntityWork {
             chatId: actor.chatId,
             chatTitle,
             startedAt: new Date().toISOString(),
-            roots: [group.root],
-            ...(actor.worker && "boardId" in target
-              ? {
-                  worker: {
-                    id: actor.worker.id,
-                    name: actor.worker.name,
-                    color: actor.worker.color,
-                  },
-                }
-              : {}),
+            roots: worker ? [] : [group.root],
+            worker,
           };
           held.push(item);
           byKey.set(key, item);
@@ -524,11 +555,8 @@ export class EntityWork {
       if (this.pendingNotebookWrites.has(key) && !this.executions.activeTargets(key).length)
         throw failure(409, "Дождитесь сохранения ноутбука и повторите захват.", "NOTEBOOK_WRITE_PENDING");
     }
-    const books = notebooks.map((target) => ({
-      kind: "notebook" as const, connectionId: target.connectionId, id: notebookPath(target),
-    }));
-    this.ensureAvailable(books, this.held(), actor);
-    return this.duringNotebookJob(books, undefined, signal, async (lifetime) => {
+    this.ensureAvailable(notebooks, this.held(), actor);
+    return this.duringNotebookJob(notebooks, undefined, signal, async (lifetime) => {
       if (validate) {
         // A Contents API read can outlive its originating tab or turn. Release
         // this read-only admission immediately on cancellation; it may never acquire a lock afterwards.
@@ -592,12 +620,17 @@ export class EntityWork {
       projectEntryWorkMatcher(this.store.context, path, descendants),
     );
     const held = this.held();
+    const documents = new Map<string, string | undefined>();
     this.ensureAvailable(
-      held.flatMap(({ target }) =>
-        target.kind === "file" && matches.some((match) => match(target.id))
-          ? [target]
-          : [],
-      ),
+      held.flatMap<AgentWorkTarget>(({ target }) => {
+        if ("boardId" in target) {
+          if (!documents.has(target.boardId))
+            documents.set(target.boardId, this.store.documents?.documentPath(target.boardId));
+          const path = documents.get(target.boardId);
+          return path && matches.some(match => match(path)) ? [target] : [];
+        }
+        return target.kind === "file" && matches.some(match => match(target.id)) ? [target] : [];
+      }),
       held,
       actor,
     );
@@ -638,10 +671,12 @@ export class EntityWork {
       );
       const before = this.held();
       const locks = before.flatMap((lock) => {
-        if (owner(lock) !== owner(actor)) return [lock];
+        if (!sameGroup(lock, actor)) return [lock];
         if (!("boardId" in lock.target) && lock.target.kind !== "notebook-cell") return [lock];
-        const roots = lock.roots?.filter((root) => !keys.has(root));
-        return roots?.length ? [{ ...lock, roots }] : [];
+        // A cell may have been reserved through a now disconnected alias.
+        const roots = lock.target.kind === "notebook-cell" && keys.has(agentWorkKey(lock.target))
+          ? [] : lock.roots?.filter((root) => !keys.has(root));
+        return roots?.length || lock.worker ? [{ ...lock, roots }] : [];
       });
       if (JSON.stringify(locks) !== JSON.stringify(before)) {
         this.syncReleasedFiles(before, locks);
@@ -670,7 +705,7 @@ export class EntityWork {
   }
   releaseOwner(ownerId: string) {
     this.executions.cancelOwner(ownerId);
-    const snapshot = this.release((lock) => owner(lock) === ownerId);
+    const snapshot = this.release((lock) => lock.worker?.id === ownerId, true);
     this.executions.changed();
     return snapshot;
   }
@@ -681,16 +716,20 @@ export class EntityWork {
     this.executions.changed();
     return snapshot;
   }
-  private release(matches: (lock: HeldWork) => boolean) {
+  private release(matches: (lock: HeldWork) => boolean, workerOnly = false) {
+    const keep = (lock: HeldWork): HeldWork[] => {
+      if (!matches(lock)) return [lock];
+      return workerOnly && lock.roots?.length ? [{ ...lock, worker: undefined }] : [];
+    };
     for (const [server, claims] of this.detached) {
-      const remaining = claims.filter(lock => !matches(lock));
+      const remaining = claims.flatMap(keep);
       if (remaining.length) this.detached.set(server, remaining);
       else this.detached.delete(server);
     }
     return this.store.atomic(() => {
       const before = this.held();
-      const locks = before.filter((lock) => !matches(lock));
-      if (locks.length !== before.length) {
+      if (before.some(matches)) {
+        const locks = before.flatMap(keep);
         this.syncReleasedFiles(before, locks);
         this.store.publish("agent.work", undefined, { locks });
       }

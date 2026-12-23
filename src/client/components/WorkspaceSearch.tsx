@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type ReactNode,
   useCallback,
   useEffect,
@@ -42,6 +43,7 @@ import {
   type NotebookSearchContext,
 } from "../jupyter/notebook-search";
 import { api } from "../api";
+import { createNamedFile, matchesFileName, newFileChoices, type NewFileChoice } from "./launcher-documents";
 import { closedDocumentPreview, type ClosedDocument } from "../closed-documents";
 import { useCanvasWorkspace } from "../canvas-workspace";
 import { documentChoices, type NewDocumentKind } from "./WorkspaceColumn";
@@ -58,16 +60,17 @@ type Launcher = {
   recent: ClosedDocument[];
   reopen: (document: ClosedDocument, signal: AbortSignal) => Promise<boolean>;
   create: (kind: NewDocumentKind | "terminal" | "chat") => void;
+  onFileCreated: () => void;
 };
 type LauncherItem = Omit<SearchResult, "target"> & { document: ClosedDocument };
 const launcherActions = [
   { kind: "terminal", label: "Терминал", action: "Открыть терминал", Icon: TerminalWindow },
-  { kind: "chat", label: "Чат", action: "Новый чат с агентом", Icon: Robot },
+  { kind: "chat", label: "Агент", action: "Новый чат с агентом", Icon: Robot },
   ...documentChoices,
 ] as const;
 const actionNames: Record<(typeof launcherActions)[number]["kind"], string[]> = {
   terminal: ["консоль", "shell"],
-  chat: ["агент", "agent"],
+  chat: ["чат", "agent"],
   sql: ["запрос"],
   board: [],
   presentation: ["слайды", "slides"],
@@ -159,7 +162,7 @@ export default function WorkspaceSearch({
   const canvas = useCanvasWorkspace();
   const id = useId();
   const anchor = launcher?.trigger;
-  const inline = Boolean(inlineHost && !launcher);
+  const inline = Boolean(inlineHost);
   const visible = inline || open;
   const [position, setPosition] = useState<{ left: number; top: number; maxHeight: number }>();
   useLayoutEffect(() => {
@@ -188,6 +191,7 @@ export default function WorkspaceSearch({
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [creationError, setCreationError] = useState("");
   const [opening, setOpening] = useState("");
   const [activeKey, setActiveKey] = useState<string>();
   const [activeType, setActiveType] = useState<SearchGroupKey | "all">("all");
@@ -240,10 +244,17 @@ export default function WorkspaceSearch({
   const recent = launcher && !trimmed ? launcher.recent : undefined;
   const suggested = launcher && trimmed ? findLauncherAction(trimmed) : -1;
   const waiting = awaitingMatches && !preview;
-  const showResults = inline ? inlineExpanded
+  const offerCreation = launcher && suggested < 0 && !searching && !error &&
+    !!trimmed && response?.query === trimmed &&
+    !matches.some(group => group.items.some(item => matchesFileName(trimmed, item)));
+  // Keep normal search results first for partial names. An explicit path
+  // takes precedence over unrelated hits on individual words.
+  const createFirst = offerCreation && (!matches.length || trimmed.includes("/"));
+  const choices = offerCreation && (createFirst || activeType === "all") ? newFileChoices(trimmed) : [];
+  const showResults = inline && !launcher ? inlineExpanded
     : recent ? recent.length > 0
-    : !(suggested >= 0 && noMatches);
-  const currentItems = recent ? recent.length > 0 : matches.length > 0;
+    : !(suggested >= 0 && noMatches) && !(launcher && waiting);
+  const currentItems = recent ? recent.length > 0 : matches.length > 0 || choices.length > 0;
   const displayItems = currentItems || Boolean(preview);
   const tabs = [
     {
@@ -257,15 +268,16 @@ export default function WorkspaceSearch({
       total: group.total,
     })),
   ];
-  const showTabs = showResults && !recent && tabs.length > 1;
+  const showTabs = showResults && !recent && !createFirst && tabs.length > 1;
   const visibleGroups = groups.filter(
     (group) => displayedType === "all" || group.type === displayedType,
   );
-  const items: (SearchResult | LauncherItem)[] = recent
+  const resultsByRelevance = visibleGroups
+    .flatMap((group) => group.items)
+    .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0));
+  const items: (SearchResult | LauncherItem | NewFileChoice)[] = recent
     ? recent.map(closedDocumentPreview)
-    : visibleGroups
-        .flatMap((group) => group.items)
-        .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0));
+    : createFirst ? [...choices, ...resultsByRelevance] : [...resultsByRelevance, ...choices];
 
   // Keep the first recent file selected by default. A typed action remains
   // selected when the asynchronous document results arrive.
@@ -393,7 +405,7 @@ export default function WorkspaceSearch({
     if (currentItems && active >= 0)
       document
         .getElementById(`${id}-result-${active}`)
-        ?.scrollIntoView({ block: "nearest" });
+        ?.scrollIntoView?.({ block: "nearest" });
   }, [active, activeType, currentItems, id, response]);
 
   const changeOpen = (value: boolean) => {
@@ -429,12 +441,14 @@ export default function WorkspaceSearch({
     setQuery("");
     setInlineExpanded(false);
     setOpening("");
+    setCreationError("");
   }, [inline, open]);
 
   const editQuery = useCallback((value: string) => {
     navigation.current?.abort();
     pendingOpen.current = null;
     setOpening("");
+    setCreationError("");
     setQuery(value);
   }, []);
 
@@ -461,12 +475,17 @@ export default function WorkspaceSearch({
   }
 
   function runLauncherAction(action: () => void) {
+    if (inline) {
+      dismissInline();
+      action();
+      return;
+    }
     successfulClose.current = true;
     changeOpen(false);
     action();
   }
 
-  async function select(result: SearchResult | LauncherItem, altKey: boolean) {
+  async function select(result: SearchResult | LauncherItem | NewFileChoice, altKey: boolean) {
     if (!currentItems || opening) return;
     // The plus always adds a tab. Regular project search still uses Alt to append.
     const append = Boolean(launcher) || altKey;
@@ -475,8 +494,18 @@ export default function WorkspaceSearch({
     navigation.current = controller;
     setOpening(result.key);
     setError("");
+    setCreationError("");
     try {
-      if ("document" in result) {
+      if ("newFile" in result) {
+        const file = await createNamedFile(result, controller.signal);
+        controller.signal.throwIfAborted();
+        launcher?.onFileCreated();
+        const target = { kind: "file", path: file.path, revision: file.revision } as const;
+        if (projectDocumentFileKind(file.path)) await openMatch(target, true, controller);
+        else pendingOpen.current = () => {
+          if (!controller.signal.aborted) onOpenFile(file, { requestId: crypto.randomUUID(), target }, true);
+        };
+      } else if ("document" in result) {
         const opened = await launcher?.reopen(result.document, controller.signal);
         if (!opened) throw new Error("Не удалось открыть документ.");
       } else {
@@ -496,7 +525,9 @@ export default function WorkspaceSearch({
       successfulClose.current = true;
       changeOpen(false);
     } catch (reason) {
-      if (!controller.signal.aborted)
+      if (!controller.signal.aborted && "newFile" in result)
+        setCreationError(reason instanceof Error ? reason.message : "Не удалось создать файл");
+      else if (!controller.signal.aborted)
         setError(
           reason instanceof Error
             ? reason.message
@@ -587,7 +618,8 @@ export default function WorkspaceSearch({
               ? `${id}-result-${active}`
               : undefined
           }
-          placeholder={launcher ? "Найти файл или выбрать действие" : "Поиск по проекту"}
+          placeholder={launcher ? "Найти или создать файл" : "Поиск по проекту"}
+          readOnly={!!opening}
           maxLength={200}
           autoComplete="off"
           spellCheck={false}
@@ -658,7 +690,7 @@ export default function WorkspaceSearch({
               );
             } else if (event.key === "Enter") {
               event.preventDefault();
-              void select(items[active], event.altKey);
+              if (!event.repeat) void select(items[active], event.altKey);
             }
           }}
         />
@@ -685,11 +717,12 @@ export default function WorkspaceSearch({
           </Dialog.Close>
         )}
       </div>
-      {launcher && (
-        <div className="workspace-launcher-actions" role="group" aria-label="Создать документ или открыть терминал">
+      {launcher && !createFirst && (
+        <div className="workspace-launcher-actions" role="group" aria-label="Создать документ">
           <span className="workspace-search-sr-only" role="status">{action?.action}</span>
           {launcherActions.map(({ kind, action: title, label, Icon }, index) => (
             <IconButton key={kind} label={title} className={index === actionIndex ? "is-active" : ""}
+              disabled={!!opening}
               onClick={() => runLauncherAction(() => launcher.create(kind))}>
               <Icon size={20} />
               <span>{kind === "presentation" ? "Слайды" : label}</span>
@@ -813,7 +846,12 @@ export default function WorkspaceSearch({
               неполными.
             </p>
           )}
-          {(noMatches || preview?.groups.length === 0) && (
+          {creationError && <p className="workspace-search-warning" role="alert">{creationError}</p>}
+          {createFirst && !choices.length ? (
+            <div className="workspace-create-caption" role="status">
+              Укажите имя файла, например отчёты/продажи
+            </div>
+          ) : !choices.length && (noMatches || preview?.groups.length === 0) && (
             <div className="workspace-search-message" role="status">
               <strong>Ничего не найдено</strong>
               <p>Попробуйте другое название или фрагмент текста.</p>
@@ -823,50 +861,57 @@ export default function WorkspaceSearch({
             items.map((result, index) => {
               const Icon = icons[result.group];
               return (
-                <div
-                  key={result.key}
-                  id={`${id}-result-${index}`}
-                  role="option"
-                  aria-selected={active === index}
-                  aria-disabled={Boolean(opening)}
-                  className={`workspace-search-result${active === index ? " is-active" : ""}`}
-                  onMouseMove={() => {
-                    if (!opening) setActive(index);
-                  }}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={(event) => void select(result, event.altKey)}
-                >
-                  <Icon size={21} aria-hidden="true" />
-                  <div className="workspace-search-result-copy">
-                    <strong>{result.title}</strong>
-                    <span className="workspace-search-result-path">
-                      {result.subtitle}
-                    </span>
-                    {result.snippet && (
-                      <p>
-                        {result.snippet.text.slice(0, result.snippet.start)}
-                        <mark>
-                          {result.snippet.text.slice(
-                            result.snippet.start,
-                            result.snippet.end,
-                          )}
-                        </mark>
-                        {result.snippet.text.slice(result.snippet.end)}
-                      </p>
+                <Fragment key={result.key}>
+                  {result === choices[0] && (
+                    <div className="workspace-create-caption" role="status">
+                      Создать файл <span>↑ ↓ выбор · Enter создать</span>
+                    </div>
+                  )}
+                  <div
+                    id={`${id}-result-${index}`}
+                    role="option"
+                    aria-selected={active === index}
+                    aria-disabled={Boolean(opening)}
+                    className={`workspace-search-result${active === index ? " is-active" : ""}`}
+                    data-create={"newFile" in result || undefined}
+                    onMouseMove={() => {
+                      if (!opening) setActive(index);
+                    }}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={(event) => void select(result, event.altKey)}
+                  >
+                    <Icon size={21} aria-hidden="true" />
+                    <div className="workspace-search-result-copy">
+                      <strong>{result.title}</strong>
+                      <span className="workspace-search-result-path">
+                        {result.subtitle}
+                      </span>
+                      {"snippet" in result && result.snippet && (
+                        <p>
+                          {result.snippet.text.slice(0, result.snippet.start)}
+                          <mark>
+                            {result.snippet.text.slice(
+                              result.snippet.start,
+                              result.snippet.end,
+                            )}
+                          </mark>
+                          {result.snippet.text.slice(result.snippet.end)}
+                        </p>
+                      )}
+                    </div>
+                    {opening === result.key ? (
+                      <Spinner />
+                    ) : (
+                      active === index && (
+                        <ArrowElbowDownLeft
+                          size={16}
+                          className="workspace-search-enter"
+                          aria-hidden="true"
+                        />
+                      )
                     )}
                   </div>
-                  {opening === result.key ? (
-                    <Spinner />
-                  ) : (
-                    active === index && (
-                      <ArrowElbowDownLeft
-                        size={16}
-                        className="workspace-search-enter"
-                        aria-hidden="true"
-                      />
-                    )
-                  )}
-                </div>
+                </Fragment>
               );
             })}
           {!recent && displayItems &&
@@ -897,7 +942,7 @@ export default function WorkspaceSearch({
   if (inline && inlineHost) {
     return createPortal(
       <div
-        className="workspace-search-dialog workspace-search-inline"
+        className={`workspace-search-dialog workspace-search-inline${launcher ? " workspace-launcher" : ""}`}
         tabIndex={-1}
         data-expanded={inlineExpanded}
         onBlur={(event) => {
@@ -913,7 +958,7 @@ export default function WorkspaceSearch({
           }
         }}
       >
-        <SearchViewport keepHeight={inlineExpanded}>{content}</SearchViewport>
+        <SearchViewport keepHeight={inlineExpanded && !launcher}>{content}</SearchViewport>
       </div>,
       inlineHost,
     );

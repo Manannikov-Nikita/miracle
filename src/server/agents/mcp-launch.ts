@@ -101,7 +101,7 @@ export function profileMcpSecrets(
 
 export function codexMcpOverrides(
   settings?: AgentMcpSettings,
-  boardOnly = false,
+  scopedWorker = false,
 ) {
   const args: string[] = [];
   function set(name: string, key: string, value: unknown) {
@@ -111,7 +111,7 @@ export function codexMcpOverrides(
     );
   }
   for (const name of settings?.disabled ?? []) set(name, "enabled", false);
-  if (!boardOnly)
+  if (!scopedWorker)
     for (const server of settings?.servers ?? []) {
       if (!server.enabled) continue;
       const { name } = server;
@@ -132,9 +132,9 @@ export function codexMcpOverrides(
 export function claudeMcpOverrides(
   url: string,
   settings?: AgentMcpSettings,
-  boardOnly = false,
+  scopedWorker = false,
 ) {
-  const exclusive = boardOnly || settings?.exclusive;
+  const exclusive = scopedWorker || settings?.exclusive;
   const mcpServers: Record<string, unknown> = {
     miracle: {
       type: "http",
@@ -142,7 +142,7 @@ export function claudeMcpOverrides(
       headers: { Authorization: "Bearer ${MIRACLE_AGENT_MCP_TOKEN}" },
     },
   };
-  if (!boardOnly)
+  if (!scopedWorker)
     for (const server of settings?.servers ?? []) {
       if (!server.enabled) continue;
       if (server.type === "http") {

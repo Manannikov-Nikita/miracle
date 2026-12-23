@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from "react";
 import { useStoreApi, useViewport } from "@xyflow/react";
+import { Funnel } from "@phosphor-icons/react";
 import type { BoardNode } from "../../shared/types";
 import {
   boardSnapTargets,
@@ -18,8 +19,9 @@ import {
 } from "./alignment";
 import { AlignmentGuides } from "./AlignmentGuides";
 import type { CanvasHandle } from "../canvas-workspace";
-import type { StartLinkedChart } from "./board-actions";
+import type { CardPlacementKind, StartCardPlacement } from "./board-actions";
 import type { CanvasPoint } from "./canvas-tools";
+import { visibleTableHeight } from "./flow-nodes";
 import ChartSkeleton from "./ChartSkeleton";
 import "./chart-loading.css";
 
@@ -27,40 +29,59 @@ export const linkedChartSize = { width: 520, height: 340 };
 
 type Placement = {
   sourceId: string;
+  kind: CardPlacementKind;
+  size: { width: number; height: number };
   origin: CanvasPoint;
   alt: boolean;
   pointerId?: number;
 };
 
-const ChartPreview = memo(function ChartPreview() {
+const CardPreview = memo(function CardPreview({
+  kind,
+  size,
+}: Pick<Placement, "kind" | "size">) {
   const { zoom } = useViewport();
   return (
     <div
-      className="board-linked-chart-preview"
+      className="board-card-preview"
+      data-kind={kind}
       aria-hidden="true"
       style={{
-        ...linkedChartSize,
+        ...size,
         transform: `translate(-50%, -50%) scale(${zoom})`,
       }}
     >
-      <div className="board-linked-chart-heading" />
-      <ChartSkeleton count={8} series={[{ color: "var(--board-accent)" }]} />
+      {kind === "chart" ? (
+        <>
+          <div className="board-linked-chart-heading" />
+          <ChartSkeleton
+            count={8}
+            series={[{ color: "var(--board-accent)" }]}
+          />
+        </>
+      ) : (
+        <div className="board-filtered-table-preview">
+          <Funnel size={18} /> Таблица с фильтрами
+        </div>
+      )}
     </div>
   );
 });
 
-export default function LinkedChartPlacement({
+export default function CardPlacement({
   ref,
   active,
   nodes,
+  tableHeights,
   canvas,
   onPlace,
 }: {
-  ref: Ref<StartLinkedChart>;
+  ref: Ref<StartCardPlacement>;
   active: boolean;
   nodes: readonly BoardNode[];
+  tableHeights?: Map<string, number>;
   canvas: RefObject<CanvasHandle | null>;
-  onPlace: (id: string, center: CanvasPoint) => void;
+  onPlace: (id: string, kind: CardPlacementKind, position: CanvasPoint) => void;
 }) {
   const [placement, setPlacement] = useState<Placement>();
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
@@ -77,11 +98,23 @@ export default function LinkedChartPlacement({
   }, [active]);
   useImperativeHandle(
     ref,
-    () => (sourceId, event) => {
+    () => (sourceId, kind, event) => {
+      const source = nodes.find((node) => node.id === sourceId);
+      if (!source) return;
+      const size =
+        kind === "chart"
+          ? linkedChartSize
+          : {
+              width: source.width ?? 480,
+              height:
+                visibleTableHeight(source, tableHeights) ??
+                source.height ??
+                300,
+            };
+      const card = { sourceId, kind, size, alt: event.altKey };
       if ("pointerId" in event) {
         setPlacement({
-          sourceId,
-          alt: event.altKey,
+          ...card,
           origin: { x: event.clientX, y: event.clientY },
           pointerId: event.pointerId,
         });
@@ -91,8 +124,7 @@ export default function LinkedChartPlacement({
           ?.getBoundingClientRect();
         if (bounds)
           setPlacement({
-            sourceId,
-            alt: event.altKey,
+            ...card,
             origin: {
               x: bounds.left + bounds.width / 2,
               y: bounds.top + bounds.height / 2,
@@ -100,35 +132,37 @@ export default function LinkedChartPlacement({
           });
       }
     },
-    [],
+    [nodes, tableHeights],
   );
 
   const place = useEffectEvent(onPlace);
-  const resolve = useEffectEvent((point: CanvasPoint, alt: boolean) => {
-    const handle = canvas.current!;
-    const center = handle.screenToCanvas(point);
-    const zoom = handle.toolAppearance?.().zoom ?? 1;
-    const { width, height } = linkedChartSize;
-    const x = center.x - width / 2;
-    const y = center.y - height / 2;
-    const { dx, dy, guides } = alt
-      ? { dx: 0, dy: 0, guides: [] }
-      : snapBoardBounds(
-          { x, y, right: x + width, bottom: y + height },
-          targets,
-          zoom,
-        );
-    return {
-      center: { x: center.x + dx, y: center.y + dy },
-      screen: { x: point.x + dx * zoom, y: point.y + dy * zoom },
-      guides,
-    };
-  });
+  const resolve = useEffectEvent(
+    (point: CanvasPoint, alt: boolean, size: Placement["size"]) => {
+      const handle = canvas.current!;
+      const center = handle.screenToCanvas(point);
+      const zoom = handle.toolAppearance?.().zoom ?? 1;
+      const { width, height } = size;
+      const x = center.x - width / 2;
+      const y = center.y - height / 2;
+      const { dx, dy, guides } = alt
+        ? { dx: 0, dy: 0, guides: [] }
+        : snapBoardBounds(
+            { x, y, right: x + width, bottom: y + height },
+            targets,
+            zoom,
+          );
+      return {
+        position: { x: x + dx, y: y + dy },
+        screen: { x: point.x + dx * zoom, y: point.y + dy * zoom },
+        guides,
+      };
+    },
+  );
   useLayoutEffect(() => {
     const target = anchor.current;
     const layer = target?.parentElement;
     if (!placement || !target || !layer) return;
-    const { sourceId, origin } = placement;
+    const { sourceId, kind, size, origin } = placement;
     let pointer = placement.pointerId;
     let firstPress = pointer !== undefined;
     let alt = placement.alt;
@@ -151,14 +185,14 @@ export default function LinkedChartPlacement({
     const drop = () => {
       cancel();
       if (canvas.current && accepts(point))
-        place(sourceId, resolve(point, alt).center);
+        place(sourceId, kind, resolve(point, alt, size).position);
     };
 
     // Move just the preview layer. Don't rerender the workspace or ask the
     // table for chart data until the user actually places the card.
     const paint = () => {
       frame = 0;
-      const { screen, guides } = resolve(point, alt);
+      const { screen, guides } = resolve(point, alt, size);
       const bounds = layer.getBoundingClientRect();
       target.style.transform = `translate3d(${screen.x - bounds.left}px, ${screen.y - bounds.top}px, 0)`;
       setGuides((previous) =>
@@ -193,7 +227,7 @@ export default function LinkedChartPlacement({
     const up = (event: PointerEvent) => {
       if (event.pointerId !== pointer || event.button !== 0) return;
       move(event);
-      // A tap on + picks up the card. A drag places it on this release.
+      // A tap picks up the card. A drag places it on this release.
       if (firstPress) {
         firstPress = false;
         pointer = undefined;
@@ -254,14 +288,15 @@ export default function LinkedChartPlacement({
   }, [placement, canvas, flow]);
 
   return placement ? (
-    <div className="board-linked-chart-placement nodrag nopan">
-      <div ref={anchor} className="board-linked-chart-anchor">
-        <ChartPreview />
+    <div className="board-card-placement nodrag nopan">
+      <div ref={anchor} className="board-card-anchor">
+        <CardPreview kind={placement.kind} size={placement.size} />
       </div>
       {guides.length > 0 && <AlignmentGuides guides={guides} />}
       <span className="board-screen-reader-status" role="status">
-        Выберите место указателем или стрелками. Enter — разместить график, Esc
-        — отменить.
+        Выберите место указателем или стрелками. Enter — разместить{" "}
+        {placement.kind === "chart" ? "график" : "таблицу с фильтрами"}, Esc —
+        отменить.
       </span>
     </div>
   ) : null;

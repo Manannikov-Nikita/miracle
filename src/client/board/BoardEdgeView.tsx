@@ -1,4 +1,4 @@
-import { agentWorkColor, chatWorkColor, type AgentEntityWork } from "../../shared/agent-work";
+import { chatWorkColor, type AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import {
   useEffect,
@@ -34,6 +34,8 @@ export type { BoardEdgeGeometryPatch } from "./edge-geometry";
 
 export type BoardEdgeViewData = {
   edge: BoardEdge;
+  inSelection?: boolean;
+  grouped?: boolean;
   editable: boolean;
   work?: AgentEntityWork;
   editing: boolean;
@@ -288,7 +290,7 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
     edge: data?.edge,
     scope: data?.gestureScope,
     geometry: canonical,
-    enabled: !!data?.editable && !data.editing,
+    enabled: !!data?.editable && !data.editing && (!data.grouped || !!props.selected),
     path: measuredPath,
     bendPoint: edgeBendPoint(canonical, data?.edge.appearance, data?.edge.bend),
     onCommit: data?.onGeometryChange,
@@ -343,9 +345,7 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
   }, [data?.edge.label, data?.editing, props.selected, data?.editable]);
   if (!data) return null;
   const appearance = edgeAppearance(data.edge.appearance);
-  const workColor = data.work?.worker
-    ? agentWorkColor(data.work.worker.color)
-    : data.work && chatWorkColor(data.work.chatId);
+  const workColor = data.work && chatWorkColor(data.work.chatId);
   const measured =
     labelPoint?.path === path && labelPoint.position === labelPosition;
   const anchorX = previewAnchor?.x ?? (measured ? labelPoint.x : fallbackX);
@@ -366,12 +366,13 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
   return (
     <>
       <defs>
+        {/* Anchor inside the triangle so it covers the round line cap up to 3 px. */}
         <marker
           id={markerId}
           viewBox="0 0 8 8"
           markerWidth={8 + appearance.width * 2}
           markerHeight={8 + appearance.width * 2}
-          refX="8"
+          refX="6"
           refY="4"
           orient="auto-start-reverse"
           markerUnits="userSpaceOnUse"
@@ -410,7 +411,7 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
             pointerEvents="none"
           />
         )}
-        {props.selected && (
+        {(props.selected || data.inSelection) && (
           <path
             className="board-edge-selection"
             d={path}
@@ -462,7 +463,7 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
           y={y}
           zoom={zoom}
           scale={labelScale}
-          selected={!!props.selected}
+          selected={!!props.selected || !!data.inSelection}
           gestures={gestures}
           labelRef={labelRef}
           onKeyboardFinish={() => {

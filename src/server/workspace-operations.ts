@@ -1064,10 +1064,10 @@ export class WorkspaceOperations {
             if (
               patch.data &&
               !Object.hasOwn(patch.data, "textRuns") &&
-              node.data?.kind === "text" &&
+              (node.data?.kind === "text" || node.data?.kind === "note") &&
               node.data.textRuns?.length
             ) {
-              if (data.kind !== "text") delete data.textRuns;
+              if (data.kind !== "text" && data.kind !== "note") delete data.textRuns;
               else if (
                 typeof node.data.text === "string" &&
                 typeof data.text === "string" &&

@@ -721,8 +721,7 @@ export function createJupyterAgentService(
       const cellId = notebookCellId(getCell(current, position), position, current.last_modified);
       Object.assign(state!, { cellId, cellIndex: position });
       runtime.notifyAgentExecution(state!);
-      // Executing the cell will persist its outputs in the notebook.
-      await runtime.claimNotebook(connectionId, path, undefined, signal);
+      await runtime.claimNotebook(connectionId, path, cellId, signal);
       const kernel = await runtime.agentKernel(connectionId, chat, action.kernelName, path);
       state!.phase = "waiting";
       const { execution, doc, index } = await executeNotebookCell(runtime, connectionId, path, cellId, kernel.id, {

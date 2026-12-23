@@ -1,6 +1,7 @@
 // Publishes verified native artifacts from a release checkout or the tag workflow.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 const [tag, directory] = process.argv.slice(2);
 if (!/^v\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?$/.test(tag || "") || !directory)
@@ -24,6 +25,23 @@ function currentStandId() {
   return status.id;
 }
 
+function macInstaller(version, output, beta) {
+  const zip = `Miracle-${version}-macos-arm64.zip`;
+  const digest = createHash("sha256").update(readFileSync(join(output, zip))).digest("hex");
+  if (readFileSync(join(output, zip + ".sha256"), "utf8").trim() !== `${digest}  ${zip}`)
+    throw Error("macOS ZIP checksum mismatch");
+  const name = beta ? "install-macos-beta.sh" : "install-macos.sh";
+  const body = readFileSync(join(checkout, "release", "install-macos.sh.in"), "utf8")
+    .replaceAll("__PRODUCT__", beta ? "Miracle Beta" : "Miracle")
+    .replaceAll("__INSTALLER__", name)
+    .replaceAll("__VERSION__", version)
+    .replaceAll("__SHA256__", digest);
+  const path = join(output, name);
+  writeFileSync(path, body);
+  writeFileSync(path + ".sha256", createHash("sha256").update(body).digest("hex") + "  " + name + "\n");
+  return [path, path + ".sha256"];
+}
+
 function publish() {
   const existing = spawnSync("gh", ["release", "view", tag], {
     cwd: checkout,
@@ -44,15 +62,14 @@ function publish() {
   );
   files.push(join(output, "install.sh"));
   const beta = version.includes("-beta.");
-  if (beta) {
-    for (const target of ["macos-arm64", "windows-x64"]) {
-      const archive = join(output, `Miracle-${version}-${target}.zip`);
-      files.push(archive, archive + ".sha256");
-    }
+  for (const target of ["macos-arm64", "windows-x64"]) {
+    const archive = join(output, `Miracle-${version}-${target}.zip`);
+    files.push(archive, archive + ".sha256");
   }
   for (const file of files)
     if (!statSync(file).isFile())
       throw Error("Missing verified release artifact: " + file);
+  files.push(...macInstaller(version, output, beta));
   const notes = join(checkout, ".github/release-notes", version + ".md");
   let hasNotes = false;
   try {

@@ -35,6 +35,7 @@ export type ColorPickerProps = {
   label: string;
   disabled?: boolean;
   allowTransparent?: boolean;
+  transparentLabel?: string;
   compact?: boolean;
   className?: string;
   addTrigger?: boolean;
@@ -63,6 +64,7 @@ export default function ColorPicker({
   label,
   disabled = false,
   allowTransparent = false,
+  transparentLabel = "Без заливки",
   compact = false,
   className = "",
   addTrigger = false,
@@ -93,6 +95,10 @@ export default function ColorPicker({
   const id = useId();
   const palette = useSavedColors();
   const color = rgbToHex(hsvToRgb(hsv));
+  const triggerDescription = compact && !addTrigger
+    ? defaultOption?.selected ? defaultOption.label
+      : transparent ? transparentLabel : (normalizeHex(value) ?? color).toUpperCase()
+    : undefined;
   const isSaved = palette.colors.some(
     (saved) => normalizeHex(saved.color) === color,
   );
@@ -193,6 +199,13 @@ export default function ColorPicker({
     return true;
   };
   const choose = (next: string, intent?: HSV) => {
+    if (allowTransparent && next === "transparent") {
+      if (disabled || (!confirmation && onChange(next) === false)) return false;
+      if (confirmation && defaultOption) setPickedCustom(true);
+      setTransparent(true);
+      lastEmitted.current = next;
+      return true;
+    }
     const rgb = hexToRgb(next);
     return rgb ? changeHsv(intent ?? rgbToHsv(rgb, hsv)) : false;
   };
@@ -247,7 +260,7 @@ export default function ColorPicker({
           ref={trigger}
           className={`miracle-color-trigger nokey nodrag ${compact ? "is-compact" : ""} ${addTrigger ? "is-add" : ""} ${className}`}
           aria-label={label}
-          aria-description={compact && defaultOption?.selected ? defaultOption.label : undefined}
+          aria-description={triggerDescription}
           title={compact && defaultOption?.selected ? `${label} · ${defaultOption.label}` : label}
           disabled={disabled}
           onPointerDown={(event) => event.stopPropagation()}
@@ -276,7 +289,7 @@ export default function ColorPicker({
               {!compact && (
                 <span className="miracle-color-trigger-value">
                   {transparent
-                    ? "Без заливки"
+                    ? transparentLabel
                     : (normalizeHex(value) ?? color).toUpperCase()}
                 </span>
               )}
@@ -349,29 +362,12 @@ export default function ColorPicker({
           )}
           {!paletteEditor && (
             <ColorSwatches
-              current={transparent || defaultSelected ? null : color}
+              current={transparent ? "transparent" : defaultSelected ? null : color}
               select={choose}
               saved={palette.colors}
               paletteId={paletteId}
+              transparentLabel={allowTransparent ? transparentLabel : undefined}
             />
-          )}
-          {allowTransparent && (
-            <button
-              type="button"
-              className="miracle-color-no-fill"
-              aria-label="Без заливки"
-              aria-pressed={transparent}
-              onClick={() => {
-                if (confirmation || onChange("transparent") !== false) {
-                  if (confirmation && defaultOption) setPickedCustom(true);
-                  setTransparent(true);
-                  lastEmitted.current = "transparent";
-                }
-              }}
-            >
-              <span className="miracle-color-chip is-transparent" />
-              Без заливки{transparent && <Check size={14} />}
-            </button>
           )}
           <div className="miracle-color-custom">
             {!paletteEditor && <div className="miracle-color-current">
@@ -388,7 +384,7 @@ export default function ColorPicker({
                   className={`miracle-color-preview ${transparent ? "is-transparent" : ""}`}
                   aria-label={
                     transparent
-                      ? "Текущий цвет без заливки"
+                      ? `Текущий цвет ${transparentLabel.toLowerCase()}`
                       : `Текущий цвет ${color.toUpperCase()}`
                   }
                   style={transparent ? undefined : { backgroundColor: color }}
@@ -398,7 +394,7 @@ export default function ColorPicker({
                   className="miracle-color-trigger-value"
                   id={`${id}-value`}
                 >
-                  {transparent ? "Без заливки" : color.toUpperCase()}
+                  {transparent ? transparentLabel : color.toUpperCase()}
                 </span>
                 <CaretDown size={14} aria-hidden="true" />
               </button>

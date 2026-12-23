@@ -514,3 +514,37 @@
   min-height: 60px;
   padding: 12px;
 }
+.workspace-launcher.workspace-search-inline {
+  position: relative;
+  inset: auto;
+  transform: none;
+  width: 100%;
+  max-height: min(610px, 75dvh);
+  box-shadow: 0 8px 26px #0002;
+}
+.workspace-launcher.workspace-search-inline .workspace-search-input-row {
+  border-bottom-color: var(--border);
+}
+.workspace-launcher-actions .icon-button {
+  min-width: 0;
+  padding-inline: 2px;
+}
+.workspace-create-caption {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 6px 8px 8px;
+  font-size: 13px;
+  color: var(--text);
+}
+.workspace-create-caption span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.workspace-launcher .workspace-search-result[data-create] {
+  padding-block: 5px;
+}
+.workspace-launcher .workspace-search-result[data-create] + .workspace-search-result:not([data-create]) {
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+}

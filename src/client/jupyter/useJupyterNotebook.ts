@@ -137,28 +137,52 @@ function preferredKernel(kernels: JupyterKernelSpec[], model: JupyterNotebookMod
   return kernels.find((spec) => spec.name === preferred)?.name ?? kernels[0]?.name ?? "";
 }
 
-// Two writers can independently update different cells on the same saved notebook.
-// Only rebase when the ordered native IDs and notebook metadata still agree.
-function mergeSeparateCellEdits(base: JupyterNotebook, local: JupyterNotebook, remote: JupyterNotebook) {
+function onlyOutputChanged(old: JupyterCell, next: JupyterCell) {
+  return old.cell_type === "code" && notebookCellsEqual(old, {
+    ...next, outputs: old.outputs, execution_count: old.execution_count,
+  });
+}
+
+// Keep the local cell order and keys. Apply remote edits by ID only when the
+// server still has the saved structure, including the order of native IDs.
+function mergeSeparateCellEdits(
+  base: JupyterNotebook, local: JupyterNotebook, remote: JupyterNotebook,
+  runningAt: (index: number) => boolean,
+) {
   const { cells: before, ...header } = base;
   const { cells: mine, ...localHeader } = local;
-  const { cells: theirs, ...remoteHeader } = remote;
-  if (before.length !== mine.length || before.length !== theirs.length ||
-    !jsonValuesEqual(header, localHeader) || !jsonValuesEqual(header, remoteHeader)) return;
-  const cells: JupyterCell[] = [];
-  const seen = new Set<string>();
-  let localEdits = false, remoteEdits = false;
-  for (const [i, old] of before.entries()) {
-    if (!old.id || seen.has(old.id) || old.id !== mine[i].id || old.id !== theirs[i].id) return;
-    seen.add(old.id);
-    const changedHere = old !== mine[i] && !notebookCellsEqual(old, mine[i]);
-    const changedThere = !notebookCellsEqual(old, theirs[i]);
-    if (changedHere && changedThere) return;
-    localEdits ||= changedHere;
-    remoteEdits ||= changedThere;
-    cells.push(changedHere ? mine[i] : theirs[i]);
+  const { cells: theirs } = remote;
+  if (before.length !== theirs.length || !jsonValuesEqual(header, localHeader)) return;
+  const positions = new Map<string, number>();
+  for (const [i, cell] of mine.entries()) {
+    if (!cell.id) continue;
+    if (positions.has(cell.id)) return;
+    positions.set(cell.id, i);
   }
-  if (localEdits && remoteEdits) return { ...remote, cells };
+  const cells = [...mine];
+  const seen = new Set<string>();
+  let remoteEdits = false;
+  for (const [i, old] of before.entries()) {
+    const updated = theirs[i];
+    if (old.id !== updated.id || (old.id && seen.has(old.id))) return;
+    if (old.id) seen.add(old.id);
+    if (notebookCellsEqual(old, updated)) continue;
+    // Legacy cells have no stable IDs. A submitted job pins its index until
+    // completion. Otherwise only the original, unmoved cell can take output.
+    if (!old.id && ((!runningAt(i) && old !== mine[i]) || !onlyOutputChanged(old, updated))) return;
+    const index = old.id ? positions.get(old.id) : i;
+    if (index === undefined || !mine[index]) return;
+    const current = mine[index];
+    if (old === current || notebookCellsEqual(old, current)) {
+      cells[index] = updated;
+    } else {
+      // The output event may beat the execution receipt while the user types.
+      if (!notebookCellsEqual(old, { ...current, source: old.source }) || !onlyOutputChanged(old, updated)) return;
+      cells[index] = { ...updated, source: current.source };
+    }
+    remoteEdits = true;
+  }
+  if (remoteEdits) return { ...remote, cells };
 }
 
 export function useNotebookEditor(session: NotebookConnection, initial?: JupyterNotebookModel) {
@@ -361,6 +385,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   // An insertion or removal also moves every following cell to a different index.
   function shiftsLockedCell(from: number) {
     const active = liveCellLocks(), doc = scope.document;
+    if (scope.run && scope.keys.some((key, index) => index >= from && scope.run?.jobs.has(key))) return true;
     return !!doc && !!active.size && doc.content.cells.some((cell, i) =>
       i >= from && active.has(notebookCellLockId(notebookCellId(cell, i, doc.last_modified))));
   }
@@ -445,8 +470,12 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
           setRemoteNotice("");
           return;
         }
+        // A rerun after a kernel restart can write the same output and count.
+        // Advance only if the event revision and the full saved data agree.
+        const executionEcho = !scope.remoteConflict && model.last_modified === checkRemote.revision &&
+          ((scope.run && [...scope.run.jobs.values()].some(job => job.sent)) || liveCellLocks().size > 0);
         if (
-          (model.last_modified === lastModified ||
+          (model.last_modified === lastModified || executionEcho ||
             scope.verifyRenamedContent) &&
           notebookContentsEqual(model.content, scope.savedContent)
         ) {
@@ -455,7 +484,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
             scope.rejectedWriteAt = undefined;
             setSaveError("");
           }
-          if (scope.verifyRenamedContent) {
+          if (scope.verifyRenamedContent || executionEcho) {
             scope.verifyRenamedContent = false;
             setDocument({
               ...scope.document,
@@ -470,7 +499,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
           editVersion !== localEditVersion.current
         ) {
           const merged = !scope.verifyRenamedContent && (!operation.current || scope.run) && scope.savedContent &&
-            mergeSeparateCellEdits(scope.savedContent, scope.document.content, model.content);
+            mergeSeparateCellEdits(scope.savedContent, scope.document.content, model.content,
+              index => !!scope.run?.jobs.get(scope.keys[index])?.sent);
           if (merged) {
             scope.remoteConflict = false;
             scope.unconfirmedWrite = null;
@@ -858,17 +888,15 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     setDocument({ ...doc, content: { ...doc.content, cells } });
   }
   function editCell(index: number, source: string) {
-    const run = scope.run;
-    const doc = currentDocument(true, run && !run.jobs.has(scope.keys[index]) ? run.ticket : undefined),
+    const doc = currentDocument(true, scope.run?.ticket),
       cell = doc?.content.cells[index];
     if (!doc || !cell || cellWorkAt(index, true) || sourceText(cell.source) === source) return;
     const cells = [...doc.content.cells];
     cells[index] = { ...cell, source };
     setCells(doc, cells);
   }
-  function insertCell(index: number, template?: JupyterCell, afterRun = false) {
-    const append = afterRun && index === scope.document?.content.cells.length;
-    const doc = currentDocument(true, append ? scope.run?.ticket : undefined);
+  function insertCell(index: number, template?: JupyterCell) {
+    const doc = currentDocument(true, scope.run?.ticket);
     if (
       !doc ||
       !Number.isInteger(index) ||
@@ -888,7 +916,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     return insertCell(scope.document?.content.cells.length ?? 0);
   }
   function deleteCell(index: number) {
-    const doc = currentDocument(),
+    const doc = currentDocument(true, scope.run?.ticket),
       cell = doc?.content.cells[index];
     if (!doc || !cell || shiftsLockedCell(index)) return false;
     const cells = [...doc.content.cells],
@@ -907,7 +935,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     return true;
   }
   function undoDeleteCell() {
-    const doc = currentDocument();
+    const doc = currentDocument(true, scope.run?.ticket);
     if (!doc) return null;
     const last = scope.deleted.at(-1);
     if (!last) return null;
@@ -929,13 +957,13 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     return index;
   }
   function copyCell(index: number) {
-    const cell = currentDocument(false)?.content.cells[index];
+    const cell = currentDocument(false, scope.run?.ticket)?.content.cells[index];
     if (!cell) return false;
     transport.clipboard = structuredClone(cell);
     return true;
   }
   function cutCell(index: number) {
-    return !!currentDocument() && copyCell(index) && deleteCell(index);
+    return !!currentDocument(true, scope.run?.ticket) && !shiftsLockedCell(index) && copyCell(index) && deleteCell(index);
   }
   function pasteCell(index: number, clipboardText?: string) {
     const cell = transport.clipboard;
@@ -947,9 +975,9 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     return insertCell(index, cell);
   }
   function changeCellType(index: number, type: "code" | "markdown") {
-    const doc = currentDocument(),
+    const doc = currentDocument(true, scope.run?.ticket),
       cell = doc?.content.cells[index];
-    if (!doc || !cell || cellWorkAt(index, true)) return false;
+    if (!doc || !cell || cellWorkAt(index, true) || scope.run?.jobs.has(scope.keys[index])) return false;
     if (cell.cell_type !== type) {
       const cells = [...doc.content.cells];
       cells[index] = asCellType(cell, type);
@@ -958,8 +986,9 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     return true;
   }
   function moveCell(index: number, direction: -1 | 1) {
-    const doc = currentDocument(),
+    const doc = currentDocument(true, scope.run?.ticket),
       to = index + direction;
+    if (scope.run?.jobs.has(scope.keys[index]) || scope.run?.jobs.has(scope.keys[to])) return false;
     if (!doc?.content.cells[index] || !doc.content.cells[to] || cellWorkAt(index, true) || cellWorkAt(to, true)) return false;
     const cells = [...doc.content.cells],
       keys = [...scope.keys];
@@ -969,7 +998,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     return true;
   }
   function splitCell(index: number, pos: number) {
-    const doc = currentDocument(),
+    const doc = currentDocument(true, scope.run?.ticket),
       cell = doc?.content.cells[index];
     if (!doc || !cell || shiftsLockedCell(index)) return false;
     const split = splitNotebookCell(cell, doc.content.nbformat_minor, pos);
@@ -982,7 +1011,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     return true;
   }
   function mergeCellBelow(index: number) {
-    const doc = currentDocument(),
+    const doc = currentDocument(true, scope.run?.ticket),
       first = doc?.content.cells[index],
       second = doc?.content.cells[index + 1];
     if (!doc || !first || !second || shiftsLockedCell(index)) return false;
@@ -1102,8 +1131,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       }
       if (scope.remoteConflict || scope.verifyRenamedContent)
         throw new Error("Проверьте изменения ноутбука на сервере перед выполнением.");
-      if (current.content === scope.savedContent && !scope.write) break;
-      if (!(await save())) {
+      if (saveableContent(current) === scope.savedContent && !scope.write) break;
+      if (!(await savePending())) {
         if (scope.checkingRemote || (scope.document && lockedDraft(scope.document))) continue;
         throw new Error("Не удалось сохранить ноутбук перед выполнением ячейки.");
       }
@@ -1310,8 +1339,27 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     });
   }
 
-  // Contents writes use the notebook revision independently of kernel requests.
-  // An execute or run-all ticket can keep working while this snapshot is saved.
+  // Keep the submitted source on disk until Python has committed its output.
+  // A sibling can still save and run without sending the in-flight cell draft.
+  function saveableContent(doc: JupyterNotebookModel): JupyterNotebook {
+    const saved = scope.savedContent, run = scope.run;
+    if (!run || !saved || doc.content === saved) return doc.content;
+    let cells: JupyterCell[] | undefined;
+    for (const job of run.jobs.values()) {
+      if (!job.sent) continue;
+      const index = scope.keys.indexOf(job.key);
+      const previous = saved.cells[index], current = doc.content.cells[index];
+      if (!previous || !current || previous === current ||
+          sourceText(previous.source) === sourceText(current.source)) continue;
+      cells ??= [...doc.content.cells];
+      cells[index] = previous;
+    }
+    if (!cells) return doc.content;
+    if (cells.length === saved.cells.length && doc.content.metadata === saved.metadata &&
+        cells.every((cell, index) => cell === saved.cells[index])) return saved;
+    return { ...doc.content, cells };
+  }
+
   function writableSnapshot() {
     if (
       scope.rename ||
@@ -1321,17 +1369,25 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       (scope.document && scope.document.content !== scope.savedContent && lockedDraft(scope.document))
     )
       return null;
-    return currentDocument(true, scope.run?.ticket);
+    const doc = currentDocument(true, scope.run?.ticket);
+    if (!doc) return null;
+    const content = saveableContent(doc);
+    return content === doc.content ? doc : { ...doc, content };
   }
 
   async function save(): Promise<boolean> {
+    const ok = await savePending();
+    return ok && (!scope.run || !scope.document || saveableContent(scope.document) === scope.document.content);
+  }
+
+  async function savePending(): Promise<boolean> {
     if (scope.rename) await scope.rename.catch(() => {});
     const snapshot = writableSnapshot();
     if (!snapshot) return false;
     if (scope.write) {
       // Multiple explicit saves join this write and flush only the latest draft.
       const current = scope.write;
-      current.queued ??= current.done.then((ok) => ok && save());
+      current.queued ??= current.done.then((ok) => ok && savePending());
       return current.queued;
     }
     if (snapshot.content === scope.savedContent) return true;
@@ -1423,7 +1479,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     });
     return scope.rename;
   }
-  const canSave = !renaming && !!writableSnapshot();
+  const snapshot = !renaming && writableSnapshot();
+  const canSave = !!snapshot && (!dirty || snapshot.content !== scope.savedContent);
   const persistenceError =
     saveError ||
     (dirty && (scope.remoteConflict || scope.verifyRenamedContent)
@@ -1452,6 +1509,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     document,
     busy: transport.busy || busy,
     agentWork,
+    tabWork: agentWork ?? cellLocks.values().next().value,
     cellWorkAt,
     hasCellWork: cellLocks.size > 0,
     selectedCellKey,

@@ -976,8 +976,7 @@ it("compacts only a saved native thread and never builds an ordinary prompt", as
 });
 
 it("times out a silent worker, revokes its rights and starts the next queued assignment", async () => {
-  // Only a writer reserves the node. Codex proposal workers can read it concurrently.
-  const root = chat("saved", "claude");
+  const root = chat("saved", "codex");
   await begin(root.id);
   const active = manager.active!;
   const board = manager.operations.createBoard({

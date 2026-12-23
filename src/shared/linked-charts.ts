@@ -4,6 +4,13 @@ import type {
   BoardDocument,
   TableSpec,
 } from "./types.js";
+import { visualTableResultColumns } from "./board-table-layout.js";
+import { isDateColumn } from "./column-types.js";
+import {
+  rebindVisualTableColumns,
+  type LinkedGridLayout,
+  type VisualTableSpec,
+} from "./visual-table.js";
 
 export function isChartSource(node: BoardNode) {
   return (
@@ -31,6 +38,87 @@ function chartLayout(table?: TableSpec) {
   return layout;
 }
 
+/** Keep user changes local while continuing to resolve the owner's rows on every refresh. */
+export function linkedGridLayout(
+  grid: VisualTableSpec,
+  edited: VisualTableSpec,
+  previous?: LinkedGridLayout,
+): LinkedGridLayout {
+  const changedColumns = edited.columns.some((column, i) => {
+    const before = grid.columns[i];
+    return (
+      column.id !== before?.id ||
+      column.name !== before.name ||
+      column.width !== before.width ||
+      column.summary !== before.summary
+    );
+  });
+  return {
+    sort: edited.sort,
+    filters: edited.filters,
+    columns: changedColumns
+      ? edited.columns.map(({ id, name, width, summary }) => ({
+          id,
+          name,
+          width,
+          summary,
+        }))
+      : previous?.columns,
+  };
+}
+
+function resolveGrid(
+  grid?: VisualTableSpec,
+  view?: BoardNodeData["linkedView"],
+) {
+  if (!grid || !view) return grid;
+  const { grid: local, table } = view;
+  // An SQL owner can acquire its first editable sheet after a link was
+  // filtered. The sheet evaluator reads its own filters and input sort.
+  if (!local) {
+    const sort = !table.pivot && !table.reshape && table.sort;
+    const column = sort && visualTableResultColumns(grid).find(({ id }) => id === sort.column);
+    const chronological = column && isDateColumn(column, table.columns?.[column.id]?.dataType);
+    return {
+      ...grid,
+      filters: table.filters?.map(({ column, ...filter }) => ({
+        ...filter,
+        columnId: column,
+        ...(filter.op === "neq" && { includeNull: true as const }),
+      })),
+      sort: sort
+        ? {
+            columnId: sort.column,
+            direction: sort.direction,
+            ...(chronological && { semanticType: "date" as const }),
+          }
+        : undefined,
+    };
+  }
+  let columns = grid.columns;
+  if (local.columns) {
+    // Drop removed columns and include new ones. Never restore stale formulas.
+    const remaining = new Map(columns.map((column) => [column.id, column]));
+    const reordered = local.columns.flatMap(({ id, name, width, summary }) => {
+      const current = remaining.get(id);
+      if (!current) return [];
+      remaining.delete(id);
+      return [{ ...current, name, width, summary }];
+    });
+    try {
+      columns = rebindVisualTableColumns(columns, [
+        ...reordered,
+        ...remaining.values(),
+      ]);
+    } catch {
+      // The owner may have a broken formula. Let the grid report it without
+      // throwing during canvas rendering or writing back a different formula.
+      columns = grid.columns;
+    }
+  }
+  return { ...grid, columns, sort: local.sort, filters: local.filters };
+}
+
 const derived = new WeakMap<
   BoardNodeData,
   WeakMap<BoardNodeData, BoardNodeData>
@@ -51,9 +139,9 @@ export function resolveChart(node: BoardNode, owner?: BoardNode): BoardNode {
       kind: data.kind as "result" | "table",
       source: data.source,
       resultSetId: data.resultSetId,
-      visualTable: data.visualTable,
+      visualTable: resolveGrid(data.visualTable, node.data.linkedView),
       visualTableEnabled: data.visualTableEnabled,
-      table: chartLayout(data.table),
+      table: node.data.linkedView?.table ?? chartLayout(data.table),
     };
     family.set(node.data, resolved);
   }
@@ -86,11 +174,18 @@ export function compactChart(node: BoardNode): BoardNode {
     sourceOnly,
     ...props
   } = node.data;
-  return { ...node, data: { ...props, kind: "table", view: "chart" } };
+  return {
+    ...node,
+    data: {
+      ...props,
+      kind: "table",
+      view: props.view === "table" ? "table" : "chart",
+    },
+  };
 }
 
 export function detachChart(resolved: BoardNode): BoardNode {
-  const { linkedTableId, ...data } = resolved.data;
+  const { linkedTableId, linkedView, ...data } = resolved.data;
   return { ...resolved, data };
 }
 

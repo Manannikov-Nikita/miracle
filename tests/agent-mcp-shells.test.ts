@@ -42,7 +42,7 @@ const settings: AgentMcpSettings = {
 // the same local JSON protocol fixture as the context adapter tests.
 async function launch(
   provider: AgentProvider,
-  options: { boardOnly?: boolean; exclusive?: boolean } = {},
+  options: { workerMode?: "read" | "edit"; exclusive?: boolean; approvalPolicy?: string } = {},
 ) {
   const cwd = await mkdtemp(join(tmpdir(), "miracle-shells-"));
   try {
@@ -74,10 +74,11 @@ async function launch(
         "DOCS_REGION=fixture-env-value",
         quote(process.execPath),
         quote(wrapper),
+        ...(options.approvalPolicy ? ["-a", options.approvalPolicy] : []),
       ].join(" "),
       cwd,
       prompt: "Fixture",
-      boardOnly: options.boardOnly,
+      workerMode: options.workerMode,
       mcp: miracle,
       mcpSettings: { ...settings, exclusive: options.exclusive },
       onEvent() {},
@@ -158,9 +159,9 @@ it.each([false, true])(
 );
 
 it.each(["codex", "claude"] as const)(
-  "keeps added MCP servers out of %s board workers",
+  "keeps added MCP servers out of %s writers",
   async (provider) => {
-    const args = await launch(provider, { boardOnly: true });
+    const args = await launch(provider, { workerMode: "edit" });
     if (provider === "claude") {
       expect(args).toContain("--strict-mcp-config");
       expect(Object.keys(claudeServers(args))).toEqual(["miracle"]);
@@ -170,6 +171,25 @@ it.each(["codex", "claude"] as const)(
           key.startsWith("miracle."),
         ),
       ).toBe(true);
+    }
+  },
+);
+
+it.each([undefined, "on-request"] as const)(
+  "inherits the parent Codex approval policy (%s) without granting native editing tools",
+  async approvalPolicy => {
+    const root = await launch("codex", { approvalPolicy });
+    const writer = await launch("codex", { approvalPolicy, workerMode: "edit" });
+    const reader = await launch("codex", { approvalPolicy, workerMode: "read" });
+    const policies = (args: string[]) => args.filter(arg => arg.startsWith("approval_policy="));
+    expect(policies(root)).toEqual(approvalPolicy ? ['approval_policy="on-request"'] : []);
+    expect(policies(writer)).toEqual(policies(root));
+    expect(policies(reader).at(-1)).toBe('approval_policy="never"');
+    for (const args of [reader, writer]) {
+      expect(args).toEqual(expect.arrayContaining([
+        'sandbox_mode="read-only"', "features.shell_tool=false", "features.unified_exec=false",
+        "features.multi_agent=false", "features.multi_agent_v2=false", 'web_search="disabled"',
+      ]));
     }
   },
 );

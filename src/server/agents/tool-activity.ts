@@ -128,6 +128,7 @@ export function miracleToolSummary(
     case "inspect_board_view":
       return { summary: "Проверена видимая область доски" };
     case "delegate_review":
+    case "delegate_notebook_task":
     case "delegate_board_task":
       return {
         summary:
@@ -173,6 +174,8 @@ export function miracleToolSummary(
       return Array.isArray(result?.items)
         ? { summary: `Получено объектов: ${result.items.length}` }
         : {};
+    case "inspect_entity_work":
+      return { summary: "Проверено, кто редактирует объекты" };
     case "begin_entity_work":
       return { summary: "Объекты защищены от параллельных изменений" };
     case "end_entity_work":

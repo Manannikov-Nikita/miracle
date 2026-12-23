@@ -14,6 +14,7 @@ interface Job {
   targets: NotebookResource[];
   kernel?: string;
   owner?: string;
+  workerId?: string;
   turnId?: string;
   connections: string[];
   active?(): boolean;
@@ -84,16 +85,7 @@ export class NotebookExecution {
     const owners = new Set<string>();
     for (const claim of claims) {
       if (!job.targets.some((target) => overlap(target, claim))) continue;
-      if (claim.owner !== job.owner) {
-        owners.add(claim.owner);
-        continue;
-      }
-      if (job.kernel && claim.cell !== undefined && !claims.some((held) =>
-        held.owner === job.owner && held.notebook === claim.notebook && held.cell === undefined,
-      )) throw failure(
-        "Завершите редактирование ячейки или возьмите весь ноутбук в работу перед выполнением.",
-        "NOTEBOOK_CELL_EDIT_HELD",
-      );
+      if (claim.owner !== job.owner) owners.add(claim.owner);
     }
     return owners;
   }
@@ -162,7 +154,7 @@ export class NotebookExecution {
     this.cancel((job) => job.connections.includes(connectionId), "Подключение Jupyter закрыто.", "NOTEBOOK_DISCONNECTED");
   }
   cancelOwner(ownerId?: string, turn = false) {
-    this.cancel((job) => !!job.owner && (!ownerId || (turn ? job.turnId : job.owner) === ownerId),
+    this.cancel((job) => !!job.owner && (!ownerId || (turn ? job.turnId : job.workerId) === ownerId),
       "Задача агента уже завершена.", "AGENT_TASK_ENDED");
   }
   private cancel(matches: (job: Job) => boolean, message: string, code: string) {
