@@ -115,6 +115,11 @@ it("creates named project files in nested folders without overwriting files or f
   symlinkSync(join(project, "reports"), join(project, "alias"), "dir");
   expect((await post("alias/other")).statusCode).toBe(403);
   expect(existsSync(join(project, "reports/other"))).toBe(false);
+  const sibling = join(project, "..", "project-sibling");
+  mkdirSync(sibling);
+  symlinkSync(sibling, join(project, "redirect"), "dir");
+  expect((await post("redirect/subdir")).statusCode).toBe(403);
+  expect(existsSync(join(sibling, "subdir"))).toBe(false);
 });
 
 it("shares file editor identities across opens and atomic saves, follows moves and distinguishes replacements", async () => {

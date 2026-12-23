@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -33,6 +34,19 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 const context = () => ({ projectRoot: project, dataDir });
+
+it("refuses to create a folder when its parent is replaced before writing", () => {
+  const parent = join(project, "reports");
+  mkdirSync(parent);
+  expect(() =>
+    files.ensureProjectDirectory(context(), "reports/2025", () => {
+      renameSync(parent, join(project, "previous"));
+      mkdirSync(parent);
+    }),
+  ).toThrow(expect.objectContaining({ code: "FILE_ENTRY_CHANGED" }));
+  expect(existsSync(join(parent, "2025"))).toBe(false);
+});
+
 function routeStore(app: ReturnType<typeof Fastify>) {
   const db = new Database(dataDir);
   migrate(db, () => {});

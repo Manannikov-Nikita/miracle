@@ -787,19 +787,29 @@ function validateEntryName(name: string) {
 }
 
 export function ensureProjectDirectory(
-  context: FileContext, path: string, beforeWrite?: (path: string) => void,
+  context: FileContext,
+  path: string,
+  beforeWrite?: (path: string) => void,
 ) {
   if (!path) return;
   if (!validRelativePath(path))
     throw problem(400, "Нужен относительный путь внутри проекта", "INVALID_FILE_PATH");
   const parts = path.split("/");
   parts.forEach(validateEntryName);
+  const root = realpathSync.native(context.projectRoot);
+  const prefix = root.endsWith(sep) ? root : root + sep;
   let directory = "";
   for (const name of parts) {
     const entry = createEntryPath(context, { directory, name }, true);
-    if (!lstatSync(entry.absolute, { throwIfNoEntry: false })) {
+    const absolute = resolve(entry.absolute);
+    if (!absolute.startsWith(prefix))
+      throw problem(403, "Папка находится вне проекта", "INVALID_FILE_PATH");
+    if (!lstatSync(absolute, { throwIfNoEntry: false })) {
+      const parent = lstatSync(dirname(absolute));
       beforeWrite?.(entry.path);
-      mkdirSync(entry.absolute, { mode: 0o700 });
+      if (!sameEntry(parent, lstatSync(explorerPath(context, directory, true))))
+        throw entryChanged();
+      mkdirSync(absolute, { mode: 0o700 });
     }
     // Validate every existing component, including symlinks, before descending.
     explorerPath(context, entry.path, true);
@@ -1221,17 +1231,8 @@ export function ensureExportFolder(
 ) {
   if (!validRelativePath(path) || path.split("/").some((part) => part.startsWith(".")))
     throw problem(400, "Введите относительный путь к папке экспорта внутри проекта.", "INVALID_FILE_PATH");
-  let directory = "";
-  for (const name of path.split("/")) {
-    const entry = createEntryPath(context, { directory, name }, true);
-    if (!lstatSync(entry.absolute, { throwIfNoEntry: false })) {
-      beforeWrite?.(entry.path);
-      mkdirSync(entry.absolute, { mode: 0o700 });
-    }
-    explorerPath(context, entry.path, true);
-    directory = entry.path;
-  }
-  return relative(realpathSync.native(context.projectRoot), realpathSync.native(explorerPath(context, directory, true)));
+  ensureProjectDirectory(context, path, beforeWrite);
+  return relative(realpathSync.native(context.projectRoot), realpathSync.native(explorerPath(context, path, true)));
 }
 
 /** Prepare an export destination using the same scope and symlink checks as the explorer. */
