@@ -6,28 +6,31 @@ import type { ResizeSides, ResizeSize } from "./resize-snapping";
 import type { SlideTablePage } from "./slide-table-layout";
 import type { ShapeTransformPatch } from "./ShapeTransformControls";
 
-export type StartLinkedChart = (
+export type CardPlacementKind = "chart" | "filtered-table";
+export type StartCardPlacement = (
   id: string,
+  kind: CardPlacementKind,
   event: PointerEvent<HTMLButtonElement> | MouseEvent<HTMLButtonElement>,
 ) => void;
 
-export function linkedChartTrigger(
+export function cardPlacementTrigger(
   id: string,
+  kind: CardPlacementKind,
   create: (id: string) => void,
-  start?: StartLinkedChart,
+  start?: StartCardPlacement,
 ) {
   return {
     onPointerDown(event: PointerEvent<HTMLButtonElement>) {
       event.stopPropagation();
       if (!start || event.button !== 0 || event.isPrimary === false) return;
       event.preventDefault();
-      start(id, event);
+      start(id, kind, event);
     },
     onClick(event: MouseEvent<HTMLButtonElement>) {
       event.stopPropagation();
       if (!start) create(id);
       // Mouse and pen already started on pointerdown. Keyboard clicks have no press.
-      else if (event.detail === 0) start(id, event);
+      else if (event.detail === 0) start(id, kind, event);
     },
   };
 }
@@ -42,6 +45,8 @@ export const BoardActions = createContext<{
   presentation?: boolean;
   inspectPresentationCharts?: boolean;
   slideBackground?: string;
+  canvasBackground?: string;
+  canvasInk?: string;
   slideGradientEnd?: string;
   frameSurfaces?: ReadonlyMap<string, string>;
   reportChartStatus?: boolean;
@@ -64,7 +69,7 @@ export const BoardActions = createContext<{
   switchView?: (id: string, view: "chart" | "table") => void;
   createLinkedChart?: (id: string) => void;
   createFilteredTable?: (id: string) => void;
-  startLinkedChart?: StartLinkedChart;
+  startCardPlacement?: StartCardPlacement;
   canSwitchView?: (data: BoardNodeData) => boolean;
   metadata: (result: ResultSet) => void;
   sourceCapability?: (id: string, supported: boolean) => void;

@@ -140,6 +140,7 @@ it("projects shared action schemas for a board without changing cross-document t
   const board = boardToolDetails(miracleTools);
   for (const query of [
     "begin_entity_work",
+    "inspect_entity_work",
     "end_entity_work",
     "get_object_link",
     "open_object",

@@ -113,6 +113,19 @@
   min-height: 0;
   overflow: hidden;
 }
+.board-canvas[data-custom-background] :is(.react-flow__viewport, .board-canvas-empty) {
+  --board-text: var(--canvas-text);
+  --board-muted: var(--canvas-muted);
+  --board-border: var(--canvas-border);
+  --board-accent: var(--canvas-accent);
+  color: var(--board-text);
+}
+.board-canvas[data-custom-background] .board-artifact-frame {
+  --board-text: var(--text);
+  --board-muted: var(--muted);
+  --board-accent: var(--accent);
+  color: var(--board-text);
+}
 /* Reuse the painted canvas while it moves. Release the layer at rest so
    Chrome can rasterize text at the final zoom and reclaim idle board tiles. */
 .react-flow__viewport.board-camera-moving {
@@ -257,55 +270,70 @@
   --board-border: color-mix(in srgb, var(--board-text) 14%, var(--board-surface));
   --board-raised: color-mix(in srgb, var(--board-text) 6%, var(--board-surface));
   --board-hover: color-mix(in srgb, var(--board-text) 10%, var(--board-surface));
+  background: transparent;
+  box-shadow: none;
+}
+.board-artifact[data-board-surface]:not(.board-artifact-selected, .agent-work-active) {
+  border-color: color-mix(in srgb, var(--board-text) 48%, transparent);
 }
 .board-artifact[data-board-table-card] {
   --board-table-cell-inset: 8px;
   --board-artifact-fill: var(--board-surface);
-  background-color: var(--board-artifact-fill);
 }
-.board-workspace .board-artifact > button.board-add-linked-chart {
-  touch-action: none;
+.board-table-shortcuts {
   --unit: var(--board-action-unit, 1px);
   position: absolute;
   z-index: 3;
   left: calc(100% + 10 * var(--unit));
-  top: min(50%, 23 * var(--unit));
-  transform: translateY(-50%);
-  width: calc(22 * var(--unit));
-  height: calc(22 * var(--unit));
-  min-height: 0;
-  padding: 0;
-  border: var(--unit) solid var(--board-border);
-  border-radius: 50%;
-  background: var(--board-surface);
-  color: var(--board-accent);
+  top: calc(10 * var(--unit));
+  display: flex;
+  flex-direction: column;
+  gap: calc(4 * var(--unit));
   opacity: 0;
   pointer-events: none;
 }
-.board-add-linked-chart > svg {
-  width: calc(14 * var(--unit));
-  height: calc(14 * var(--unit));
+.board-workspace .board-table-shortcuts > button {
+  touch-action: none;
+  width: calc(24 * var(--unit));
+  height: calc(24 * var(--unit));
+  min-height: 0;
+  padding: 0;
+  border: var(--unit) solid var(--board-border);
+  border-radius: calc(5 * var(--unit));
+  background: var(--board-surface);
+  color: var(--board-accent);
+}
+.board-table-shortcuts svg {
+  width: calc(16 * var(--unit));
+  height: calc(16 * var(--unit));
 }
 /* Keep the pointer over the card when crossing the resize margin. */
-.board-add-linked-chart::before {
+.board-table-shortcuts::before {
   content: "";
   position: absolute;
   right: 100%;
   width: calc(12 * var(--unit));
   inset-block: 0;
 }
+/* XYFlow gives each node its own stacking context and raises selected
+   nodes to 1000. Keep shortcuts clickable over a neighbouring card. */
+.react-flow__node:not(.dragging):has(> .board-artifact:hover > .board-table-shortcuts),
+.react-flow__node:has(> .board-artifact > .board-table-shortcuts:focus-within) {
+  z-index: 1001 !important;
+}
 .react-flow__node:not(.dragging)
   .board-artifact:is(:hover, :focus-within, .board-artifact-selected)
-  > button.board-add-linked-chart:enabled {
+  > .board-table-shortcuts {
   opacity: 1;
   pointer-events: auto;
 }
-.board-workspace .board-artifact > button.board-add-linked-chart:is(:hover, :focus-visible) {
+.board-workspace .board-table-shortcuts > button:enabled:is(:hover, :focus-visible) {
+  cursor: grab;
   background: var(--board-accent);
   border-color: var(--board-accent);
   color: var(--board-bg);
 }
-.board-linked-chart-placement {
+.board-card-placement {
   position: absolute;
   inset: 0;
   z-index: 4;
@@ -313,14 +341,14 @@
   user-select: none;
   touch-action: none;
 }
-.board-linked-chart-anchor {
+.board-card-anchor {
   position: absolute;
   left: 0;
   top: 0;
   pointer-events: none;
   will-change: transform;
 }
-.board-linked-chart-preview {
+.board-card-preview {
   position: relative;
   box-sizing: border-box;
   background: color-mix(in srgb, var(--board-surface) 92%, transparent);
@@ -336,18 +364,40 @@
   border-radius: 4px;
   background: color-mix(in srgb, var(--board-muted) 35%, transparent);
 }
-.board-linked-chart-preview .chart-skeleton-frame {
+.board-card-preview .chart-skeleton-frame {
   inset: 58px 24px 28px 32px;
 }
-.board-canvas:has(.board-linked-chart-placement) .board-inspector {
+.board-filtered-table-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding-inline: 12px;
+  color: var(--board-accent);
+  font-size: 15px;
+  white-space: nowrap;
+}
+.board-filtered-table-preview::after {
+  content: "";
+  position: absolute;
+  inset: 40px 0 0;
+  --line: color-mix(in srgb, var(--board-accent) 24%, transparent);
+  background:
+    linear-gradient(var(--line) 1px, transparent 1px) 0 0 / 100% 28px,
+    linear-gradient(to left, var(--line) 1px, transparent 1px) 0 0 / 25% 100%;
+}
+.board-canvas:has(.board-card-placement) .board-inspector {
   visibility: hidden;
 }
 .board-artifact[data-board-table-card] .board-table-scroll th,
 .board-artifact[data-board-table-card] .table-cell-frozen {
   background-color: var(--board-artifact-fill);
 }
-.board-artifact[data-captionless-table] > .board-node-body {
+.board-artifact:is([data-captionless-table], [data-captionless-chart]) > .board-node-body {
   border-radius: inherit;
+}
+.board-artifact[data-captionless-chart] > .board-node-body {
+  cursor: grab;
 }
 .board-artifact-selected {
   border-color: var(--board-accent);
@@ -363,9 +413,6 @@
 /* Preserve object geometry, even on a slide with a different theme. */
 .board-artifact.agent-work-active {
   --board-work-accent: var(--agent-work-color, var(--board-accent));
-}
-.board-artifact .agent-worker .agent-emblem {
-  fill: var(--board-work-accent);
 }
 .board-node-agent-indicator {
   position: absolute;
@@ -566,8 +613,8 @@
 .board-note-text,
 .board-note-measure {
   font-family: inherit;
-  font-weight: 500;
-  line-height: 1.2;
+  font-weight: 400;
+  line-height: 1.25;
   letter-spacing: -0.02em;
   text-align: center;
   white-space: pre-wrap;
@@ -584,23 +631,18 @@
 .board-note-text {
   width: 100%;
   min-height: 0;
+  max-height: 100%;
+  overflow: auto;
   flex-shrink: 0;
-  resize: none;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: #382f16;
-  padding: 0;
 }
-.board-workspace textarea.board-note-text:focus-visible {
-  /* Preserve the note's own fill while typing. */
-  box-shadow: none;
+.board-note-text .board-text-content {
+  height: auto;
 }
 .board-artifact-markdown:not(.presentation-artifact) {
-  background: var(--board-surface);
+  background: transparent;
   border-color: color-mix(in srgb, var(--board-muted) 46%, var(--board-surface));
   border-radius: var(--block-radius);
-  box-shadow: 0 2px 6px #0001, 0 6px 18px #0001;
+  box-shadow: none;
   transition: border-color 120ms;
 }
 .board-artifact-markdown:not(.presentation-artifact):hover {
@@ -1380,6 +1422,14 @@
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
 }
+.linked-chart-analysis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--board-muted);
+  overflow-wrap: anywhere;
+}
 .linked-chart-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1395,13 +1445,6 @@
 }
 .board-workspace .linked-chart-row > button:not(.select-trigger):enabled:hover {
   color: var(--board-text);
-}
-.board-workspace .linked-chart-row > button.linked-chart-create,
-.board-workspace .board-inspector-body > button:is(.linked-chart-create, .filtered-table-create) {
-  color: var(--board-accent);
-}
-.board-workspace .linked-chart-row:has(details) > button {
-  margin-top: 3px;
 }
 .board-workspace .linked-chart-source.select-trigger {
   height: 28px;
@@ -1913,6 +1956,12 @@
   pointer-events: none;
   z-index: 4;
   outline: 1px solid var(--board-accent);
+  background: var(--xy-selection-background-color);
+}
+/* Keep XYFlow's drag target, but paint just the outer bounds including arrows. */
+.board-workspace .react-flow:has(.board-group-bounds) .react-flow__nodesselection-rect {
+  background: none;
+  border: none;
 }
 .board-workspace .react-flow button.board-group-grip {
   position: absolute;

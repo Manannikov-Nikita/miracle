@@ -310,20 +310,14 @@ it("shows a Markdown copy error on a board card and clears it silently on retry"
   expect(host.querySelector(".sql-table-row-notice")).toBeNull();
 });
 
-it("keeps divider insertion in the expanded editor only on the board", async () => {
+it.each([false, true])("inserts between rows and columns on a board (expanded %s)", async (expanded) => {
   await act(async () => root.render(createElement(Harness, { card: true })));
-  const compact = host.querySelector<HTMLElement>(".sql-table-grid-frame")!;
-  const firstRow = compact.querySelector<HTMLElement>('.ag-row[row-index="0"]')!;
-  vi.spyOn(compact, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 50, 360, 240));
-  vi.spyOn(firstRow, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 80, 360, 30));
-  await act(async () =>
-    firstRow.dispatchEvent(new PointerEvent("pointermove", {
-      bubbles: true, pointerType: "mouse", clientX: 108, clientY: 109,
-    })),
-  );
-  expect(button("Вставить строку")).toBeUndefined();
-  await openCardMenu();
-  await act(async () => menuItem("Развернуть таблицу")!.click());
+  if (expanded) {
+    await openCardMenu();
+    await act(async () => menuItem("Развернуть таблицу")!.click());
+  } else {
+    expect(host.querySelector(".sql-table-edge-action")).toBeNull();
+  }
   const { rows, columns } = current;
   const frame = host.querySelector<HTMLElement>(".sql-table-grid-frame")!;
   const row = frame.querySelector<HTMLElement>('.ag-row[row-index="0"]')!;

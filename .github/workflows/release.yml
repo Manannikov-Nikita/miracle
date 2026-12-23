@@ -94,14 +94,12 @@ jobs:
           cp .local/artifacts/native-darwin-arm64/install.sh .local/releases/
           test -s .local/releases/install.sh
       - uses: actions/download-artifact@v8
-        if: contains(github.ref_name, '-beta.')
         with:
           github-token: ${{ github.token }}
           run-id: ${{ needs.source.outputs.run_id || github.run_id }}
           pattern: desktop-*
           path: .local/artifacts
-      - name: Verify both beta Desktop archives
-        if: contains(github.ref_name, '-beta.')
+      - name: Verify both Desktop archives
         run: |
           for target in macos-arm64 windows-x64; do
             directory=".local/artifacts/desktop-$target"

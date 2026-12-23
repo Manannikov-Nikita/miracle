@@ -20,12 +20,13 @@ const auto: ChartSpec = { ...spec, surface: { mode: "auto" } };
 describe("chart surface", () => {
   it.each([
     ["miracle", "#202225"],
+    ["blueprint", "#172033"],
     ["material-dark", "#141218"],
     ["material-light", "#fdf7ff"],
-  ] as const)("separates cards from the %s canvas and keeps the axes readable", (theme, canvas) => {
+  ] as const)("uses the %s canvas for transparent cards and keeps the axes readable", (theme, canvas) => {
     const result = resolveChartSurface(spec, [], undefined, undefined, theme);
     expect(result.visible).toBe(boardSurface(theme));
-    expect(contrastRatio(result.visible, canvas)).toBeGreaterThan(1.3);
+    expect(result.visible).toBe(canvas);
     expect(result.axes).toBeGreaterThanOrEqual(4.5);
     expect(resolveChartSurface(
       { ...spec, surface: { mode: "solid", color: "#f7e6be" } },

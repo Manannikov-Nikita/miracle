@@ -42,12 +42,12 @@ function key(element: HTMLElement, key: string) {
   });
 }
 
-it("chooses distinct fields regardless of column order and starts new charts on an automatic background", () => {
+it("chooses distinct fields regardless of column order and starts new charts on a transparent background", () => {
   expect(defaultChart([amount, city, orders])).toMatchObject({
     kind: "bar",
     x: city.id,
     y: [amount.id],
-    surface: { mode: "auto" },
+    surface: { mode: "transparent" },
   });
   expect(defaultChart([amount, orders])).toMatchObject({
     x: amount.id,

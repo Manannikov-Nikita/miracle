@@ -7,6 +7,7 @@ import BoardEdgeView, {
   type BoardEdgeViewData,
 } from "../src/client/board/BoardEdgeView";
 import type { BoardEdge } from "../src/shared/types";
+import { chatWorkColor } from "../src/shared/agent-work";
 
 const toolbarViewport = vi.hoisted(() =>
   vi.fn(() => ({ x: 0, y: 0, zoom: 1 })),
@@ -271,7 +272,7 @@ describe("inline board edge editing", () => {
     expect(document.querySelector("input")).toBeNull();
     expect(document.body.textContent).toContain("Связь");
   });
-  it("colors the existing path and arrowhead for the worker while preserving the hitbox", async () => {
+  it("colors the path and arrowhead by parent chat and preserves the helper name and hitbox", async () => {
     const work = {
       target: { kind: "board-edge", boardId: "board", id: "edge" },
       turnId: "turn",
@@ -287,8 +288,9 @@ describe("inline board edge editing", () => {
     await render(false, work);
     expect(stroke()).not.toBe(original);
     const marker = host.querySelector<SVGPathElement>("marker path")!;
-    expect(marker.getAttribute("fill")).toBe("#d97706");
-    expect(stroke()).toBe("rgb(217, 119, 6)");
+    expect(marker.getAttribute("fill")).toBe(chatWorkColor(work.chatId));
+    const emblem = document.querySelector<SVGElement>(".board-edge-agent-indicator .agent-emblem")!;
+    expect(stroke()).toBe(emblem.style.color);
     expect(host.querySelectorAll(".react-flow__edge-path")).toHaveLength(1);
     expect(
       host
@@ -305,6 +307,20 @@ describe("inline board edge editing", () => {
   it("keeps attached endpoints keyboard-accessible without painting over the arrow", async () => {
     await render();
     expect(document.querySelectorAll("button.board-edge-endpoint[data-attached]")).toHaveLength(2);
+  });
+  it("covers the round line cap inside the arrowhead even at maximum width", async () => {
+    await render();
+    const checkTip = () => {
+      const marker = host.querySelector("marker")!;
+      const line = host.querySelector<SVGPathElement>(".react-flow__edge-path")!;
+      const scale = Number(marker.getAttribute("markerWidth")) / 8;
+      const inset = (8 - Number(marker.getAttribute("refX"))) * scale;
+      // Distance from the cap center to either sloping side of the 8 × 8 triangle.
+      expect(inset / Math.sqrt(5)).toBeGreaterThan(Number(line.style.strokeWidth) / 2);
+    };
+    checkTip();
+    await choose("Толщина линии", "3 px");
+    checkTip();
   });
   it("changes visible line styling and arrowheads from the floating menus", async () => {
     await render();

@@ -10,6 +10,26 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
 }
+.shape-inspector,
+.shape-inspector .shape-settings-section {
+  gap: 8px;
+}
+.shape-colors {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.shape-inspector .shape-color-row {
+  grid-template-columns: minmax(0, 1fr) 30px;
+  gap: 4px;
+}
+.shape-inspector .shape-color-row > span {
+  font-size: 11px;
+}
+.board-inspector .shape-inspector .shape-settings-grid > label {
+  gap: 3px;
+  font-size: 12px;
+}
 .shape-convert-connector {
   display: grid;
   gap: 6px;

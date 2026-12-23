@@ -459,7 +459,7 @@ it("keeps the notebook locked for peers after end_entity_work and disconnect", a
   }
 });
 
-it("blocks sibling edits through connection aliases for the entire MCP turn", async () => {
+it("guards the claimed cell across connection aliases while allowing unrelated writes", async () => {
   const s = await open();
   const path = "stats.ipynb";
   const cell = (id: string) => ({ id, source: id, cell_type: "markdown", metadata: {} });
@@ -512,25 +512,24 @@ it("blocks sibling edits through connection aliases for the entire MCP turn", as
     putResume.resolve();
     expect(await pending).toBe(200);
     await agent.mcp("begin_entity_work", { entities: [target] });
-    const notebook = { kind: "notebook", id: path, connectionId };
-    const peerNotebook = { ...notebook, connectionId: peer.id };
     expect((await s.request("GET", "/api/agent-work")).locks.map((item: any) => item.target))
-      .toEqual([target, { ...target, connectionId: peer.id }, notebook, peerNotebook]);
+      .toEqual([target, { ...target, connectionId: peer.id }]);
     expect(await save([cell("first"), { ...cell("second"), source: "overwrite" }])).toBe(423);
     expect(await save([cell("second"), cell("first")])).toBe(423);
     expect(await save([cell("first")])).toBe(423);
     expect(await save([cell("first"), cell("second"), cell("second")])).toBe(423);
-    expect(await save([{ ...cell("first"), source: "browser" }, cell("second")])).toBe(423);
+    expect(await save([{ ...cell("first"), source: "browser" }, cell("second")])).toBe(200);
     const read = await agent.mcp("jupyter_read_notebook", { ...ref, cellId: "second" });
     const edited = await agent.mcp("jupyter_edit_cell", {
       ...ref, cellId: "second", expectedLastModified: read.lastModified, source: "agent", mutationId: randomUUID(),
     });
     expect(edited.cell).toMatchObject({ cellId: "second", source: "agent" });
-    expect(model.content.cells.map((c) => c.source)).toEqual(["first", "agent"]);
-    await agent.mcp("end_entity_work", { entities: [target] });
-    expect((await s.request("GET", "/api/agent-work")).locks.map((item: any) => item.target))
-      .toEqual([notebook, peerNotebook]);
+    expect(model.content.cells.map((c) => c.source)).toEqual(["browser", "agent"]);
+    expect(await save([cell("first"), { ...cell("second"), source: "agent" }])).toBe(200);
     expect(await save([cell("first")])).toBe(423);
+    await agent.mcp("end_entity_work", { entities: [target] });
+    expect((await s.request("GET", "/api/agent-work")).locks).toEqual([]);
+    expect(await save([cell("first")])).toBe(200);
   } finally { putResume.resolve(); s.release(); tunnel.mockRestore(); }
 });
 
@@ -1117,17 +1116,18 @@ it("isolates two real board workers over HTTP, queues overlapping work and revok
       { type: "update_node", id: "a", patch: { position: { x: 888, y: 888 } } },
     ],
   });
-  expect(((await parentWrite.json()) as any).result.isError).toBe(true);
+  expect(((await parentWrite.json()) as any).result.isError).toBe(false);
+  const updated = await s.request("GET", `/api/boards/${board.id}`);
   const move = await call(firstCap, "board_spatial", {
     id: board.id,
-    baseRevision: board.revision,
+    baseRevision: updated.revision,
     mutationId: randomUUID(),
     operations: [{ type: "move", nodeIds: ["a"], dx: 25, dy: 50 }],
   });
   expect(move.body.result.isError).toBe(false);
   const current = await s.request("GET", `/api/boards/${board.id}`);
   expect(current.document.nodes.map((node: any) => node.position)).toEqual([
-    { x: 25, y: 50 },
+    { x: 913, y: 938 },
     { x: 500, y: 0 },
     { x: 1000, y: 0 },
   ]);
@@ -1152,10 +1152,10 @@ it("isolates two real board workers over HTTP, queues overlapping work and revok
     "completed",
   );
   expect(Buffer.byteLength(JSON.stringify(statuses))).toBeLessThan(16000);
-  expect((await s.request("GET", "/api/agent-work")).locks).toMatchObject([
-    { turnId: agent.turn.id, target: { kind: "board", id: board.id } },
-    { turnId: agent.turn.id, target: { kind: "file", id: expect.stringMatching(/\.board\.json$/) } },
-  ]);
+  const held = { kind: "board-node", boardId: board.id, id: "a" };
+  expect((await s.request("GET", "/api/agent-work")).locks).toMatchObject([{ target: held }]);
+  await agent.mcp("end_entity_work", { entities: [held] });
+  expect((await s.request("GET", "/api/agent-work")).locks).toEqual([]);
   writeFileSync(join(s.control, "root.finish"), "");
   await until(
     () => s.request("GET", `/api/chats/${agent.chat.id}`),

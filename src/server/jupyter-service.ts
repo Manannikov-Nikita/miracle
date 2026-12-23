@@ -813,7 +813,8 @@ export class JupyterService {
       this.connection(connectionId);
       if (currentGuards.length)
         assertGuardedCells((previous as { content?: unknown }).content, content, metadata.last_modified, currentGuards);
-      if (this.store?.work.assertActor()) this.reserveContentsPaths(connectionId, [path]);
+      // Cell edits and executions already acquired their exact target. PUT is
+      // notebook-wide only at the transport layer. Keep its guard transient.
       const saved = contentMetadata.parse(
         await this.writeNotebook(connectionId, [path], () => item.tunnel.json(target, "PUT", {
           type: "notebook",

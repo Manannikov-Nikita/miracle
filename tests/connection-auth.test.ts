@@ -218,6 +218,18 @@ describe("connection credentials and browser login", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("launches the desktop login via the OS and retains the same session (opened: %s)", async opened => {
+    const invoke = vi.fn(async () => opened);
+    vi.stubGlobal("__TAURI__", { core: { invoke } });
+    await click("Войти через браузер");
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("open_trino_login", { url: pending.redirectUrl });
+    expect(document.body.textContent?.includes("не открылся автоматически")).toBe(!opened);
+    expect(document.querySelector("a")?.href).toBe(pending.redirectUrl);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(requests("/api/connections/auth/login-session/poll", "POST")).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
   it("offers a browser link, polls, and reuses the login in test and save", async () => {
     await click("Войти через браузер");
     const link = document.querySelector<HTMLAnchorElement>(

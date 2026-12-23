@@ -117,8 +117,10 @@ it("sorts the entire result from page one, tracks pagination and restores the or
   ).toHaveLength(1);
 });
 
-it("ignores late responses and copies raw values and Markdown in the selected order", async () => {
+it("keeps the previous rows mounted during sorting but only copies the requested order", async () => {
   await render();
+  const first = host.querySelector("tbody .numeric-value");
+  expect(first?.textContent).toBe("1");
   let resolve!: (response: Response) => void;
   requests.mockImplementationOnce(
     () =>
@@ -127,7 +129,8 @@ it("ignores late responses and copies raw values and Markdown in the selected or
       }),
   );
   await toggle();
-  expect(host.querySelector("tbody .numeric-value")).toBeNull();
+  expect(host.querySelector("tbody .numeric-value")).toBe(first);
+  expect(host.querySelector(".result-table-scroll")?.getAttribute("aria-busy")).toBe("true");
   expect(
     host.querySelector<HTMLButtonElement>(
       '[aria-label="Скопировать текущую страницу"]',

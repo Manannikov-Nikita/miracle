@@ -6,8 +6,8 @@ import "./LineShapeContent.css";
 const pointsAttribute = (points: Point[]) =>
   points.map(({ x, y }) => `${x},${y}`).join(" ");
 
-export default function LineShapeContent({ shape }: { shape: ShapeSpec }) {
-  const spec = resolveShape(shape);
+export default function LineShapeContent({ shape, ink }: { shape: ShapeSpec; ink?: string }) {
+  const spec = resolveShape(shape, ink);
   const content = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 260, height: 40 });
   useLayoutEffect(() => {

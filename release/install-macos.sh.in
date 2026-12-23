@@ -1,0 +1,58 @@
+#!/bin/sh
+# Standalone installer for the published Apple Silicon build.
+# Keep the digest pinned to the reviewed ZIP, independent of the download.
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 077
+version=__VERSION__
+digest=__SHA256__
+url="https://github.com/Manannikov-Nikita/miracle/releases/download/v$version/Miracle-$version-macos-arm64.zip"
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+[ "$#" -le 1 ] || fail 'Использование: sh __INSTALLER__ [путь-к-архиву.zip]'
+[ "$(uname -s)" = Darwin ] &&
+  { [ "$(uname -m)" = arm64 ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; } ||
+  fail 'Эта версия Miracle предназначена для Mac с Apple Silicon.'
+os=$(sw_vers -productVersion)
+case "$os" in
+  10.*|11.*|12.*|13.[0-4]|13.[0-4].*) fail 'Требуется macOS 13.5 или новее.' ;;
+esac
+case "${HOME:-}" in /*) ;; *) fail 'Не удалось определить домашнюю папку.' ;; esac
+apps="$HOME/Applications"
+name='__PRODUCT__.app'
+dest="$apps/$name"
+if [ -e "$dest" ] || [ -L "$dest" ]; then
+  fail "Путь уже занят: $dest. Установка остановлена, файлы сохранены."
+fi
+
+printf 'Miracle %s для Apple Silicon. У приложения нет нотариального заверения Apple.\n' "$version"
+mkdir -p "$apps"
+work=$(mktemp -d "$apps/.miracle-install.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+zip="$work/archive.zip"
+if [ "$#" -eq 1 ]; then
+  [ -f "$1" ] || fail "Укажите путь к ZIP из выпуска Miracle $version."
+  ditto "$1" "$zip"
+else
+  printf 'Загрузка архива из GitHub Releases…\n'
+  curl -q --fail --silent --show-error --location --retry 2 --connect-timeout 15 \
+    --proto '=https' --proto-redir '=https' --output "$zip" "$url"
+fi
+actual=$(shasum -a 256 < "$zip")
+[ "${actual%% *}" = "$digest" ] || fail 'Контрольная сумма SHA-256 не совпала. Архив не распакован.'
+ditto -x -k "$zip" "$work/unpacked"
+app="$work/unpacked/Miracle.app"
+codesign --verify --deep --strict "$app" || fail 'Проверка целостности приложения не прошла.'
+plist="$app/Contents/Info.plist"
+[ "$(plutil -extract CFBundleIdentifier raw "$plist")" = dev.miracle.desktop ] &&
+  [ "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version" ] ||
+  fail 'Неожиданный идентификатор или версия приложения.'
+mv "$app" "$work/$name"
+mv -n "$work/$name" "$apps/"
+[ ! -e "$work/$name" ] || fail 'Путь к приложению уже занят. Существующее приложение сохранено.'
+printf 'Установлено: %s\n' "$dest"
+printf '%s\n' 'Откройте __PRODUCT__ в Finder и выберите копию проекта.' \
+  'Если macOS не может проверить разработчика, откройте «Системные настройки» → «Конфиденциальность и безопасность».' \
+  'Разрешайте открытие только если доверяете источнику. При предупреждении о повреждении или вредоносном ПО остановитесь.'

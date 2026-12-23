@@ -1753,7 +1753,6 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       p.onFileClosed?.(path, tab?.projectPath ? tab.queryId : undefined);
   }
   function closeProjectFile(file: ProjectFileDraft) {
-    if (workForId(file.id)) return;
     if (fileSavingRef.current.has(file.id) || fileQueryActive(file.id)) return;
     const content = projectDraftContent(file, tabsRef.current);
     if (file.deleted || content !== file.savedContent) setCloseFileId(file.id);
@@ -1849,13 +1848,12 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   function removeEditorTab(id: string, onRemoved?: (id: string) => void) {
     if (
       closingEditorTabs.current.has(id) ||
-      workForId(id) ||
       fileQueryActive(id)
     )
       return;
     const close = async () => {
       const removed = documentSync.sync.tabs.some((tab) => tab.id === id)
-        ? await documentSync.sync.remove(id)
+        ? await documentSync.sync.remove(id, filesRef.current.some(file => file.id === id))
         : id;
       tabsRef.current = documentSync.sync.tabs;
       setPlacement((current) => remapSqlDocument(current, removed, ""));
@@ -1896,7 +1894,6 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   function canReplace(id: string, column: SqlColumnId) {
     if (
       placementRef.current.secondary.includes(id) !== (column === 1) ||
-      workForId(id) ||
       fileQueryActive(id) ||
       closingEditorTabs.current.has(id)
     )

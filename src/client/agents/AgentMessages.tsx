@@ -209,6 +209,11 @@ function Approval({
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   const { approvalId, pending, label } = approvalInfo(message, state);
+  const worker = message.details?.worker;
+  const workerName =
+    worker && typeof worker === "object" && "name" in worker && typeof worker.name === "string"
+      ? worker.name.trim()
+      : "";
   return (
     <article
       className={`agent-message approval ${pending ? "pending" : "resolved"}`}
@@ -216,7 +221,7 @@ function Approval({
       <div className="agent-approval-row">
         <button
           type="button"
-          className="agent-approval-trigger"
+          className={`agent-approval-trigger${workerName ? " with-worker" : ""}`}
           aria-expanded={expanded}
           aria-controls={detailsId}
           onClick={() => setExpanded((value) => !value)}
@@ -225,6 +230,11 @@ function Approval({
           <span className="agent-approval-label">{label}</span>
           <span className="agent-approval-preview">{message.content}</span>
           <CaretRight size={12} className="agent-approval-caret" />
+          {workerName && (
+            <span className="agent-approval-worker">
+              Помощник «<bdi>{workerName}</bdi>»
+            </span>
+          )}
         </button>
         {pending && (
           <div className="agent-approval-actions">

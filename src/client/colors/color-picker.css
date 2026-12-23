@@ -48,7 +48,7 @@
 .is-transparent {
   background:
     linear-gradient(
-      135deg,
+      to bottom right,
       transparent 46%,
       #ef6674 47%,
       #ef6674 53%,
@@ -306,6 +306,11 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
   border-radius: 4px;
   cursor: pointer;
   position: relative;
+}
+/* Keep the twelve base colors in two even rows beside the clear swatch. */
+.miracle-color-swatch.is-transparent {
+  grid-row: span 2;
+  height: auto;
 }
 /* Show keyboard focus without tinting the chosen color or the gradients. */
 .miracle-color-picker :is(.miracle-color-swatch, .miracle-color-hue, .miracle-color-surface):focus-visible {

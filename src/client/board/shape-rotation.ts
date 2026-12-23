@@ -36,7 +36,7 @@ export function rotatedResize(
   sides: ResizeSides,
   delta: Point,
   minimum = 40,
-  keepAspect = false,
+  keepAspect: boolean | "circle" = false,
 ): ResizeRectangle {
   if (
     ![
@@ -68,7 +68,14 @@ export function rotatedResize(
   let height = vertical
     ? clamp(start.height + ySign * localDelta.y)
     : start.height;
-  if (keepAspect && horizontal && vertical) {
+  if (keepAspect === "circle") {
+    // Project the pointer onto the diagonal through the fixed corner. Taking
+    // the larger extent would ignore a horizontal or vertical inward drag.
+    // A side handle instead resizes around its opposite midpoint.
+    width = height = horizontal && vertical
+      ? (width + height) / 2
+      : horizontal ? width : height;
+  } else if (keepAspect && horizontal && vertical) {
     const constrained = preserveResizeAspect(
       { ...start, width, height },
       start,

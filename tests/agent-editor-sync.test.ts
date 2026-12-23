@@ -14,6 +14,37 @@ const doc = (revision = 1, sql = "select 1"): EditorDocument => ({
   updatedAt: "now",
 });
 describe("agent work fencing", () => {
+  it("dismisses a clean locked editor locally, ignores server updates until an explicit reopen", async () => {
+    const saved = { ...doc(), queryId: "q", projectPath: "queries/query.sql" };
+    const edited = { ...saved, revision: 2, sql: "select 2" };
+    const request = vi.fn().mockResolvedValue([edited]);
+    const sync = new EditorSync([saved], request, vi.fn(), () => true);
+    const late = Promise.withResolvers<EditorDocument>();
+    const opening = sync.acceptCreated(late.promise);
+    await expect(sync.remove(saved.id)).resolves.toBe(saved.id);
+    expect(request).not.toHaveBeenCalled();
+    late.resolve(saved);
+    expect(await opening).toBeUndefined();
+    sync.receive(edited);
+    await sync.refresh();
+    expect(sync.tabs).toEqual([]);
+    const restored = new EditorSync([edited], request, vi.fn());
+    restored.restore(restored.tabs, new Set(sync.dismissedIds));
+    await restored.refresh();
+    expect(restored.tabs).toEqual([]);
+    await restored.acceptCreated(Promise.resolve(edited));
+    expect(restored.tabs).toEqual([documentToTab(edited)]);
+    expect(restored.dismissedIds).toEqual([]);
+  });
+  it("keeps local edits even when an older dismissal still exists in the window", () => {
+    const saved = doc();
+    const draft = { ...documentToTab(saved), sql: "select local" };
+    const restored = new EditorSync([saved], vi.fn(), vi.fn());
+    restored.restore([draft], new Set([saved.id]));
+    expect(restored.tabs).toEqual([draft]);
+    expect(restored.dismissedIds).toEqual([]);
+    expect(restored.dirty(draft)).toBe(true);
+  });
   it("retains a successful run acknowledgement while preserving newer source and name changes", () => {
     const before = documentToTab(doc());
     const latest = {

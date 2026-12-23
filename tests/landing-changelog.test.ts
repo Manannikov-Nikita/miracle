@@ -16,7 +16,7 @@ vi.mock("../landing/Workspace", () => ({
   loadNotebook: vi.fn(),
 }));
 
-async function mount(html: string, version: string) {
+async function mount(html: string, version?: string) {
   const { window } = new JSDOM(html);
   const { document } = window;
   // The sparkline waits for a non-empty plot area. JSDOM has no layout.
@@ -41,7 +41,8 @@ async function mount(html: string, version: string) {
   });
   vi.resetModules();
   const { Changelog, currentRelease } = await import("../landing/changelog");
-  expect(currentRelease).toBe("v" + version);
+  expect(currentRelease).toMatch(/^v\d+\.\d+\.\d+$/);
+  if (version) expect(currentRelease).toBe("v" + version);
   await act(async () => {
     root.render(createElement(Changelog));
     await import("../landing/ReleaseCharts");
@@ -51,8 +52,11 @@ async function mount(html: string, version: string) {
     ...notes.querySelectorAll<HTMLDetailsElement>(".changelog-entry"),
   ];
   expect(items.filter((item) => item.open).map((item) => item.id)).toEqual([
-    "changelog-" + version,
+    "changelog-" + currentRelease.slice(1),
   ]);
+  expect(items[0].open).toBe(true);
+  for (const item of items)
+    expect(item.id).toMatch(/^changelog-\d+\.\d+\.\d+$/);
   expect(notes.querySelector(".changelog-archive")).toBeNull();
   expect(notes.textContent).not.toContain("Предыдущие версии");
   return { document, notes, items };
@@ -123,7 +127,7 @@ it("shows releases since 0.21.1 and expands each screenshot in its own 0.23.0 en
   );
   const { document, notes, items } = await mount(
     await plugin.transformIndexHtml(html),
-    version.includes("-beta.") ? "0.25.3" : version,
+    version.includes("-beta.") ? undefined : version,
   );
   expect(items.slice(-3).map((item) => item.id)).toEqual([
     "changelog-0.23.0",
@@ -187,6 +191,30 @@ async function fixture(version: string) {
       writeFile(join(notes, name + ".md"), text),
   };
 }
+
+it.each(["0.26.0", "0.26.1-beta.1"])(
+  "opens stable 0.26.0 without beta or future entries for %s",
+  async (candidate) => {
+    const { root, note } = await fixture(candidate);
+    await note("0.25.3", "Предыдущий выпуск");
+    await note("0.26.0-beta.1", "Пробная версия");
+    await note("0.26.0", "# Miracle 0.26.0 — Доски и агенты\n\nНовый выпуск");
+    await note("0.26.1-beta.1", "Следующая пробная версия");
+    await note("0.26.1", "Черновик");
+    const html = await injectChangelog(
+      await readFile("landing/index.html", "utf8"),
+      root,
+    );
+    const { items } = await mount(html, "0.26.0");
+    expect(items.map((item) => item.id)).toEqual([
+      "changelog-0.26.0",
+      "changelog-0.25.3",
+    ]);
+    expect(items[0].querySelector(".changelog-topic")?.textContent).toBe(
+      "Доски и агенты",
+    );
+  },
+);
 
 it("keeps the working chart examples in 0.24.0 when a new release is added", async () => {
   const { root, note } = await fixture("0.25.0");

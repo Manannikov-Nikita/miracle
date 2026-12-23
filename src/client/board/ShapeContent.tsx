@@ -1,7 +1,6 @@
 import {
   useLayoutEffect,
   useRef,
-  useState,
   type CSSProperties,
   type SVGAttributes,
   type SyntheticEvent,
@@ -81,14 +80,14 @@ type ShapeContentProps = {
   height: number;
   text: string;
   shape?: ShapeSpec;
+  ink?: string;
   editable: boolean;
-  active?: boolean;
   onChange: (text: string) => void;
 };
 
 export default function ShapeContent(props: ShapeContentProps) {
   return props.shape?.type === "line" ? (
-    <LineShapeContent shape={props.shape} />
+    <LineShapeContent shape={props.shape} ink={props.ink} />
   ) : (
     <TextShapeContent {...props} />
   );
@@ -99,28 +98,19 @@ function TextShapeContent({
   height,
   text,
   shape,
-  editable,
-  active = false,
+  ink,
+  editable: isEditing,
   onChange,
 }: ShapeContentProps) {
   const fontFamily = useBoardFont("shape", shape?.fontFamily);
-  const spec = { ...resolveShape(shape), fontFamily };
+  const spec = { ...resolveShape(shape, ink), fontFamily };
   const rectangular = isRectangularShape(spec.type);
   const outerRadius = rectangular
     ? rectangleCornerRadius(width, height, spec.cornerRadius)
     : 0;
   const halfStroke = spec.strokeWidth / 2;
   const silhouette = clipPath(spec.type, outerRadius);
-  const [editing, setEditing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const isEditing = editable && (editing || active);
-
-  useLayoutEffect(() => {
-    if (!editable) setEditing(false);
-  }, [editable]);
-  useLayoutEffect(() => {
-    if (isEditing) editor.current?.focus({ preventScroll: true });
-  }, [isEditing]);
   useLayoutEffect(() => {
     const input = editor.current;
     if (!isEditing || !input) return;
@@ -164,11 +154,6 @@ function TextShapeContent({
         // A stroke wider than the corner has a square outer join. Clip just that case.
         clipPath:
           outerRadius > 0 && outerRadius < halfStroke ? silhouette : undefined,
-      }}
-      onDoubleClick={(event) => {
-        if (!editable) return;
-        event.stopPropagation();
-        setEditing(true);
       }}
     >
       <svg
@@ -214,16 +199,9 @@ function TextShapeContent({
               maxLength={200000}
               onChange={(event) => {
                 event.stopPropagation();
-                if (editable) onChange(event.target.value);
+                onChange(event.target.value);
               }}
-              onBlur={() => setEditing(false)}
-              onKeyDown={(event) => {
-                event.stopPropagation();
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  setEditing(false);
-                }
-              }}
+              onKeyDown={stopPropagation}
               onKeyUp={stopPropagation}
               onPointerDown={stopPropagation}
               onPointerUp={stopPropagation}

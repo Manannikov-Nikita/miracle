@@ -7,6 +7,7 @@ import type { Board } from "../shared/types.js";
 import { boardCardSubtitle } from "../shared/canvas-search-text.js";
 import {
   SEARCH_GROUPS,
+  normalizeSearchText,
   searchSnippet,
   type SearchGroupKey,
   type SearchResponse,
@@ -70,6 +71,16 @@ function nameResult(
 ) {
   const title = nameRelevance(name, query);
   const location = path ? nameRelevance(path, query, true) : undefined;
+  // An exact launcher path must survive the group limit even when many
+  // filenames share a prefix. A managed document can omit its suffix.
+  if (location?.phrase) {
+    const full = normalizeSearchText(path);
+    if (
+      full === query.normalized ||
+      full.replace(/\.(?:sql|board\.json|presentation\.json)$/, "") === query.normalized
+    )
+      location.rank = 0;
+  }
   return bestResult(
     title && { ...base, ...title },
     location && { ...base, ...location },
@@ -151,9 +162,10 @@ function queryText(document: { id: string; name: string; revision: number; sql: 
     bytes: 768 + 2 * (document.name.length + document.sql.length),
   };
 }
-function documentResult({ base, fields }: IndexedText, query: PreparedSearchQuery) {
-  let best = nameResult(base, base.title, "", query);
-  for (const { text, address } of fields) {
+function documentResult(index: IndexedText, query: PreparedSearchQuery, path = "") {
+  const base = path ? { ...index.base, subtitle: path } : index.base;
+  let best = nameResult(base, base.title, path, query);
+  for (const { text, address } of index.fields) {
     const candidate = address ? { ...base, target: { ...base.target, ...address } } : base;
     best = bestResult(best, textResult(candidate, text, query));
   }
@@ -201,6 +213,15 @@ export async function searchWorkspace(
   const previous = indexes?.get(store);
   const next = new Map<string, IndexedText>();
   let available = indexes ? MAX_INDEX_BYTES : 0;
+  // A move can change the path without changing the document revision.
+  // Use one binding snapshot for search results and filesystem deduplication.
+  const paths = store.documents
+    ? new Map<string, string>(
+        store.db
+          .query("SELECT id,path FROM project_documents")
+          .rows.map((row) => [row.id, row.path]),
+      )
+    : undefined;
   // Page lightweight headers. A miss materializes only one board at a time.
   // A document over budget remains fully searchable via the same algorithm.
   for (const table of ["boards", "queries"] as const) {
@@ -237,22 +258,13 @@ export async function searchWorkspace(
           next.set(key, index);
           available -= bytes;
         }
-        add(documentResult(index, prepared));
+        add(documentResult(index, prepared, paths?.get(row.id)));
         after = row.id;
       }
       await setImmediate();
     }
   }
   indexes?.set(store, next);
-  // Registered files already contributed their searchable document fields above.
-  // Keep this snapshot scoped to one search so moving or unbinding a file is visible.
-  const registeredPaths = store.documents
-    ? new Set<string>(
-        store.db
-          .query("SELECT path FROM project_documents")
-          .rows.map((row) => row.path),
-      )
-    : undefined;
   const scan = await scanProjectTextFiles(
     store.context,
     (file) => {
@@ -280,7 +292,7 @@ export async function searchWorkspace(
         hit.target.revision = file.revision;
     },
     signal,
-    registeredPaths,
+    paths && new Set(paths.values()),
   );
   return response(scan.incomplete);
 }

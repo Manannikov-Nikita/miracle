@@ -243,12 +243,12 @@ it("runs independent read-only reviews in parallel, limits their scope and advan
   // No board claim was released by the reader. Its free slot must still be used.
   await peer("editor");
   expect(store.work.snapshot().locks.map((lock) => lock.target.id)).toEqual([
-    "d", boardId,
+    "d",
   ]);
   await manager.cancelBoardTask(active, { taskId: second.id });
   expect(() => manager.authenticate(`Bearer ${scene.token}`)).toThrow();
   expect(store.work.snapshot().locks.map((lock) => lock.target.id)).toEqual([
-    "d", boardId,
+    "d",
   ]);
   finish("editor");
   await expect(
@@ -379,6 +379,7 @@ it("isolates subprocess capabilities, queues expanded overlapping claims, and de
   const parent = await start();
   const active = manager.active!;
   const requestA = assignment("first", "a");
+  store.work.runAs(manager.workActor(active), () => store.work.begin([target("a")]));
   const a = manager.startBoardTask(active, requestA);
   const b = manager.startBoardTask(active, assignment("overlap", "b"));
   const c = manager.startBoardTask(active, assignment("second", "c"));
@@ -433,7 +434,9 @@ it("isolates subprocess capabilities, queues expanded overlapping claims, and de
     store.work.runAs(manager.workActor(active), () =>
       operations.patchBoard(boardId, patch("a", "root")),
     ),
-  ).toThrow(expect.objectContaining({ code: "ENTITY_AGENT_LOCKED" }));
+  ).not.toThrow();
+  store.work.runAs(manager.workActor(active), () => store.work.end([target("a")]));
+  expect(store.work.snapshot().locks.find(lock => lock.target.id === "a")?.worker?.id).toBe(a.id);
   expect(() =>
     store.work.runAs(manager.workActor(secondAgent), () =>
       operations.patchBoard(boardId, patch("a", "sibling")),
@@ -528,15 +531,10 @@ it("revokes worker writes immediately and releases claims only after an in-fligh
     await rejected;
     await stopping;
   }
-  expect(store.work.snapshot().locks).toMatchObject([
-    { turnId: active.turn.id, target: { kind: "board", id: boardId } },
-  ]);
-  expect(() => operations.patchBoard(boardId, patch("a", "user"))).toThrow(
-    expect.objectContaining({ code: "ENTITY_AGENT_LOCKED" }),
-  );
+  expect(store.work.snapshot().locks).toEqual([]);
+  expect(operations.patchBoard(boardId, patch("a", "user")).document.nodes[0].data.text).toBe("user");
   finish("root");
   await active.completion;
-  expect(operations.patchBoard(boardId, patch("a", "user")).document.nodes[0].data.text).toBe("user");
 }, 15_000);
 
 it("routes overlapping worker questions and approvals to their respective calls", async () => {

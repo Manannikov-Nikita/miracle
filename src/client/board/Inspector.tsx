@@ -1,9 +1,9 @@
 import FrameSettings from "./FrameSettings";
 import LinkedChartSettings from "./LinkedChartSettings";
-import type { StartLinkedChart } from "./board-actions";
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BoardNode, ChartSpec, ResultSet } from "../../shared/types";
-import { ArrowsOut, Code, Funnel, X } from "@phosphor-icons/react";
+import { ArrowsOut, Code, X } from "@phosphor-icons/react";
+import { linkedGridLayout } from "../../shared/linked-charts";
 import ExpandedChartEditor from "./ExpandedChartEditor";
 import { ChartSettings } from "./ResultView";
 import { defaultChart } from "./model";
@@ -30,7 +30,7 @@ import type { SlideTableSpec, TableSpec } from "../../shared/tableTypes";
 import { createTableSpec, snapshotTableSpec } from "./tableModel";
 import CustomChartDetails from "./CustomChartDetails";
 import MarkdownBlockSettings from "./MarkdownBlockSettings";
-import ShapeSettings, { NumberField, SurfacePaddingField } from "./ShapeSettings";
+import ShapeSettings, { NumberField } from "./ShapeSettings";
 import ColorPicker from "../colors/ColorPicker";
 import { Select } from "../components/Select";
 import { useAppearance } from "../appearance";
@@ -69,13 +69,14 @@ export default function Inspector({
   tableTarget,
   editExpression,
   presentation = false,
+  canvasInk,
   presentationBackground,
   gradientEnd,
   gradientAngle,
   autoFocus = true,
   frameNodes = [],
   sourceNodes = [],
-  createLinkedChart, createFilteredTable, startLinkedChart, goToCard,
+  goToCard,
   canEditFrameMember = () => true,
   convertShape,
 }: {
@@ -90,15 +91,13 @@ export default function Inspector({
   tableTarget?: TableSettingsTarget;
   editExpression?: (id: string) => void;
   presentation?: boolean;
+  canvasInk?: string;
   presentationBackground?: string;
   gradientEnd?: string;
   gradientAngle?: number;
   autoFocus?: boolean;
   frameNodes?: BoardNode[];
   sourceNodes?: BoardNode[];
-  createLinkedChart?: (id:string) => void;
-  createFilteredTable?: (id: string) => void;
-  startLinkedChart?: StartLinkedChart;
   goToCard?: (id:string) => void;
   canEditFrameMember?: (id: string) => boolean;
   convertShape?: (id: string) => void;
@@ -107,6 +106,7 @@ export default function Inspector({
   const panel = useRef<HTMLElement>(null);
   const showCardHeadings = !presentation && hasBoardCardHeading(node.data);
   const theme = useAppearance();
+  const defaultInk = presentationBackground ? chartSurfaceColors(presentationBackground).text : canvasInk;
   const surface = node.data.view === "chart" && node.data.chart?.surface;
   const headingColors = useMemo(() => {
     if (surface && surface.mode === "solid") {
@@ -163,6 +163,7 @@ export default function Inspector({
     source.id === node.data.resultSetId &&
     tableView &&
     (!presentation || editable) &&
+    !node.data.linkedTableId &&
     !node.data.visualTable &&
     canShowNativeSettings
       ? resolveBoardSqlTable(source, undefined, table, node.data.visibleColumns)
@@ -223,7 +224,10 @@ export default function Inspector({
       }
       change({
         ...node,
-        data: { ...node.data, ...(chart && { chart }), table: next },
+        data: {
+          ...node.data, ...(chart && { chart }), table: next,
+          ...(node.data.linkedTableId && { linkedView: { table: next } }),
+        },
       });
       return;
     }
@@ -234,6 +238,7 @@ export default function Inspector({
       setLayoutError({ id: node.id, message: visualTableErrorMessage(error) });
       return;
     }
+    const stored = storedVisualTableLayout(updated, next);
     change({
       ...node,
       data: {
@@ -241,7 +246,10 @@ export default function Inspector({
         ...(chart && { chart }),
         visualTable: updated,
         ...(source && { visualTableEnabled: true }),
-        table: storedVisualTableLayout(updated, next),
+        table: stored,
+        ...(node.data.linkedTableId && {
+          linkedView: { table: stored, grid: linkedGridLayout(grid, updated, node.data.linkedView?.grid) },
+        }),
       },
     });
   };
@@ -336,17 +344,6 @@ export default function Inspector({
             ))}
           </div>
         )}
-        {showCardHeadings && tableView && (
-          <div className="text-block-padding" key={node.id + "-table-padding"}>
-            <span>Отступ таблицы</span>
-            <SurfacePaddingField
-              label="Отступ таблицы"
-              value={node.data.tablePadding ?? 0}
-              disabled={!editable}
-              onChange={(tablePadding) => changeHeading({ ...node.data, tablePadding })}
-            />
-          </div>
-        )}
         {showNameField && (
           <label>
             Название
@@ -397,6 +394,7 @@ export default function Inspector({
           <ShapeSettings
             key={node.id}
             shape={node.data.shape ?? { type: "rectangle" }}
+            ink={defaultInk}
             disabled={!editable}
             onConvert={convertShape && (() => convertShape(node.id))}
             onChange={(shape) => {
@@ -453,6 +451,7 @@ export default function Inspector({
         {node.data.kind === "text" && (
           <TextBlockSettings
             key={node.id}
+            ink={defaultInk}
             textStyle={node.data.textStyle}
             disabled={!editable}
             onChange={(textStyle) => {
@@ -463,17 +462,10 @@ export default function Inspector({
         )}
         {hasBoardCardHeading(node.data) && (
           <>
-            {!presentation && createLinkedChart && goToCard && node.data.view !== "custom" &&
-              <LinkedChartSettings key={"links:"+node.id} node={node} nodes={sourceNodes} create={createLinkedChart}
-                start={startLinkedChart} go={goToCard} change={change} editable={editable} ready={!!columns}/>}
-            {!presentation && editable && createFilteredTable && isBoardTableCard(node.data) && (
-              <button type="button" className="filtered-table-create"
-                onClick={() => createFilteredTable(node.id)}>
-                <Funnel size={15} aria-hidden="true" />
-                Создать таблицу с фильтрами
-              </button>
-            )}
-            {!node.data.linkedTableId && <div className="board-view-tabs">
+            {!presentation && goToCard && node.data.view !== "custom" &&
+              <LinkedChartSettings key={"links:"+node.id} node={node} nodes={sourceNodes}
+                go={goToCard} change={change} editable={editable}/>}
+            <div className="board-view-tabs">
               <button
                 disabled={!editable}
                 aria-pressed={!node.data.view || node.data.view === "table"}
@@ -511,7 +503,7 @@ export default function Inspector({
                   Кастомный график
                 </button>
               )}
-            </div>}
+            </div>
             {node.data.view === "custom" && node.data.customChart && (
               <CustomChartDetails boardId={boardId} node={node} />
             )}
@@ -527,7 +519,7 @@ export default function Inspector({
                 visibleColumns={node.data.visibleColumns}
                 spec={node.data.chart ?? defaultChart(columns)}
                 disabled={!editable}
-                onTableChange={node.data.linkedTableId ? undefined : changeLayout}
+                onTableChange={changeLayout}
                 linked={!!node.data.linkedTableId}
                 onChange={(chart) => {
                   if (editable)
@@ -562,6 +554,10 @@ export default function Inspector({
                 result={{ columns }}
                 spec={layout}
                 target={tableTarget}
+                boardPadding={presentation ? undefined : {
+                  value: node.data.tablePadding ?? 0,
+                  change: (tablePadding) => changeHeading({ ...node.data, tablePadding }),
+                }}
                 slide={
                   presentation
                     ? {
@@ -573,7 +569,7 @@ export default function Inspector({
                       }
                     : undefined
                 }
-                editExpression={presentation ? undefined : editExpression}
+                editExpression={presentation || node.data.linkedTableId ? undefined : editExpression}
                 grid={grid}
                 disabled={!editable || checkingGrid}
                 onChange={changeLayout}

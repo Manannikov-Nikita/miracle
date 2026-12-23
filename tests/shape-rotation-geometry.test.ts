@@ -47,6 +47,19 @@ describe("shape rotation angles", () => {
 describe("resizing a rotated shape", () => {
   const start = { x: 10, y: 20, width: 200, height: 100 };
 
+  it("constrains an existing ellipse to a circle on corners and rotated sides", () => {
+    expect(rotatedResize(start, 0, { top: true, left: true }, { x: 20, y: -30 }, 40, "circle"))
+      .toEqual({ x: 55, y: -35, width: 155, height: 155 });
+    const circle = { ...start, width: 180, height: 180 };
+    expect(rotatedResize(circle, 0, { right: true, bottom: true }, { x: -40, y: 0 }, 40, "circle"))
+      .toEqual({ x: 10, y: 20, width: 160, height: 160 });
+    const rotated = rotatedResize(start, 90, { right: true }, { x: 0, y: 40 }, 40, "circle");
+    expect(rotated.width).toBe(240);
+    expect(rotated.height).toBe(240);
+    expect(rotated.x).toBeCloseTo(-10);
+    expect(rotated.y).toBeCloseTo(-30);
+  });
+
   it("keeps ordinary corner resizing unchanged at zero degrees", () => {
     expect(
       rotatedResize(start, 0, { right: true, bottom: true }, { x: 20, y: 30 }),

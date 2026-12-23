@@ -38,18 +38,20 @@ export default function AgentWidget({ widget }: { widget: Widget }) {
     <div ref={host} className="agent-widget">
       {"series" in block ? (
         <InlineWidgetCard block={block} />
-      ) : visible ? (
-        <Suspense fallback={placeholder}>
-          <Result
-            block={block}
-            readOnly
-            preview
-            onChange={setBlock}
-            onSource={() => {}}
-          />
-        </Suspense>
       ) : (
-        placeholder
+        <div className="agent-snapshot">
+          {visible ? (
+            <Suspense fallback={placeholder}>
+              <Result
+                block={block}
+                readOnly
+                preview
+                onChange={setBlock}
+                onSource={() => {}}
+              />
+            </Suspense>
+          ) : placeholder}
+        </div>
       )}
       <button
         className="agent-widget-copy"

@@ -11,7 +11,7 @@ import {
 import { getNodeVisualBounds } from "../../shared/board-geometry";
 import { unionBounds } from "../../shared/board-layout";
 import { validateCanvasInsertion } from "./presentation-model";
-import { groupSelectionIds } from "./board-groups";
+import { copyGroupEdge, groupSelectionIds, selectionEdges } from "./board-groups";
 import type { Board } from "../../shared/types";
 
 export const BOARD_CLIPBOARD_MIME = "application/x-miracle-board+json";
@@ -67,14 +67,7 @@ export function createBoardFragment(
     document: {
       schemaVersion: 1,
       nodes,
-      edges: board.document.edges
-        .filter(
-          (edge) =>
-            edge.source &&
-            edge.target &&
-            ids.has(edge.source) &&
-            ids.has(edge.target),
-        )
+      edges: selectionEdges(canvas, board.document.edges, ids)
         .map(({ slideId: _, ...edge }) => edge),
     },
   };
@@ -126,13 +119,8 @@ export function readBoardClipboard(
     const ids = new Set(parsed.data.document.nodes.map((node) => node.id));
     // A node fragment only contains links wholly inside its selection.
     if (
-      parsed.data.document.edges.some(
-        (edge) =>
-          !edge.source ||
-          !edge.target ||
-          !ids.has(edge.source) ||
-          !ids.has(edge.target),
-      )
+      selectionEdges(parsed.data.document.nodes, parsed.data.document.edges, ids).length !==
+        parsed.data.document.edges.length
     )
       return null;
     return parsed.data;
@@ -288,12 +276,11 @@ export function pasteBoardFragment(
     },
   }));
   const edges = source.edges.map((edge) => ({
-    ...structuredClone(edge),
-    id: crypto.randomUUID(),
+    ...copyGroupEdge(edge, ids, groupIds, scale, {
+      x: origin.x - left * scale,
+      y: origin.y - top * scale,
+    }),
     slideId,
-    bend: edge.bend && { x: edge.bend.x * scale, y: edge.bend.y * scale },
-    source: ids.get(edge.source!)!,
-    target: ids.get(edge.target!)!,
   }));
   const document = {
     ...board.document,

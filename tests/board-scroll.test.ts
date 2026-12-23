@@ -334,6 +334,10 @@ describe("board trackpad scrolling", () => {
     }
     await render(chart);
     expect(host.querySelector(".board-card-captions p")).toBeNull();
+    await render({ ...chart, title: "", subtitle: " " });
+    expect(host.querySelector("article header")).toBeNull();
+    expect(host.querySelector("article[data-captionless-chart] > .board-node-body.nodrag")).toBeNull();
+    expect(host.querySelector("article")?.getAttribute("aria-label")).toBe("График");
     for (const kind of ["table", "result"] as const) {
       await render({ kind, title: " ", subtitle: "  " });
       expect(host.querySelector("article")?.getAttribute("aria-label")).toBe(
@@ -431,8 +435,8 @@ describe("board trackpad scrolling", () => {
     const observer = installVisibilityObserver();
     const note = { kind: "note", title: "Test", text: "Observation" } as const;
     await render(note);
-    const input = host.querySelector<HTMLTextAreaElement>(".board-note-text")!;
-    expect(input.value).toBe("Observation");
+    const input = host.querySelector<HTMLElement>(".board-note-text")!;
+    expect(input.textContent).toBe("Observation");
     expect(host.querySelector(".board-note-measure")).toBeNull();
     const body = host.querySelector<HTMLElement>(".board-node-body")!;
     await act(async () => observer.notify(body, true));
@@ -810,7 +814,7 @@ describe("board trackpad scrolling", () => {
 
   it.each([
     ["table", { ...chart, view: "table" }, ".ag-root-wrapper"],
-    ["note", { kind: "note", title: "Note", text: "Text" }, "textarea"],
+    ["note", { kind: "note", title: "Note", text: "Text" }, ".board-note-text"],
   ] as const)(
     "leaves %s scrolling inside the block",
     async (_label, data, selector) => {

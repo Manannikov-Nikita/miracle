@@ -2,16 +2,27 @@ import { useId, useState } from "react";
 import {
   appearances,
   saveAppearance,
+  saveBoardBackground,
   useAppearance,
+  useBoardBackground,
   type Appearance,
 } from "../appearance";
 
 import { saveModifiedTime, useModifiedTime } from "./ProjectFileSort";
+import ColorPicker from "../colors/ColorPicker";
+import { boardSurface } from "../board/chart-surface";
 
 export default function AppearanceSettings() {
   const showModified = useModifiedTime();
   const [failedDate, setFailedDate] = useState(false);
   const current = useAppearance();
+  const background = useBoardBackground();
+  const [failedBoard, setFailedBoard] = useState(false);
+  const updateBackground = (color?: string) => {
+    const saved = saveBoardBackground(color);
+    setFailedBoard(!saved);
+    return saved;
+  };
   const group = useId();
   const [failed, setFailed] = useState(false);
   return (
@@ -42,6 +53,27 @@ export default function AppearanceSettings() {
         {failed && (
           <p className="color-settings-error" role="alert">
             Не удалось сохранить тему в браузере.
+          </p>
+        )}
+      </fieldset>
+      <fieldset className="appearance-settings">
+        <legend>Доски</legend>
+        <div className="appearance-choice appearance-board-background">
+          Фон доски
+          <ColorPicker
+            label="Фон доски"
+            value={background ?? boardSurface(current)}
+            defaultOption={{
+              label: "Как в теме",
+              selected: !background,
+              onSelect: () => updateBackground(),
+            }}
+            onChange={updateBackground}
+          />
+        </div>
+        {failedBoard && (
+          <p className="color-settings-error" role="alert">
+            Не удалось сохранить цвет фона доски в браузере.
           </p>
         )}
       </fieldset>

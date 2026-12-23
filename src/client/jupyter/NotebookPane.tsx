@@ -506,8 +506,8 @@ function NotebookCells({
     onOpen: openLinkedNotebook,
     onOpenWiki: wikiEnabled ? openWiki : undefined,
   }), [notebook.path, connectionId, openLinkedNotebook, wikiEnabled, openWiki]);
-  const writable =
-    !workspace.busy && !workspace.agentWork && notebook.writable !== false;
+  const executing = workspace.busy === "execute" || workspace.busy === "runAll";
+  const writable = (!workspace.busy || executing) && !workspace.agentWork && notebook.writable !== false;
 
   const lastSearch = useRef("");
   useEffect(() => {
@@ -626,9 +626,9 @@ function NotebookCells({
 
   function insert(
     index: number,
-    { duringRun, preserveOutputFrom }: { duringRun?: boolean; preserveOutputFrom?: number } = {},
+    { preserveOutputFrom }: { preserveOutputFrom?: number } = {},
   ) {
-    if (latest.current.insertCell(index, undefined, duringRun)) focus(index, false, preserveOutputFrom);
+    if (latest.current.insertCell(index)) focus(index, false, preserveOutputFrom);
   }
   async function run(index: number, mode: RunCellMode) {
     const current = latest.current;
@@ -641,7 +641,7 @@ function NotebookCells({
       const advance = () => {
         if (hasNext) focus(index + 1, false, preserveOutputFrom);
         else if (canAppend)
-          insert(index + 1, { duringRun: true, preserveOutputFrom });
+          insert(index + 1, { preserveOutputFrom });
         else if (cell.cell_type === "markdown") focus(index);
       };
       if (cell.cell_type === "code") {
@@ -923,7 +923,6 @@ function NotebookCells({
         ? clearCellOutput(cell) : cell;
     });
   }, [cells, workspace.runningCell, agentRuns, preview]);
-  const executing = workspace.busy === "execute" || workspace.busy === "runAll";
   const runDisabled = (!!workspace.busy && !executing) || !workspace.kernelName;
   const editingMarkdown = focusRequest
     ? focusRequest.edit ? Math.min(focusRequest.index, keys.length - 1) : -1
@@ -986,12 +985,10 @@ function NotebookCells({
             agentRun={agentRun}
             queued={queued}
             running={running}
-            sourceWritable={!cellWork && (writable || (
-              executing && !running && !queued && !workspace.agentWork && notebook.writable !== false
-            ))}
+            sourceWritable={writable && !cellWork}
             writable={writable}
             runDisabled={runDisabled || running || !!agentRun}
-            markdownDisabled={!!workspace.busy || !!workspace.agentWork || !!cellWork}
+            markdownDisabled={!writable || !!cellWork}
             kernelGeneration={workspace.kernelGeneration}
             notebookName={notebook.name}
             markdownLocation={markdownLocation}

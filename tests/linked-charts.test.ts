@@ -6,12 +6,13 @@ import {
 } from "../src/client/board/clipboard";
 import { boardDocumentSchema } from "../src/shared/board-schema";
 import { mergeBoardDocuments } from "../src/shared/board-merge";
-import { createEmptyVisualTable } from "../src/shared/visual-table";
+import { createEmptyVisualTable, createResultVisualTable } from "../src/shared/visual-table";
 import {
   chartNodes,
   compactChart,
   detachChart,
   hiddenSource,
+  linkedGridLayout,
   removeUnusedSources,
 } from "../src/shared/linked-charts";
 import type {
@@ -60,6 +61,42 @@ function board(nodes: BoardNode[], id = "board"): Board {
     document: { schemaVersion: 1, nodes, edges: [] },
   };
 }
+
+it("keeps local filters and pivot on a linked table while following source edits and rows", () => {
+  const grid = owner.data.visualTable!;
+  const [a, b, c] = grid.columns;
+  const local = {
+    table: {
+      ...createTableSpec([]),
+      reshape: { kind: "pivot" as const, rows: [a.id], column: b.id, value: c.id },
+    },
+    grid: linkedGridLayout(grid, {
+      ...grid,
+      filters: [{ columnId: a.id, op: "notNull" }],
+      columns: [{ ...a, width: 64 }, b, c],
+    }),
+  };
+  const table: BoardNode = { ...link, data: { ...link.data, view: "table", linkedView: local } };
+  const doc = board([owner, table, second]).document;
+  expect(boardDocumentSchema.safeParse(doc).success).toBe(true);
+  const [source, view, unchanged] = chartNodes(doc.nodes);
+  expect(compactChart(view)).toEqual(table);
+  expect(view.data.visualTable?.rows).toBe(source.data.visualTable?.rows);
+  expect(view.data.visualTable?.columns[0].width).toBe(64);
+  expect(view.data.visualTable?.filters).toEqual(local.grid.filters);
+  expect(view.data.table?.reshape).toEqual(local.table.reshape);
+  expect(unchanged.data.visualTable).toBe(grid);
+  expect(unchanged.data.visualTable?.filters).toBeUndefined();
+  const edited = structuredClone(owner);
+  edited.data.visualTable!.rows = [{ id: "next", values: { [a.id]: "Москва" } }];
+  const next = chartNodes([edited, table])[1];
+  expect(next.data.visualTable?.rows).toBe(edited.data.visualTable!.rows);
+  expect(next.data.visualTable?.filters).toEqual(local.grid.filters);
+  expect(detachChart(next).data).not.toHaveProperty("linkedView");
+  const invalid = structuredClone(doc);
+  Object.assign(invalid.nodes[1].data.linkedView!.grid!, { rows: [] });
+  expect(boardDocumentSchema.safeParse(invalid).success).toBe(false);
+});
 
 it("reuses linked cards during drags and refreshes them on source edits", () => {
   const [, chart] = chartNodes([owner, link]);
@@ -176,6 +213,24 @@ const spec: ChartSpec = {
     filter: { column: "district", value: "A" },
   },
 };
+it("preserves a link's SQL filters when the owner enables an editable sheet", () => {
+  const grid = createResultVisualTable(result);
+  const source: BoardNode = { ...owner, data: {
+    kind: "result", title: "SQL", resultSetId: result.id, source: result.source, visualTable: grid,
+  } };
+  const table = createTableSpec(result.columns);
+  table.filters = [{ column: "district", op: "neq", value: "A" }];
+  table.sort = { column: "date", direction: "desc" };
+  const child = { ...link, data: { ...link.data, linkedView: { table } } };
+  const [, view] = chartNodes([source, child]);
+  expect(view.data.visualTable?.filters).toEqual([
+    { columnId: "district", op: "neq", value: "A", includeNull: true },
+  ]);
+  expect(view.data.visualTable?.sort).toEqual({
+    columnId: "date", direction: "desc", semanticType: "date",
+  });
+  expect(source.data.visualTable?.filters).toBeUndefined();
+});
 it("applies common filters first, exact local grouping next, and reports overflow instead of truncating", () => {
   const common = createTableSpec(result.columns);
   common.filters = [{ column: "date", op: "gte", value: "2025-01-03" }];

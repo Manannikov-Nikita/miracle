@@ -86,9 +86,9 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   const args = [
     ...command.args,
     ...(options.modelSettings?.economical ? ["--disallowedTools", "Agent,Task"] : []),
-    "--tools", options.boardOnly ? "AskUserQuestion" : "Read,Glob,Grep,AskUserQuestion,WebSearch,WebFetch,TodoWrite",
+    "--tools", options.workerMode ? "AskUserQuestion" : "Read,Glob,Grep,AskUserQuestion,WebSearch,WebFetch,TodoWrite",
     "--setting-sources", "user", "--settings", JSON.stringify({disableAllHooks:true}),
-    ...claudeMcpOverrides(options.mcp.url, options.mcpSettings, options.boardOnly),
+    ...claudeMcpOverrides(options.mcp.url, options.mcpSettings, !!options.workerMode),
     ...(options.resumeSessionId ? ["--resume", options.resumeSessionId] : []),
   ];
   const env = {
@@ -223,7 +223,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     clearTimeout(liveContextTimer);
     liveContextRequestId = undefined;
     unconfirmedReport = undefined;
-    if (!localContextSummary || options.boardOnly) return;
+    if (!localContextSummary || options.workerMode) return;
     // Short turns only need the final report. Long turns get one local probe
     // per active model while the stream and steering continue normally.
     liveContextTimer = setTimeout(() => {
@@ -686,7 +686,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       if (
         !resultError &&
         !cancelled &&
-        !options.boardOnly &&
+        !options.workerMode &&
         options.canContinue?.() !== false
       ) {
         const continuation = background.takePrompt();
@@ -713,7 +713,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
         }
       }
       // Only finish once every explicitly sent input was acknowledged by the provider.
-      if (resultError || options.boardOnly || !localContextSummary)
+      if (resultError || options.workerMode || !localContextSummary)
         finish(resultError);
       else {
         // The native summary uses local category estimates and the most recent API usage.

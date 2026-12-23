@@ -770,12 +770,7 @@ export async function scanProjectTextFiles(
   return { incomplete };
 }
 
-export function createEntryPath(
-  context: FileContext,
-  input: CreateProjectFile,
-  folder = false,
-) {
-  const { directory, name } = input;
+function validateEntryName(name: string) {
   if (
     !name.trim() ||
     name === "." ||
@@ -789,6 +784,36 @@ export function createEntryPath(
       "Введите имя файла без пути и недопустимых символов (до 255 байт)",
       "INVALID_FILE_NAME",
     );
+}
+
+export function ensureProjectDirectory(
+  context: FileContext, path: string, beforeWrite?: (path: string) => void,
+) {
+  if (!path) return;
+  if (!validRelativePath(path))
+    throw problem(400, "Нужен относительный путь внутри проекта", "INVALID_FILE_PATH");
+  const parts = path.split("/");
+  parts.forEach(validateEntryName);
+  let directory = "";
+  for (const name of parts) {
+    const entry = createEntryPath(context, { directory, name }, true);
+    if (!lstatSync(entry.absolute, { throwIfNoEntry: false })) {
+      beforeWrite?.(entry.path);
+      mkdirSync(entry.absolute, { mode: 0o700 });
+    }
+    // Validate every existing component, including symlinks, before descending.
+    explorerPath(context, entry.path, true);
+    directory = entry.path;
+  }
+}
+
+export function createEntryPath(
+  context: FileContext,
+  input: CreateProjectFile,
+  folder = false,
+) {
+  const { directory, name } = input;
+  validateEntryName(name);
   const parent = realpathSync.native(explorerPath(context, directory, true));
   const path = directory ? `${directory}/${name}` : name;
   if (!validRelativePath(path))
@@ -1100,7 +1125,7 @@ export function copyProjectFile(
 
 export function createProjectFile(
   context: FileContext,
-  input: CreateProjectFile,
+  input: CreateProjectFile & { createParents?: boolean },
   beforeWrite?: (path: string) => void,
   bind?: BindFileEditor,
   defaultPresentationGrid?: () => PresentationGrid,
@@ -1109,6 +1134,10 @@ export function createProjectFile(
   try {
     if (Buffer.byteLength(initialText, "utf8") > MAX_PROJECT_FILE_BYTES) throw tooLarge();
     if (binaryControls.test(initialText) || Buffer.from(initialText).toString() !== initialText) throw notText();
+    if (input.createParents) {
+      validateEntryName(input.name);
+      ensureProjectDirectory(context, input.directory, beforeWrite);
+    }
     const { path, absolute } = createEntryPath(context, input);
     beforeWrite?.(path);
     const kind = projectDocumentFileKind(path);

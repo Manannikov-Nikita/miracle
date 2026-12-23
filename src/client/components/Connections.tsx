@@ -710,7 +710,11 @@ export default function Connections({
                         <span role="status">Подготовка входа…</span>
                       )}
                       {login.state.status === "pending" && (
-                        <span role="status">Ожидаем вход в браузере…</span>
+                        <span role="status">
+                          {login.state.browserLaunchFailed
+                            ? "Браузер не открылся автоматически. Нажмите «Открыть страницу входа»."
+                            : "Ожидаем вход в браузере…"}
+                        </span>
                       )}
                       {login.state.status === "authenticated" && (
                         <span role="status" className="success-text">

@@ -102,6 +102,20 @@
   border: 0;
   border-radius: 0;
 }
+/* Pinned headers and columns still need an opaque surface above scrolling rows. */
+[data-board-table-card] .board-sql-table:not(.sql-table-expanded) {
+  background: transparent;
+}
+[data-board-table-card] .board-sql-table:not(.sql-table-expanded) .ag-root-wrapper {
+  background-color: transparent;
+  --ag-background-color: transparent;
+  --ag-data-background-color: var(--table-row-background, transparent);
+  --ag-odd-row-background-color: var(--table-alternate-background, var(--table-row-background, transparent));
+}
+[data-board-table-card] .ag-grid-pinned-left-cells,
+[data-board-table-card] .ag-grid-pinned-right-cells {
+  background-color: var(--table-row-background, var(--sql-table-bg));
+}
 .board-sql-table .ag-checkbox-cell {
   justify-content: center;
   --ag-checkbox-indeterminate-background-color: transparent;
@@ -131,8 +145,25 @@
 .board-sql-table[data-table-filled-rows] .ag-cell.sql-table-source-cell {
   background-color: transparent;
 }
-/* The cell's 1px editing border already marks keyboard focus. */
+/* AG Grid reserves a 1px focus border. Tint it along with the padding box,
+   keeping the column divider in place. The row owns its horizontal line. */
+.board-sql-table .ag-cell-last-left-pinned {
+  --cell-divider: var(--ag-pinned-column-border);
+}
+.board-sql-table .ag-body-horizontal-content-no-gap .ag-column-last {
+  --cell-divider: 1px solid var(--cell-tint);
+}
+.board-sql-table .ag-cell:is(.ag-cell-focus:focus-within, .ag-cell-inline-editing) {
+  --cell-tint: color-mix(in srgb, var(--sql-table-accent) 15%, transparent);
+  --ag-range-selection-border-color: var(--cell-tint);
+  --ag-cell-editing-border: 1px solid var(--cell-tint);
+  border-radius: 0;
+  box-shadow: inset 0 0 0 100vmax var(--cell-tint);
+  /* The inline editor sets an important border shorthand on all four sides. */
+  border-inline-end: var(--cell-divider, var(--ag-column-border)) !important;
+}
 .board-sql-table .ag-cell-inline-editing {
+  --control-focus: none;
   --ag-cell-editing-shadow: none;
   --ag-input-focus-shadow: none;
 }
@@ -198,10 +229,10 @@
   outline: none;
   border-color: transparent;
   border-radius: 0;
+  background: transparent;
 }
 .board-sql-table[data-table-styled-rows] .ag-cell-inline-editing input {
   color: var(--ag-cell-text-color, var(--sql-table-text));
-  background: var(--table-cell-background, var(--sql-table-bg));
 }
 .board-sql-table[data-table-styled-rows] :is(.ag-cell-inline-editing, .ag-popup) {
   --ag-picker-button-background-color: var(--table-cell-background, var(--table-row-background, var(--sql-table-bg)));

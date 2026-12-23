@@ -60,6 +60,12 @@ it("refreshes only the addressed card, preserving formulas, editor drafts and ot
         chart: { kind: "bar", x: column, y: [column], legend: false },
       } },
       plain("paged"),
+      plain("view-owner"),
+      { id: "local-view", type: "artifact", position: { x: 120, y: 80 }, data: {
+        kind: "table", title: "DAU", view: "table", linkedTableId: "view-owner",
+        linkedView: { table: { ...createTableSpec(original.result.columns),
+          filters: [{ column, op: "gt", value: "2" }] } },
+      } },
     ];
     const board = await post("/api/boards", {
       name: "Report", document: { schemaVersion: 1, nodes, edges: [] },
@@ -81,7 +87,7 @@ it("refreshes only the addressed card, preserving formulas, editor drafts and ot
     expect((await refresh(randomUUID())).statusCode).toBe(409);
     expect((await refresh(updated.runId, "edited")).statusCode).toBe(409);
     const renamed = await run("SELECT 25 AS orders");
-    for (const id of ["a", "linked", "filtered"]) {
+    for (const id of ["a", "linked", "filtered", "view-owner"]) {
       const blocked = await refresh(renamed.runId, id);
       expect(blocked.statusCode, id + " " + blocked.body).toBe(409);
     }
@@ -121,6 +127,7 @@ it("refreshes only the addressed card, preserving formulas, editor drafts and ot
     ]);
     const tooLarge = await refresh(large.runId, "filtered", next.result.id);
     expect(tooLarge.statusCode, tooLarge.body).toBe(422);
+    expect((await refresh(large.runId, "view-owner")).statusCode).toBe(422);
     expect((await app.inject({ url: `/api/boards/${boardId}`, headers })).json().revision)
       .toBe(latest.revision);
     expect((await refresh(large.runId, "paged")).statusCode).toBe(200);

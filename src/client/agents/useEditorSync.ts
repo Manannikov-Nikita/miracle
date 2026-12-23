@@ -90,6 +90,14 @@ export async function loadEditorDocuments(
   await reserveEditorRecovery(workspaceId);
   return documents;
 }
+function dismissedEditors(key: string) {
+  try {
+    const ids: unknown = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+    if (Array.isArray(ids)) return new Set<string>(ids.filter(id => typeof id === "string"));
+  } catch {
+    // This window may have no browser storage.
+  }
+}
 export function useEditorSync(
   workspaceId: string,
   documents: EditorDocument[],
@@ -117,6 +125,7 @@ export function useEditorSync(
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   const syncRef = useRef<EditorSync | null>(null);
+  const dismissedKey = `miracle:sql-dismissed:${workspaceId}`;
   if (!syncRef.current) {
     syncRef.current = new EditorSync(
       documents,
@@ -127,10 +136,19 @@ export function useEditorSync(
       () => refreshPending.current,
       (tab) => keepDraft.current(tab),
     );
-    syncRef.current.restore(tabs);
+    syncRef.current.restore(tabs, dismissedEditors(dismissedKey));
     if (syncRef.current.tabs !== tabs) setTabs(syncRef.current.tabs);
   }
   const sync = syncRef.current;
+  const dismissed = json(sync.dismissedIds);
+  useEffect(() => {
+    try {
+      if (dismissed === "[]") sessionStorage.removeItem(dismissedKey);
+      else sessionStorage.setItem(dismissedKey, dismissed);
+    } catch {
+      // Dismissals still apply in memory until the window reloads.
+    }
+  }, [dismissedKey, dismissed]);
   const flushDrafts = useCallback(async () => {
     try {
       await sync.flushDrafts();

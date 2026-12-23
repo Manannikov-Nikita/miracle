@@ -430,7 +430,7 @@ it("shows numbered tab selection and closing in workspace shortcut help", async 
 const emptyActions = [
   { kind: "sql", label: "Создать SQL-запрос", caption: "SQL-файл", name: "query_1.sql" },
   { kind: "board", label: "Создать доску", caption: "Доска", name: "Новая доска" },
-  { kind: "presentation", label: "Создать презентацию", caption: "Презентация", name: "Новая презентация" },
+  { kind: "presentation", label: "Создать презентацию", caption: "Слайды", name: "Новая презентация" },
 ] as const;
 it.each(["saved secondary editor", "new project"] as const)(
   "restores the %s after the editor list arrives",
@@ -513,9 +513,10 @@ it.each(emptyActions)(
     }
 
     const empty = host.querySelector<HTMLElement>(".workbench-empty")!;
-    expect(empty.querySelector('[role="combobox"][aria-label="Поиск по проекту"]')?.getAttribute("aria-expanded")).toBe("false");
+    expect(empty.querySelectorAll('[role="combobox"]')).toHaveLength(1);
     const tiles = empty.querySelector<HTMLElement>('[role="group"][aria-label="Создать документ"]')!;
-    expect(tiles.querySelectorAll("button")).toHaveLength(emptyActions.length + 1);
+    expect(tiles.querySelectorAll("button")).toHaveLength(emptyActions.length + 2);
+    expect(named(empty, "button", "Новый чат с агентом").textContent?.trim()).toBe("Агент");
     expect(named(empty, "button", "Открыть терминал").textContent?.trim()).toBe("Терминал");
     for (const action of emptyActions) {
       const button = named(empty, "button", action.label);
@@ -681,7 +682,9 @@ it("opens a saved content match in the invoking column only after selecting the 
     await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(menu.querySelector('[role="option"] mark')?.textContent).toBe("План");
     const options = [...menu.querySelectorAll<HTMLElement>('[role="option"]')];
-    expect(options.map((option) => option.querySelector("strong")?.textContent)).toEqual([file.name]);
+    expect(options[0].querySelector("strong")?.textContent).toBe(file.name);
+    expect(options.filter(option => option.hasAttribute("data-create"))).toHaveLength(5);
+    expect(options[1].textContent).toContain("План.sql");
     expect(JSON.parse(localStorage.getItem(`miracle:view:${workspaceId}`)!).focusedPane).toBe("sql");
     expect(tabNames(0)).toEqual(["исходный.sql"]);
     expect(tabNames(1)).toEqual([initialBoard.name]);
@@ -826,7 +829,7 @@ it("opens the plus with Cmd T in the active column and selects actions with arro
   expect(active()).toBe("Слайды");
   await key(input, "ArrowRight");
   await key(input, "ArrowDown");
-  expect(active()).toBe("Чат");
+  expect(active()).toBe("Агент");
   await key(input, "ArrowRight");
   expect(active()).toBe("SQL-файл");
   expect(document.activeElement).toBe(input);
@@ -897,22 +900,70 @@ it("keeps the typed plus action selected until arrows switch to a matching file"
   await vi.waitFor(() => expect(document.activeElement === sqlInputIn(0)).toBe(true));
 });
 
-it("opens the plus with no tabs and creates the first document from the keyboard", async () => {
+it("focuses the single inline launcher with no tabs and creates the first document from the keyboard", async () => {
   await click(named(host, "button", "Закрыть вкладку " + initialBoard.name));
   await vi.waitFor(() => expect(columns()).toHaveLength(1));
   await click(named(host, "button", "Закрыть вкладку исходный.sql"));
   await vi.waitFor(() => expect(columns()).toHaveLength(0));
   const start = host.querySelector<HTMLElement>(".workbench-empty input")!;
   await pressTabShortcut(start, "t", "KeyT", "metaKey");
-  const menu = dialog();
-  expect(menu.dataset.centered).toBe("true");
-  const input = menu.querySelector("input")!;
+  expect(document.querySelector('[role="dialog"].workspace-launcher')).toBeNull();
+  const input = start;
   expect(document.activeElement).toBe(input);
   await typeInLauncher(input, "sql");
   await key(input, "Enter");
   await vi.waitFor(() => expect(columns()).toHaveLength(1));
   expect(created).toEqual(["sql"]);
   expect(hasVisibleSql(columns()[0])).toBe(true);
+});
+
+it("opens the registered board by path without suggesting duplicate files", async () => {
+  const fallback = fetch;
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) =>
+    url.startsWith("/api/search?") ? Response.json({
+      query: "reports/daily", incomplete: false,
+      groups: [{ type: "boards", total: 1, items: [{
+        key: "report", group: "boards", title: "Дневной отчёт", subtitle: "reports/daily.board.json",
+        target: { kind: "board", id: initialBoard.id, revision: 1 },
+      }] }],
+    }) : fallback(url, options));
+  const menu = await openMenu(1);
+  await typeInLauncher(menu.querySelector("input")!, "reports/daily");
+  await vi.waitFor(() => expect(menu.querySelector('[role="option"]')?.textContent).toContain("Дневной отчёт"));
+  expect(menu.querySelector("[data-create]")).toBeNull();
+});
+
+it.each(["keyboard", "mouse"])("creates a named file in the launcher's column by %s", async mode => {
+  const fallback = fetch;
+  const create = vi.fn();
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+    if (url.startsWith("/api/search?"))
+      return Response.json({ query: "reports/daily", groups: mode === "keyboard" ? [] : [
+        { type: "files", total: 1, items: [{
+          key: "notes", group: "files", title: "daily_old.sql", subtitle: "reports/daily_old.sql",
+          snippet: { text: "daily", start: 0, end: 5 },
+          target: { kind: "file", path: "reports/daily_old.sql", revision: "v1" },
+        }] },
+      ], incomplete: false });
+    if (url === "/api/project/file" && options?.method === "POST") {
+      create(JSON.parse(String(options.body)));
+      return Response.json({ ...localFile("daily.md"), path: "reports/daily.md" });
+    }
+    return fallback(url, options);
+  });
+  const menu = await openMenu(1);
+  const input = menu.querySelector("input")!;
+  await typeInLauncher(input, "reports/daily");
+  await vi.waitFor(() => expect(menu.querySelectorAll('[role="option"]')).toHaveLength(mode === "keyboard" ? 5 : 6));
+  expect(create).not.toHaveBeenCalled();
+  if (mode === "keyboard") {
+    await key(input, "ArrowDown");
+    expect(menu.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain("daily.md");
+    await key(input, "Enter");
+  } else await click(menu.querySelectorAll<HTMLElement>('[role="option"]')[1]);
+  expect(create).toHaveBeenCalledExactlyOnceWith({ directory: "reports", name: "daily.md", createParents: true });
+  await vi.waitFor(() => expect(selectedTabName(1)).toBe("daily.md"));
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
 });
 
 it("selects the exact numbered tab in the last active column with Cmd or Ctrl, including the ninth of ten tabs", async () => {

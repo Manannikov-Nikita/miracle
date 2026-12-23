@@ -53,6 +53,7 @@ const nodeData = artifact.extend({
   image: settings.optional(),
   shape: settings.optional(),
   table: settings.optional(),
+  linkedView: settings.optional(),
   slideTable: settings.optional(),
   visualTable: settings.optional(),
   source: settings.optional(),
@@ -76,10 +77,8 @@ const operation = <T extends string, S extends z.ZodRawShape>(
 const operations = z.discriminatedUnion("type", [
   operation("add_node", { node: nodeInput }),
   operation("update_node", { id: node.id, patch: nodeUpdate }),
-  operation("remove_node", { id: node.id }),
   operation("add_edge", { edge: edgeInput }),
   operation("update_edge", { id: edge.id, patch: edgePatchSchema }),
-  operation("remove_edge", { id: edge.id }),
   operation("add_slide", {
     slide: newSlide,
     layout: z.enum(PRESENTATION_LAYOUTS).optional(),
@@ -88,14 +87,17 @@ const operations = z.discriminatedUnion("type", [
     id: slide.id,
     patch: slideInput.and(z.object({ id: z.never().optional() })),
   }),
-  operation("remove_slide", { id: slide.id }),
+  z.strictObject({
+    type: z.literal(["remove_node", "remove_edge", "remove_slide"]),
+    id: node.id,
+  }),
   operation("reorder_slides", {
     slideIds: slide.id.array().max(PRESENTATION_MAX_SLIDES),
   }),
 ]);
 
 export const boardPatchOperationType = z.enum(
-  operations.options.map((op) => op.shape.type.value),
+  operations.options.flatMap((op) => [...op.shape.type.values]),
 );
 
 // A later operation can complete an added item before the board is validated.

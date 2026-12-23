@@ -1,5 +1,5 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import type { PointerEvent } from "react";
+import { useRef, type PointerEvent } from "react";
 import { ArrowRight, Shapes } from "@phosphor-icons/react";
 import { SHAPE_OPTIONS } from "../../shared/shapes";
 import type { ShapeTool } from "./canvas-tools";
@@ -35,9 +35,12 @@ export default function ShapePicker({
     detail?: number;
   }) => boolean;
 }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const focusCanvas = useRef(false);
   return (
     <DropdownMenu.Root open={open} onOpenChange={onOpenChange}>
       <DropdownMenu.Trigger
+        ref={trigger}
         className="board-tools-icon"
         disabled={disabled}
         title="Добавить фигуру"
@@ -56,7 +59,11 @@ export default function ShapePicker({
           collisionPadding={8}
           onKeyDown={(event) => event.stopPropagation()}
           onCloseAutoFocus={(event) => {
-            if (dragging) event.preventDefault();
+            if (dragging || focusCanvas.current) event.preventDefault();
+            if (focusCanvas.current) {
+              focusCanvas.current = false;
+              trigger.current?.closest<HTMLElement>(".board-workspace")?.focus({ preventScroll: true });
+            }
           }}
           onDragStart={(event) => event.preventDefault()}
         >
@@ -71,7 +78,10 @@ export default function ShapePicker({
                 textValue={label}
                 onPointerDown={(event) => onPointerDown?.(event, type)}
                 onClick={(event) => suppressClick?.(event)}
-                onSelect={() => onSelect(type)}
+                onSelect={() => {
+                  focusCanvas.current = type !== "line" && type !== "connector";
+                  onSelect(type);
+                }}
               >
                 {type === "connector" ? (
                   <><ArrowRight size={24} aria-hidden="true" />{label}</>

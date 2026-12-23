@@ -23,6 +23,25 @@ export function refreshedSqlCard(
   }).map(c => c.id));
   const incompatible = () => problem(409,
     "Состав столбцов изменился. Чтобы сохранить настройки таблицы и графиков, добавьте результат отдельно.");
+  for (const card of document.nodes) {
+    if (card.data.linkedTableId !== node.id || !card.data.linkedView) continue;
+    const { grid, table } = card.data.linkedView;
+    if (needsFullTableSnapshot(table) || grid)
+      checkTableSourceMetadata(result.rowCount, result.columns.length, result.byteCount);
+    if (!changed.size) continue;
+    const reshape = table.reshape;
+    const fields = [
+      ...Object.keys(table.columns ?? {}), ...(table.order ?? []),
+      ...(table.filters ?? []).map(filter => filter.column), table.sort?.column,
+      table.pivot?.row, table.pivot?.column, table.pivot?.value,
+      table.nesting?.column, ...(table.nesting?.groupBy ?? []),
+      ...(reshape?.kind === "melt" ? reshape.columns :
+        reshape ? [...reshape.rows, reshape.column, reshape.value] : []),
+      ...(grid?.columns ?? []).map(column => column.id),
+      ...(grid?.filters ?? []).map(filter => filter.columnId), grid?.sort?.columnId,
+    ];
+    if (fields.some(id => id && changed.has(id))) throw incompatible();
+  }
   if (changed.size) {
     if (data.customChart || data.visibleColumns?.some(id => changed.has(id))) throw incompatible();
     for (const card of document.nodes) {

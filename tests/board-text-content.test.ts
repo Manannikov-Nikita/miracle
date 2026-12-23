@@ -496,6 +496,19 @@ describe("standalone text content", () => {
       await input(control, "One\nTwo");
       expect(update).toHaveBeenCalledWith("block", { text: "One\nTwo" });
     }
+    if (kind === "note") {
+      expect(control.getAttribute("aria-label")).toBe("Текст заметки");
+      await act(async () => {
+        document.getSelection()!.setBaseAndExtent(control.firstChild!, 0, control.firstChild!, 2);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      const bold = document.querySelector<HTMLButtonElement>('[aria-label="Жирный шрифт выделения"]')!;
+      await act(async () => bold.focus());
+      await act(async () => bold.click());
+      expect(update).toHaveBeenCalledWith("block", {
+        textRuns: [{ start: 0, end: 2, bold: true }],
+      });
+    }
     await act(async () => { control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(entry.hasAttribute("data-text-editing")).toBe(false);
     await act(async () => { requestCanvasTextEdit(host); });

@@ -130,7 +130,7 @@ async function setVisible(title: string, isIntersecting: boolean) {
 }
 
 const previewTexts = () =>
-  [...host.querySelectorAll("textarea")].map((note) => note.value);
+  [...host.querySelectorAll(".board-note-text")].map((note) => note.textContent);
 
 it("keeps slide contents readable without card controls or keyboard tab stops", async () => {
   await act(async () =>
@@ -143,9 +143,9 @@ it("keeps slide contents readable without card controls or keyboard tab stops", 
     ),
   );
   const article = host.querySelector("article")!;
-  const text = article.querySelector("textarea")!;
-  expect(text.value).toBe("Рост продаж");
-  expect(text.readOnly).toBe(true);
+  const text = article.querySelector<HTMLElement>(".board-note-text")!;
+  expect(text.textContent).toBe("Рост продаж");
+  expect(text.querySelector("[contenteditable=true]")).toBeNull();
   expect(text.tabIndex).toBe(-1);
   expect(text.closest("[inert],[aria-hidden=true]")).toBeNull();
   expect(article.querySelector(".board-node-header")).toBeNull();
@@ -520,9 +520,9 @@ it("keeps slide selection separate from the inert read-only miniature", async ()
   await render();
   await setVisible("План", true);
 
-  const note = host.querySelector("textarea")!;
+  const note = host.querySelector<HTMLElement>(".board-note-text")!;
   expect(note).not.toBeNull();
-  expect(note.readOnly).toBe(true);
+  expect(note.querySelector("[contenteditable=true]")).toBeNull();
   expect(note.closest("[inert]")).not.toBeNull();
 
   const button = host.querySelector<HTMLButtonElement>('button[title="План"]')!;

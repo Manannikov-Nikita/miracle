@@ -200,6 +200,7 @@ export function snapResizedNode(
   const bottom = moving.position.y + height;
   const markdown = moving.data.kind === "markdown";
   const freeform =
+    (!moving.slideId && moving.data.view === "chart") ||
     moving.data.kind === "shape" ||
     moving.data.kind === "text" ||
     moving.data.kind === "image" ||

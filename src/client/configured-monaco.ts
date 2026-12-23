@@ -94,6 +94,9 @@ function applyEditorAppearance() {
       rules: [
         { token: "keyword", foreground: syntax("--syntax-keyword") },
         { token: "predefined.formula", foreground: syntax("--syntax-type") },
+        ...(appearance === "blueprint"
+          ? [{ token: "predefined.sql", foreground: syntax("--syntax-type") }]
+          : []),
         { token: "string", foreground: syntax("--syntax-string") },
         { token: "string.sql", foreground: syntax("--syntax-string") },
         { token: "number", foreground: syntax("--syntax-number") },

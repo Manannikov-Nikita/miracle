@@ -1,12 +1,11 @@
-import { useState, type MouseEventHandler, type PointerEventHandler } from "react";
-import { linkedChartTrigger, type StartLinkedChart } from "./board-actions";
+import { useState } from "react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import {
   ArrowSquareOut,
   ArrowUUpLeft,
   ChartBar,
   LinkBreak,
-  Plus,
+  type Icon,
   Table,
 } from "@phosphor-icons/react";
 import type {
@@ -17,19 +16,23 @@ import type {
 } from "../../shared/types";
 import { detachChart, isChartSource } from "../../shared/linked-charts";
 import { gridForBoardView } from "./board-result-view";
-import { visualTableResultColumns } from "./board-sql-table";
+import { visualTableLayout, visualTableResultColumns } from "./board-sql-table";
 import { chartBindingError } from "./chartTableModel";
+import { tableSourceSchema } from "../../shared/tableModel";
+import { tableSpecSchema } from "../../shared/table-schema";
 import { getResultRows } from "../api";
 import { Select } from "../components/Select";
 import InspectorSection from "./InspectorSection";
 
 export function AnalysisSettings({
+  linked,
   spec,
   columns,
   disabled,
   onChange,
   message,
 }: {
+  linked?: boolean;
   spec: ChartSpec;
   columns: Column[];
   disabled?: boolean;
@@ -48,6 +51,38 @@ export function AnalysisSettings({
     max: "Максимум",
   };
   const group = spec.kind !== "histogram";
+  // Keep old charts truthful until the author explicitly clears their stored analysis.
+  if (linked) {
+    const active = [
+      aggregate && labels[aggregate],
+      month && "По месяцам",
+      filter &&
+        `${columns.find((c) => c.id === filter.column)?.name ?? filter.column} = ${filter.value}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return (
+      <>
+        {message && (
+          <p className="chart-binding-error" role="alert">
+            {message}
+          </p>
+        )}
+        {active && (
+          <div className="linked-chart-analysis">
+            <span>{active}</span>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onChange({ ...spec, analysis: {} })}
+            >
+              Сбросить
+            </button>
+          </div>
+        )}
+      </>
+    );
+  }
   return (
     <>
       {message && (
@@ -135,26 +170,20 @@ export function AnalysisSettings({
 function LinkAction({
   label,
   icon: Icon,
-  className,
   disabled,
   onClick,
-  onPointerDown,
 }: {
   label: string;
-  icon: typeof Plus;
-  className?: string;
+  icon: Icon;
   disabled?: boolean;
-  onClick: MouseEventHandler<HTMLButtonElement>;
-  onPointerDown?: PointerEventHandler<HTMLButtonElement>;
+  onClick: () => void;
 }) {
   return (
     <Tooltip.Root>
       <Tooltip.Trigger
         type="button"
-        className={className}
         aria-label={label}
         disabled={disabled}
-        onPointerDown={onPointerDown}
         onClick={onClick}
       >
         <Icon size={16} aria-hidden="true" />
@@ -176,21 +205,15 @@ function LinkAction({
 export default function LinkedChartSettings({
   node,
   nodes,
-  create,
-  start,
   go,
   change,
   editable,
-  ready,
 }: {
   node: BoardNode;
   nodes: BoardNode[];
-  create: (id: string) => void;
-  start?: StartLinkedChart;
   go: (id: string) => void;
   change: (node: BoardNode) => void;
   editable: boolean;
-  ready: boolean;
 }) {
   const [warning, setWarning] = useState("");
   const [checking, setChecking] = useState(false);
@@ -207,7 +230,7 @@ export default function LinkedChartSettings({
   const name = (n: BoardNode) => n.data.title || "Таблица";
   const rebind = async (id: string) => {
     const owner = owners.find((n) => n.id === id);
-    if (!owner || checking) return;
+    if (!owner || checking || owner === source) return;
     setChecking(true);
     setWarning("");
     try {
@@ -219,37 +242,46 @@ export default function LinkedChartSettings({
         ? visualTableResultColumns(grid, result?.columns)
         : (result?.columns ?? []);
       const chart = node.data.chart;
+      const local = node.data.linkedView;
+      let linkedView =
+        local?.table.sourceSchema === tableSourceSchema(columns) ? local : undefined;
+      if (linkedView?.grid && !grid && node.data.visualTable) {
+        // A SQL snapshot has no native grid to apply the local filters and sort.
+        const snapshot = tableSpecSchema.safeParse(
+          visualTableLayout(node.data.visualTable, linkedView.table, columns),
+        );
+        if (!snapshot.success) {
+          setWarning("В новую таблицу нельзя перенести текущие настройки.");
+          return;
+        }
+        linkedView = { table: snapshot.data };
+      }
       const filter = chart?.analysis?.filter;
       const error =
         chartBindingError(columns, chart) ??
         (filter && !columns.some((c) => c.id === filter.column)
           ? "В новой таблице нет поля фильтра."
           : undefined);
-      if (error && !owner.data.table?.pivot && !owner.data.table?.reshape) {
+      const layout = linkedView?.table ?? owner.data.table;
+      if (error && !layout?.pivot && !layout?.reshape) {
         setWarning(error);
         return;
       }
-      change({ ...node, data: { ...node.data, linkedTableId: id } });
+      change({
+        ...node,
+        data: {
+          ...node.data,
+          linkedTableId: id,
+          linkedView,
+        },
+      });
     } catch (error) {
       setWarning((error as Error).message);
     } finally {
       setChecking(false);
     }
   };
-  const createLabel = "Создать связанный график";
-  if (!source && !dependents.length) {
-    return editable ? (
-      <button
-        type="button"
-        className="linked-chart-create"
-        disabled={!ready}
-        {...linkedChartTrigger(node.id, create, start)}
-      >
-        <Plus size={15} aria-hidden="true" />
-        {createLabel}
-      </button>
-    ) : null;
-  }
+  if (!source && !dependents.length) return null;
   return (
     <div className="linked-chart-settings">
       <Tooltip.Provider delayDuration={200}>
@@ -257,7 +289,11 @@ export default function LinkedChartSettings({
           {source ? (
             <>
               <Select
-                aria-label="Источник графика"
+                aria-label={
+                  node.data.view === "table"
+                    ? "Источник таблицы"
+                    : "Источник графика"
+                }
                 className="linked-chart-source"
                 value={source.id}
                 disabled={checking || !editable}
@@ -271,7 +307,7 @@ export default function LinkedChartSettings({
                       <span>{name(n)}</span>
                       <span
                         className="linked-chart-count"
-                        title={`Связанных графиков: ${counts.get(n.id) ?? 0}`}
+                        title={`Связанных блоков: ${counts.get(n.id) ?? 0}`}
                       >
                         <ChartBar size={13} aria-hidden="true" />
                         {counts.get(n.id) ?? 0}
@@ -289,25 +325,20 @@ export default function LinkedChartSettings({
             </>
           ) : (
             <InspectorSection
-              name="Связанные графики"
+              name={
+                dependents.some((n) => n.data.view === "table")
+                  ? "Связанные блоки"
+                  : "Связанные графики"
+              }
               value={String(dependents.length)}
             >
               {dependents.map((n) => (
                 <button key={n.id} type="button" onClick={() => go(n.id)}>
                   <ArrowSquareOut size={14} aria-hidden="true" />
-                  <span>{n.data.title || "График"}</span>
+                  <span>{n.data.title || (n.data.view === "table" ? "Таблица" : "График")}</span>
                 </button>
               ))}
             </InspectorSection>
-          )}
-          {editable && (
-            <LinkAction
-              label={createLabel}
-              className="linked-chart-create"
-              icon={Plus}
-              disabled={!ready || checking}
-              {...linkedChartTrigger(node.id, create, start)}
-            />
           )}
           {source && editable && (
             <LinkAction

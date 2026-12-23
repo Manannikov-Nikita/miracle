@@ -264,9 +264,23 @@ it("refuses an unverified runtime before producing or replacing a release archiv
   }
 });
 // A release test must never operate on a running stand in the developer checkout.
+function desktopArchives(folder: string, version: string) {
+  const digest = createHash("sha256").update("archive").digest("hex");
+  for (const target of ["macos-arm64", "windows-x64"]) {
+    const zip = `Miracle-${version}-${target}.zip`;
+    writeFileSync(join(folder, zip), "archive");
+    writeFileSync(join(folder, zip + ".sha256"), `${digest}  ${zip}\n`);
+  }
+}
+
 function copyPublisher(folder: string) {
   const scripts = join(folder, "scripts");
   mkdirSync(scripts);
+  mkdirSync(join(folder, "release"));
+  copyFileSync(
+    resolve(import.meta.dirname, "../release/install-macos.sh.in"),
+    join(folder, "release/install-macos.sh.in"),
+  );
   const script = join(scripts, "publish-release.mjs");
   copyFileSync(
     resolve(import.meta.dirname, "../scripts/publish-release.mjs"),
@@ -290,15 +304,27 @@ it("publishes the numbered beta with both desktop archives and never marks it la
       ...["macos-arm64", "windows-x64"].map(os => "Miracle-0.26.0-beta.1-" + os + ".zip"),
     ];
     writeFileSync(join(folder, "install.sh"), "installer");
+    const digest = createHash("sha256").update("archive").digest("hex");
     for (const asset of assets) {
       writeFileSync(join(folder, asset), "archive");
-      writeFileSync(join(folder, asset + ".sha256"), "checksum");
+      writeFileSync(join(folder, asset + ".sha256"), `${digest}  ${asset}\n`);
     }
     const result = run();
     expect(result.status, result.stderr).toBe(0);
     const args = result.stdout.split("\n");
     expect(args).toEqual(expect.arrayContaining(["create", tag, "--prerelease", "--latest=false", "--verify-tag"]));
     for (const asset of assets) expect(args).toContain(join(folder, asset));
+    const installer = join(folder, "install-macos-beta.sh");
+    expect(args).toContain(installer);
+    expect(args).toContain(installer + ".sha256");
+    const body = readFileSync(installer, "utf8");
+    expect(body).toContain("version=" + tag.slice(1));
+    expect(body).toContain("digest=" + digest);
+    expect(readFileSync(installer + ".sha256", "utf8")).toBe(
+      createHash("sha256").update(body).digest("hex") + "  install-macos-beta.sh\n",
+    );
+    writeFileSync(join(folder, assets[3]), "changed");
+    expect(run().stderr).toContain("macOS ZIP checksum mismatch");
     rmSync(join(folder, assets[3] + ".sha256"));
     expect(run().status).not.toBe(0);
   } finally {
@@ -356,6 +382,7 @@ it.each([undefined, "darwin-arm64", "linux-arm64", "linux-x64"])(
         writeFileSync(join(folder, name), "verified artifact");
         writeFileSync(join(folder, name + ".sha256"), "verified checksum");
       }
+      desktopArchives(folder, "0.8.0");
       writeFileSync(join(folder, "install.sh"), "#!/bin/sh\n");
       const result = spawnSync(
         process.execPath,
@@ -379,9 +406,14 @@ it.each([undefined, "darwin-arm64", "linux-arm64", "linux-x64"])(
         expect(uploaded.filter((arg) => arg.endsWith(".tar.gz"))).toHaveLength(
           3,
         );
-        expect(uploaded.filter((arg) => arg.endsWith(".sha256"))).toHaveLength(
-          3,
-        );
+        expect(uploaded.filter((arg) => arg.endsWith(".sha256"))).toHaveLength(6);
+        expect(uploaded.filter((arg) => arg.endsWith(".zip"))).toHaveLength(2);
+        expect(uploaded).not.toContain("--prerelease");
+        expect(uploaded).not.toContain("--latest=false");
+        expect(uploaded).toContain(join(folder, "install-macos.sh"));
+        const body = readFileSync(join(folder, "install-macos.sh"), "utf8");
+        expect(body).toContain("name='Miracle.app'");
+        expect(body).not.toMatch(/__[A-Z]+__|Miracle Beta/);
         expect(uploaded).toContain(join(folder, "install.sh"));
         expect(uploaded.join("\n")).not.toContain("darwin-x64");
       }
@@ -429,6 +461,7 @@ exit ${ghExit}
         writeFileSync(archive, "archive");
         writeFileSync(archive + ".sha256", "checksum");
       }
+      desktopArchives(folder, "0.8.0");
       writeFileSync(join(folder, "install.sh"), "#!/bin/sh\n");
       const calls = join(folder, "stand-calls");
       const result = spawnSync(

@@ -13,6 +13,7 @@ import {
 } from "../src/client/agents/ProjectSync";
 import { JupyterProjectSync } from "../src/client/jupyter/JupyterProjectSync";
 import type { JupyterExecution, JupyterNotebook } from "../src/shared/jupyter";
+import { sourceText } from "../src/shared/notebook-cells";
 
 const { call, agentRuns } = vi.hoisted(() => ({ call: vi.fn(), agentRuns: vi.fn() }));
 vi.mock("../src/client/api", async () => ({
@@ -1424,8 +1425,10 @@ describe("remote notebook lifecycle", () => {
     expect(state.document?.content.cells[1].source).toEqual(notebook.cells[1].source);
     expect(state.cellWorkAt(1)?.target.kind).toBe("notebook-cell");
     expect(state.cellWorkAt(0)).toBeUndefined();
+    // Executing the edited cell can update the saved kernel description too.
+    const metadata = { ...notebook.metadata, kernelspec: { name: "conda-sales", display_name: "Sales" } };
     call.mockResolvedValueOnce({ ...model, last_modified: "agent-write", content: {
-      ...notebook, cells: [notebook.cells[0], { ...notebook.cells[1], source: "agent edit" }],
+      ...notebook, metadata, cells: [notebook.cells[0], { ...notebook.cells[1], source: "agent edit", execution_count: 7 }],
     } });
     await act(async () => { state.onRemoteChange("c1", { path: model.path, lastModified: "agent-write" }); });
     expect(state.remoteNotice).toBe("");
@@ -1433,7 +1436,123 @@ describe("remote notebook lifecycle", () => {
     expect(state.document?.content.cells.map(cell => cell.source)).toEqual(["my adjacent edit", "agent edit"]);
     call.mockResolvedValueOnce({ lastModified: "second-write" });
     await act(async () => { expect(await state.save()).toBe(true); });
-    expect(JSON.parse(String(call.mock.lastCall?.[1]?.body)).expectedLastModified).toBe("agent-write");
+    expect(JSON.parse(String(call.mock.lastCall?.[1]?.body))).toMatchObject({
+      expectedLastModified: "agent-write",
+      content: { metadata, cells: [{ source: "my adjacent edit" }, { source: "agent edit", execution_count: 7 }] },
+    });
+  });
+
+  it.each(["native", "legacy", "unchanged output"])("saves appended drafts when the output event arrives before the execution receipt (%s)", async mode => {
+    const legacy = mode === "legacy";
+    const original = legacy ? {
+      ...notebook, nbformat_minor: 4, cells: notebook.cells.map(({ id, ...cell }) => cell),
+    } : mode === "unchanged output" ? {
+      ...notebook, cells: [notebook.cells[0], { ...notebook.cells[1], execution_count: 7, outputs: png }],
+    } : notebook;
+    await open(original);
+    const run = deferred<unknown>();
+    call.mockResolvedValueOnce({ id: "sales" }).mockReturnValueOnce(run.promise);
+    let done!: Promise<boolean>;
+    await act(async () => { done = state.runCell(1); });
+    expect(executions()).toHaveLength(1);
+    await act(async () => {
+      expect(state.addCell()).toBe(true);
+      state.editCell(2, "print('next')");
+      state.editCell(1, "new source");
+    });
+    const executed = { ...original.cells[1], execution_count: 7, outputs: png };
+    call.mockResolvedValueOnce({ ...model, last_modified: "executed", content: {
+      ...original, cells: [original.cells[0], executed],
+    } });
+    await act(async () => { state.onRemoteChange("c1", { path: model.path, lastModified: "executed" }); });
+    await act(async () => {
+      run.resolve({
+        previousCellId: legacy ? "legacy:1:" + model.last_modified : "data",
+        cellId: legacy ? "legacy:1:executed" : "data", source: sourceText(notebook.cells[1].source),
+        previousLastModified: model.last_modified, lastModified: "executed",
+        executionCount: 7, outputs: png, persisted: true,
+      });
+      expect(await done).toBe(true);
+    });
+    expect(state.remoteNotice).toBe("");
+    expect(state.canSave).toBe(true);
+    call.mockResolvedValueOnce({ lastModified: "saved" });
+    await act(async () => { expect(await state.save()).toBe(true); });
+    expect(JSON.parse(String(call.mock.lastCall?.[1]?.body))).toMatchObject({
+      expectedLastModified: "executed",
+      content: { cells: [original.cells[0], { ...executed, source: "new source" }, { source: "print('next')" }] },
+    });
+    expect(state.dirty).toBe(false);
+  });
+
+  it("rebases a local insertion after a claimed cell on the agent's new output", async () => {
+    await open();
+    await act(async () => {
+      claim("data");
+      expect(state.addCell()).toBe(true);
+      state.editCell(2, "local");
+    });
+    const executed = { ...notebook.cells[1], execution_count: 8, outputs: png };
+    call.mockResolvedValueOnce({ ...model, last_modified: "agent-output", content: {
+      ...notebook, cells: [notebook.cells[0], executed],
+    } });
+    await act(async () => { state.onRemoteChange("c1", { path: model.path, lastModified: "agent-output" }); });
+    expect(state.remoteNotice).toBe("");
+    expect(state.cellWorkAt(1)?.target.kind).toBe("notebook-cell");
+    call.mockResolvedValueOnce({ lastModified: "saved" });
+    await act(async () => { expect(await state.save()).toBe(true); });
+    expect(JSON.parse(String(call.mock.lastCall?.[1]?.body))).toMatchObject({
+      expectedLastModified: "agent-output",
+      content: { cells: [notebook.cells[0], executed, { source: "local" }] },
+    });
+  });
+
+  it("keeps a conflicting source draft blocked after the earlier execution is acknowledged", async () => {
+    await open();
+    const execution = deferred<unknown>();
+    call.mockResolvedValueOnce({ id: "sales" }).mockReturnValueOnce(execution.promise);
+    let done!: Promise<boolean>;
+    await act(async () => { done = state.runCell(1); });
+    await act(async () => { state.editCell(1, "local source"); state.addCell(); });
+    call.mockResolvedValueOnce({ ...model, last_modified: "another-write", content: {
+      ...notebook, cells: [notebook.cells[0], { ...notebook.cells[1], source: "remote source" }],
+    } });
+    await act(async () => { state.onRemoteChange("c1", { path: model.path, lastModified: "executed" }); });
+    await act(async () => {
+      execution.resolve({
+        previousCellId: "data", cellId: "data", source: sourceText(notebook.cells[1].source),
+        previousLastModified: model.last_modified, lastModified: "executed",
+        executionCount: 7, outputs: png, persisted: true,
+      });
+      expect(await done).toBe(true);
+    });
+    expect(state.remoteNotice).toContain("изменён на сервере");
+    expect(state.document?.content.cells[1].source).toBe("local source");
+    expect(state.document?.content.cells).toHaveLength(3);
+    expect(state.canSave).toBe(false);
+    await act(async () => { expect(await state.save()).toBe(false); });
+    expect(call.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+  });
+
+  it("preserves local reordering by ID but refuses concurrent server reordering", async () => {
+    await open();
+    const originalKeys = [...state.cellKeys];
+    await act(async () => { expect(state.moveCell(1, -1)).toBe(true); });
+    const executed = { ...notebook.cells[1], execution_count: 7, outputs: png };
+    call.mockResolvedValueOnce({ ...model, last_modified: "next", content: {
+      ...notebook, cells: [notebook.cells[0], executed],
+    } });
+    await act(async () => { state.onRemoteChange("c1", { path: model.path, lastModified: "next" }); });
+    expect(state.remoteNotice).toBe("");
+    expect(state.cellKeys).toEqual(originalKeys.reverse());
+    expect(state.document?.content.cells).toEqual([executed, notebook.cells[0]]);
+    call.mockResolvedValueOnce({ ...model, last_modified: "reordered", content: {
+      ...notebook, cells: [{ ...executed, source: "another edit" }, notebook.cells[0]],
+    } });
+    await act(async () => { state.onRemoteChange("c1", { path: model.path, lastModified: "reordered" }); });
+    expect(state.remoteNotice).toContain("изменён на сервере");
+    expect(state.canSave).toBe(false);
+    expect(state.document?.content.cells).toEqual([executed, notebook.cells[0]]);
   });
 
   it("creates an empty notebook in the selected remote directory and saves its first Python cell", async () => {

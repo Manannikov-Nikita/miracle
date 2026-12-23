@@ -190,6 +190,18 @@ it("installs over an earlier stable release, compares numbered betas and ranks s
   expect(readFileSync(f.pointer, "utf8").trim()).toBe("0.12.0");
 });
 
+it("allows only the superseded 0.26.1 preview to move back to stable 0.26.0", () => {
+  const f = fixture();
+  expect(f.install("0.26.1-beta.1", "--beta").status).toBe(0);
+  expect(f.install("0.26.0").status).toBe(0);
+  expect(f.launch().stdout.trim()).toBe("0.26.0");
+  expect(f.install("0.26.1-beta.2", "--beta").status).toBe(0);
+  expect(f.install("0.26.0").stderr).toMatch(/downgrade/i);
+  expect(f.install("0.26.1").status).toBe(0);
+  expect(f.install("0.26.0").stderr).toMatch(/downgrade/i);
+  expect(f.launch().stdout.trim()).toBe("0.26.1");
+});
+
 it("rejects rollback from an unrelated installer or after the active version changes", () => {
   const f = fixture();
   const beta = "0.26.0-beta.1";

@@ -1,4 +1,6 @@
 import {
+  existsSync,
+  symlinkSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -94,6 +96,25 @@ it("authenticates file suggestions and isolates project, instance, Host and Orig
       })
     ).statusCode,
   ).toBe(400);
+});
+
+it("creates named project files in nested folders without overwriting files or following symlinks", async () => {
+  const { app, headers, csrf, project } = await open(3031, "existing.sql");
+  const post = (directory: string, name = "sales.board.json") => app.inject({
+    method: "POST", url: "/api/project/file", headers: { ...headers, "x-csrf-token": csrf },
+    payload: { directory, name, createParents: true },
+  });
+  const file = await post("reports/2025");
+  expect(file.statusCode).toBe(201);
+  expect(JSON.parse(file.json().content)).toMatchObject({ nodes: [], edges: [] });
+  expect((await post("reports/2025")).statusCode).toBe(409);
+  expect((await post("", "existing.sql")).statusCode).toBe(409);
+  expect((await post("unused/../outside")).statusCode).toBe(400);
+  expect(existsSync(join(project, "unused"))).toBe(false);
+  expect((await post(".miracle/internals")).statusCode).toBe(403);
+  symlinkSync(join(project, "reports"), join(project, "alias"), "dir");
+  expect((await post("alias/other")).statusCode).toBe(403);
+  expect(existsSync(join(project, "reports/other"))).toBe(false);
 });
 
 it("shares file editor identities across opens and atomic saves, follows moves and distinguishes replacements", async () => {

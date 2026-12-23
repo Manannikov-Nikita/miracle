@@ -7,7 +7,7 @@ import ShapeContent from "../src/client/board/ShapeContent";
 import ArtifactNode, { BoardActions } from "../src/client/board/ArtifactNode";
 import type { BoardNodeData } from "../src/shared/types";
 import type { ShapeSpec } from "../src/shared/shapes";
-import type { AgentEntityWork } from "../src/shared/agent-work";
+import { chatWorkColor, type AgentEntityWork } from "../src/shared/agent-work";
 
 const nodeTypes = { artifact: ArtifactNode };
 
@@ -245,7 +245,7 @@ describe("shape artifact rendering", () => {
       },
     );
     const shape = host.querySelector<HTMLElement>(".board-artifact-shape")!;
-    expect(shape.style.getPropertyValue("--agent-work-color")).toMatch(/^#/);
+    expect(shape.style.getPropertyValue("--agent-work-color")).toBe(chatWorkColor(work.chatId));
     expect(shape.querySelector('[role="status"]')?.textContent).toContain(
       "Фигуры",
     );
@@ -392,6 +392,7 @@ describe("shape artifact rendering", () => {
       }
       expect(host.querySelector(".board-node-header")).toBeNull();
       expect(host.querySelector(".board-shape-text")).toBeNull();
+      expect(host.querySelector("[data-editable-text]")).toBeNull();
       await doubleClick();
       expect(host.querySelector("textarea")).toBeNull();
       expect(updates).toEqual([]);
@@ -481,6 +482,7 @@ describe("shape artifact rendering", () => {
     await doubleClick();
     await act(async () => setEditable(false));
     expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector("[data-editable-text]")).toBeNull();
     await doubleClick();
     expect(host.querySelector("textarea")).toBeNull();
     expect(updates).toEqual([]);

@@ -80,6 +80,7 @@
   user-select: none;
 }
 .board-shape-text-area .board-shape-editor {
+  --control-focus: none;
   box-sizing: border-box;
   width: 100%;
   max-height: 100%;

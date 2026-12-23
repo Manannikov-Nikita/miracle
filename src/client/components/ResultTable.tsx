@@ -86,15 +86,15 @@ function ResultTable({
     if (view.resultId !== result.id || view.offset !== offset)
       setView({ resultId: result.id, offset, sorting });
   }, [view, result.id, offset, sorting]);
-  // Never show or copy the previous order while another page is loading.
-  const rows =
-    page?.resultId === result.id &&
-    page.offset === offset &&
-    page.sorting === sorting
-      ? page.rows
-      : [];
-  const [busy, setBusy] = useState(true);
+  // Keep the virtualizer and its rows in place until the new order arrives.
+  // A different result must never inherit these rows, even for one frame.
   const [error, setError] = useState("");
+  const displayedPage = page?.resultId === result.id &&
+    ((page.offset === offset && page.sorting === sorting) || !error) ? page : undefined;
+  const rows = displayedPage?.rows ?? [];
+  const currentOrder = displayedPage?.offset === offset && displayedPage.sorting === sorting;
+  const displayedOffset = displayedPage?.offset ?? offset;
+  const [busy, setBusy] = useState(true);
   const [reload, setReload] = useState(0);
   const [copyingMarkdown, setCopyingMarkdown] = useState(false);
   const [numberFormat, setNumberFormat] = useState<TableFormat>("auto");
@@ -369,7 +369,7 @@ function ResultTable({
             <CaretLeft size={14} />
           </IconButton>
           <span>
-            {offset + 1}–{Math.min(offset + limit, result.rowCount)}
+            {displayedOffset + 1}–{Math.min(displayedOffset + limit, result.rowCount)}
           </span>
           <IconButton
             label="Следующая страница"
@@ -402,14 +402,14 @@ function ResultTable({
       />
       <IconButton
         label="Скопировать текущую страницу"
-        disabled={!rows.length}
+        disabled={!currentOrder || busy || !!error || !rows.length}
         onClick={copy}
       >
         {busy ? <Spinner /> : <Copy size={15} />}
       </IconButton>
       <IconButton
         label="Скопировать таблицу в Markdown"
-        disabled={busy || !!error || copyingMarkdown || !result.columns.length}
+        disabled={!currentOrder || busy || !!error || copyingMarkdown || !result.columns.length}
         onClick={() => void copyMarkdown()}
       >
         {copyingMarkdown ? <Spinner /> : <MarkdownLogo size={15} />}
@@ -500,7 +500,7 @@ function ResultTable({
                   key={v.index}
                   className={`result-data-row${v.index % 2 === 0 ? " is-striped" : ""}`}
                 >
-                  <td className="row-number">{offset + v.index + 1}</td>
+                  <td className="row-number">{displayedOffset + v.index + 1}</td>
                   {before > 0 && <td aria-hidden="true" style={{ width: before, padding: 0 }} />}
                   {displayed.map((h, i) => (
                     <td

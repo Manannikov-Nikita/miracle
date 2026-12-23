@@ -131,6 +131,7 @@ const groups = {
     "create_board",
     "board_table_patch",
     "copy_board_items",
+    "inspect_entity_work",
     "begin_entity_work",
     "end_entity_work",
     "delegate_board_task",
@@ -224,11 +225,14 @@ const groups = {
     "search_project",
     "get_object_link",
     "open_object",
+    "inspect_entity_work",
     "begin_entity_work",
     "end_entity_work",
     "read_diagnostic",
   ],
   parallel: [
+    "inspect_entity_work",
+    "delegate_notebook_task",
     "delegate_board_task",
     "delegate_review",
     "board_task_status",
@@ -305,7 +309,7 @@ export function searchTools(
   const names = named
     ? parts
     : topic === "jupyter"
-      ? tools.filter((t) => t.name.startsWith("jupyter_")).map((t) => t.name)
+      ? tools.filter((t) => t.name.startsWith("jupyter_") || t.name === "delegate_notebook_task").map((t) => t.name)
       : topic && topic !== "research"
         ? groups[topic]
         : undefined;
@@ -342,7 +346,7 @@ export function searchTools(
             table:
               "Use table_guide section edit for column types, formulas and cells. Inspect values with preview_board_table and change settings with board_table_patch.",
             parallel:
-              "Launch up to two independent assignments before waiting. Use exact existing IDs, no overlapping claims. Collect board_task_status with waitMs:10000 until all settle, then verify work even on failure.",
+              "Launch up to two independent assignments before waiting. Assign disjoint IDs. Helpers share your reservations. Use inspect_entity_work to identify other chats. Collect board_task_status with waitMs:10000 until all settle, then verify work even on failure.",
           } as Partial<Record<string, string>>
         )[topic]
       : undefined;

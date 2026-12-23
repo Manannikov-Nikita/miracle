@@ -29,7 +29,9 @@ export function shapeConnector(
       path: mode === "insert" ? "smoothstep" : "straight",
       line: shape.strokeStyle,
       width: shape.strokeWidth >= 2.5 ? 3 : shape.strokeWidth >= 1.5 ? 2 : 1,
-      color: !shape.strokeWidth && shape.fill !== "transparent" ? shape.fill : shape.stroke,
+      color: shape.stroke === "transparent" || !shape.strokeWidth
+        ? shape.fill === "transparent" ? undefined : shape.fill
+        : node.data.shape?.stroke,
       startArrow: line?.startArrow ?? false,
       endArrow: line?.endArrow ?? true,
     },

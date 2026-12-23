@@ -6,6 +6,8 @@ import { BoardPatchTargetError } from "../board-patch-schema.js";
 import { problem } from "../project-store.js";
 import type { QueryRun } from "../../shared/types.js";
 import type { ActiveAgent } from "./manager.js";
+import { EntityLockedError } from "./entity-work.js";
+import type { AgentEntityWork } from "../../shared/agent-work.js";
 
 const ownerDetails = new WeakMap<ActiveAgent, Map<string, string>>();
 const briefLength = 400;
@@ -39,6 +41,21 @@ export function sanitizedAgentDiagnostic(message: string, owner: ActiveAgent) {
       /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g,
       "[redacted]",
     );
+}
+
+// Expose the identity of a conflicting chat, never the work actor, its
+// capability or a worker's assignment. Names and object IDs are user data.
+export function workDetails(
+  owner: ActiveAgent,
+  { target, chatId, chatTitle, worker }: Pick<AgentEntityWork, "target" | "chatId" | "chatTitle" | "worker">,
+) {
+  const clean = (text: string) => sanitizedAgentDiagnostic(text, owner).slice(0, 512);
+  return {
+    target: { ...target, id: clean(target.id), ...(target.kind === "notebook-cell" && { path: clean(target.path) }) },
+    chatId,
+    ...(chatTitle && { chatTitle: clean(chatTitle) }),
+    ...(worker && { worker: { id: worker.id, name: clean(worker.name) } }),
+  };
 }
 
 function remember(owner: ActiveAgent, text: string) {
@@ -254,6 +271,10 @@ export function toolDiagnostic(
       return (field || "arguments") + ": " + reason;
     });
     return describe(owner, issues.join("\n"), "VALIDATION_ERROR");
+  }
+  if (error instanceof EntityLockedError) {
+    const { target, ...lockedBy } = workDetails(owner, { target: error.target, ...error.lockedBy });
+    return { ...describe(owner, error.message, error.code), target, lockedBy };
   }
   const value = error as Error & { code?: string };
   return describe(

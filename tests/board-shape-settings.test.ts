@@ -121,6 +121,21 @@ describe("shape inspector", () => {
     await act(async () => button(label).click());
   }
 
+  async function customColor(label: string, value: string) {
+    await click(`Цвет · ${label}`);
+    const picker = document.querySelector('[role="dialog"]')!;
+    const action = (name: string) => picker.querySelector<HTMLButtonElement>(
+      `button[aria-label="${name}"]`,
+    )!;
+    await act(async () => action("Свой цвет").click());
+    const hex = picker.querySelector<HTMLInputElement>('input[aria-label="HEX"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(hex, value);
+      hex.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => action("Закрыть выбор цвета").click());
+  }
+
   async function choose(label: string, optionLabel: string) {
     await act(async () => {
       button(label).focus();
@@ -212,8 +227,8 @@ describe("shape inspector", () => {
     );
     if (closePicker) await act(async () => closePicker.click());
     expect(current.data.shape).toEqual({ ...styledShape, fill: "transparent" });
-    await input("HEX · Заливка", "#abcdef");
-    await input("HEX · Обводка", "#102030");
+    await customColor("Заливка", "#abcdef");
+    await customColor("Обводка", "#102030");
     await input("Толщина обводки", "0");
     await choose("Стиль обводки", "Точечная");
     await input("Непрозрачность, %", "45.5");
@@ -230,6 +245,20 @@ describe("shape inspector", () => {
     });
   });
 
+  it("keeps all three colors together and can remove only the outline", async () => {
+    await render();
+    expect([...host.querySelectorAll(".shape-colors button")].map(b => b.getAttribute("aria-label")))
+      .toEqual(["Цвет · Заливка", "Цвет · Обводка", "Цвет · Текст"]);
+    expect(host.querySelector(".shape-color-hex")).toBeNull();
+    await click("Цвет · Обводка");
+    const clear = document.querySelector<HTMLButtonElement>('[aria-label="Без обводки"]')!;
+    expect(document.querySelector('[aria-label="Базовые цвета"]')?.firstElementChild).toBe(clear);
+    await act(async () => clear.click());
+    expect(current.data.shape).toEqual({ ...styledShape, stroke: "transparent" });
+    expect(clear.getAttribute("aria-pressed")).toBe("true");
+    expect(button("Цвет · Обводка").getAttribute("aria-description")).toBe("Без обводки");
+  });
+
   it("edits line arrowheads while retaining legacy direction, rotation and styling", async () => {
     const lineShape = {
       ...styledShape,
@@ -240,6 +269,7 @@ describe("shape inspector", () => {
     await render(true, false, lineShape);
     expect(host.querySelector('[aria-label="Текст фигуры"]')).toBeNull();
     expect(host.querySelector('[aria-label="Цвет · Заливка"]')).toBeNull();
+    expect(host.querySelector(".shape-color-hex")).toBeNull();
     await choose("Конец линии", "Стрелка");
     await choose("Начало линии", "Стрелка");
     expect(current.data.kind).toBe("shape");
@@ -274,7 +304,7 @@ describe("shape inspector", () => {
     await render();
     await choose("Шрифт", "JetBrains Mono");
     await input("Размер текста", "42");
-    await input("HEX · Текст", "#112233");
+    await customColor("Текст", "#112233");
     await click("Жирный");
     await click("Курсив");
     await click("Подчёркнутый");
@@ -333,7 +363,7 @@ describe("shape inspector", () => {
 
   it("keeps invalid colors and numeric drafts out of saved data", async () => {
     await render();
-    await input("HEX · Заливка", "#zzzzzz");
+    await customColor("Заливка", "#zzzzzz");
     await input("Толщина обводки", "13");
     await input("Непрозрачность, %", "101");
     await input("Скругление, %", "51");

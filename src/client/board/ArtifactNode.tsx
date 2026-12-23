@@ -35,12 +35,13 @@ import {
   Copy,
   DotsSix,
   Notebook,
-  Plus,
+  ChartBar,
+  Funnel,
   SlidersHorizontal,
   Trash,
 } from "@phosphor-icons/react";
 import type { BoardNodeData } from "../../shared/types";
-import { BoardActions, linkedChartTrigger } from "./board-actions";
+import { BoardActions, cardPlacementTrigger } from "./board-actions";
 import {
   BOARD_CARD_HEADING_SIZES,
   boardCardLabel,
@@ -57,8 +58,7 @@ import { BoardChartFillContext, BoardChartOverviewContext } from "./board-chart-
 import { ChartWarningScope } from "./ChartDataWarning";
 import { chartSurfaceColors } from "./chart-surface";
 import { useCanvasCardViewport } from "./useCanvasCardViewport";
-import { agentWorkColor, chatWorkColor } from "../../shared/agent-work";
-import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import { AgentWorkIndicator, workStyle } from "../agents/AgentWorkIndicator";
 import MarkdownEditor from "./MarkdownEditor";
 import BoardMarkdownEditor from "./BoardMarkdownEditor";
 import { fontStack } from "./text-fonts";
@@ -177,14 +177,13 @@ function ArtifactNode({
     data.kind === "frame";
   const tableNode = isBoardTableCard(data);
   const slideTableActive = presentation && editable && selected && tableNode;
-  const inlineEditable = editable && (!presentation || slideTableActive);
+  // A linked table edits its view via the inspector. Cell/formula edits belong to the source.
+  const inlineEditable = editable && !data.linkedTableId && (!presentation || slideTableActive);
   const canEditText = editable && (
     data.kind === "note" ||
     data.kind === "text" ||
-    (presentation && (
-      (data.kind === "shape" && data.shape?.type !== "line") ||
-      data.kind === "markdown"
-    ))
+    (data.kind === "shape" && data.shape?.type !== "line") ||
+    (presentation && data.kind === "markdown")
   );
   const canEditSlideText = presentation && canEditText;
   const [editingText, setEditingText] = useState(false);
@@ -204,9 +203,6 @@ function ArtifactNode({
     [tableNode, slideSurface, data.table?.appearance, data.slideTable?.surface, tableGradient],
   );
   const work = actions.nodeWork?.(id);
-  const workColor = work?.worker
-    ? agentWorkColor(work.worker.color)
-    : work && chatWorkColor(work.chatId);
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (textEditingActive)
@@ -304,8 +300,7 @@ function ArtifactNode({
   useLayoutEffect(() => () => {
     pendingTableFit.current?.abort();
   }, [actions.boardId, id, selected, data, editable]);
-  const captionlessTable =
-    tableCard && !data.title.trim() && !data.subtitle?.trim();
+  const captionless = cardHeading && !data.title.trim() && !data.subtitle?.trim();
   const nodeLabel = boardCardLabel(data);
   const editorCard = !presentation && (data.kind === "note" || data.kind === "markdown");
   const markdownCard = !presentation && data.kind === "markdown";
@@ -462,7 +457,8 @@ function ArtifactNode({
       data-table-fill-height={(tableNode && data.tableFillHeight) || undefined}
       data-board-table-card={tableCard || undefined}
       data-board-surface={themedCard || undefined}
-      data-captionless-table={captionlessTable || undefined}
+      data-captionless-table={(captionless && tableCard) || undefined}
+      data-captionless-chart={(captionless && !tableCard) || undefined}
       data-chart-overview={cardViewport.overview || undefined}
       data-chart-fill={chartFill}
       // An inert ancestor suppresses both pointer and keyboard activation of
@@ -472,7 +468,7 @@ function ArtifactNode({
       style={
         {
           "--board-resize-unit": `${1 / zoom}px`,
-          "--agent-work-color": workColor,
+          ...workStyle(work),
           ...(markdownCard && {
             backgroundColor: markdownFill,
             "--markdown-font": fontStack(markdownStyle?.fontFamily ?? "sans"),
@@ -528,8 +524,8 @@ function ArtifactNode({
       }
     >
       <NodeResizer
-        minWidth={tableCard ? 1 : freeform ? 40 : data.kind === "markdown" ? 240 : 280}
-        minHeight={tableNode ? 1 : freeform ? 40 : data.kind === "markdown" ? 140 : 180}
+        minWidth={tableCard ? 1 : freeform || canvasChart ? 40 : data.kind === "markdown" ? 240 : 280}
+        minHeight={tableNode ? 1 : freeform || canvasChart ? 40 : data.kind === "markdown" ? 140 : 180}
         isVisible={
           selected &&
           !actions.multipleSelection &&
@@ -565,6 +561,7 @@ function ArtifactNode({
         ) : (
           <ShapeTransformControls
             key={`${actions.boardId}:${id}`}
+            ellipse={shapeType === "ellipse"}
             rotation={rotation}
             zoom={zoom}
             rectangle={rectangle}
@@ -643,20 +640,34 @@ function ArtifactNode({
           }
         />
       ))}
-      {tableCard && editable && actions.createLinkedChart && !actions.multipleSelection && (
-        <button
-          type="button"
-          className="board-add-linked-chart nodrag nopan nokey"
-          aria-label="Создать связанный график"
-          title="Создать связанный график"
-          disabled={actions.canSwitchView?.(data) === false}
-          {...linkedChartTrigger(id, actions.createLinkedChart, actions.startLinkedChart)}
-          onDoubleClick={(event) => event.stopPropagation()}
-        >
-          <Plus weight="bold" aria-hidden="true" />
-        </button>
+      {tableCard && editable && !actions.multipleSelection &&
+        (actions.createLinkedChart || actions.createFilteredTable) && (
+        <div className="board-table-shortcuts nodrag nopan nokey" onDoubleClick={(event) => event.stopPropagation()}>
+          {actions.createLinkedChart && (
+            <button
+              type="button"
+              className="board-add-linked-chart"
+              aria-label="Создать связанный график"
+              title="Создать связанный график"
+              disabled={actions.canSwitchView?.(data) === false}
+              {...cardPlacementTrigger(id, "chart", actions.createLinkedChart, actions.startCardPlacement)}
+            >
+              <ChartBar aria-hidden="true" />
+            </button>
+          )}
+          {actions.createFilteredTable && (
+            <button
+              type="button"
+              aria-label="Создать таблицу с фильтрами"
+              title="Создать таблицу с фильтрами"
+              {...cardPlacementTrigger(id, "filtered-table", actions.createFilteredTable, actions.startCardPlacement)}
+            >
+              <Funnel aria-hidden="true" />
+            </button>
+          )}
+        </div>
       )}
-      {work && (presentation || freeform || captionlessTable) && (
+      {work && (presentation || freeform || captionless) && (
         <div className="board-node-agent-indicator">
           <AgentWorkIndicator work={work} compact={!work.worker} />
         </div>
@@ -676,7 +687,7 @@ function ArtifactNode({
       {frame && actions.editable && (
         <span className="board-frame-caption">{data.title}</span>
       )}
-      {cardHeading && !captionlessTable && (
+      {cardHeading && !captionless && (
         <header
           className="board-node-header board-card-heading"
           onDoubleClick={() => actions.inspect(id, true)}
@@ -767,13 +778,14 @@ function ArtifactNode({
         data-text-editing={textEditingActive || undefined}
         onDoubleClick={data.kind === "note" ? undefined : editTextOnDoubleClick}
         onBlur={(event) => {
-          if (data.kind !== "text" && !event.currentTarget.contains(event.relatedTarget))
+          if (data.kind !== "text" && data.kind !== "note" && !event.currentTarget.contains(event.relatedTarget))
             setEditingText(false);
         }}
         onKeyDownCapture={(event) => {
           if (
             textEditingActive &&
             data.kind !== "text" &&
+            data.kind !== "note" &&
             event.key === "Escape" &&
             !event.nativeEvent.isComposing
           ) {
@@ -798,7 +810,7 @@ function ArtifactNode({
           textEditingActive && "nodrag nopan nowheel nokey",
           presentation && "presentation-node-content",
           !presentation && !freeform && "nopan",
-          !presentation && !freeform && !tableCard && data.kind !== "note" && "nodrag",
+          !presentation && !freeform && !tableCard && !captionless && data.kind !== "note" && "nodrag",
           !freeform && !isBoardChartCard(data) && "nowheel",
         ]
           .filter(Boolean)
@@ -846,6 +858,7 @@ function ArtifactNode({
                     : undefined
                 }
                 editable={inlineEditable}
+                allowReaderSort={!!data.linkedTableId}
                 presentationBackground={
                   presentation
                     ? (actions.frameSurfaces?.get(id) ??
@@ -907,9 +920,13 @@ function ArtifactNode({
         {data.kind === "note" && (
           <StickyNoteEditor
             value={data.text ?? ""}
+            textRuns={data.textRuns}
+            presentation={presentation}
             measureOnMount={cardViewport.mount}
             readOnly={!textEditingActive}
-            onChange={(text) => actions.update(id, { text })}
+            onChange={(patch) => actions.update(id, patch)}
+            onHistory={actions.textHistory}
+            onFinishEditing={() => setEditingText(false)}
           />
         )}
         {data.kind === "shape" && (
@@ -919,8 +936,8 @@ function ArtifactNode({
             height={rectangle.height}
             text={data.text ?? ""}
             shape={data.shape}
-            editable={inlineEditable || textEditingActive}
-            active={textEditingActive}
+            ink={colors?.text ?? actions.canvasInk}
+            editable={textEditingActive}
             onChange={(text) => actions.update(id, { text })}
           />
         )}

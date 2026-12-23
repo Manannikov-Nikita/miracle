@@ -1,5 +1,6 @@
 import { getBezierPath, getStraightPath } from "@xyflow/react";
-import type { BoardEdge, BoardEdgeAppearance } from "../../shared/types";
+import type { BoardEdge, BoardEdgeAppearance, BoardNode } from "../../shared/types";
+import { documentEdgeGeometry } from "./edge-geometry";
 import { angularRoute, roundedPath } from "./edge-routing";
 import type { EdgeGeometry, EdgePoint } from "./edge-geometry";
 
@@ -58,6 +59,33 @@ export function edgeGeometry(
 
 const numbers = (path: string) =>
   path.match(/[-+]?(?:\d*\.)?\d+(?:e[-+]?\d+)?/gi)!.map(Number);
+
+/** Include elbows and manually displaced paths beyond the two blocks. */
+export function edgeBounds(edge: BoardEdge, nodes: BoardNode[]) {
+  const geometry = documentEdgeGeometry(edge, nodes);
+  if (!geometry) return;
+  const [path, anchorX, anchorY] = edgeGeometry(geometry, edge.appearance, edge.bend);
+  // Our paths use absolute M/L/Q/C coordinates. Their control polygon
+  // encloses the painted path, including Bézier curves and rounded elbows.
+  const coordinates = numbers(path);
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i < coordinates.length; i += 2) {
+    xs.push(coordinates[i]);
+    ys.push(coordinates[i + 1]);
+  }
+  if (edge.label && edge.labelOffset) {
+    xs.push(anchorX + edge.labelOffset.x);
+    ys.push(anchorY + edge.labelOffset.y);
+  }
+  const margin = 4 + (edge.appearance?.width ?? 1.5);
+  return {
+    x: Math.min(...xs) - margin,
+    y: Math.min(...ys) - margin,
+    right: Math.max(...xs) + margin,
+    bottom: Math.max(...ys) + margin,
+  };
+}
 
 export function edgeBendPoint(
   geometry: EdgeGeometry,

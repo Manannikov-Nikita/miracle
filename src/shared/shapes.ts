@@ -34,7 +34,7 @@ export const shapeSpecSchema = z
     type: z.enum(SHAPE_OPTIONS.map(({ type }) => type)),
     rotation: z.number().finite().min(0).max(360).optional(),
     fill: z.union([color, z.literal("transparent")]).optional(),
-    stroke: color.optional(),
+    stroke: z.union([color, z.literal("transparent")]).optional(),
     strokeWidth: z.number().finite().min(0).max(12).optional(),
     strokeStyle: z.enum(["solid", "dashed", "dotted"]).optional(),
     lineDirection: z
@@ -57,13 +57,14 @@ export const shapeSpecSchema = z
 
 export type ShapeSpec = z.infer<typeof shapeSpecSchema>;
 
-export function resolveShape(spec?: ShapeSpec): Required<ShapeSpec> {
+export function resolveShape(spec?: ShapeSpec, canvasInk?: string): Required<ShapeSpec> {
   const type = spec?.type ?? "rectangle";
+  const ink = type === "line" || spec?.fill === "transparent" ? canvasInk : undefined;
   return {
     type,
     rotation: spec?.rotation ?? 0,
     fill: spec?.fill ?? (type === "line" ? "transparent" : "#dbeafe"),
-    stroke: spec?.stroke ?? "#3b82f6",
+    stroke: spec?.stroke ?? ink ?? "#3b82f6",
     strokeWidth: spec?.strokeWidth ?? 2,
     strokeStyle: spec?.strokeStyle ?? "solid",
     lineDirection: spec?.lineDirection ?? "horizontal",
@@ -71,7 +72,7 @@ export function resolveShape(spec?: ShapeSpec): Required<ShapeSpec> {
     lineEnd: spec?.lineEnd ?? "none",
     opacity: spec?.opacity ?? 1,
     cornerRadius: spec?.cornerRadius ?? (type === "rounded-rectangle" ? 16 : 0),
-    textColor: spec?.textColor ?? "#172033",
+    textColor: spec?.textColor ?? ink ?? "#172033",
     fontSize: spec?.fontSize ?? 24,
     fontFamily: spec?.fontFamily ?? "sans",
     bold: spec?.bold ?? false,

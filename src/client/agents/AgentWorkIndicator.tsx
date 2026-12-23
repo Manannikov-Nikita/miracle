@@ -26,6 +26,12 @@ export function workTitle(work?: AgentEntityWork, label = "Агент работ
   const title = work.chatTitle?.trim();
   const worker = work.worker?.name;
   if (!title) return worker ? `Работает ${worker}` : label;
+  const { target } = work;
+  const part = target.kind === "notebook-cell" ? "ячейку"
+    : target.kind === "board-node" ? "блок"
+    : target.kind === "board-edge" ? "связь"
+    : target.kind === "board-slide" ? "слайд" : undefined;
+  if (part) return `Агент «${title}»${worker ? " · " + worker : ""} редактирует ${part}.`;
   return `Файл редактирует агент «${title}»${worker ? " · " + worker : ""}. Доступно только чтение.`;
 }
 

@@ -120,7 +120,7 @@ export function defaultChart(columns: Column[]): ChartSpec {
     legend: true,
     numberFormat: "compact",
     sort: "none",
-    surface: { mode: "auto", padding: 8, radius: 8 },
+    surface: { mode: "transparent" },
   };
 }
 export interface ChartPointDisplay {

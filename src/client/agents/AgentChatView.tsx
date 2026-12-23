@@ -39,6 +39,7 @@ function sequenceChanged(
 export default function AgentChatView(props: ComposerProps & { suspended?: boolean }) {
   const { state, onDraftChange, onSettings } = props;
   const log = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const scrollTop = useRef(0);
   const restore = useRef(false);
@@ -96,9 +97,13 @@ export default function AgentChatView(props: ComposerProps & { suspended?: boole
     const element = log.current;
     if (!element || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (pinned.current) element.scrollTop = element.scrollHeight;
+      // Lazy widgets can change the transcript height without resizing the
+      // viewport or sending a new message. Don't interrupt an upward scroll.
+      if (pinned.current && element.scrollHeight - element.clientHeight - element.scrollTop > 1)
+        element.scrollTop = element.scrollHeight;
     });
     observer.observe(element);
+    if (content.current) observer.observe(content.current);
     return () => observer.disconnect();
   }, [props.suspended]);
   const pending = Boolean(state.selected && !state.conversation);
@@ -120,8 +125,8 @@ export default function AgentChatView(props: ComposerProps & { suspended?: boole
             pinned.current =
               log.current.scrollHeight -
                 log.current.scrollTop -
-                log.current.clientHeight <
-              48;
+                log.current.clientHeight <=
+              2;
             if (pinned.current) setBelow(false);
           }}
         >
@@ -178,7 +183,9 @@ export default function AgentChatView(props: ComposerProps & { suspended?: boole
               )}
             </div>
           )}
-          <AgentMessages state={state} />
+          <div className="agent-log-content" ref={content}>
+            <AgentMessages state={state} />
+          </div>
         </div>
         {below && (
           <button

@@ -102,7 +102,7 @@ export function createToolNode(
     ? tool.shape === "connector" ? "line" : tool.shape
     : undefined;
   const fonts = readFonts();
-  const square = shape === "triangle" || shape === "diamond";
+  const square = shape === "triangle" || shape === "diamond" || shape === "ellipse";
   const { width, height } = tool.kind === "shape"
     ? {
         width: shape === "line" ? 260 : square ? 180 : 240,
@@ -134,9 +134,14 @@ export function createToolNode(
       ...(shape && {
         shape: {
           type: shape,
+          // Store the new default explicitly so legacy drawings keep their fill.
+          ...(shape !== "line" && { fill: "transparent" }),
           ...(connector && { lineEnd: "arrow" as const }),
           ...(shape !== "line" && fonts.shape !== "sans" && { fontFamily: fonts.shape }),
         },
+      }),
+      ...(tool.kind === "markdown" && !options.slideId && {
+        textStyle: { background: "transparent" },
       }),
       ...(tool.kind === "text" && {
         textStyle: {
@@ -145,7 +150,7 @@ export function createToolNode(
           fontSize: 32,
           textAlign: "left" as const,
           verticalAlign: "top" as const,
-          textColor: options.textColor ?? "#eeeff0",
+          ...(options.slideId && { textColor: options.textColor }),
         },
       }),
     },

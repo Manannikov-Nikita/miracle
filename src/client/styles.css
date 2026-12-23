@@ -416,68 +416,16 @@ svg {
   display: none;
 }
 .workbench-empty {
-  --workbench-start-width: min(500px, 100%);
-  container-type: inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
   align-items: center;
-  justify-content: safe center;
-  gap: 12px;
   min-height: 0;
   overflow: auto;
-  padding: 16px;
+  padding: clamp(24px, 22dvh, 220px) 16px 16px;
 }
 .workbench-search-host {
-  position: relative;
-  flex: none;
-  width: min(788px, 100%);
-  height: 50px;
-}
-.workbench-search-host:has([data-expanded="true"]) + .workbench-create-tiles {
-  visibility: hidden;
-  opacity: 0;
-  pointer-events: none;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .workbench-create-tiles {
-    transition: opacity 140ms ease-out, visibility 140ms;
-  }
-}
-.workbench-create-tiles {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  flex: none;
-  gap: 8px;
-  width: var(--workbench-start-width);
-}
-.workbench-create-tiles .icon-button {
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
-  height: 80px;
-  font-size: 13px;
-  line-height: 18px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--text);
-}
-.workbench-create-tiles button svg {
-  color: var(--accent);
-}
-.workbench-create-tiles button:hover {
-  background: var(--surface-raised);
-}
-@container (width < 452px) {
-  .workbench-create-tiles {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@container (width < 220px) {
-  .workbench-create-tiles {
-    grid-template-columns: 1fr;
-  }
+  width: min(520px, 100%);
 }
 .pane-host {
   display: flex;

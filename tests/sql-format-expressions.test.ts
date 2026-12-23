@@ -14,6 +14,28 @@ function layout(sql: string, changes: Partial<SqlFormatPreferences>) {
 }
 
 describe("SQL expression layout", () => {
+  it.each(["clickhouse", "trino", "duckdb", "jdbc"] as const)(
+    "applies call spacing to keyword functions and unknown names in %s",
+    (engine) => {
+      const sql = "select GROUPING (platform), custom_score (id), db.score (id) + my_fn (x) from t where id in (1, 2) and (x > 0)";
+      const result = formatSql(sql, engine);
+      expect(result).toMatch(/GROUPING\(platform\)/i);
+      expect(result).toContain("custom_score(id)");
+      expect(result).toContain("db.score(id) + my_fn(x)");
+      expect(result).toMatch(/IN \(1, 2\)/);
+      expect(result).toMatch(/AND \(x > 0\)/);
+      expect(formatSql(result, engine)).toBe(result);
+      expect(formatSql(sql, engine, { spaceBeforeCall: true })).toMatch(/GROUPING \(platform\)/i);
+    },
+  );
+
+  it("distinguishes projection modifiers, grouping sets, declarations and comments from calls", () => {
+    const sql = "SELECT DISTINCT (a), f /* note */ (x), 'f (z)' FROM t GROUP BY GROUPING SETS ((a), ())";
+    expect(layout(sql, {})).toBe(sql);
+    expect(layout("WITH t (a) AS (SELECT 1) SELECT f (a) FROM t", {}))
+      .toBe("WITH t (a) AS (SELECT 1) SELECT f(a) FROM t");
+  });
+
   it("distinguishes function calls, grouping and type parameters", () => {
     const sql = "COALESCE(amount, (x + y), CAST(0 AS DECIMAL(12, 2)))";
     expect(layout(sql, {})).toBe(sql);

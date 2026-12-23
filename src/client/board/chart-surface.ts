@@ -4,9 +4,10 @@ import { presentationColors } from "./presentation-colors";
 
 // The board card and the chart contrast inspector must use the same paint.
 const boardThemes = {
-  miracle: { background: "#34383f", muted: "#a9adb1" },
-  "material-dark": { background: "#302d37", muted: "#cac4d0" },
-  "material-light": { background: "#e0d9e8", muted: "#49454f" },
+  miracle: { background: "#202225", muted: "#a9adb1" },
+  blueprint: { background: "#172033", muted: "#bbcee3" },
+  "material-dark": { background: "#141218", muted: "#cac4d0" },
+  "material-light": { background: "#fdf7ff", muted: "#49454f" },
 };
 
 export function boardSurface(theme: Appearance) {

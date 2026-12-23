@@ -216,6 +216,9 @@ export class EditorSync {
   private followingDraft = new Set<{ id: string }>();
   private writes = new Map<string, Promise<void>>();
   private deleting = new Set<string>();
+  // An agent may still be writing to the shared editor. Dismissing its view
+  // must neither delete that editor nor reopen it on the next project event.
+  private dismissed = new Set<string>();
   private base = new Map<string, EditorDocument>();
   private pendingDeletionSets = new Set<Set<string>>();
   private retries = new Map<
@@ -241,9 +244,24 @@ export class EditorSync {
     for (const doc of documents) this.base.set(doc.id, doc);
   }
   local(tabs: EditorTab[]) {
+    if (this.dismissed.size) for (const tab of tabs) this.dismissed.delete(tab.id);
     this.tabs = tabs;
   }
-  restore(tabs: RecoveryTab[]) {
+  get dismissedIds() {
+    return [...this.dismissed];
+  }
+  restore(tabs: RecoveryTab[], dismissed?: ReadonlySet<string>) {
+    // Hide only the clean server copies. Pending local edits must still be
+    // reconciled, even if a previous window left a dismissal for this ID.
+    if (dismissed?.size) {
+      tabs = tabs.filter((tab) => {
+        if (!dismissed.has(tab.id) || tab.recoveryWrite ||
+            this.dirty(tab) || this.keepFileDraft?.(tab)) return true;
+        this.dismissed.add(tab.id);
+        this.base.delete(tab.id);
+        return false;
+      });
+    }
     this.tabs = tabs;
     for (const recovered of tabs) {
       const { recoveryBase, recoveryWrite, ...tab } = recovered;
@@ -388,6 +406,7 @@ export class EditorSync {
     this.changed([...this.tabs]);
   }
   receive(doc: EditorDocument) {
+    if (this.dismissed.has(doc.id)) return;
     const base = this.base.get(doc.id);
     if (doc.revision <= (base?.revision ?? 0)) return;
     const local = this.tabs.find((t) => t.id === doc.id);
@@ -426,6 +445,7 @@ export class EditorSync {
     this.publish();
   }
   deleted(id: string) {
+    this.dismissed.delete(id);
     this.fileErrors.delete(id);
     for (const deleted of this.pendingDeletionSets) deleted.add(id);
     const tab = this.tabs.find((t) => t.id === id);
@@ -458,6 +478,7 @@ export class EditorSync {
     return this.trackDeletions(async (deleted) => {
       const doc = await request;
       if (deleted.has(doc.id)) return;
+      this.dismissed.delete(doc.id);
       this.receive(doc);
       return doc;
     });
@@ -643,12 +664,11 @@ export class EditorSync {
       throw error;
     }
   }
-  async remove(id: string) {
+  async remove(id: string, nativeFile = false) {
     const target = { id };
     this.followingDraft.add(target);
     try {
       const initial = this.tabs.find((tab) => tab.id === target.id);
-      if (initial) this.assertUnlocked(initial);
       if (initial?.projectPath || initial?.createQueryFile) {
         // Closing the tab must persist edits made during the autosave delay.
         await this.flushEditor(target.id);
@@ -656,12 +676,14 @@ export class EditorSync {
       while (this.writes.has(target.id)) await this.writes.get(target.id);
       const tab = this.tabs.find((tab) => tab.id === target.id);
       if (!tab) return target.id;
-      this.assertUnlocked(tab);
       const closingId = tab.id;
       const base = this.base.get(closingId);
+      const dismiss = this.locked(tab);
+      // The native file dialog has already resolved any unsaved disk edits.
+      if (dismiss && !nativeFile && this.dirty(tab)) this.assertUnlocked(tab);
       this.deleting.add(closingId);
       try {
-        if (base)
+        if (base && !dismiss)
           await this.request(`/api/editor-documents/${closingId}`, {
             method: "DELETE",
             body: JSON.stringify({
@@ -670,6 +692,7 @@ export class EditorSync {
             }),
           });
         this.deleted(closingId);
+        if (dismiss) this.dismissed.add(closingId);
         this.retries.delete(closingId);
         return closingId;
       } finally {

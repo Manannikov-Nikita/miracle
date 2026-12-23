@@ -154,22 +154,37 @@
   flex: 1;
   min-height: 0;
 }
+/* Use the pane width for both columns. A non-overlay scrollbar takes
+   space from the end gutter, without narrowing the conversation. */
+.agent-log,
+.agent-composer-zone {
+  --chat-inset: max(16px, (100cqi - 736px) / 2);
+  padding-inline-start: var(--chat-inset);
+}
+.agent-log > * {
+  max-width: min(100%, 100cqi - 2 * var(--chat-inset));
+}
 .agent-log {
   flex: 1;
   min-width: 0;
   overflow: auto;
   min-height: 0;
-  padding: 16px 24px 24px;
-  overscroll-behavior: contain;
+  padding-block: 16px 24px;
+  overscroll-behavior: none;
   scrollbar-width: thin;
   scrollbar-color: #ffffff20 transparent;
   overflow-anchor: none;
+}
+.agent-log-content {
+  display: flow-root;
 }
 .agent-turn {
   margin: 0 0 32px;
   min-width: 0;
 }
-.agent-turn:not(:last-child) {
+/* Snapshot widgets already virtualize their contents. Skipping their parent
+   as well replaces the measured card with a second, incompatible estimate. */
+.agent-turn:not(:last-child):not(:has(.agent-widget)) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 320px;
 }
@@ -304,7 +319,7 @@
   flex-direction: column;
   justify-content: center;
   align-items: flex-start;
-  padding: 24px 8px 48px;
+  padding-block: 24px 48px;
 }
 .agent-empty > svg {
   color: var(--mint);
@@ -370,7 +385,8 @@
 }
 .agent-composer-zone {
   min-width: 0;
-  padding: 8px 16px 12px;
+  padding-inline-end: var(--chat-inset);
+  padding-block: 8px 12px;
   flex: none;
 }
 .agent-composer {
@@ -1151,6 +1167,16 @@
 .agent-approval-trigger:hover {
   color: var(--agent-soft);
 }
+.agent-approval-trigger.with-worker {
+  display: grid;
+  grid-template-columns: 14px auto minmax(0, 1fr) 12px;
+  row-gap: 2px;
+}
+.agent-approval-worker {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
+  color: var(--agent-soft);
+}
 .agent-approval-trigger > svg,
 .agent-approval-label {
   flex: none;
@@ -1231,11 +1257,15 @@
     max-width: none;
     border-radius: 16px;
   }
+  .agent-log,
+  .agent-composer-zone {
+    --chat-inset: 12px;
+  }
   .agent-log {
-    padding: 12px 20px 20px;
+    padding-block: 12px 20px;
   }
   .agent-composer-zone {
-    padding: 8px 12px 10px;
+    padding-block: 8px 10px;
   }
   .agent-toggle {
     right: 16px;
@@ -1255,8 +1285,9 @@
   }
 }
 @container agent-pane (max-width: 330px) {
+  .agent-log,
   .agent-composer-zone {
-    padding-inline: 8px;
+    --chat-inset: 8px;
   }
   .agent-composer-toolbar {
     flex-wrap: wrap;
@@ -1519,11 +1550,21 @@
   font-variant-numeric: tabular-nums;
 }
 
-.agent-widget .md-result {
-  min-height: calc(clamp(200px, 30vh, 360px) + 40px);
+.agent-widget {
+  display: flow-root;
+  --snapshot-height: calc(clamp(200px, 30vh, 360px) + 43px);
+}
+.agent-snapshot {
+  /* Keep the scroll extent stable even while Suspense swaps its children. */
+  min-height: var(--snapshot-height);
+  margin: 6px 0;
+}
+.agent-snapshot .md-result {
+  min-height: var(--snapshot-height);
+  margin: 0;
 }
 .agent-widget-placeholder {
-  height: calc(clamp(200px, 30vh, 360px) + 52px);
+  min-height: var(--snapshot-height);
   display: grid;
   place-items: center;
   font-size: 13px;

@@ -5,7 +5,7 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import SettingsDialog from "../src/client/components/SettingsDialog";
 import * as client from "../src/client/api";
-import { initializeAppearance } from "../src/client/appearance";
+import { initializeAppearance, saveBoardBackground } from "../src/client/appearance";
 import { readAutosaveInterval } from "../src/client/autosave-preferences";
 import {
   SQL_FORMAT_STORAGE_KEY,
@@ -198,6 +198,20 @@ describe("saved color settings", () => {
     await click("Сжать базу");
     expect(panel.textContent).toContain("База и журнал занимают на 384 Б меньше");
   });
+  it("stores a validated board background independently and lets the user return to the theme", async () => {
+    await render();
+    await click("Оформление");
+    const trigger = button("Фон доски");
+    expect(trigger.textContent).toContain("Как в теме");
+    await act(async () => { expect(saveBoardBackground("#bAf")).toBe(true); });
+    expect(trigger.textContent).toContain("#BBAAFF");
+    expect(saveBoardBackground("url(test)")).toBe(false);
+    expect(localStorage.getItem("miracle.board.background")).toBe("#bbaaff");
+    await click("Фон доски");
+    await click("Как в теме");
+    expect(trigger.textContent).toContain("Как в теме");
+    expect(localStorage.getItem("miracle.board.background")).toBeNull();
+  });
   it("applies the selected appearance to the document and remembers it after reopening settings", async () => {
     await render();
     await click("Оформление");
@@ -215,6 +229,11 @@ describe("saved color settings", () => {
     await act(async () => option("material-dark").click());
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(document.documentElement.dataset.appearance).toBe("material-dark");
+    await act(async () => option("blueprint").click());
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.appearance).toBe("blueprint");
+    expect(localStorage.getItem("miracle.appearance")).toBe("blueprint");
+    expect(option("blueprint").closest("label")?.textContent).toContain("Чертёж");
   });
   it("restores the saved theme on startup and follows changes and resets from another tab", async () => {
     localStorage.setItem("miracle.appearance", "material-light");

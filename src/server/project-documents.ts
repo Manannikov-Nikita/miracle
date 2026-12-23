@@ -27,6 +27,7 @@ import type {
 } from "../shared/project-files.js";
 import {
   createEntryPath,
+  ensureProjectDirectory,
   caseInsensitiveAt,
   explorerPath,
   projectWorkPath,
@@ -111,16 +112,9 @@ export class ProjectDocuments {
     );
   }
   private directory(path: string) {
-    let directory = "";
     if (!path) return "";
-    for (const name of path.split("/")) {
-      const entry = createEntryPath(this.context, { directory, name }, true);
-      if (!lstatSync(entry.absolute, { throwIfNoEntry: false }))
-        mkdirSync(entry.absolute, { mode: 0o700 });
-      explorerPath(this.context, entry.path, true);
-      directory = entry.path;
-    }
-    return this.canonicalDirectory(directory);
+    ensureProjectDirectory(this.context, path);
+    return this.canonicalDirectory(path);
   }
 
   ensureFolders() {

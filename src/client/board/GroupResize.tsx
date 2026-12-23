@@ -2,8 +2,9 @@ import { useEffect, useRef } from "react";
 import { useViewport } from "@xyflow/react";
 import { unionBounds } from "../../shared/board-layout";
 import { getNodeVisualBounds, type Point } from "../../shared/board-geometry";
-import type { BoardDocument, BoardNode } from "../../shared/types";
+import type { BoardDocument, BoardEdge, BoardNode } from "../../shared/types";
 import { resizeGroup } from "./board-groups";
+import { edgeBounds } from "./edge-appearance";
 
 const corners = [
   ["nw", "слева сверху"],
@@ -15,16 +16,23 @@ const corners = [
 export function GroupResize({
   source,
   members,
+  edges,
   preview,
   commit,
 }: {
   source: BoardDocument;
   members: BoardNode[];
+  edges: BoardEdge[];
   preview: (document: BoardDocument | null) => void;
   commit: (document: BoardDocument) => void;
 }) {
   const { x, y, zoom } = useViewport();
-  const box = unionBounds(members.map(getNodeVisualBounds));
+  const boxes = members.map(getNodeVisualBounds);
+  for (const edge of edges) {
+    const bounds = edgeBounds(edge, members);
+    if (bounds) boxes.push(bounds);
+  }
+  const box = unionBounds(boxes);
   const width = (box.right - box.x) * zoom;
   const height = (box.bottom - box.y) * zoom;
   const drag = useRef<{

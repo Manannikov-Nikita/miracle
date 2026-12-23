@@ -8,7 +8,7 @@ import {
 } from "./chart-mark-style.js";
 import { z } from "zod";
 import { tableSpecSchema } from "./table-schema.js";
-import { visualTableSpecSchema } from "./visual-table.js";
+import { linkedGridLayoutSchema, visualTableSpecSchema } from "./visual-table.js";
 import { DATE_ALIAS_PATTERN, dateRangeDates } from "./date-batch.js";
 import { customChartSchema } from "./custom-chart-schema.js";
 import { CHART_DATE_FORMATS } from "./chart-date.js";
@@ -25,7 +25,7 @@ import {
   textStyleSchema,
 } from "./text-style.js";
 import { isTextRunBoundary } from "./text-runs.js";
-import { BOARD_CARD_SUBTITLE_LIMIT } from "./board-card-heading.js";
+import { BOARD_CARD_HEADING_SIZES, BOARD_CARD_SUBTITLE_LIMIT } from "./board-card-heading.js";
 import {
   CHART_LABEL_ANGLES,
   CHART_LABEL_STEPS,
@@ -64,7 +64,8 @@ export const sourceSchema = z.object({
 const identifier = z.string().min(1).max(200);
 const dimension = z.number().positive().max(10000);
 const hexColor = textStyleSchema.shape.textColor.unwrap();
-export const cardHeadingFontSizeSchema = textStyleSchema.shape.fontSize.unwrap();
+export const cardHeadingFontSizeSchema = z.number()
+  .min(BOARD_CARD_HEADING_SIZES.min).max(BOARD_CARD_HEADING_SIZES.max);
 const finite = z.number().finite().min(-1000000).max(1000000);
 const chartNumberFormat = z.enum([
   "auto",
@@ -272,6 +273,10 @@ export const slideTableSchema = z.strictObject({
 const artifactDataFields = z
   .object({
     linkedTableId: identifier.optional(),
+    linkedView: z.strictObject({
+      table: tableSpecSchema,
+      grid: linkedGridLayoutSchema.optional(),
+    }).optional(),
     sourceOnly: z.boolean().optional(),
     title: z.string().max(500),
     subtitle: z.string().max(BOARD_CARD_SUBTITLE_LIMIT).optional(),
@@ -287,7 +292,7 @@ const artifactDataFields = z
       .max(BOARD_TEXT_LIMIT)
       .optional()
       .describe(
-        "Sorted, non-overlapping style ranges for text blocks. An empty array clears them.",
+        "Sorted, non-overlapping style ranges for text blocks and sticky notes. An empty array clears them.",
       ),
     shape: shapeSpecSchema.optional(),
     color: z.string().max(100).optional(),
@@ -354,12 +359,12 @@ export const boardDocumentSchema = z
           height: dimension.optional(),
           data: artifactDataSchema.superRefine((data, context) => {
             if (data.textRuns?.length) {
-              if (data.kind !== "text")
+              if (data.kind !== "text" && data.kind !== "note")
                 context.addIssue({
                   ...publicBoardRule,
                   path: ["textRuns"],
                   message:
-                    "Форматирование фрагментов доступно только текстовым блокам",
+                    "Форматировать фрагменты можно в текстовых блоках и стикерах",
                 });
               const text = data.text ?? "";
               let previousEnd = 0;
@@ -434,6 +439,7 @@ export const boardDocumentSchema = z
           .object({
             id: identifier,
             slideId: identifier.optional(),
+            groupId: identifier.optional(),
             source: identifier.optional(),
             target: identifier.optional(),
             sourcePoint: boardEdgePointSchema.optional(),
@@ -550,15 +556,21 @@ export const boardDocumentSchema = z
         const owner = nodes.get(linkedTableId)?.data;
         if (d.kind === "presentation" || !owner || owner.linkedTableId ||
             !["result", "table"].includes(owner.kind) ||
-            n.data.kind !== "table" || n.data.view !== "chart" ||
+            n.data.kind !== "table" || !["chart", "table"].includes(n.data.view ?? "") ||
             n.data.source || n.data.resultSetId || n.data.visualTable ||
             n.data.table || n.data.visibleColumns || n.data.slideTable)
           ctx.addIssue({
             ...publicBoardRule,
             path: ["nodes", index, "data", "linkedTableId"],
-            message: "Связанному графику нужна одна исходная таблица на этой доске без вложенных ссылок и копий данных.",
+            message: "Связанному блоку нужна одна исходная таблица на этой доске без вложенных ссылок и копий данных.",
           });
       }
+      if (!linkedTableId && n.data.linkedView)
+        ctx.addIssue({
+          ...publicBoardRule,
+          path: ["nodes", index, "data", "linkedView"],
+          message: "Укажите таблицу для связанного представления.",
+        });
       if (sourceOnly && (!referenced.has(n.id) || linkedTableId || n.groupId))
         ctx.addIssue({
           ...publicBoardRule,

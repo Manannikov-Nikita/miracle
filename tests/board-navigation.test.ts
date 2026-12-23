@@ -12,6 +12,7 @@ import type { ReactFlowProps, ResizeParams, Viewport } from "@xyflow/react";
 import type { Board } from "../src/shared/types";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
+import { saveAppearance, saveBoardBackground } from "../src/client/appearance";
 import { CanvasChartDetailContext } from "../src/client/board/board-chart-overview";
 import { BoardActions } from "../src/client/board/ArtifactNode";
 import type { BoardEdgeViewData } from "../src/client/board/BoardEdgeView";
@@ -55,7 +56,6 @@ vi.mock("@xyflow/react", async (original) => {
     },
     useReactFlow: () => controller,
     useViewport: () => flow.viewport,
-    Background: () => null,
     Controls: () => null,
     MiniMap: () => null,
   };
@@ -431,6 +431,20 @@ describe("board navigation is local view state", () => {
     expect(flow.props.nodes).toHaveLength(1);
     await resizeEnd({ x: -20, y: 150, width: 520, height: 350 });
     expect(flow.props.nodes![0]).toMatchObject({ width: 520, height: 350 });
+  });
+
+  it("uses Shift on a side handle to turn an existing ellipse into a circle", async () => {
+    resizeFixture().data = { kind: "shape", title: "", shape: { type: "ellipse" } };
+    await open();
+    await act(async () => flow.actions!.resizeStart("note", { left: true }, resizeStart));
+    const raw = { ...resizeStart, x: 180, width: 320 };
+    await resizeMove(raw, true);
+    await resizeEnd(raw);
+    expect(flow.props.nodes![0]).toMatchObject({
+      position: { x: 180, y: 190 },
+      width: 320,
+      height: 320,
+    });
   });
 
   it.each(["table", "note"] as const)(
@@ -915,6 +929,62 @@ describe("board navigation is local view state", () => {
     });
     expect(boards[0].document.nodes[0].data.title).toBe("Latest title");
     expect(boards[0].document.edges).toEqual([]);
+  });
+
+  it("selects text without opening properties and still allows opening them explicitly", async () => {
+    boards[0].document.nodes[0].data = { kind: "text", title: "Заголовок", text: "Текст" };
+    await open();
+    await act(async () => {
+      flow.props.onNodesChange!([{ type: "select", id: "note", selected: true }]);
+      flow.props.onNodeClick!({ target: host } as any, flow.props.nodes![0]);
+    });
+    expect(flow.props.nodes![0].selected).toBe(true);
+    expect(host.querySelector(".board-inspector")).toBeNull();
+    await act(async () => flow.actions!.inspect("note"));
+    expect(host.querySelector(".board-inspector")).not.toBeNull();
+  });
+
+  it("keeps the same dots in Blueprint and adjusts their contrast for a custom board color", async () => {
+    await open();
+    const canvas = host.querySelector<HTMLElement>(".board-canvas")!;
+    const grid = canvas.querySelector<SVGElement>(".react-flow__background")!;
+    const color = () => grid.style.getPropertyValue("--xy-background-pattern-color-props");
+    const dots = grid.querySelector("pattern")!;
+    const pattern = dots.outerHTML;
+    expect(dots.querySelector("circle")).not.toBeNull();
+    try {
+      await act(async () => { saveAppearance("blueprint"); });
+      expect(grid.querySelector("pattern")?.outerHTML).toBe(pattern);
+      const ink = flow.actions!.canvasInk;
+      expect(color()).toContain(ink);
+      await act(async () => { saveBoardBackground("#ffffff"); });
+      expect(flow.actions!.canvasInk).not.toBe(ink);
+      expect(color()).toContain(flow.actions!.canvasInk);
+      await act(async () => { saveAppearance("miracle"); });
+      expect(color()).not.toContain(flow.actions!.canvasInk);
+      expect(canvas.style.getPropertyValue("--xy-background-color")).toBe("#ffffff");
+      await act(async () => { await project.prepare(); });
+      expect(patches).toEqual([]);
+    } finally {
+      await act(async () => { saveAppearance("miracle"); saveBoardBackground(); });
+    }
+  });
+
+  it("changes the canvas and its ink without dirtying the board", async () => {
+    await open();
+    const canvas = host.querySelector<HTMLElement>(".board-canvas")!;
+    const ink = () => canvas.style.getPropertyValue("--canvas-text");
+    await act(async () => { saveBoardBackground("#ffffff"); });
+    expect(canvas.style.getPropertyValue("--xy-background-color")).toBe("#ffffff");
+    const darkInk = ink();
+    expect(darkInk).toBeTruthy();
+    await act(async () => { saveBoardBackground("#000000"); });
+    expect(ink()).not.toBe(darkInk);
+    expect(flow.actions!.canvasInk).toBe(ink());
+    await act(async () => { saveBoardBackground(); });
+    expect(canvas.style.getPropertyValue("--xy-background-color")).toBe("");
+    await act(async () => { await project.prepare(); });
+    expect(patches).toEqual([]);
   });
 
   it("keeps sticky notes out of the inspector through actions, toolbar and selection", async () => {

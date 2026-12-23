@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { chooseSelectOption } from "./helpers/select";
 import Inspector from "../src/client/board/Inspector";
 import { createResultNode } from "../src/client/board/model";
+import { compactChart, resolveChart } from "../src/shared/linked-charts";
 import { createToolNode } from "../src/client/board/canvas-tools";
 import {
   buildTable,
@@ -394,6 +395,39 @@ describe("board inspector settings integration", () => {
       { id: "cost", name: "Расход", type: "Float64" },
     ],
   };
+  it("uses the table's native filters and pivot for a linked chart without copying the SQL source", async () => {
+    const owner = createResultNode(reshapeResult);
+    const link = fixture();
+    link.data = { kind: "table", view: "chart", title: "Срез", linkedTableId: owner.id,
+      chart: { ...link.data.chart!, analysis: {} } };
+    await render(resolveChart(link, owner), { result: reshapeResult, supportsGrid: true });
+    expect(container.textContent).not.toContain("Отбор и группировка");
+    await click(button("Таблица"));
+    await click(button("Данные"));
+    await click(tableAction("Добавить фильтр"));
+    await choose("Условие фильтра 1", "Не NULL");
+    await choose("Форма таблицы", "В широкую · pivot");
+    await click(button("Вид"));
+    await edit(input("Отступ, пикс."), "6");
+    const stored = compactChart(current);
+    expect(stored.data).toMatchObject({
+      linkedTableId: owner.id, kind: "table", view: "table", tablePadding: 6,
+      linkedView: { table: { filters: [{ column: "month", op: "notNull" }], reshape: { kind: "pivot" } } },
+    });
+    expect(stored.data).not.toHaveProperty("resultSetId");
+    expect(stored.data).not.toHaveProperty("visualTable");
+    expect(stored.data).not.toHaveProperty("table");
+    await click(button("График"));
+    const resolved = resolveChart(compactChart(current), owner);
+    expect(resolved.data.view).toBe("chart");
+    expect(resolved.data.table).toEqual(stored.data.linkedView?.table);
+    expect(owner.data.table).toBeUndefined();
+    expect(owner.data.tablePadding).toBeUndefined();
+    expect(container.textContent).not.toContain("Отбор и группировка");
+    await click(button("Таблица"));
+    await click(button("Вид"));
+    expect(input("Отступ, пикс.").value).toBe("6");
+  });
   function withColumnOptions(options: TableColumnOptions): BoardNode {
     const node = fixture("table");
     node.data.table = {
@@ -567,6 +601,9 @@ describe("board inspector settings integration", () => {
       expect(current.height).toBe(fixed ? node.height : node.height + 34);
       await edit(input("Подзаголовок"), "");
       expect(current.height).toBe(node.height);
+      await click(button("Вид"));
+      await edit(input("Отступ, пикс."), "8");
+      expect(current.height).toBe(fixed ? node.height : node.height + 16);
     },
   );
   it.each([
@@ -626,6 +663,10 @@ describe("board inspector settings integration", () => {
       await edit(input("Подзаголовок"), "");
       expect(current.data.subtitle).toBe("");
       expect(current.data.subtitleFontSize).toBe(16);
+      await edit(input("Размер заголовка, пикс."), "4");
+      await edit(input("Размер подзаголовка, пикс."), "1");
+      expect(current.data.titleFontSize).toBe(4);
+      expect(current.data.subtitleFontSize).toBe(1);
     },
   );
   it("edits and restores independent heading colors without changing the table layout", async () => {
@@ -643,9 +684,26 @@ describe("board inspector settings integration", () => {
     await click(document.querySelector<HTMLButtonElement>(".miracle-color-no-fill")!);
     expect(current.data.subtitleColor).toBeUndefined();
     expect(current.data.titleColor).toBeDefined();
-    await click(color("Отступы по сторонам"));
+    expect(current.data.table).toEqual(node.data.table);
+  });
+  it("edits board table padding only under View and keeps independent sides across tabs", async () => {
+    const node = fixture("table");
+    await render(node);
+    expect(container.textContent).not.toContain("Отступ таблицы");
+    await click(button("Данные"));
+    expect(container.textContent).not.toContain("Отступ таблицы");
+    await click(button("Вид"));
+    expect(container.querySelector(".table-settings")?.textContent).toContain("Отступ таблицы");
+    await edit(input("Отступ, пикс."), "3");
+    expect(current.data.tablePadding).toBe(3);
+    await click(tableAction("Отступы по сторонам"));
     await edit(input("Отступ справа, пикс."), "11");
-    expect(current.data.tablePadding).toEqual({ left: 0, right: 11, top: 0, bottom: 0 });
+    expect(current.data.tablePadding).toEqual({ left: 3, right: 11, top: 3, bottom: 3 });
+    await click(button("Столбцы"));
+    expect(container.textContent).not.toContain("Отступ таблицы");
+    await click(button("Вид"));
+    expect(input("Отступ справа, пикс.").value).toBe("11");
+    expect(input("Отступ слева, пикс.").value).toBe("3");
     expect(current.data.table).toEqual(node.data.table);
   });
   it.each(["table", "chart"] as const)(
@@ -658,6 +716,11 @@ describe("board inspector settings integration", () => {
       expect(input("Размер подзаголовка, пикс.").disabled).toBe(true);
       expect(tableAction("Цвет заголовка").disabled).toBe(true);
       expect(tableAction("Цвет подзаголовка").disabled).toBe(true);
+      if (view === "table") {
+        await click(button("Вид"));
+        expect(input("Отступ, пикс.").disabled).toBe(true);
+        expect(tableAction("Отступы по сторонам").disabled).toBe(true);
+      }
       expect(changes).toEqual([]);
     },
   );
