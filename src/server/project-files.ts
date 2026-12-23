@@ -807,7 +807,7 @@ export function ensureProjectDirectory(
     if (!lstatSync(absolute, { throwIfNoEntry: false })) {
       const parent = lstatSync(dirname(absolute));
       beforeWrite?.(entry.path);
-      if (!sameEntry(parent, lstatSync(explorerPath(context, directory, true))))
+      if (!sameEntry(parent, inspectExplorerEntry(context, directory, true).info))
         throw entryChanged();
       mkdirSync(absolute, { mode: 0o700 });
     }
