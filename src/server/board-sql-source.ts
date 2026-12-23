@@ -1,9 +1,10 @@
 import { visualTableResultColumns } from "../shared/board-table-layout.js";
 import { jsonValuesEqual } from "../shared/json-values.js";
-import { snapshotTableSpec, tableSourceSchema } from "../shared/tableModel.js";
+import { needsFullTableSnapshot, snapshotTableSpec, tableSourceSchema } from "../shared/tableModel.js";
 import type { BoardDocument, BoardNode, Column, ResultSet } from "../shared/types.js";
 import { createResultVisualTable, VISUAL_TABLE_LIMITS } from "../shared/visual-table.js";
 import { problem } from "./project-store.js";
+import { checkTableSourceMetadata } from "./custom-chart-data.js";
 
 /** Rebind only the addressed card. Positional column IDs may be reused for a
  * different name or type, including by charts linked to the source table. */
@@ -35,6 +36,8 @@ export function refreshedSqlCard(
     }
   }
   const grid = data.visualTable;
+  if (!grid && data.table && needsFullTableSnapshot(data.table))
+    checkTableSourceMetadata(result.rowCount, result.columns.length, result.byteCount);
   if (grid) {
     if (result.rowCount > VISUAL_TABLE_LIMITS.sourceRows ||
         result.byteCount > VISUAL_TABLE_LIMITS.sourceBytes ||

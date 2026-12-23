@@ -81,6 +81,15 @@ export function rawText(value: Cell): string {
 export function tableSourceSchema(columns: Column[]): string {
   return JSON.stringify(columns.map(({ id, name, type }) => [id, name, type]));
 }
+/** Rendering these layouts reads the full snapshot instead of just one page. */
+export function needsFullTableSnapshot(spec: TableSpec) {
+  return Boolean(
+    spec.pivot || spec.reshape || spec.nesting || spec.sort || spec.filters?.length ||
+    Object.values(spec.columns ?? {}).some(
+      (c) => (c.summary && c.summary !== "none") || c.display === "bar" || c.display === "color-scale",
+    ),
+  );
+}
 export function createTableSpec(
   columns: Column[],
   visibleColumns?: string[],

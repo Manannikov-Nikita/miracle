@@ -31,6 +31,7 @@ import { editTableColumnName } from "./table-column-rename";
 import { fitTableColumnWidths, measureTableColumns } from "./table-column-widths";
 import {
   buildTable,
+  needsFullTableSnapshot,
   snapshotTableSpec,
   formatTableCell,
   summaryNames,
@@ -160,17 +161,7 @@ export default function TableView({
   }, [sortScope]);
   // Identical server echoes must not reset the reader's page or scroll.
   const pageKey = contentKey([result.id, spec]);
-  const full = Boolean(
-    visualTable ||
-    spec.pivot ||
-    spec.reshape ||
-    spec.nesting ||
-    spec.sort ||
-    spec.filters?.length ||
-    Object.values(spec.columns ?? {}).some(
-      (c) => (c.summary && c.summary !== "none") || c.display === "bar" || c.display === "color-scale",
-    ),
-  );
+  const full = !!visualTable || needsFullTableSnapshot(spec);
   const [expanded, setExpanded] = useState(false);
   const [gridOffset, setOffset] = useState(0);
   const frame = useSlideTable();

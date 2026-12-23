@@ -59,6 +59,7 @@ it("refreshes only the addressed card, preserving formulas, editor drafts and ot
         kind: "table", title: "DAU", view: "chart", linkedTableId: "linked",
         chart: { kind: "bar", x: column, y: [column], legend: false },
       } },
+      plain("paged"),
     ];
     const board = await post("/api/boards", {
       name: "Report", document: { schemaVersion: 1, nodes, edges: [] },
@@ -111,6 +112,18 @@ it("refreshes only the addressed card, preserving formulas, editor drafts and ot
     expect(linked.data.resultSetId).toBe(next.result.id);
     expect(withFilter.data.table.filters).toEqual([{ column, op: "gt", value: "2" }]);
     expect(chart.data.chart).toEqual(board.json().document.nodes[6].data.chart);
+
+    // A paged snapshot can show a result that exceeds the full-table limit.
+    // A filtered snapshot must keep its previous, still readable version.
+    const large = await run("SELECT 51 AS dau, 11 AS orders");
+    app.miracle.db.query("UPDATE result_sets SET byte_count=?2 WHERE id=?1", [
+      large.result.id, 20 * 1024 * 1024 + 1,
+    ]);
+    const tooLarge = await refresh(large.runId, "filtered", next.result.id);
+    expect(tooLarge.statusCode, tooLarge.body).toBe(422);
+    expect((await app.inject({ url: `/api/boards/${boardId}`, headers })).json().revision)
+      .toBe(latest.revision);
+    expect((await refresh(large.runId, "paged")).statusCode).toBe(200);
   } finally {
     await app.close();
     rmSync(projectRoot, { recursive: true, force: true });
