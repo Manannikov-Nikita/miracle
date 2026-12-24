@@ -1,8 +1,5 @@
-name: Checks
+name: Release checks
 on:
-  push:
-    branches: [main, master]
-  pull_request:
   workflow_call:
   workflow_dispatch:
     inputs:
@@ -10,14 +7,13 @@ on:
         description: Run optional real ClickHouse and Trino integrations
         type: boolean
         default: false
+
 permissions:
   contents: read
+
 jobs:
   native:
     name: Native test and archive / ${{ matrix.target }}
-    concurrency:
-      group: native-${{ matrix.target }}-${{ github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:
@@ -32,48 +28,33 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: ${{ matrix.target == 'linux-x64' && 2 || 1 }}
       - uses: actions/setup-node@v6
         with:
           node-version: 24.22.2
-          package-manager-cache: false
-      - run: npm ci
-      - name: Build the GitHub Pages site with the current release notes
-        if: matrix.target == 'linux-x64'
-        run: npm run landing:build
-      - uses: actions/upload-artifact@v7
-        if: matrix.target == 'linux-x64'
+          cache: npm
+          # Linux shares the lockfile key with Build. The Mac also installs Tauri.
+          cache-dependency-path: |
+            package-lock.json
+            ${{ matrix.target == 'darwin-arm64' && 'desktop/package-lock.json' || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: matrix.target == 'darwin-arm64'
         with:
-          name: landing
-          path: landing/dist/
-          if-no-files-found: error
-      - name: Select full test stand checks
-        if: matrix.target == 'linux-x64' && github.event_name != 'workflow_dispatch'
-        id: stand
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null ||
-             ! git diff --quiet "$BASE_SHA" HEAD -- compose.yaml infra scripts/test-stand.mjs scripts/test-stand \
-                scripts/check-test-stand.mjs scripts/generate-test-project.mjs scripts/test-project \
-                src/server src/shared package.json package-lock.json .github/workflows/checks.yml; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Verify the full test stand
-        if: steps.stand.outputs.run == 'true'
-        run: npm run stand:check
-      - name: Verify the stand released this runner
-        if: always() && steps.stand.outputs.run == 'true'
-        run: |
-          node scripts/test-stand.mjs status --json | node -e '
-            const state = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-            if (state.phase !== "stopped") throw Error("Unexpected stand state after check: " + state.phase);
-          '
+          workspaces: desktop
+          cache-bin: false
+          cache-workspace-crates: false
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      - run: npm ci --prefer-offline
       - run: npm run notices
       - run: git diff --exit-code -- THIRD_PARTY_NOTICES.md
       - run: npm test
+        if: matrix.target != 'darwin-arm64'
+      # Keep one macOS runner. Use one low-priority Cargo worker alongside Vitest.
+      - name: Run JavaScript and Rust tests on macOS
+        if: matrix.target == 'darwin-arm64'
+        run: |
+          node_modules/.bin/concurrently --names vitest,cargo --timings --kill-others-on-fail \
+            'npm test' \
+            'nice -n 10 cargo test --jobs 1 --locked --release --features custom-protocol --manifest-path desktop/Cargo.toml'
       - run: npm run build
       - name: Build native archive with verified upstream runtime
         shell: bash
@@ -87,8 +68,8 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           version="$(node -p 'JSON.parse(require("fs").readFileSync("package.json")).version')"
-          previous="0.25.3"
-          if [[ "$version" == "$previous" ]]; then previous="0.25.2"; fi
+          previous="0.26.0"
+          if [[ "$version" == "$previous" ]]; then previous="0.25.3"; fi
           directory=".local/update-source/$previous"
           mkdir -p "$directory"
           base="https://github.com/Manannikov-Nikita/miracle/releases/download/v$previous"
@@ -97,26 +78,28 @@ jobs:
           curl -fL --retry 3 "$base/$asset.sha256" -o "$directory/$asset.sha256"
           curl -fL --retry 3 "$base/install.sh" -o "$directory/install.sh"
           node tests/upgrade-smoke.mjs ".local/releases/miracle-$version-$TARGET.tar.gz" "$directory/$asset"
+      - name: Build and verify macOS Desktop with the tested CLI archive
+        if: matrix.target == 'darwin-arm64'
+        run: |
+          npm ci --prefix desktop --prefer-offline
+          version="$(node -p 'require("./package.json").version')"
+          node scripts/desktop-runtime.mjs --from-release ".local/releases/miracle-$version-darwin-arm64.tar.gz"
+          npm run desktop:build -- --reuse-runtime
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
+          overwrite: true
           compression-level: 0
           if-no-files-found: error
           path: |
             .local/releases/*.tar.gz
             .local/releases/*.sha256
             .local/releases/install.sh
-      - name: Build and verify macOS Desktop
-        if: matrix.target == 'darwin-arm64'
-        run: |
-          npm ci --prefix desktop
-          cargo test --locked --release --features custom-protocol --manifest-path desktop/Cargo.toml
-          node scripts/desktop-runtime.mjs
-          npm run desktop:build -- --reuse-runtime
       - uses: actions/upload-artifact@v7
         if: matrix.target == 'darwin-arm64'
         with:
           name: desktop-macos-arm64
+          overwrite: true
           include-hidden-files: true
           compression-level: 0
           if-no-files-found: error
@@ -131,15 +114,51 @@ jobs:
         with:
           node-version: 24.22.2
           package-manager-cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: desktop
+          cache-bin: false
+          cache-workspace-crates: false
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - run: cargo test --locked --release --features custom-protocol --manifest-path desktop/Cargo.toml
       - run: npm run desktop:build
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-windows-x64
+          overwrite: true
           include-hidden-files: true
           compression-level: 0
           if-no-files-found: error
           path: .local/desktop/Miracle-*-windows-x64.zip*
+  stand:
+    name: Full test stand and GitHub Pages site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.2
+          cache: npm
+      - run: npm ci
+      - name: Build the GitHub Pages site with the current release notes
+        run: npm run landing:build
+      - name: Verify the full test stand
+        id: stand
+        run: npm run stand:check
+      - name: Verify the stand released this runner
+        if: always() && steps.stand.outcome != 'skipped'
+        run: |
+          node scripts/test-stand.mjs status --json | node -e '
+            const state = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            if (state.phase !== "stopped") throw Error("Unexpected stand state after check: " + state.phase);
+          '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: landing
+          overwrite: true
+          path: landing/dist/
+          if-no-files-found: error
   connectors:
     if: github.event_name == 'workflow_dispatch' && inputs.connectors
     runs-on: ubuntu-24.04

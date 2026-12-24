@@ -6,6 +6,7 @@ import type {
 } from "../../shared/agents.js";
 import { buildAgentCommand, childAgentEnvironment } from "./command.js";
 import { AgentTransport, agentError, sanitizeAgentText } from "./transport.js";
+import { AgentLaunchError } from "./executable.js";
 
 const identifier = z.string().min(1).max(200);
 const modelSchema = z.object({
@@ -115,15 +116,21 @@ export async function discoverCodexModels(
     },
     (error) => fail(unavailable(error.message)),
   );
-  void transport.closed.then((result) =>
+  void transport.closed.then((result) => {
+    if (result.error instanceof AgentLaunchError)
+      return fail(
+        Object.assign(agentError(result.error.message, "AGENT_MODELS_UNAVAILABLE"), {
+          statusCode: 400,
+        }),
+      );
     fail(
       unavailable(
         result.error
           ? `Не удалось запустить CLI: ${result.error.message}`
           : `CLI завершился до получения списка моделей (${result.code ?? result.signal}). ${stderr}`,
       ),
-    ),
-  );
+    );
+  });
   const request = (method: string, params: unknown): Promise<unknown> => {
     if (signal?.aborted) abort();
     if (failure) return Promise.reject(failure);

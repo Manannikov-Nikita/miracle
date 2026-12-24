@@ -42,6 +42,7 @@ export default function TextSelectionToolbar({
   toolbar,
   selection,
   color,
+  mixedColor,
   fontSize,
   fontFamily,
   marks,
@@ -55,6 +56,7 @@ export default function TextSelectionToolbar({
   toolbar: RefObject<HTMLDivElement | null>;
   selection: TextEditorSelection;
   color: string;
+  mixedColor: boolean;
   fontSize?: number;
   fontFamily: InlineStyle["fontFamily"];
   marks: Pick<InlineStyle, (typeof selectionMarks)[number]["style"]>;
@@ -176,7 +178,20 @@ export default function TextSelectionToolbar({
       onKeyUp={stop}
       onPointerDown={stop}
       onPointerUp={stop}
-      onMouseDown={stop}
+      onMouseDown={(event) => {
+        event.stopPropagation();
+        // A button press can blur the editor before click opens the dialog.
+        // Keep focus until then, without affecting controls in the portal.
+        const button = (event.target as Element).closest("button");
+        if (
+          event.button === 0 &&
+          button &&
+          event.currentTarget.contains(button) &&
+          (editor.ownerDocument.activeElement === editor ||
+            button.getAttribute("aria-haspopup") === "dialog")
+        )
+          event.preventDefault();
+      }}
       onClick={stop}
       onDoubleClick={stop}
       onContextMenu={stop}
@@ -222,10 +237,6 @@ export default function TextSelectionToolbar({
           aria-pressed={marks[style] ?? "mixed"}
           aria-keyshortcuts={`Meta+${key} Control+${key}`}
           title={`${label} (⌘/Ctrl+${key})`}
-          onMouseDown={(event) => {
-            if (editor.ownerDocument.activeElement === editor)
-              event.preventDefault();
-          }}
           onClick={() => onChange({ [style]: marks[style] !== true })}
         >
           <Icon
@@ -239,9 +250,9 @@ export default function TextSelectionToolbar({
       <ColorPicker
         beside={toolbar}
         value={color}
+        mixed={mixedColor}
         compact
         label="Цвет выделенного текста"
-        confirmation={{ label: "Применить" }}
         onChange={(textColor) => onChange({ textColor })}
       />
       <button
@@ -250,10 +261,6 @@ export default function TextSelectionToolbar({
         aria-label="Сбросить форматирование"
         aria-disabled={!canReset}
         title="Вернуть стиль блока (⌘/Ctrl+\)"
-        onMouseDown={(event) => {
-          if (editor.ownerDocument.activeElement === editor)
-            event.preventDefault();
-        }}
         onClick={onReset}
       >
         <Eraser size={16} aria-hidden="true" />

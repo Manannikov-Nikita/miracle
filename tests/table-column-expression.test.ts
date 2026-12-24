@@ -123,10 +123,10 @@ it("offers both custom scale colors instead of thresholds for numeric cells", as
     ".miracle-color-swatch",
   )!;
   await act(async () => swatch.click());
-  const apply = [...picker.querySelectorAll("button")].find(
-    (item) => item.textContent === "Применить",
-  )!;
-  await act(async () => apply.click());
+  expect(picker.isConnected).toBe(true);
+  expect(picker.querySelector("h2")?.hidden).toBe(true);
+  expect(picker.textContent).not.toMatch(/Отмена|Применить/);
+  expect(onChange).toHaveBeenCalledOnce();
   const saved = tableSpecSchema.parse(onChange.mock.calls[0][0]);
   expect(saved.columns?.price.colorScale?.max).toBe(colorScale.max);
   expect(saved.columns?.price.colorScale?.min).not.toBe(colorScale.min);

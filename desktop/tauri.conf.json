@@ -19,6 +19,13 @@
         "remote": { "urls": ["http://127.0.0.1:*"] },
         "permissions": ["allow-open-trino-login"]
       }, {
+        "identifier": "macos-project-agent-picker",
+        "platforms": ["macOS"],
+        "windows": ["project-*"],
+        "local": false,
+        "remote": { "urls": ["http://127.0.0.1:*"] },
+        "permissions": ["allow-choose-agent-executable"]
+      }, {
         "identifier": "macos-project-titlebar",
         "platforms": ["macOS"],
         "windows": ["project-*"],

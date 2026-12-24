@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { extract } from "tar";
+import { extractDesktopRuntime } from "./desktop-runtime-archive.mjs";
 
 // Keep the GUI and CLI on the same version of Node, native modules and web
 // assets. The release builder verifies the pinned Node archive before use.
@@ -18,9 +18,11 @@ const root = resolve(import.meta.dirname, "..");
 const target = `${process.platform}-${process.arch}`;
 if (target !== "darwin-arm64")
   throw new Error("Build Miracle.app on macOS with an arm64 Node.js.");
-if (process.argv.length > 3)
+const args = process.argv.slice(2);
+const fromRelease = args[0] === "--from-release";
+if (fromRelease ? args.length !== 2 || !args[1] : args.length > 1)
   throw new Error(
-    "Usage: node scripts/desktop-runtime.mjs [node-archive.tar.gz]",
+    "Usage: node scripts/desktop-runtime.mjs [node-archive.tar.gz | --from-release miracle-VERSION-darwin-arm64.tar.gz]",
   );
 const { version } = JSON.parse(
   await readFile(join(root, "package.json"), "utf8"),
@@ -29,16 +31,6 @@ const checksums = JSON.parse(
   await readFile(join(root, "release/node-checksums.json"), "utf8"),
 );
 const local = join(root, ".local");
-const cached = join(
-  local,
-  "desktop-toolchain",
-  `node-v${checksums.version}-${target}.tar.gz`,
-);
-const archive = process.argv[2]
-  ? resolve(process.argv[2])
-  : existsSync(cached)
-    ? cached
-    : null;
 const destination = join(root, "desktop/runtime");
 const cli = "dist/server/server/cli.js";
 const assets = [
@@ -49,16 +41,19 @@ const assets = [
   "dist/server/server/terminal-shell/bashrc",
   "dist/client/index.html",
 ];
-for (const path of assets) {
-  if (!existsSync(join(root, path)))
-    throw new Error(
-      `Missing ${path}. Run npm run build before packaging the desktop runtime.`,
-    );
-}
-
-await mkdir(local, { recursive: true });
-const work = await mkdtemp(join(local, "desktop-runtime-"));
-try {
+function buildArchive(work) {
+  for (const path of assets) {
+    if (!existsSync(join(root, path)))
+      throw new Error(
+        `Missing ${path}. Run npm run build before packaging the desktop runtime.`,
+      );
+  }
+  const cached = join(
+    local,
+    "desktop-toolchain",
+    `node-v${checksums.version}-${target}.tar.gz`,
+  );
+  const archive = args[0] ? resolve(args[0]) : existsSync(cached) ? cached : null;
   execFileSync(
     process.execPath,
     [
@@ -75,21 +70,14 @@ try {
       env: { ...process.env, npm_config_prefer_offline: "true" },
     },
   );
-  const name = `miracle-${version}-${target}`;
-  // Only runtime files belong in the app. No CLI installer, npm cache,
-  // development dependencies or local workspace contents.
-  await extract(
-    { file: join(work, name + ".tar.gz"), cwd: work, strict: true },
-    [
-      "dist",
-      "runtime",
-      "node_modules",
-      "package.json",
-      "LICENSE",
-      "THIRD_PARTY_NOTICES.md",
-    ].map((file) => name + "/" + file),
-  );
-  const stage = join(work, name);
+  return join(work, `miracle-${version}-${target}.tar.gz`);
+}
+
+await mkdir(local, { recursive: true });
+const work = await mkdtemp(join(local, "desktop-runtime-"));
+try {
+  const archive = fromRelease ? resolve(args[1]) : buildArchive(work);
+  const stage = await extractDesktopRuntime(archive, work, version, target);
   await rename(join(stage, "runtime/bin"), join(stage, "bin"));
   await rename(join(stage, "runtime/LICENSE"), join(stage, "LICENSE-node"));
   await rm(join(stage, "runtime"), { recursive: true });

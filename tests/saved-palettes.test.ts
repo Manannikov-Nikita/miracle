@@ -159,6 +159,21 @@ describe("saved chart palettes", () => {
     expect(await change(() => other.updateColor("a", 0, "#012345"))).toBe(true);
   });
 
+  it("protects the color being edited even after receiving a cross-tab update", async () => {
+    const palette = { id: "a", name: "Основные", colors: ["#aabbcc", "#abcdef"] };
+    storePalettes([palette]);
+    await mount();
+    const before = library.palettes[0].colors;
+    await act(async () => {
+      storePalettes([{ ...palette, colors: ["#abcdef"] }]);
+      signalStorage(storageKey);
+    });
+    expect(await change(() => library.updateColor("a", 0, "#112233", before))).toBe(false);
+    expect(await change(() => library.removeColor("a", 0, before))).toBe(false);
+    expect(await change(() => library.addColor("a", "#445566", before))).toBe(false);
+    expect(other.palettes[0].colors).toEqual(["#abcdef"]);
+  });
+
   it("updates mounted consumers after external writes and clear events", async () => {
     await mount();
     await act(async () => {

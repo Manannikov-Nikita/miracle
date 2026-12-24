@@ -209,6 +209,7 @@ export class EntityWork {
     targets: Extract<AgentWorkTarget, { connectionId: string }>[],
     kernelKey: string | undefined, signal: AbortSignal | undefined,
     run: (signal: AbortSignal) => Promise<T>,
+    onQueued?: () => void,
   ) {
     const actor = this.assertActor();
     for (const target of targets)
@@ -223,6 +224,7 @@ export class EntityWork {
       workerId: actor?.worker?.id,
       turnId: actor?.turnId,
       active: actor?.isActive,
+      onQueued,
     }, signal, run).finally(() => this.notebookActivityEnded());
   }
   // Temporary admissions are not persisted as agent.work events. Wake any
@@ -233,11 +235,12 @@ export class EntityWork {
   duringNotebookExecution<T>(
     connectionId: string, path: string, cellId: string | undefined, kernelKey: string,
     signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>,
+    onQueued?: () => void,
   ) {
     return this.duringNotebookJob(
       [cellId === undefined ? { kind: "notebook", connectionId, id: path }
         : { kind: "notebook-cell", connectionId, path, id: cellId }],
-      kernelKey, signal, run,
+      kernelKey, signal, run, onQueued,
     );
   }
   // Remote writes cannot share the SQLite transaction used to acquire a lock.
@@ -542,7 +545,7 @@ export class EntityWork {
       )) throw failure(409, "Дождитесь сохранения ноутбука и повторите захват.", "NOTEBOOK_WRITE_PENDING");
     return this.store.atomic(() => this.acquire(targets, true));
   }
-  async beginWhenIdle(targets: AgentWorkTarget[], signal?: AbortSignal, validate?: () => Promise<void>, implicit = false) {
+  async beginWhenIdle(targets: AgentWorkTarget[], signal?: AbortSignal, validate?: () => Promise<void>, implicit?: { onQueued?: () => void }) {
     const actor = this.assertActor();
     if (!actor) throw failure(401, "Нужна активная задача агента", "AGENT_TASK_ENDED");
     const notebooks = targets.filter(isNotebookTarget);
@@ -578,10 +581,10 @@ export class EntityWork {
       // Any PUT started after admission already guards these targets. A sibling
       // save during remote validation must not invalidate a successfully queued claim.
       return this.store.atomic(() => this.acquire(targets, true));
-    });
+    }, implicit?.onQueued);
   }
-  claimNotebookMutation(target: Extract<AgentWorkTarget, { connectionId: string }>, signal?: AbortSignal) {
-    return this.beginWhenIdle([target], signal, undefined, true);
+  claimNotebookMutation(target: Extract<AgentWorkTarget, { connectionId: string }>, signal?: AbortSignal, onQueued?: () => void) {
+    return this.beginWhenIdle([target], signal, undefined, { onQueued });
   }
   /** Called inside the same transaction as the write, including after awaits. */
   write(targets: AgentWorkTarget[], dependencies: AgentWorkTarget[] = []) {

@@ -200,39 +200,28 @@ describe("color picker", () => {
       "Отчёт · #321CAB",
     ]);
     expect(items[0].getAttribute("aria-checked")).toBe("true");
+    expect(items[0].closest('[role="menu"]')?.textContent).not.toContain("Отчёт");
     expect(document.querySelector('[aria-label="Палитра цветов"]')).toBeNull();
     expect(document.querySelector('[aria-label="Свой цвет"]')).toBeNull();
     expect(document.querySelector('[aria-label="HEX"]')).toBeNull();
     await click("Отчёт · #321CAB");
+    expect(items[1].isConnected).toBe(true);
     expect(onChange).toHaveBeenCalledOnce();
     expect(onChange.mock.calls[0][0].seriesStyles).toEqual({
       '["count",null,null]': { color: "#321cab" },
     });
   });
 
-  it("discards invalid drafts on collapse without confirming another color", async () => {
-    const onChange = vi.fn();
-    await act(async () =>
-      root.render(
-        createElement(ColorPicker, {
-          value: "#123456",
-          label: "Цвет",
-          confirmation: { label: "Применить" },
-          onChange,
-        }),
-      ),
-    );
+  it("discards invalid drafts on collapse without changing the last valid color", async () => {
+    await render("#123456");
     await click("Цвет");
     await click("Свой цвет");
     await input("HEX", "invalid");
     await key("HEX", "Enter");
-    const confirm = document.querySelector<HTMLButtonElement>(
-      ".miracle-color-confirmation .primary",
-    )!;
-    expect(confirm.disabled).toBe(true);
+    expect(element("HEX").getAttribute("aria-invalid")).toBe("true");
     await click("Свой цвет");
-    expect(onChange).not.toHaveBeenCalled();
-    expect(confirm.disabled).toBe(false);
+    expect(changes).toEqual([]);
+    expect(current).toBe("#123456");
     await click("Свой цвет");
     expect(element<HTMLInputElement>("HEX").value).toBe("123456");
     expect(element("HEX").hasAttribute("aria-invalid")).toBe(false);

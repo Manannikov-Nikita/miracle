@@ -40,20 +40,25 @@ export function ColorField({
   const transparent = value === "transparent";
   const [draft, setDraft] = useState(transparent ? "" : value);
   useEffect(() => setDraft(value === "transparent" ? "" : value), [value]);
+  const picker = (
+    <ColorPicker
+      label={`Цвет · ${label}`}
+      value={value}
+      disabled={disabled}
+      allowTransparent={allowTransparent}
+      transparentLabel={transparentLabel}
+      compact
+      compactLabel={showHex ? undefined : label}
+      onChange={onChange}
+    />
+  );
+  if (!showHex) return picker;
   return (
     <div className="shape-color-field" role="group" aria-label={label}>
       <div className="shape-color-row">
         <span>{label}</span>
-        <ColorPicker
-          label={`Цвет · ${label}`}
-          value={value}
-          disabled={disabled}
-          allowTransparent={allowTransparent}
-          transparentLabel={transparentLabel}
-          compact
-          onChange={onChange}
-        />
-        {showHex && <input
+        {picker}
+        <input
           className="shape-color-hex"
           aria-label={`HEX · ${label}`}
           aria-invalid={
@@ -77,7 +82,7 @@ export function ColorField({
               event.currentTarget.blur();
             }
           }}
-        />}
+        />
       </div>
     </div>
   );
@@ -423,6 +428,11 @@ export default function ShapeSettings({
   const update = (patch: Partial<ShapeSpec>) => {
     if (!disabled) onChange({ ...shape, ...patch });
   };
+  const updateFill = (fill: string) => {
+    // Transparent and filled shapes have different legacy stroke defaults.
+    const next = resolveShape({ ...shape, fill }, ink);
+    update(next.stroke === value.stroke ? { fill } : { fill, stroke: value.stroke });
+  };
   return (
     <div
       className="shape-settings shape-inspector nokey"
@@ -477,7 +487,7 @@ export default function ShapeSettings({
               value={value.fill}
               disabled={disabled}
               allowTransparent
-              onChange={(fill) => update({ fill })}
+              onChange={updateFill}
             />
           )}
           <ColorField

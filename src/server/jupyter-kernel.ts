@@ -228,7 +228,7 @@ function requestKernel<T>(
         request.onSent?.();
       }
     }
-    // At startup/restart Jupyter can open the WebSocket before shell and IOPub
+    // On each connection Jupyter can open the WebSocket before shell and IOPub
     // are both connected. Retry only the side-effect-free readiness probe.
     function probe() {
       if (probes.size >= 15)

@@ -40,9 +40,9 @@ export function NotebookKernelToolbar({
   const current = connection.kernels.find((spec) => spec.name === kernelName);
   const label = current?.displayName || kernelName || "Нет ядер Python";
   const executing = busy === "execute" || busy === "runAll";
-  const stopLabel = executing
-    ? workspace.runningCell === null ? "Отменить очередь" : "Прервать выполнение"
-    : "Остановить ядро";
+  const stopLabel = !executing ? "Остановить ядро"
+    : workspace.runningCell !== null ? "Прервать выполнение"
+    : workspace.preparingCell != null ? "Отменить запуск" : "Отменить очередь";
   const canRun =
     kernelName &&
     document.content.cells.some((cell) => cell.cell_type === "code");

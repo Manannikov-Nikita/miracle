@@ -16,15 +16,24 @@
 }
 .shape-colors {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(82px, 100%), 1fr));
+  gap: 6px;
 }
-.shape-inspector .shape-color-row {
-  grid-template-columns: minmax(0, 1fr) 30px;
-  gap: 4px;
-}
-.shape-inspector .shape-color-row > span {
+.shape-inspector button.miracle-color-trigger.is-compact {
+  width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 5px 6px;
+  height: 32px;
   font-size: 11px;
+  background: var(--board-raised);
+  border: 1px solid var(--board-border);
+  color: var(--board-text);
+  border-radius: 6px;
+}
+.shape-inspector button.miracle-color-trigger.is-compact:enabled:is(:hover, [data-state="open"]) {
+  border-color: var(--board-accent);
 }
 .board-inspector .shape-inspector .shape-settings-grid > label {
   gap: 3px;

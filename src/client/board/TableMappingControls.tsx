@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type CSSProperties } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { Check, X } from "@phosphor-icons/react";
 import type { TableColor } from "../../shared/tableTypes";
+import { useColorEdit } from "../colors/color-edit";
 
 const colors = [
   { value: undefined, label: "Без цвета", color: "transparent" },
@@ -22,8 +23,9 @@ export function TableMappingColor({
   onChange: (value: TableColor | undefined) => void;
 }) {
   const selected = colors.find((option) => option.value === value) ?? colors[0];
+  const edit = useColorEdit();
   return (
-    <DropdownMenu.Root modal={false}>
+    <DropdownMenu.Root modal={false} onOpenChange={edit.onOpenChange}>
       <DropdownMenu.Trigger
         className="table-mapping-color"
         disabled={disabled}
@@ -49,13 +51,14 @@ export function TableMappingColor({
             aria-label="Цвет подстановки"
             value={value ?? "none"}
             onValueChange={(color) =>
-              onChange(color === "none" ? undefined : (color as TableColor))
+              edit.apply(() => onChange(color === "none" ? undefined : (color as TableColor)))
             }
           >
             {colors.map((option) => (
               <DropdownMenu.RadioItem
                 key={option.label}
                 value={option.value ?? "none"}
+                onSelect={(event) => event.preventDefault()}
                 className="table-mapping-color-option menu-item"
               >
                 <span

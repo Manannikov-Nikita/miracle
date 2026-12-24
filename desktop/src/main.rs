@@ -247,6 +247,33 @@ async fn choose_project(window: WebviewWindow) -> Result<(), String> {
     pick_folder(window).await
 }
 
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn choose_agent_executable(window: WebviewWindow) -> Result<Option<String>, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Выберите программу агента · ⌘⇧. для скрытых папок")
+        .set_parent(&window)
+        .set_can_create_directories(false)
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    // Keep the selected symlink (package managers may repoint it on update).
+    let path = file.path();
+    let metadata = path.metadata().map_err(|_| "Файл недоступен")?;
+    if !path.is_absolute() || !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Err("Выберите исполняемый файл агента".into());
+    }
+    let name = path
+        .to_str()
+        .filter(|s| !s.chars().any(char::is_control))
+        .ok_or("Путь к программе нельзя использовать в команде запуска")?;
+    Ok(Some(name.to_owned()))
+}
+
 fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::new(app)?;
     #[cfg(target_os = "macos")]
@@ -352,7 +379,9 @@ fn main() {
             recent_projects,
             choose_project,
             open_recent,
-            open_trino_login
+            open_trino_login,
+            #[cfg(target_os = "macos")]
+            choose_agent_executable
         ])
         .setup(|app| {
             let mut args = std::env::args_os().skip(1);

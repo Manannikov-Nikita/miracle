@@ -3,6 +3,7 @@ import type { ChartSpec, ResultSet, TableSpec } from "../../shared/types";
 import type { VisualTableSpec } from "../../shared/visual-table";
 import { presentationBackground as slideFill } from "../../shared/presentation";
 import { chartSpecSchema } from "../../shared/board-schema";
+import { useColorDraft } from "../colors/color-edit";
 import { Modal } from "../components/UI";
 import { Chart, ChartSettings } from "./ResultView";
 import "./markdown-result.css";
@@ -36,6 +37,7 @@ export default function ExpandedChartEditor({
     inferBindings ? undefined : spec,
   );
   const [layout, setLayout] = useState<TableSpec>();
+  const colors = useColorDraft(draft, setDraft);
   const valid = !draft || chartSpecSchema.safeParse(draft).success;
   const { presentationBackground, gradientEnd } = source;
   const settings = { ...source, table: layout ?? table, spec: draft };
@@ -75,12 +77,16 @@ export default function ExpandedChartEditor({
             />
           </div>
         </div>
-        <aside className="md-result-settings" aria-label="Параметры графика">
+        <aside
+          className="md-result-settings"
+          aria-label="Параметры графика"
+          onKeyDownCapture={colors.onKeyDownCapture}
+        >
           <ChartSettings
             {...settings}
             spec={draft ?? spec}
             inferBindings={!draft}
-            onChange={setDraft}
+            onChange={colors.onChange}
             linked={linked}
             onTableChange={setLayout}
           />

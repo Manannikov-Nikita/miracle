@@ -938,7 +938,9 @@ it("follows a rename during run preparation, saving the draft and executing its 
     expect(tabs.workspace(path)).toMatchObject({
       dirty: true,
       hasKernel: true,
-      queuedCells: [0],
+      preparingCell: 0,
+      queuedCells: [],
+      tabStatus: "preparing",
       cellKeys: originalCellKeys,
       document: {
         path,

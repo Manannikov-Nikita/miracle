@@ -1414,6 +1414,56 @@
   padding: 0;
   border: 0;
 }
+.agent-executable-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--agent-line);
+  border-radius: 9px;
+  background: var(--agent-surface);
+  font-size: 13px;
+}
+.agent-executable-picker strong,
+.agent-executable-option,
+.agent-executable-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-executable-picker strong svg,
+.agent-executable-picker > span[role="alert"] {
+  color: var(--danger);
+}
+.agent-executable-picker svg,
+.agent-executable-input button {
+  flex: none;
+}
+.agent-executable-input input,
+.agent-executable-option code {
+  flex: 1;
+  font: 12px var(--font-mono, "JetBrains Mono", monospace);
+}
+.agent-executable-input input {
+  padding: 8px;
+}
+.agent-executable-option {
+  padding: 8px;
+  border-radius: 7px;
+  border: 1px solid var(--agent-line);
+  background: transparent;
+  text-align: left;
+  color: var(--accent);
+}
+.agent-executable-option:hover {
+  background: var(--agent-hover);
+}
+.agent-executable-option code {
+  overflow-wrap: anywhere;
+  color: var(--agent-text);
+}
 .agent-profile-provider {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

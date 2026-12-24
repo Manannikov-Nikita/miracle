@@ -6,6 +6,7 @@ import type {
 } from "../../shared/agents.js";
 import { buildAgentCommand, childAgentEnvironment } from "./command.js";
 import { AgentTransport, agentError } from "./transport.js";
+import { AgentLaunchError } from "./executable.js";
 
 const catalogError = (message: string) =>
   Object.assign(agentError(message, "AGENT_MODEL_CATALOG_UNAVAILABLE"), {
@@ -222,15 +223,17 @@ export async function discoverClaudeModels(
         ),
       ),
   );
-  void transport.closed.then((closed) =>
+  void transport.closed.then((closed) => {
+    if (closed.error instanceof AgentLaunchError)
+      return finish(catalogError(closed.error.message));
     finish(
       catalogError(
         closed.error
           ? "Не удалось запустить Claude CLI. Проверьте путь команды в профиле."
           : "Claude завершился до получения списка моделей. Проверьте CLI и авторизацию.",
       ),
-    ),
-  );
+    );
+  });
   try {
     if (signal?.aborted) abort();
     else

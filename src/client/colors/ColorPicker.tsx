@@ -1,5 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { CaretDown, Check, Eyedropper, Plus, X } from "@phosphor-icons/react";
+import { CaretDown, Check, Eyedropper, Plus, Trash, X } from "@phosphor-icons/react";
 import {
   useEffect,
   useId,
@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from "react";
 import { ColorFields, ColorSurface } from "./ColorControls";
+import { useColorEdit } from "./color-edit";
 import { ColorSwatches } from "./ColorSwatches";
 import {
   clamp,
@@ -37,6 +38,8 @@ export type ColorPickerProps = {
   allowTransparent?: boolean;
   transparentLabel?: string;
   compact?: boolean;
+  compactLabel?: string;
+  mixed?: boolean;
   className?: string;
   addTrigger?: boolean;
   defaultOption?: {
@@ -46,16 +49,12 @@ export type ColorPickerProps = {
   };
   paletteId?: string;
   paletteEditor?: {
-    title: string;
+    onOpen?: () => void;
     name?: { value: string; change: (value: string) => void; save?: () => void };
-  };
-  beside?: RefObject<HTMLElement | null>;
-  confirmation?: {
-    label: string;
     error?: string | null;
     onRemove?: () => boolean;
-    onTriggerRemoved?: () => void;
   };
+  beside?: RefObject<HTMLElement | null>;
 };
 
 export default function ColorPicker({
@@ -66,15 +65,21 @@ export default function ColorPicker({
   allowTransparent = false,
   transparentLabel = "Без заливки",
   compact = false,
+  compactLabel,
+  mixed = false,
   className = "",
   addTrigger = false,
   defaultOption,
   paletteId,
   paletteEditor,
   beside,
-  confirmation,
 }: ColorPickerProps) {
   const [open, setOpen] = useState(false);
+  const edit = useColorEdit();
+  function changeOpen(next: boolean) {
+    edit.onOpenChange(next);
+    setOpen(next);
+  }
   const [hsv, setHsv] = useState(() =>
     rgbToHsv(hexToRgb(value) ?? { r: 255, g: 255, b: 255 }),
   );
@@ -84,10 +89,7 @@ export default function ColorPicker({
   const [expanded, setExpanded] = useState(false);
   const [eyeError, setEyeError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
-  const [fieldsValid, setFieldsValid] = useState(true);
-  // With explicit confirmation the parent retains the theme color until Apply.
-  const [pickedCustom, setPickedCustom] = useState(false);
-  const defaultSelected = defaultOption?.selected && !(confirmation && pickedCustom);
+  const defaultSelected = defaultOption?.selected;
   const trigger = useRef<HTMLButtonElement>(null);
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const eyeAbort = useRef<AbortController | null>(null);
@@ -96,7 +98,7 @@ export default function ColorPicker({
   const palette = useSavedColors();
   const color = rgbToHex(hsvToRgb(hsv));
   const triggerDescription = compact && !addTrigger
-    ? defaultOption?.selected ? defaultOption.label
+    ? mixed ? "Разные цвета" : defaultOption?.selected ? defaultOption.label
       : transparent ? transparentLabel : (normalizeHex(value) ?? color).toUpperCase()
     : undefined;
   const isSaved = palette.colors.some(
@@ -112,7 +114,7 @@ export default function ColorPicker({
   }, [value, allowTransparent]);
   useEffect(() => {
     const closeOther = (event: Event) => {
-      if ((event as CustomEvent<string>).detail !== id) setOpen(false);
+      if ((event as CustomEvent<string>).detail !== id) changeOpen(false);
     };
     window.addEventListener(OPEN_EVENT, closeOther);
     return () => {
@@ -121,7 +123,7 @@ export default function ColorPicker({
     };
   }, [id]);
   useEffect(() => {
-    if (disabled) setOpen(false);
+    if (disabled) changeOpen(false);
   }, [disabled]);
   useEffect(() => {
     if (!open) {
@@ -187,21 +189,18 @@ export default function ColorPicker({
     const hex = rgbToHex(hsvToRgb(next));
     // The initial custom color can also be the first explicit choice.
     if (
-      !confirmation &&
-      (defaultOption?.selected || value !== hex) &&
-      onChange(hex) === false
+      (mixed || addTrigger || defaultSelected || normalizeHex(value) !== hex) &&
+      edit.apply(() => onChange(hex)) === false
     )
       return false;
     setHsv(next);
-    if (confirmation && defaultOption) setPickedCustom(true);
     setTransparent(false);
     lastEmitted.current = hex;
     return true;
   };
   const choose = (next: string, intent?: HSV) => {
     if (allowTransparent && next === "transparent") {
-      if (disabled || (!confirmation && onChange(next) === false)) return false;
-      if (confirmation && defaultOption) setPickedCustom(true);
+      if (disabled || edit.apply(() => onChange(next)) === false) return false;
       setTransparent(true);
       lastEmitted.current = next;
       return true;
@@ -235,6 +234,18 @@ export default function ColorPicker({
     }
   };
 
+  const chartSwatch = paletteEditor && !paletteEditor.name;
+  const fields = (
+    <ColorFields
+      hexOnly={!!paletteEditor}
+      active={expanded}
+      color={color}
+      hue={hsv.h}
+      onChange={choose}
+    />
+  );
+  const error = paletteEditor?.error || palette.error || eyeError;
+
   return (
     <Dialog.Root
       open={open}
@@ -242,16 +253,10 @@ export default function ColorPicker({
         if (next && disabled) return;
         if (next) {
           setExpanded(!!paletteEditor);
-          if (confirmation) {
-            setPickedCustom(false);
-            setHsv(rgbToHsv(hexToRgb(value) ?? { r: 255, g: 255, b: 255 }));
-            setTransparent(value === "transparent" && allowTransparent);
-            setFieldsValid(true);
-            lastEmitted.current = null;
-          }
+          paletteEditor?.onOpen?.();
           window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: id }));
         }
-        setOpen(next);
+        changeOpen(next);
       }}
     >
       <Dialog.Trigger asChild>
@@ -286,6 +291,7 @@ export default function ColorPicker({
                     : { backgroundColor: normalizeHex(value) ?? color }
                 }
               />
+              {compact && compactLabel && <span>{compactLabel}</span>}
               {!compact && (
                 <span className="miracle-color-trigger-value">
                   {transparent
@@ -305,7 +311,6 @@ export default function ColorPicker({
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (trigger.current?.isConnected) trigger.current.focus();
-            else confirmation?.onTriggerRemoved?.();
           }}
           onPointerDown={(event) => event.stopPropagation()}
           onPointerUp={(event) => event.stopPropagation()}
@@ -321,7 +326,7 @@ export default function ColorPicker({
           onPaste={(event) => event.stopPropagation()}
         >
           <div className="miracle-color-heading">
-            <Dialog.Title>{paletteEditor?.title ?? label}</Dialog.Title>
+            <Dialog.Title hidden>{label}</Dialog.Title>
             <Dialog.Close asChild>
               <button
                 type="button"
@@ -338,13 +343,30 @@ export default function ColorPicker({
               className="miracle-color-no-fill"
               aria-pressed={defaultSelected}
               onClick={() => {
-                if (!defaultOption.selected) defaultOption.onSelect();
-                setOpen(false);
+                if (!defaultOption.selected) edit.apply(defaultOption.onSelect);
               }}
             >
               {defaultOption.label}
               {defaultSelected && <Check size={14} aria-hidden="true" />}
             </button>
+          )}
+          {chartSwatch && (
+            <div className="miracle-color-editor-row">
+              {fields}
+              {paletteEditor.onRemove && (
+                <button
+                  type="button"
+                  className="miracle-color-icon"
+                  aria-label="Удалить цвет"
+                  title="Удалить цвет"
+                  onClick={() => {
+                    if (edit.apply(() => paletteEditor.onRemove?.())) changeOpen(false);
+                  }}
+                >
+                  <Trash size={16} aria-hidden="true" />
+                </button>
+              )}
+            </div>
           )}
           {paletteEditor?.name && (
             <input
@@ -362,14 +384,14 @@ export default function ColorPicker({
           )}
           {!paletteEditor && (
             <ColorSwatches
-              current={transparent ? "transparent" : defaultSelected ? null : color}
+              current={transparent ? "transparent" : mixed || defaultSelected ? null : color}
               select={choose}
               saved={palette.colors}
               paletteId={paletteId}
               transparentLabel={allowTransparent ? transparentLabel : undefined}
             />
           )}
-          <div className="miracle-color-custom">
+          <div className={paletteEditor ? "miracle-color-editor" : "miracle-color-custom"}>
             {!paletteEditor && <div className="miracle-color-current">
               <button
                 type="button"
@@ -463,55 +485,12 @@ export default function ColorPicker({
                       </button>
                     )}
                   </div>
-                  <ColorFields
-                    hexOnly={!!paletteEditor}
-                    active={expanded}
-                    color={color}
-                    hue={hsv.h}
-                    onChange={choose}
-                    onValidityChange={confirmation ? setFieldsValid : undefined}
-                  />
+                  {!chartSwatch && fields}
                 </fieldset>
               </div>
             </div>
           </div>
-          {(confirmation?.error || palette.error || eyeError) && (
-            <p className="miracle-color-error" role="alert">
-              {confirmation?.error || palette.error || eyeError}
-            </p>
-          )}
-          {confirmation && (
-            <div className="miracle-color-confirmation">
-              {confirmation.onRemove && (
-                <button
-                  type="button"
-                  className="button small danger"
-                  aria-label="Удалить цвет"
-                  onClick={() => {
-                    if (confirmation.onRemove?.()) setOpen(false);
-                  }}
-                >
-                  Удалить
-                </button>
-              )}
-              <Dialog.Close asChild>
-                <button type="button" className="button small">
-                  Отмена
-                </button>
-              </Dialog.Close>
-              <button
-                type="button"
-                className="button primary small"
-                disabled={!fieldsValid || picking}
-                onClick={() => {
-                  if (defaultSelected || onChange(transparent ? "transparent" : color) !== false)
-                    setOpen(false);
-                }}
-              >
-                {confirmation.label}
-              </button>
-            </div>
-          )}
+          {error && <p className="miracle-color-error" role="alert">{error}</p>}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

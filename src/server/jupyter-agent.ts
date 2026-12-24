@@ -12,6 +12,7 @@ import { jsonValuesEqual } from "../shared/json-values.js";
 import { jupyterExecutionFailed, type JupyterCellExecution, type AgentCellExecutionState } from "../shared/jupyter.js";
 import { executionCellId, recordNotebookCellsInPlace } from "./jupyter-cell-revisions.js";
 import type { JupyterService } from "./jupyter-service.js";
+import type { BrowserCellProgress } from "./jupyter-browser-executions.js";
 import { problem } from "./project-store.js";
 import type { NotebookCellTarget } from "../shared/agent-work.js";
 
@@ -425,9 +426,22 @@ type AgentCellRun = {
   batch?: { admitted: AbortSignal; checkInterrupted: () => void; document: Notebook };
 };
 
+function admissionPhase(runtime: JupyterService, state: AgentCellExecutionState, phase: "preparing" | "waiting") {
+  if (state.phase === phase) return;
+  state.status = phase === "waiting" ? "queued" : "running";
+  state.phase = phase;
+  runtime.notifyAgentExecution(state);
+}
+
+async function claimExecution(runtime: JupyterService, state: AgentCellExecutionState, signal?: AbortSignal) {
+  await runtime.claimNotebook(state.connectionId, state.path, state.cellId, signal,
+    () => admissionPhase(runtime, state, "waiting"));
+  admissionPhase(runtime, state, "preparing");
+}
+
 function executeNotebookCell(
   runtime: JupyterService, connectionId: string, path: string, cellId: string, kernelId: string,
-  agent: AgentCellRun | undefined, signal?: AbortSignal, onRunning?: () => void,
+  agent: AgentCellRun | undefined, signal?: AbortSignal, report?: BrowserCellProgress,
 ) {
   const execute = async (admitted: AbortSignal) => {
     const fileScope = runtime.notebookFileScope(connectionId);
@@ -458,7 +472,7 @@ function executeNotebookCell(
     const source = sourceText(cell.source);
     if (source.length > 1024 * 1024) throw problem(413, "Код ячейки превышает допустимый размер.");
     agent?.batch?.checkInterrupted();
-    onRunning?.();
+    report?.("running");
     const state = agent?.state;
     if (state) {
       Object.assign(state, { status: "running", phase: "connecting", lastActivityAt: Date.now() });
@@ -550,7 +564,8 @@ function executeNotebookCell(
   };
   // A batch already owns the notebook and kernel. Re-queuing here would deadlock.
   return agent?.batch ? execute(agent.batch.admitted)
-    : runtime.duringNotebookExecution(connectionId, path, cellId, kernelId, signal, execute);
+    : runtime.duringNotebookExecution(connectionId, path, cellId, kernelId, signal, execute,
+      () => agent ? admissionPhase(runtime, agent.state, "waiting") : report?.("queued"));
 }
 
 async function runNotebook(
@@ -559,8 +574,7 @@ async function runNotebook(
   state: AgentCellExecutionState, signal?: AbortSignal,
 ) {
   const { connectionId, path, kernelName } = action;
-  state.phase = "waiting";
-  await runtime.claimNotebook(connectionId, path, undefined, signal);
+  await claimExecution(runtime, state, signal);
   let doc = await readNotebook(runtime, connectionId, path, signal);
   assertRevision(doc, action.expectedLastModified);
   if (doc.writable === false) throw problem(403, "Ноутбук открыт только для чтения.");
@@ -569,10 +583,11 @@ async function runNotebook(
   if (!indices.length) throw problem(400, "В ноутбуке нет непустых ячеек Python.");
   state.totalCodeCells = indices.length;
   state.completedCodeCells = 0;
-  state.phase = "preparing";
+  state.cellIndex = indices[0];
+  state.cellId = notebookCellId(getCell(doc, indices[0]), indices[0], doc.last_modified);
+  runtime.notifyAgentExecution(state);
   const kernel = await runtime.agentKernel(connectionId, chatId, kernelName, path);
   const checkInterrupted = runtime.watchKernelInterrupt(connectionId, kernel.id, chatId);
-  state.phase = "waiting";
   return runtime.duringNotebookExecution(connectionId, path, undefined, kernel.id, signal, async (admitted) => {
     const recent: number[] = [];
     let failedCellIndex: number | undefined;
@@ -580,7 +595,7 @@ async function runNotebook(
       ensureActive(admitted);
       const cellId = notebookCellId(getCell(doc, cellIndex), cellIndex, doc.last_modified);
       Object.assign(state, { cellIndex, cellId, lastKernelMessage: undefined, lastActivityAt: Date.now() });
-      runtime.notifyAgentExecution(state);
+      if (cellIndex !== indices[0]) runtime.notifyAgentExecution(state);
       const result = await executeNotebookCell(runtime, connectionId, path, cellId, kernel.id, {
         state, chatId, kernelName, expectedLastModified: doc.last_modified, cellIndex,
         batch: { admitted, checkInterrupted, document: doc },
@@ -611,14 +626,14 @@ async function runNotebook(
       totalCodeCells: indices.length, completedCodeCells: state.completedCodeCells,
       failedCellIndex, cells,
     };
-  });
+  }, () => admissionPhase(runtime, state, "waiting"));
 }
 
 export async function runBrowserNotebookCell(
   runtime: JupyterService, connectionId: string, kernelId: string,
-  input: { path: string; cellId: string; mutationId: string }, signal?: AbortSignal, onRunning?: () => void,
+  input: { path: string; cellId: string; mutationId: string }, signal?: AbortSignal, report?: BrowserCellProgress,
 ): Promise<JupyterCellExecution> {
-  const { execution } = await executeNotebookCell(runtime, connectionId, input.path, input.cellId, kernelId, undefined, signal, onRunning);
+  const { execution } = await executeNotebookCell(runtime, connectionId, input.path, input.cellId, kernelId, undefined, signal, report);
   return execution;
 }
 
@@ -721,9 +736,8 @@ export function createJupyterAgentService(
       const cellId = notebookCellId(getCell(current, position), position, current.last_modified);
       Object.assign(state!, { cellId, cellIndex: position });
       runtime.notifyAgentExecution(state!);
-      await runtime.claimNotebook(connectionId, path, cellId, signal);
+      await claimExecution(runtime, state!, signal);
       const kernel = await runtime.agentKernel(connectionId, chat, action.kernelName, path);
-      state!.phase = "waiting";
       const { execution, doc, index } = await executeNotebookCell(runtime, connectionId, path, cellId, kernel.id, {
         state: state!, chatId: chat, kernelName: action.kernelName, expectedLastModified: action.expectedLastModified, cellIndex: action.cellIndex,
       }, signal);
@@ -895,7 +909,7 @@ export function createJupyterAgentService(
                 cellIndex: action.cellIndex,
                 cellId: action.cellId,
               }),
-              status: "queued",
+              status: "running",
               phase: "preparing",
               startedAt: Date.now(),
               lastActivityAt: Date.now(),

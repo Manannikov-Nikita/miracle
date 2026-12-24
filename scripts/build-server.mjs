@@ -9,6 +9,7 @@ execFileSync(
     resolve(root, "node_modules/typescript/bin/tsc"),
     "-p",
     "tsconfig.server.json",
+    "--noEmitOnError",
   ],
   { cwd: root, stdio: "inherit" },
 );

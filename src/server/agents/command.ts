@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { parseCommandWords, quoteArg } from "../../shared/agent-command.js";
 import type { AgentModelSettings } from "../../shared/agents.js";
 
 export type AgentProvider = "codex" | "claude";
@@ -9,65 +10,9 @@ export interface ParsedAgentCommand {
   env: Record<string, string>;
 }
 
-/** A deliberately small argv grammar. Nothing is ever evaluated by a shell. */
 export function parseAgentCommand(command: string): ParsedAgentCommand {
-  if (!command.trim() || command.length > 16_384 || /[\0\r\n]/.test(command))
-    throw new Error("Enter a CLI command on one line");
-  const words: string[] = [];
-  let word = "",
-    quote = "",
-    active = false;
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i]!;
-    if (quote === "'") {
-      if (c === "'") quote = "";
-      else word += c;
-      continue;
-    }
-    if (c === "\\") {
-      const next = command[++i];
-      if (next === undefined) throw new Error("Unfinished command escape");
-      if (quote === '"' && !['"', "\\", "$", "`"].includes(next)) word += "\\";
-      word += next;
-      active = true;
-      continue;
-    }
-    if (c === "$" || c === "`" || (!quote && /[|&;<>()[\]{}]/.test(c)))
-      throw new Error(
-        "Shell operators and substitutions are unsupported; use an executable wrapper script",
-      );
-    if (quote) {
-      if (c === quote) quote = "";
-      else word += c;
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      quote = c;
-      active = true;
-      continue;
-    }
-    if (/\s/.test(c)) {
-      if (active) {
-        words.push(word);
-        word = "";
-        active = false;
-      }
-    } else {
-      word += c;
-      active = true;
-    }
-  }
-  if (quote) throw new Error("Unclosed command quote");
-  if (active) words.push(word);
-  const env: Record<string, string> = {};
-  while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]!)) {
-    const item = words.shift()!;
-    const i = item.indexOf("=");
-    env[item.slice(0, i)] = item.slice(i + 1);
-  }
-  const executable = words.shift();
-  if (!executable) throw new Error("The command needs an executable");
-  return { executable: expandHomePath(executable), args: words, env };
+  const { executable, args, env } = parseCommandWords(command);
+  return { executable: expandHomePath(executable.value), args, env };
 }
 
 const expandHomePath = (value: string) =>
@@ -212,11 +157,6 @@ export function effectiveAgentEnvironment(
   }
   return Object.fromEntries(effective);
 }
-
-const quoteArg = (value: string) =>
-  /^[A-Za-z0-9_./:=@-]+$/.test(value)
-    ? value
-    : "'" + value.replaceAll("'", "'\\''") + "'";
 
 export function buildAgentCommand(
   provider: AgentProvider,

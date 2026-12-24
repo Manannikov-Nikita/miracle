@@ -195,6 +195,24 @@ it("recycles a large offscreen output in a two-cell notebook without losing an e
   }
 });
 
+it("shows kernel preparation separately from the next cell waiting for that kernel", async () => {
+  const kernel = Promise.withResolvers<{ id: string }>();
+  vi.mocked(api).mockReturnValueOnce(kernel.promise);
+  let run!: Promise<boolean>;
+  await act(async () => { run = workspace.runAllCells(); });
+  expect(workspace.preparingCell).toBe(0);
+  expect(workspace.queuedCells).toEqual([1]);
+  expect(cells()[0].textContent).toContain("Подготовка запуска");
+  expect(cells()[0].textContent).not.toContain("В очереди");
+  expect(cells()[1].textContent).toContain("В очереди");
+  await act(async () => {
+    kernel.resolve({ id: "k1" });
+    expect(await run).toBe(true);
+  });
+  expect(workspace.preparingCell).toBeNull();
+  expect(workspace.queuedCells).toEqual([]);
+});
+
 it("keeps output while editing and queued, then clears only the executing cell until its new result", async () => {
   await act(async () => { await workspace.runAllCells(); });
   await focusEditor(0);
@@ -217,20 +235,21 @@ it("keeps output while editing and queued, then clears only the executing cell u
   expect(workspace.dirty).toBe(false);
 });
 
-it("illuminates only the executing agent cell and keeps the selected cell", async () => {
+it.each(["preparing", "queued"] as const)("illuminates only the executing agent cell while its sibling is %s", async status => {
   await act(async () => { await workspace.runAllCells(); });
   const selected = host.querySelector('.jupyter-cell[data-selected="true"]');
   await act(async () =>
     root.render(
       createElement(Pane, {
         agentRuns: [
-          { cellId: "alpha", status: "queued" },
+          { cellId: "alpha", status },
           { cellId: "beta", status: "running" },
         ],
       }),
     ),
   );
   expect(cells()[0].matches(".agent-work-active")).toBe(false);
+  expect(cells()[0].textContent).toContain(status === "preparing" ? "Агент готовит запуск" : "Запуск агента в очереди");
   expect(cells()[1].matches(".agent-work-active")).toBe(true);
   expect(output(0)).toBe("alpha");
   expect(output(1)).toBeUndefined();

@@ -171,10 +171,12 @@ function createStore(browser: Window) {
         { id, name: name.trim() || color, color },
       ]);
     },
-    update(id: string, patch: { name?: string; color?: string }): boolean {
+    update(id: string, patch: { name?: string; color?: string }, expectedColor?: string): boolean {
       if (!refresh()) return false;
       const current = snapshot.colors.find((entry) => entry.id === id);
       if (!current) return fail("Этот цвет уже удалён из палитры.");
+      if (expectedColor !== undefined && current.color !== expectedColor)
+        return fail("Цвет изменился в другой вкладке. Откройте выбор цвета заново.");
       const color =
         patch.color === undefined ? current.color : normalizeColor(patch.color);
       if (!color) return fail("Укажите цвет в формате HEX, например #83F3C0.");
@@ -221,7 +223,7 @@ const serverStore = {
   getSnapshot: () => emptySnapshot,
   subscribe: () => () => {},
   add: (_color: string, _name?: string) => false,
-  update: (_id: string, _patch: { name?: string; color?: string }) => false,
+  update: (_id: string, _patch: { name?: string; color?: string }, _expectedColor?: string) => false,
   remove: (_id: string) => false,
   move: (_id: string, _direction: -1 | 1) => false,
 };

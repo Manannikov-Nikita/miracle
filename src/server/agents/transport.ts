@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { AdapterEvent } from "./adapter.js";
+import { AgentLaunchError } from "./executable.js";
 import {
   buildAgentCommand,
   childAgentEnvironment,
@@ -86,7 +87,14 @@ export class AgentTransport {
     this.closed = new Promise((resolve) => {
       this.child.once("error", (error) => {
         this.alive = false;
-        resolve({ code: null, signal: null, error });
+        const reason = (error as NodeJS.ErrnoException).code;
+        resolve({
+          code: null,
+          signal: null,
+          error: !this.child.pid && (reason === "ENOENT" || reason === "EACCES")
+            ? new AgentLaunchError(reason)
+            : error,
+        });
       });
       this.child.once("close", (code, signal) => {
         this.alive = false;
@@ -250,6 +258,7 @@ async function probe(
     const result = await Promise.race([transport.closed, interrupted]);
     if (signal?.aborted)
       throw agentError("Agent turn stopped", "AGENT_CANCELLED");
+    if (result.error instanceof AgentLaunchError) throw result.error;
     if (result.error)
       throw agentError(
         `Unable to launch the agent executable: ${(result.error as NodeJS.ErrnoException).code || result.error.message}`,
@@ -257,6 +266,16 @@ async function probe(
     if (timedOut)
       throw agentError(
         "Agent capability check timed out; verify the CLI command in a terminal",
+      );
+    // env and other wrappers may have started, but failed to find a nested command.
+    // Never suggest replacing a launcher that actually ran.
+    if (result.code === 127)
+      throw Object.assign(
+        agentError(
+          "Команда запуска завершилась с кодом 127. Проверьте пути к программам внутри команды или скрипта.",
+          "AGENT_LAUNCHER_FAILED",
+        ),
+        { statusCode: 400 },
       );
     if (result.code !== 0)
       throw agentError(
@@ -379,6 +398,7 @@ async function checkCodexConfiguration(
     (error) => finish(configurationError(error.message)),
   );
   void transport.closed.then((result) => {
+    if (result.error instanceof AgentLaunchError) return finish(result.error);
     finish(
       configurationError(
         result.error

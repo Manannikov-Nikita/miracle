@@ -11,6 +11,7 @@ import {
 } from "../../shared/markdown-result";
 import type { ResultPage } from "../../shared/types";
 import { api } from "../api";
+import { ColorEditContext, useColorDraft } from "../colors/color-edit";
 import { ErrorBox, IconButton, Modal, Spinner } from "../components/UI";
 import { defaultChart } from "./model";
 import { Chart, ChartSettings } from "./ResultView";
@@ -38,6 +39,8 @@ export default function MarkdownResultBlock({
   const [error, setError] = useState<Error>();
   const [retry, setRetry] = useState(0);
   const [draft, setDraft] = useState<MarkdownResult>();
+  // Markdown widgets render in their own React root outside the board.
+  const colorEdit = useRef<object | null>(null);
   const original = useRef<MarkdownResult | undefined>(undefined);
   // A read-only transition or an external edit invalidates the open draft.
   useEffect(() => {
@@ -175,16 +178,18 @@ export default function MarkdownResultBlock({
                 trigger.current?.focus({ preventScroll: true });
               }}
             >
-              <ResultEditor
-                page={page}
-                draft={draft}
-                update={setDraft}
-                cancel={() => setDraft(undefined)}
-                apply={() => {
-                  setDraft(undefined);
-                  if (draft !== block) onChange(draft);
-                }}
-              />
+              <ColorEditContext.Provider value={colorEdit}>
+                <ResultEditor
+                  page={page}
+                  draft={draft}
+                  setDraft={setDraft}
+                  cancel={() => setDraft(undefined)}
+                  apply={() => {
+                    setDraft(undefined);
+                    if (draft !== block) onChange(draft);
+                  }}
+                />
+              </ColorEditContext.Provider>
             </Modal>
           )}
         </>
@@ -196,17 +201,18 @@ export default function MarkdownResultBlock({
 function ResultEditor({
   page,
   draft,
-  update,
+  setDraft,
   cancel,
   apply,
 }: {
   page: ResultPage;
   draft: MarkdownResult;
-  update: (next: MarkdownResult) => void;
+  setDraft: (next: MarkdownResult) => void;
   cancel: () => void;
   apply: () => void;
 }) {
   const { result } = page;
+  const { onChange: update, onKeyDownCapture } = useColorDraft(draft, setDraft);
   const chart = useMemo(
     () => draft.chart ?? defaultChart(result.columns),
     [draft.chart, result],
@@ -272,6 +278,7 @@ function ResultEditor({
         <aside
           key={draft.view}
           className="md-result-settings"
+          onKeyDownCapture={onKeyDownCapture}
           aria-label={isChart ? "Параметры графика" : "Параметры таблицы"}
         >
           {isChart ? (

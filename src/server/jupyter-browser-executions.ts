@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { problem } from "./project-store.js";
 
-type Status = "queued" | "running" | "completed" | "failed" | "cancelled";
+type Status = "preparing" | "queued" | "running" | "completed" | "failed" | "cancelled";
+export type BrowserCellProgress = (status: "queued" | "running") => void;
 export interface BrowserCellRequest { path: string; cellId: string; mutationId: string }
 
 interface Receipt<T> {
@@ -25,7 +26,7 @@ export class BrowserExecutions<T> {
   private reserve() {
     if (this.entries.size < 256) return;
     for (const [id, entry] of this.entries) {
-      if (entry.status === "queued" || entry.status === "running") continue;
+      if (entry.status === "preparing" || entry.status === "queued" || entry.status === "running") continue;
       this.bytes -= entry.bytes;
       this.entries.delete(id);
       return;
@@ -47,7 +48,7 @@ export class BrowserExecutions<T> {
       this.entries.set(id, { status: "cancelled", bytes: 0 });
       return { cancelled: true };
     }
-    if (entry.status === "queued") {
+    if (entry.status === "preparing" || entry.status === "queued") {
       entry.status = "cancelled";
       entry.controller?.abort(cancelled());
     }
@@ -56,8 +57,8 @@ export class BrowserExecutions<T> {
 
   async run(
     request: BrowserCellRequest,
-    perform: (signal: AbortSignal, running: () => void) => Promise<T>,
-    publish: (status: "queued" | "running") => void,
+    perform: (signal: AbortSignal, report: BrowserCellProgress) => Promise<T>,
+    publish: BrowserCellProgress,
   ): Promise<T> {
     const { mutationId, path, cellId } = request;
     const previous = this.entries.get(mutationId);
@@ -70,14 +71,13 @@ export class BrowserExecutions<T> {
     }
     this.reserve();
     const controller = new AbortController();
-    const entry: Receipt<T> = { target: { path, cellId }, status: "queued", bytes: 0, controller };
+    const entry: Receipt<T> = { target: { path, cellId }, status: "preparing", bytes: 0, controller };
     this.entries.set(mutationId, entry);
     const setStatus = (status: Status) => {
       entry.status = status;
       if (status === "queued" || status === "running") publish(status);
     };
-    setStatus("queued");
-    entry.promise = this.executing.run(mutationId, perform, controller.signal, () => setStatus("running")).then(result => {
+    entry.promise = this.executing.run(mutationId, perform, controller.signal, setStatus).then(result => {
       setStatus("completed");
       entry.bytes = Buffer.byteLength(JSON.stringify(result));
       this.bytes += entry.bytes;

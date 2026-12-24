@@ -18,6 +18,7 @@ interface Job {
   turnId?: string;
   connections: string[];
   active?(): boolean;
+  onQueued?(): void;
 }
 
 interface Ticket extends Job {
@@ -130,6 +131,11 @@ export class NotebookExecution {
             for (const owner of owners) held.add(owner);
             waits.set(ticket.owner, held);
           }
+          // A free kernel can start immediately. Only publish a queue entry
+          // if admission actually had to wait, and only on the first pass.
+          const notify = ticket.onQueued;
+          ticket.onQueued = undefined;
+          notify?.();
           earlier.push({ job: ticket, owners, parked });
           continue;
         }
