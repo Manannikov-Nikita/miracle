@@ -69,23 +69,30 @@ describe("compact arrow color palette", () => {
     await settle();
   }
 
-  it("uses a compact theme chip and offers the shared picker without an extra close action", async () => {
+  it("uses a compact picker with an accessible name and no visible title or confirmation", async () => {
     await render();
     expect(host.querySelector('[aria-label="Закрыть свойства стрелки"]')).toBeNull();
     expect(trigger().querySelector(".miracle-color-chip")).not.toBeNull();
     expect(trigger().getAttribute("aria-description")).toBe("По умолчанию");
     const dialog = await open();
+    const title = document.getElementById(dialog.getAttribute("aria-labelledby")!)!;
+    expect(title.hidden).toBe(true);
+    expect(title.textContent).toBe("Цвет линии");
+    expect(dialog.textContent).not.toMatch(/Отмена|Применить/);
     expect(dialog.querySelector('[aria-label="Палитра цветов"]')).not.toBeNull();
     expect(dialog.querySelector('[aria-label="Без заливки"]')).toBeNull();
     expect(button("По умолчанию").getAttribute("aria-pressed")).toBe("true");
-    await choose("Применить");
+    await choose("Закрыть выбор цвета");
     expect(changes).toEqual([]);
   });
 
-  it("stages palette and custom colors in a single undo step and restores the theme", async () => {
+  it("updates the line with each swatch or custom color and can restore the theme", async () => {
     await render();
     const dialog = await open();
     await choose("Базовый цвет #3B82F6");
+    expect(changes).toEqual([{ color: "#3b82f6" }]);
+    expect(trigger().getAttribute("aria-description")).toBe("#3B82F6");
+    expect(dialog.isConnected).toBe(true);
     expect(button("Базовый цвет #3B82F6").getAttribute("aria-pressed")).toBe("true");
     expect(button("По умолчанию").getAttribute("aria-pressed")).toBe("false");
     await choose("Свой цвет");
@@ -94,30 +101,31 @@ describe("compact arrow color palette", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(hex, "5C4E9A");
       hex.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(changes).toEqual([]);
-    await choose("Применить");
-    expect(changes).toEqual([{ color: "#5c4e9a" }]);
+    expect(changes).toEqual([{ color: "#3b82f6" }, { color: "#5c4e9a" }]);
+    expect(trigger().getAttribute("aria-description")).toBe("#5C4E9A");
+    expect(dialog.isConnected).toBe(true);
+    await choose("Закрыть выбор цвета");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(trigger());
     await open();
-    await choose("Применить");
-    expect(changes).toHaveLength(1);
-    await open();
+    expect(button("Свой цвет").textContent).toContain("#5C4E9A");
+    expect(changes).toHaveLength(2);
     await choose("По умолчанию");
-    expect(changes).toEqual([{ color: "#5c4e9a" }, { color: undefined }]);
-    await open();
+    expect(changes).toEqual([{ color: "#3b82f6" }, { color: "#5c4e9a" }, { color: undefined }]);
+    expect(trigger().getAttribute("aria-description")).toBe("По умолчанию");
     expect(button("По умолчанию").getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("dismisses a draft first and then the toolbar on a second Escape", async () => {
+  it("keeps the chosen color on Escape and closes the toolbar on a second Escape", async () => {
     await render();
     await open();
     await choose("Базовый цвет #3B82F6");
-    await key(button("Применить"), "Escape");
+    await key(button("Базовый цвет #3B82F6"), "Escape");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(trigger());
     expect(closeToolbar).not.toHaveBeenCalled();
-    expect(changes).toEqual([]);
+    expect(changes).toEqual([{ color: "#3b82f6" }]);
+    expect(trigger().getAttribute("aria-description")).toBe("#3B82F6");
     await key(trigger(), "Escape");
     expect(closeToolbar).toHaveBeenCalledTimes(1);
   });

@@ -1,4 +1,5 @@
 import { colorScheme, useAppearance, useBoardBackground } from "../appearance";
+import { ColorEditContext, colorHistoryShortcut } from "../colors/color-edit";
 import { boardSurface, chartSurfaceColors } from "./chart-surface";
 import { unavailableBoardFonts } from "../local-fonts";
 import { Modal } from "../components/UI";
@@ -3493,6 +3494,16 @@ function Workspace({
           workspaceRef.current?.focus({ preventScroll: true });
       }}
       onKeyDownCapture={(event) => {
+        const history = colorHistoryShortcut(event);
+        if (
+          history && active && !show && !dialog &&
+          event.target instanceof Element && !event.target.closest('[role="dialog"]')
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          store[history]();
+          return;
+        }
         if (
           event.key === "Enter" &&
           !event.nativeEvent.isComposing &&
@@ -4651,12 +4662,15 @@ function Workspace({
   );
 }
 export default function BoardWorkspace(props: BoardWorkspaceProps) {
+  const colorEdit = useRef<object | null>(null);
   return (
     <ReactFlowProvider>
-      <Workspace
-        key={`${props.workspaceId}:${props.kind ?? "board"}`}
-        {...props}
-      />
+      <ColorEditContext.Provider value={colorEdit}>
+        <Workspace
+          key={`${props.workspaceId}:${props.kind ?? "board"}`}
+          {...props}
+        />
+      </ColorEditContext.Provider>
     </ReactFlowProvider>
   );
 }

@@ -686,6 +686,28 @@ describe("board inspector settings integration", () => {
     expect(current.data.titleColor).toBeDefined();
     expect(current.data.table).toEqual(node.data.table);
   });
+  it("previews table heading colors immediately and resets just the chosen field", async () => {
+    const node = fixture("table");
+    node.data.table = { ...table, appearance: { rowColor: "#123456" } };
+    await render(node);
+    await click(button("Вид"));
+    await click(container.querySelector<HTMLElement>('summary[aria-label="Заголовки"]')!);
+    await click(tableAction("Фон заголовков"));
+    const picker = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const auto = picker.querySelector<HTMLButtonElement>(".miracle-color-no-fill")!;
+    expect(auto.getAttribute("aria-pressed")).toBe("true");
+    expect(picker.textContent).not.toMatch(/Отмена|Применить/);
+    // White is the initial preview but must still be selectable as a fixed color.
+    for (const hex of ["#FFFFFF", "#EF4444"]) {
+      await click(picker.querySelector<HTMLButtonElement>(`[aria-label="Базовый цвет ${hex}"]`)!);
+      expect(current.data.table?.appearance).toEqual({ rowColor: "#123456", headerBackground: hex.toLowerCase() });
+      expect(auto.getAttribute("aria-pressed")).toBe("false");
+      expect(picker.isConnected).toBe(true);
+    }
+    await click(auto);
+    expect(current.data.table?.appearance).toEqual({ rowColor: "#123456" });
+    expect(auto.getAttribute("aria-pressed")).toBe("true");
+  });
   it("edits board table padding only under View and keeps independent sides across tabs", async () => {
     const node = fixture("table");
     await render(node);

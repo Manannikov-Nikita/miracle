@@ -340,14 +340,13 @@ describe("inline board edge editing", () => {
     expect(path().style.strokeDasharray).toBe("12 9");
     await click("Цвет линии");
     await click("Базовый цвет #3B82F6");
-    const apply = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
-      .find(button => button.textContent === "Применить");
-    await act(async () => apply!.click());
-    await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(path().style.stroke).toBe("rgb(59, 130, 246)");
     expect(host.querySelector("marker path")?.getAttribute("fill")).toBe(
       "#3b82f6",
     );
+    await click("Закрыть выбор цвета");
+    await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
     await choose("Наконечники", "С двух сторон");
     expect(path().getAttribute("marker-start")).toBe(
       path().getAttribute("marker-end"),

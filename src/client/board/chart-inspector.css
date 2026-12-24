@@ -186,23 +186,16 @@
   }
 }
 .menu-surface.chart-palette-menu {
-  min-width: 130px;
+  min-width: 0;
   max-width: 240px;
   padding: 10px;
-}
-.chart-palette-menu > :first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  margin-bottom: 6px;
 }
 .chart-palette-menu [role="group"] {
   display: grid;
   gap: 5px;
   max-height: min(
     230px,
-    calc(var(--radix-dropdown-menu-content-available-height) - 48px)
+    calc(var(--radix-dropdown-menu-content-available-height) - 22px)
   );
   overflow-y: auto;
   overscroll-behavior: contain;

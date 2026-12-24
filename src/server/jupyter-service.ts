@@ -214,12 +214,12 @@ interface Connection {
 export class JupyterService {
   constructor(private readonly store?: ProjectStore) {}
 
-  claimNotebook(connectionId: string, path: string, cellId?: string, signal?: AbortSignal) {
+  claimNotebook(connectionId: string, path: string, cellId?: string, signal?: AbortSignal, onQueued?: () => void) {
     this.connection(connectionId);
     contentsPath(path);
     return this.store?.work.claimNotebookMutation(cellId
       ? { kind: "notebook-cell", connectionId, path, id: cellId }
-      : { kind: "notebook", connectionId, id: path }, signal);
+      : { kind: "notebook", connectionId, id: path }, signal, onQueued);
   }
   private writeNotebook<T>(connectionId: string, paths: string[], write: () => Promise<T>) {
     return this.store ? this.store.work.duringNotebookWrite(connectionId, paths, write) : write();
@@ -241,24 +241,24 @@ export class JupyterService {
   private readonly localExecutions = new NotebookExecution(() => [], () => false);
 
   duringNotebookExecution<T>(connectionId: string, path: string, cellId: string | undefined, kernelKey: string,
-    signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>) {
+    signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>, onQueued?: () => void) {
     const item = this.connection(connectionId);
     const kernel = item.kernels.get(kernelKey);
     if (!kernel || kernel.path !== path) throw problem(409, "Ядро не связано с этим ноутбуком.");
     assertKernelReady(kernel);
     const active = signal ? AbortSignal.any([signal, kernel.lifetime.signal]) : kernel.lifetime.signal;
-    if (this.store) return this.store.work.duringNotebookExecution(connectionId, path, cellId, kernelKey, active, run);
+    if (this.store) return this.store.work.duringNotebookExecution(connectionId, path, cellId, kernelKey, active, run, onQueued);
     return this.localExecutions.during({
       targets: [{ notebook: JSON.stringify([item.fileScope, path]), cell: cellId && notebookCellLockId(cellId) }],
-      kernel: JSON.stringify([item.fileScope, kernelKey]), connections: [connectionId],
+      kernel: JSON.stringify([item.fileScope, kernelKey]), connections: [connectionId], onQueued,
     }, active, run);
   }
 
   runBrowserCell(connectionId: string, id: string, request: BrowserCellRequest) {
     const { kernel } = this.kernel(connectionId, id);
     if (kernel.path !== request.path) throw problem(409, "Ядро не связано с этим ноутбуком.");
-    return kernel.browser.run(request, (signal, running) =>
-      runBrowserNotebookCell(this, connectionId, id, request, signal, running),
+    return kernel.browser.run(request, (signal, report) =>
+      runBrowserNotebookCell(this, connectionId, id, request, signal, report),
       status => this.store?.publish("jupyter.execution", connectionId, { ...request, kernelId: id, status }));
   }
 
@@ -965,7 +965,9 @@ export class JupyterService {
         code,
         session,
         signal ? AbortSignal.any([runSignal, signal]) : runSignal,
-        kernel.needsReady,
+        // Every cell opens a new WebSocket. A warm kernel can still miss
+        // the first message while Jupyter reconnects its shell and IOPub.
+        true,
         () => {
           execution.sent = true;
           progress?.("execute_request");
@@ -1120,7 +1122,10 @@ export class JupyterService {
     return [...this.connections.values()].filter(item => item.fileScope === scope)
       .flatMap(item => [...item.receipts.values()])
       .flatMap(row => !row.done && row.execution?.path === path
-        ? [{ cellId: row.execution.cellId, status: row.execution.status }] : []);
+        ? [{
+            cellId: row.execution.cellId,
+            status: row.execution.phase === "preparing" ? "preparing" : row.execution.status,
+          }] : []);
   }
 
   notifyAgentExecution(state: AgentCellExecutionState) {

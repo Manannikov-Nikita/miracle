@@ -1,4 +1,7 @@
 import {
+  CheckCircle,
+  CircleNotch,
+  Clock,
   FileText,
   Notebook,
   TerminalWindow,
@@ -6,6 +9,7 @@ import {
   SquaresFour,
   Presentation,
   Lifebuoy,
+  WarningCircle,
   X,
 } from "@phosphor-icons/react";
 import {
@@ -20,13 +24,24 @@ import type { AgentEntityWork } from "../../shared/agent-work";
 import { AgentEmblem, AgentWorkIndicator, workStyle, workTitle } from "../agents/AgentWorkIndicator";
 import { useAgentWorkLocks } from "../agents/useAgentWork";
 import { boardWork } from "../board/agent-work";
+import type { NotebookTabStatus } from "../jupyter/useJupyterNotebook";
 import { IconButton } from "./UI";
+
+const notebookIndicators = {
+  preparing: { icon: CircleNotch, label: "Подготовка запуска" },
+  running: { icon: CircleNotch, label: "Выполняются ячейки" },
+  queued: { icon: Clock, label: "Запуск в очереди" },
+  success: { icon: CheckCircle, label: "Выполнение завершено" },
+  error: { icon: WarningCircle, label: "Ошибка выполнения" },
+  agent: { icon: Robot, label: "Агент работает с ноутбуком" },
+};
 
 export function WorkspaceFileTab({
   path,
   name,
   active,
   notebook,
+  notebookStatus,
   terminal,
   chat,
   chatId,
@@ -45,6 +60,7 @@ export function WorkspaceFileTab({
   name: string;
   active: boolean;
   notebook?: boolean;
+  notebookStatus?: NotebookTabStatus;
   terminal?: boolean;
   chat?: boolean;
   chatId?: string;
@@ -60,6 +76,9 @@ export function WorkspaceFileTab({
   onDragStart: DragEventHandler<HTMLButtonElement>;
 }) {
   const documentObject = canvasKind === "presentation" ? "презентацию" : "доску";
+  const status = notebook && !work ? notebookStatus : undefined;
+  const indicator = status && notebookIndicators[status];
+  const description = work ? workTitle(work) : indicator?.label;
   const documentGenitive = canvasKind === "presentation" ? "презентации" : "доски";
   const saveStatus = {
     dirty: {
@@ -92,11 +111,13 @@ export function WorkspaceFileTab({
       className={`query-tab${active ? " active" : ""}${work ? " agent-work-active" : ""}`}
       style={workStyle(work)}
       data-notebook-path={notebook ? path : undefined}
+      data-notebook-status={status}
     >
       <button
         role="tab"
         aria-selected={active}
-        title={work ? path + "\n" + workTitle(work) : path}
+        aria-description={indicator?.label}
+        title={description ? path + "\n" + description : path}
         draggable
         onDragStart={onDragStart}
         onClick={onSelect}
@@ -112,6 +133,13 @@ export function WorkspaceFileTab({
                 ? "Агент работает с доской"
                 : "Агент работает с презентацией"
             }
+          />
+        ) : indicator ? (
+          <indicator.icon
+            className={status === "running" || status === "preparing" ? "notebook-tab-icon spin" : "notebook-tab-icon"}
+            size={15}
+            weight={status === "success" || status === "error" ? "fill" : "bold"}
+            aria-hidden="true"
           />
         ) : (
           <Icon size={14} />

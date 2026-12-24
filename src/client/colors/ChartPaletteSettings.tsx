@@ -6,10 +6,12 @@ import {
 } from "../../shared/chart-appearance";
 import { IconButton } from "../components/UI";
 import ColorPicker from "./ColorPicker";
+import { useLocalColorHistory } from "./color-edit";
 import { useSavedPalettes } from "./saved-palettes";
 
 type Settings = ReturnType<typeof useSavedPalettes>;
 type Palette = Settings["palettes"][number];
+type PaletteColorsSnapshot = Pick<Palette, "id" | "colors">;
 type PaletteAction =
   { type: "create" } | { type: "rename" | "delete"; id: string };
 
@@ -57,66 +59,91 @@ function PaletteNameForm({
 
 function PaletteColors({
   palette,
+  record,
   error,
   addColor,
   updateColor,
   removeColor,
 }: {
   palette: Palette;
+  record: (before: PaletteColorsSnapshot, after: PaletteColorsSnapshot) => void;
 } & Pick<Settings, "error" | "addColor" | "updateColor" | "removeColor">) {
-  const row = useRef<HTMLDivElement>(null);
+  // The open editor owns this ordered list until it closes. An external edit
+  // must not redirect a drag to a different color at the same index.
+  const expected = useRef<string[]>([]);
+  function remember(colors: string[]) {
+    const { id } = palette;
+    record({ id, colors: expected.current }, { id, colors });
+    expected.current = colors;
+  }
   const full = palette.colors.length >= MAX_PALETTE_COLORS;
   return (
     <div
-      ref={row}
       className="chart-palette-colors"
       role="group"
       aria-label={`Цвета палитры «${palette.name}»`}
     >
-      {palette.colors.map((color, index) => (
-        <ColorPicker
-          key={`${index}:${color}`}
-          value={color}
-          paletteEditor={{ title: palette.name }}
-          label={`Изменить цвет ${index + 1} · ${color.toUpperCase()} · ${palette.name}`}
-          compact
-          onChange={(next) => updateColor(palette.id, index, next)}
-          confirmation={{
-            label: "Сохранить",
-            error,
-            onRemove: () => removeColor(palette.id, index),
-            onTriggerRemoved: () => {
-              const next = row.current?.children.item(index);
-              if (next instanceof HTMLButtonElement) next.focus();
-            },
-          }}
-        />
-      ))}
-      <ColorPicker
-        value="#3b82f6"
-        paletteEditor={{ title: palette.name }}
-        label={
-          full
-            ? `В палитре «${palette.name}» максимум цветов (${MAX_PALETTE_COLORS})`
-            : `Добавить цвет · ${palette.name}`
-        }
-        compact
-        addTrigger
-        disabled={full}
-        onChange={(color) => addColor(palette.id, color)}
-        confirmation={{ label: "Добавить", error }}
-      />
+      {/* Keep the same picker mounted when the plus becomes a color. */}
+      {[...palette.colors, undefined].map((color, index) => {
+        const adding = color === undefined;
+        return (
+          <ColorPicker
+            key={index}
+            value={color ?? "#3b82f6"}
+            compact
+            addTrigger={adding}
+            disabled={adding && full}
+            label={
+              !adding
+                ? `Изменить цвет ${index + 1} · ${color.toUpperCase()} · ${palette.name}`
+                : full
+                  ? `В палитре «${palette.name}» максимум цветов (${MAX_PALETTE_COLORS})`
+                  : `Добавить цвет · ${palette.name}`
+            }
+            paletteEditor={{
+              error,
+              onOpen: () => { expected.current = [...palette.colors]; },
+              onRemove: adding
+                ? undefined
+                : () => {
+                    if (!removeColor(palette.id, index, expected.current)) return false;
+                    remember(expected.current.filter((_, i) => i !== index));
+                    return true;
+                  },
+            }}
+            onChange={(next) => {
+              const colors = expected.current;
+              const saved = index === colors.length
+                ? addColor(palette.id, next, colors)
+                : updateColor(palette.id, index, next, colors);
+              if (saved) {
+                const updated = [...colors];
+                updated[index] = next;
+                remember(updated);
+              }
+              return saved;
+            }}
+          />
+        );
+      })}
     </div>
   );
 }
 
 export default function ChartPaletteSettings() {
   const library = useSavedPalettes();
+  const history = useLocalColorHistory<PaletteColorsSnapshot>(true, (value, expected) =>
+    library.restoreColors(value.id, value.colors, expected.colors),
+  );
   const [action, setAction] = useState<PaletteAction | null>(null);
   const titleId = useId();
   const cancel = () => setAction(null);
   return (
-    <section className="chart-palette-settings" aria-labelledby={titleId}>
+    <section
+      className="chart-palette-settings"
+      aria-labelledby={titleId}
+      onKeyDownCapture={history.onKeyDownCapture}
+    >
       <div className="chart-palette-heading">
         <h3 id={titleId}>Палитры графиков</h3>
         <button
@@ -195,6 +222,7 @@ export default function ChartPaletteSettings() {
               )}
               <PaletteColors
                 palette={palette}
+                record={history.record}
                 error={library.error}
                 addColor={library.addColor}
                 updateColor={library.updateColor}

@@ -1241,6 +1241,93 @@ it("routes notebook saves from output, tabs and workspace focus to the owning co
   expect(writes).toHaveLength(4);
 });
 
+it.each([
+  { run: "Выполнить ячейку 1", finishBeforeRead: false },
+  { run: "Выполнить все ячейки", finishBeforeRead: true },
+])(
+  "opens another notebook from the tree without replacing a running tab ($run)",
+  async ({ run, finishBeforeRead }) => {
+    renderJupyterDirectory = true;
+    const fallback = globalThis.fetch;
+    const execution = Promise.withResolvers<void>();
+    const secondRead = Promise.withResolvers<void>();
+    const secondKernel = Promise.withResolvers<void>();
+    const base = "/api/jupyter/connections/qa";
+    const paths = ["first.ipynb", "second.ipynb"];
+    vi.stubGlobal("fetch", async (url: string, options: RequestInit = {}) => {
+      if (url === "/api/jupyter/connections" && options.method === "POST")
+        return Response.json({ id: "qa", kernels: [{ name: "python", displayName: "Python" }] });
+      if (url === base + "/kernels") {
+        const { path } = JSON.parse(String(options.body));
+        if (path === paths[1]) await secondKernel.promise;
+        return Response.json({ id: path === paths[0] ? "first-kernel" : "second-kernel" });
+      }
+      if (url === base + "/kernels/first-kernel/execute" || url === base + "/kernels/second-kernel/execute") {
+        const first = url.endsWith("/first-kernel/execute");
+        if (first) await execution.promise;
+        return Response.json({
+          status: "ok", persisted: true, source: "1", executionCount: 1,
+          previousCellId: "one", cellId: "one", previousLastModified: "initial",
+          lastModified: "finished", outputs: [{ output_type: "stream", name: "stdout", text: first ? "first done" : "second done" }],
+        });
+      }
+      if (url.startsWith(base + "/contents?")) {
+        const path = new URL(url, "http://localhost").searchParams.get("path");
+        if (!path) return Response.json({
+          type: "directory", content: paths.map(name => ({ name, path: name, type: "notebook" })),
+        });
+        if (path === paths[1]) await secondRead.promise;
+        return Response.json({
+          type: "notebook", name: path, path, last_modified: "initial",
+          content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [
+            { id: "one", cell_type: "code", source: "1", metadata: {}, outputs: [], execution_count: null },
+          ] },
+        });
+      }
+      return fallback(url, options);
+    });
+    const directory = explorer.remoteFiles!("", 1) as ReactElement<ComponentProps<typeof JupyterDirectory>>;
+    await act(async () => {
+      await directory.props.workspace.connect({ sshHost: "qa", baseUrl: "http://localhost:8888/" });
+    });
+    const row = (name: string) => named(host, '[role="treeitem"]', name) as HTMLButtonElement;
+    const tabStatus = (name: string) =>
+      named(columns()[0], '[role="tab"]', name).parentElement?.dataset.notebookStatus;
+    await click(row(paths[0]));
+    await vi.waitFor(() => expect(tabNames(0)).toEqual([paths[0]]));
+    await act(() => vi.dynamicImportSettled());
+    await click(named(host, "button", run));
+    expect(row(paths[1]).disabled).toBe(false);
+    expect(row(paths[0]).hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(row(paths[1]).getAttribute("aria-keyshortcuts")).toBe("F2");
+    await click(row(paths[1]));
+    // Cover both orders: a slow kernel and a slow read of the next file.
+    if (finishBeforeRead) await act(async () => execution.resolve());
+    await act(async () => secondRead.resolve());
+    await vi.waitFor(() => expect(tabNames(0)).toEqual(paths));
+    expect(named(columns()[0], '[role="tab"]', paths[1]).getAttribute("aria-selected")).toBe("true");
+    if (!finishBeforeRead) {
+      expect(tabStatus(paths[0])).toBe("running");
+      expect(tabStatus(paths[1])).toBeUndefined();
+      const second = host.querySelector<HTMLElement>('.jupyter-notebook[aria-label="second.ipynb"]')!;
+      await click(named(second, "button", "Выполнить ячейку 1"));
+      expect(tabStatus(paths[1])).toBe("preparing");
+      expect(second.textContent).toContain("Подготовка запуска");
+      expect(second.textContent).not.toContain("В очереди");
+      await act(async () => secondKernel.resolve());
+      await vi.waitFor(() => expect(second.textContent).toContain("second done"));
+      expect(tabStatus(paths[0])).toBe("running");
+      expect(row(paths[0]).hasAttribute("aria-keyshortcuts")).toBe(false);
+      await act(async () => execution.resolve());
+      await vi.waitFor(() => expect(tabStatus(paths[0])).toBe("success"));
+    }
+    await click(named(columns()[0], '[role="tab"]', paths[0]));
+    expect(tabStatus(paths[0])).toBeUndefined();
+    expect(host.querySelector('.jupyter-notebook[aria-label="first.ipynb"]')?.textContent).toContain("first done");
+    expect(row(paths[0]).getAttribute("aria-keyshortcuts")).toBe("F2");
+  },
+);
+
 it("replaces successive notebooks in one column when the first read is delayed", async () => {
   const fallback = globalThis.fetch;
   const middleRead = Promise.withResolvers<void>();

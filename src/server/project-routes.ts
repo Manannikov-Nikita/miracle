@@ -19,6 +19,10 @@ import { MAX_PROJECT_FILE_BYTES } from "../shared/project-files.js";
 import { ProjectFileEditors } from "./project-file-editors.js";
 import { syncMarkdownResultRefs, moveMarkdownResultRefs } from "./markdown-result-refs.js";
 import { assertProjectGitIdle } from "./project-git.js";
+import {
+  AgentLaunchError,
+  diagnoseMissingExecutable,
+} from "./agents/executable.js";
 
 export function registerProjectRoutes(
   app: FastifyInstance,
@@ -274,7 +278,7 @@ export function registerProjectRoutes(
     need(req);
     return store.trustProfile(id(req));
   });
-  app.post("/api/agent-profiles/:id/validate", async (req) => {
+  app.post("/api/agent-profiles/:id/validate", async (req, reply) => {
     need(req);
     const profile = store.profile(id(req));
     if (!profile.trusted)
@@ -284,12 +288,37 @@ export function registerProjectRoutes(
         "AGENT_PROFILE_UNTRUSTED",
       );
     const { validateAgentCommand } = await import("./agents/adapter.js");
-    return validateAgentCommand(
-      profile.provider,
-      profile.command,
-      store.context.projectRoot,
-      profile.mcpSettings,
-    );
+    try {
+      return await validateAgentCommand(
+        profile.provider,
+        profile.command,
+        store.context.projectRoot,
+        profile.mcpSettings,
+      );
+    } catch (error) {
+      if (
+        !(error instanceof AgentLaunchError) ||
+        error.reason !== "ENOENT" ||
+        process.platform === "win32"
+      )
+        throw error;
+      const diagnosis = await diagnoseMissingExecutable(
+        profile.command,
+        store.context.projectRoot,
+      );
+      const current = store.profile(profile.id);
+      if (
+        !current.trusted ||
+        current.command !== profile.command ||
+        current.provider !== profile.provider
+      )
+        throw problem(
+          409,
+          "Профиль изменился. Откройте его заново.",
+          "AGENT_PROFILE_CHANGED",
+        );
+      return reply.header("Cache-Control", "no-store").code(400).send(diagnosis);
+    }
   });
   const catalog = async (
     req: FastifyRequest,

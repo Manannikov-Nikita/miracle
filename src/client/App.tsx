@@ -171,6 +171,7 @@ export default function App() {
         dirty: !!editor?.dirty,
         busy: !!editor?.busy,
         work: editor?.tabWork,
+        status: editor?.tabStatus,
       };
     },
   );
@@ -1498,9 +1499,13 @@ export default function App() {
           workspaceSignal,
         );
         break;
-      case "notebook":
-        await notebooks.close(previous.id);
+      case "notebook": {
+        // Keep a running notebook even if it finished while the next file loaded.
+        const busy = notebooks.editors.get(previous.id)?.busy;
+        if (busy !== "execute" && busy !== "runAll")
+          await notebooks.close(previous.id);
         break;
+      }
       case "remote":
         await closeRemoteFile(previous.id, previous.group);
         break;
@@ -1845,6 +1850,7 @@ export default function App() {
               <WorkspaceFileTab
                 key={item.key}
                 notebook
+                notebookStatus={item.status}
                 path={item.path}
                 name={item.name}
                 dirty={item.dirty}
@@ -2217,7 +2223,8 @@ export default function App() {
                 remoteFiles={(filter, level, onSearchStatus, mount) => (
                   <JupyterDirectory
                     key={jupyter.connection?.id ?? "disconnected"}
-                    workspace={jupyter}
+                    workspace={notebooks.workspace(null)}
+                    isNotebookBusy={(path) => !!notebooks.editors.get(path)?.busy}
                     listingCache={jupyterListings}
                     workspaceId={workspaceId}
                     level={level}

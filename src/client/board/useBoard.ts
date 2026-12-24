@@ -35,6 +35,7 @@ import type { AgentEntityWork } from "../../shared/agent-work";
 import { currentAgentWork } from "../agents/useAgentWork";
 import { readBoardViewport, saveBoardViewport } from "./viewport";
 import { fitTextBlock } from "./text-block-layout";
+import { useHistoryRecorder } from "../colors/color-edit";
 // Board edits are immutable. Shared nodes (including large formula sheets)
 // compare by identity, even when just one coordinate changed during a gesture.
 function sameCanvas(a: BoardDocument, b: BoardDocument) {
@@ -163,6 +164,7 @@ export function useBoard(
   const dirty = useCallback((document: BoardDocument) => differsFromSaved(document, saved.current), []);
   const history = useRef<HistoryEntry[]>([]);
   const future = useRef<HistoryEntry[]>([]);
+  const recordEdit = useHistoryRecorder(history, future, sameCanvas);
   const [parkedDrafts, setParkedDrafts] = useState<ParkedDraft[]>([]);
   const parkedRef = useRef<ParkedDraft[]>([]);
   const saving = useRef(false);
@@ -597,10 +599,7 @@ export function useBoard(
       document = { ...document, viewport: old.document.viewport };
       if (sameCanvas(document, old.document)) return;
       if (record) {
-        const entry = { before: old.document, after: document };
-        history.current.push(entry);
-        if (history.current.length > 60) history.current.shift();
-        future.current = [];
+        const entry = recordEdit(old.document, document);
         // A newly selected face can still be loading when we measure the
         // edit. Correct that same undo entry only while it is still current.
         const textId = options?.editedTextId;
@@ -652,7 +651,7 @@ export function useBoard(
         );
       setState("Изменения…");
     },
-    [assign, workspaceId, notify, cancelDraft, flushDraft, persistDraft, locks, canEditNode],
+    [assign, workspaceId, notify, cancelDraft, flushDraft, persistDraft, locks, canEditNode, recordEdit],
   );
   const receive = useCallback(
     (value: Board, acknowledged?: BoardDocument, authoritative = false) => {
@@ -1294,15 +1293,10 @@ export function useBoard(
         boardValuesEqual(document, current.current.document)
       )
         return;
-      history.current.push({
-        before: document,
-        after: current.current.document,
-      });
-      if (history.current.length > 60) history.current.shift();
-      future.current = [];
+      recordEdit(document, current.current.document);
       setHistoryTick((n) => n + 1);
     },
-    [],
+    [recordEdit],
   );
   const recordInsertion = (inserted: Inserted) => {
     const value = current.current;

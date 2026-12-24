@@ -60,7 +60,7 @@
   position: fixed;
   z-index: 1600;
   box-sizing: border-box;
-  width: 258px;
+  width: 290px;
   max-width: calc(100vw - 16px);
   overflow: auto;
   overscroll-behavior: contain;
@@ -83,7 +83,6 @@
 body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-content {
   z-index: 1601;
 }
-.miracle-color-heading,
 .miracle-color-current,
 .miracle-color-palette-heading {
   display: flex;
@@ -91,12 +90,13 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
   align-items: center;
   gap: 8px;
 }
-.miracle-color-heading h2 {
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 20px;
-  margin: 0;
-  overflow-wrap: anywhere;
+.miracle-color-heading {
+  position: absolute;
+  top: 11px;
+  right: 10px;
+}
+.miracle-color-heading + .miracle-color-palette-section .miracle-color-palette-heading {
+  padding-right: 32px;
 }
 .miracle-color-icon {
   display: inline-flex;
@@ -252,7 +252,7 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
   align-items: center;
   gap: 8px;
   min-height: 30px;
-  width: 100%;
+  width: calc(100% - 32px);
   padding: 4px 6px;
   color: var(--text-quiet);
   background: transparent;
@@ -399,27 +399,22 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
   font-size: 11px;
   line-height: 1.5;
 }
-.miracle-color-picker:has(.miracle-color-confirmation) {
-  padding-bottom: 0;
-}
-.miracle-color-confirmation {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
+.miracle-color-editor-row {
   display: flex;
-  justify-content: flex-end;
+  align-items: flex-start;
   gap: 6px;
-  margin-inline: -12px;
-  padding: 9px 12px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--surface);
+  margin-right: 32px;
 }
-.miracle-color-confirmation > .danger {
-  margin-right: auto;
+.miracle-color-editor-row .miracle-color-fields {
+  min-width: 0;
+  flex: 1;
+}
+.miracle-color-editor fieldset {
+  padding-top: 3px;
 }
 
 .miracle-color-name {
-  width: 100%;
+  width: calc(100% - 32px);
   min-width: 0;
   padding: 6px 8px;
   font-size: 13px;

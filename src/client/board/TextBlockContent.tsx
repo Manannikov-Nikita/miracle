@@ -303,6 +303,8 @@ export default function TextBlockContent({
         ({ start, end }) => start < selection.end && end > selection.start,
       )
     : [];
+  const baseColor = textStyle?.textColor ??
+    ((selection && editor.current && computedTextColor(editor.current)) || spec.textColor);
   function common<K extends keyof InlineStyle>(
     key: K,
     base: Required<InlineStyle>[K],
@@ -370,6 +372,13 @@ export default function TextBlockContent({
         }
       }}
       onBlur={(event) => {
+        // React bubbles blur from portalled controls, including the palette
+        // list inside the color dialog. Radix manages focus until they close.
+        if (
+          !event.currentTarget.contains(event.target) &&
+          !toolbar.current?.contains(event.target)
+        )
+          return;
         const next = event.relatedTarget;
         if (next instanceof Node) {
           if (
@@ -474,11 +483,8 @@ export default function TextBlockContent({
             editor={editor.current}
             toolbar={toolbar}
             selection={selection}
-            color={
-              selectedSegments[0].textColor ??
-              textStyle?.textColor ??
-              (computedTextColor(editor.current) || spec.textColor)
-            }
+            color={selectedSegments[0].textColor ?? baseColor}
+            mixedColor={common("textColor", baseColor) === undefined}
             fontSize={common("fontSize", spec.fontSize)}
             fontFamily={common("fontFamily", spec.fontFamily)}
             marks={marks}

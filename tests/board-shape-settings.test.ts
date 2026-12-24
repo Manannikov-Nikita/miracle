@@ -73,6 +73,8 @@ describe("shape inspector", () => {
         node,
         editable,
         presentation,
+        canvasInk: "#eeeff0",
+        presentationBackground: presentation ? "#808080" : undefined,
         convertShape,
         change(next) {
           changes.push(next);
@@ -214,8 +216,7 @@ describe("shape inspector", () => {
     expect(host.querySelector<HTMLButtonElement>(".shape-convert-connector button")?.disabled).toBe(true);
   });
 
-  it("updates fill, stroke, opacity and corners without losing other settings", async () => {
-    await render();
+  async function clearFill() {
     await click("Цвет · Заливка");
     await act(async () =>
       document
@@ -226,6 +227,39 @@ describe("shape inspector", () => {
       'button[aria-label="Закрыть выбор цвета"]',
     );
     if (closePicker) await act(async () => closePicker.click());
+  }
+
+  it.each([
+    { presentation: false, stroke: "#eeeff0" },
+    { presentation: true, stroke: "#20252b" },
+  ])("keeps the outline when adding a fill on presentation=$presentation", async ({ presentation, stroke }) => {
+    const shape = { type: "ellipse", fill: "transparent", strokeStyle: "dashed", strokeWidth: 3 } as const;
+    await render(true, presentation, shape);
+    const outline = () => button("Цвет · Обводка").getAttribute("aria-description");
+    expect(outline()).toBe(stroke.toUpperCase());
+    await customColor("Заливка", "#abcdef");
+    expect(current.data.shape).toEqual({ ...shape, fill: "#abcdef", stroke });
+    expect(outline()).toBe(stroke.toUpperCase());
+    await clearFill();
+    expect(current.data.shape).toEqual({ ...shape, stroke });
+  });
+
+  it("keeps the legacy blue outline when clearing a fill", async () => {
+    await render(true, false, { type: "rectangle", fill: "#abcdef" });
+    await clearFill();
+    expect(current.data.shape).toEqual({ type: "rectangle", fill: "transparent", stroke: "#3b82f6" });
+  });
+
+  it("keeps a disabled outline when filling a shape", async () => {
+    const shape = { type: "triangle", fill: "transparent", stroke: "transparent", strokeWidth: 0 } as const;
+    await render(true, false, shape);
+    await customColor("Заливка", "#abcdef");
+    expect(current.data.shape).toEqual({ ...shape, fill: "#abcdef" });
+  });
+
+  it("updates fill, stroke, opacity and corners without losing other settings", async () => {
+    await render();
+    await clearFill();
     expect(current.data.shape).toEqual({ ...styledShape, fill: "transparent" });
     await customColor("Заливка", "#abcdef");
     await customColor("Обводка", "#102030");
@@ -249,6 +283,11 @@ describe("shape inspector", () => {
     await render();
     expect([...host.querySelectorAll(".shape-colors button")].map(b => b.getAttribute("aria-label")))
       .toEqual(["Цвет · Заливка", "Цвет · Обводка", "Цвет · Текст"]);
+    for (const label of ["Заливка", "Обводка", "Текст"]) {
+      const trigger = button(`Цвет · ${label}`);
+      expect(trigger.textContent).toBe(label);
+      expect(trigger.querySelector(".miracle-color-chip")).toBeTruthy();
+    }
     expect(host.querySelector(".shape-color-hex")).toBeNull();
     await click("Цвет · Обводка");
     const clear = document.querySelector<HTMLButtonElement>('[aria-label="Без обводки"]')!;

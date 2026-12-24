@@ -159,11 +159,31 @@ describe("remote notebook lifecycle", () => {
     agentRuns.mockResolvedValueOnce([{ cellId: "data", status: "running" }]);
     await open();
     expect(state.agentRuns).toEqual([{ cellId: "data", status: "running" }]);
+    expect(state.tabStatus).toBe("agent");
     expect(agentRuns).toHaveBeenCalledWith(base + "/agent-executions?path=data%2Fsales.ipynb");
     await act(async () => project.emit({
       id: 2, type: "jupyter.execution", entityId: "c1", data: { path: model.path, agent: true },
     }));
     expect(state.agentRuns).toEqual([]);
+    expect(state.tabStatus).toBeUndefined();
+  });
+
+  it("keeps a single-cell Python error on the tab until acknowledged or replaced by agent work", async () => {
+    await open();
+    call.mockResolvedValueOnce({ id: "sales" })
+      .mockResolvedValueOnce({ executionCount: 1, outputs: [{ output_type: "error", ename: "NameError" }] })
+      .mockResolvedValueOnce({ executionCount: 2, outputs: [] });
+    await act(async () => { await state.runCell(1); });
+    expect(state.tabStatus).toBe("error");
+    const first = state.runCompletion!;
+    await act(async () => { await state.runCell(1); });
+    await act(async () => first.dismiss());
+    expect(state.tabStatus).toBe("success");
+    await act(async () => claim("data"));
+    expect(state.tabStatus).toBe("agent");
+    expect(state.runCompletion).toBeUndefined();
+    await act(async () => project.emit({ id: 2, type: "agent.work", data: { locks: [] } }));
+    expect(state.tabStatus).toBeUndefined();
   });
 
   it("queues a claimed cell by ID and runs its sibling, then shows the result from the source saved by the agent", async () => {
@@ -186,6 +206,7 @@ describe("remote notebook lifecycle", () => {
     ]);
     await act(async () => executionStatus(requests[1].mutationId, "running"));
     expect(state.runningCell).toBe(3);
+    expect(state.tabStatus).toBe("agent");
     await act(async () => { second.resolve({ executionCount: 1, outputs: [] }); expect(await sibling).toBe(true); });
     const updated = { ...state.document!, last_modified: "edited",
       content: { ...state.document!.content, cells: state.document!.content.cells.map((cell, index) =>
@@ -716,6 +737,8 @@ describe("remote notebook lifecycle", () => {
     });
     expect(state.busy).toBe("runAll");
     expect(state.runningCell).toBe(3);
+    expect(state.tabStatus).toBe("running");
+    expect(state.runCompletion).toBeUndefined();
     expect(state.document!.content.cells[1].outputs).toEqual(png);
     expect(state.dirty).toBe(false);
     expect(executions()).toHaveLength(2);
@@ -739,6 +762,7 @@ describe("remote notebook lifecycle", () => {
     );
     expect(state.busy).toBe("");
     expect(state.runningCell).toBeNull();
+    expect(state.tabStatus).toBe("success");
   });
   it.each([
     { outputs: [{ output_type: "error", ename: "NameError" }] },
@@ -762,6 +786,7 @@ describe("remote notebook lifecycle", () => {
       });
       expect(state.document!.content.cells[4]).toEqual(batchNotebook.cells[4]);
       expect(state.errorKind).toBe("runAll");
+      expect(state.tabStatus).toBe("error");
       expect(state.dirty).toBe(false);
     },
   );
@@ -780,6 +805,7 @@ describe("remote notebook lifecycle", () => {
       expect(await run).toBe(false);
     });
     expect(state.interrupting).toBe(false);
+    expect(state.tabStatus).toBeUndefined();
     expect(state.hasKernel).toBe(true);
     expect(state.dirty).toBe(false);
     expect(call.mock.lastCall?.[0]).toBe(base + "/kernels");
@@ -813,6 +839,7 @@ describe("remote notebook lifecycle", () => {
       expect(await stop).toBe(true);
       expect(await run).toBe(false);
     });
+    expect(state.tabStatus).toBeUndefined();
     expect(executions()).toHaveLength(1);
     expect(
       call.mock.calls.filter(([url]) => url.endsWith("/interrupt")),

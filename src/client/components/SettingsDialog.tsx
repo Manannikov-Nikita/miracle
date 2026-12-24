@@ -10,6 +10,7 @@ import { ErrorBox, IconButton, Modal, Spinner } from "./UI";
 import { Select } from "./Select";
 import ChartPaletteSettings from "../colors/ChartPaletteSettings";
 import ColorPicker from "../colors/ColorPicker";
+import { ColorEditContext, useColorDraft, useLocalColorHistory } from "../colors/color-edit";
 import ProjectFolderSettings from "./ProjectFolderSettings";
 import StorageSettings from "./StorageSettings";
 import ResourceSettings from "./ResourceSettings";
@@ -53,6 +54,7 @@ const sections = [
 ] as const;
 
 type PaletteActions = ReturnType<typeof useSavedColors>;
+type SavedColorValue = Pick<SavedColor, "id" | "color">;
 
 function DefaultPresentationGridSettings() {
   const [grid, setGrid] = useState<PresentationGrid>();
@@ -134,6 +136,7 @@ function SavedColorRow({
   entry,
   index,
   count,
+  record,
   update,
   remove,
   move,
@@ -141,6 +144,7 @@ function SavedColorRow({
   entry: SavedColor;
   index: number;
   count: number;
+  record: (before: SavedColorValue, after: SavedColorValue) => void;
 } & Pick<PaletteActions, "update" | "remove" | "move">) {
   const [name, setName] = useState(entry.name);
   const nameDirty = useRef(false);
@@ -168,10 +172,14 @@ function SavedColorRow({
       <ColorPicker
         value={entry.color}
         paletteEditor={{
-          title: "Цвет",
           name: { value: name, change: editName, save: saveName },
         }}
-        onChange={(color) => update(entry.id, { color })}
+        onChange={(color) => {
+          const { id } = entry;
+          if (!update(id, { color }, entry.color)) return false;
+          record({ id, color: entry.color }, { id, color: color.toUpperCase() });
+          return true;
+        }}
         label={`Изменить цвет · ${entry.name}`}
         compact
       />
@@ -218,19 +226,33 @@ function SavedColorRow({
   );
 }
 
-export default function SettingsDialog({
-  open,
-  onOpenChange,
-}: {
+type SettingsDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-}) {
+};
+
+export default function SettingsDialog(props: SettingsDialogProps) {
+  const colorEdit = useRef<object | null>(null);
+  return (
+    <ColorEditContext.Provider value={colorEdit}>
+      <SettingsContent {...props} />
+    </ColorEditContext.Provider>
+  );
+}
+
+function SettingsContent({ open, onOpenChange }: SettingsDialogProps) {
   const palette = useSavedColors();
   const [newColor, setNewColor] = useState("#83F3C0");
   const [newName, setNewName] = useState("");
   const id = useId();
   const [section, setSection] =
     useState<(typeof sections)[number]["id"]>("colors");
+  const colorsOpen = open && section === "colors";
+  const draftHistory = useColorDraft(newColor, setNewColor, colorsOpen);
+  const savedHistory = useLocalColorHistory<SavedColorValue>(
+    colorsOpen,
+    (value, expected) => palette.update(value.id, { color: value.color }, expected.color),
+  );
   const relationColors = useSqlRelationColors();
   const commentStyle = useSqlCommentStyle();
   const [saveFailed, setSaveFailed] = useState(false);
@@ -376,6 +398,7 @@ export default function SettingsDialog({
 
         <form
           className="color-settings-add"
+          onKeyDownCapture={draftHistory.onKeyDownCapture}
           onSubmit={(event) => {
             event.preventDefault();
             if (palette.add(newColor, newName)) setNewName("");
@@ -383,8 +406,8 @@ export default function SettingsDialog({
         >
           <ColorPicker
             value={newColor}
-            paletteEditor={{ title: "Новый цвет", name: { value: newName, change: setNewName } }}
-            onChange={setNewColor}
+            paletteEditor={{ name: { value: newName, change: setNewName } }}
+            onChange={(color) => draftHistory.onChange(color.toUpperCase())}
             label="Новый цвет"
             compact
           />
@@ -418,7 +441,11 @@ export default function SettingsDialog({
             </p>
           </div>
         ) : (
-          <ul className="saved-color-list" aria-label="Палитра">
+          <ul
+            className="saved-color-list"
+            aria-label="Палитра"
+            onKeyDownCapture={savedHistory.onKeyDownCapture}
+          >
             {palette.colors.map((entry, index) => (
               <SavedColorRow
                 key={entry.id}
@@ -426,6 +453,7 @@ export default function SettingsDialog({
                 index={index}
                 count={palette.colors.length}
                 update={palette.update}
+                record={savedHistory.record}
                 remove={palette.remove}
                 move={palette.move}
               />

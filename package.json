@@ -1,6 +1,6 @@
 {
   "name": "miracle",
-  "version": "0.26.0",
+  "version": "0.26.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -19,7 +19,7 @@
     "stand:stop": "node --import tsx scripts/test-stand.mjs stop",
     "stand:check": "node scripts/check-test-stand.mjs",
     "fixtures:apartments": "node scripts/generate-test-project.mjs",
-    "build": "npm run typecheck && vite build && node scripts/build-server.mjs",
+    "build": "tsc --noEmit -p tsconfig.json && node scripts/build-server.mjs && vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
     "start": "node dist/server/server/cli.js",
     "test": "vitest run",

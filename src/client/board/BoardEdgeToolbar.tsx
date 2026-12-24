@@ -217,7 +217,6 @@ export default function BoardEdgeToolbar({
           selected: appearance?.color === undefined,
           onSelect: () => update({ color: undefined }),
         }}
-        confirmation={{ label: "Применить" }}
         onChange={(color) => {
           if (appearance?.color?.toLowerCase() !== color) update({ color });
         }}

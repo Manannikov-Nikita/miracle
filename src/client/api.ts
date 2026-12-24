@@ -10,6 +10,7 @@ export class ApiRequestError extends Error {
   status: number;
   code?: string;
   details?: string;
+  executablePaths?: string[];
   constructor(
     message: string,
     status: number,
@@ -135,17 +136,30 @@ function fetchBound(path: string, options: RequestInit, headers: Headers) {
 }
 function responseError(
   response: Response,
-  data: { error?: string; code?: string; details?: unknown } | null | undefined,
+  data: {
+    error?: string;
+    code?: string;
+    details?: unknown;
+    executablePaths?: unknown;
+  } | null | undefined,
   fallback: string,
 ): ApiRequestError {
   if (response.status === 409 && data?.code === "WORKSPACE_CHANGED")
     return changedWorkspace("WORKSPACE_CHANGED");
-  return new ApiRequestError(
+  const error = new ApiRequestError(
     data?.error || fallback,
     response.status,
     data?.code,
     typeof data?.details === "string" ? data.details : undefined,
   );
+  if (
+    data?.code === "AGENT_EXECUTABLE_NOT_FOUND" &&
+    Array.isArray(data.executablePaths)
+  )
+    error.executablePaths = data.executablePaths.filter(
+      (path): path is string => typeof path === "string" && path.startsWith("/"),
+    );
+  return error;
 }
 function isRead(method?: string) {
   return !method || ["GET", "HEAD"].includes(method.toUpperCase());

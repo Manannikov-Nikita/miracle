@@ -109,20 +109,20 @@ export function ColorFields({
   color,
   hue,
   onChange,
-  onValidityChange,
 }: {
   hexOnly?: boolean;
   active: boolean;
   color: string;
   hue: number;
   onChange: (color: string, intent?: HSV) => boolean;
-  onValidityChange?: (valid: boolean) => void;
 }) {
   const [mode, setMode] = useState<ColorMode>("HEX");
   const [drafts, setDrafts] = useState(() => channelValues("HEX", color, hue));
   const [invalid, setInvalid] = useState(false);
   const lastSent = useRef<string | null>(null);
+  const dirty = useRef(false);
   useEffect(() => {
+    dirty.current = false;
     if (active && lastSent.current === color) {
       lastSent.current = null;
       return;
@@ -133,9 +133,8 @@ export function ColorFields({
   }, [active, color, hue, mode]);
   const parse = (values: string[]) =>
     mode === "HEX" ? normalizeHex(values[0]) : parseColorChannels(mode, values);
-  const valid = !active || !onValidityChange || parse(drafts) !== null;
-  useEffect(() => onValidityChange?.(valid), [valid, onValidityChange]);
   const emit = (next: string, values: string[]) => {
+    dirty.current = false;
     lastSent.current = next;
     setInvalid(false);
     let intent: HSV | undefined;
@@ -205,6 +204,7 @@ export function ColorFields({
                 const input = event.target.value;
                 const channel = mode === "HEX" ? input.replace(/^#/, "") : input;
                 const next = drafts.map((value, i) => i === index ? channel : value);
+                dirty.current = true;
                 setDrafts(next);
                 setInvalid(false);
                 const parsed = parse(next);
@@ -215,7 +215,9 @@ export function ColorFields({
                 )
                   emit(parsed, next);
               }}
-              onBlur={commit}
+              onBlur={() => {
+                if (dirty.current) commit();
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();

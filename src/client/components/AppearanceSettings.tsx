@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import {
   appearances,
+  readBoardBackground,
   saveAppearance,
   saveBoardBackground,
   useAppearance,
@@ -10,6 +11,7 @@ import {
 
 import { saveModifiedTime, useModifiedTime } from "./ProjectFileSort";
 import ColorPicker from "../colors/ColorPicker";
+import { useLocalColorHistory } from "../colors/color-edit";
 import { boardSurface } from "../board/chart-surface";
 
 export default function AppearanceSettings() {
@@ -18,10 +20,18 @@ export default function AppearanceSettings() {
   const current = useAppearance();
   const background = useBoardBackground();
   const [failedBoard, setFailedBoard] = useState(false);
-  const updateBackground = (color?: string) => {
+  const saveBackground = (color?: string) => {
     const saved = saveBoardBackground(color);
     setFailedBoard(!saved);
     return saved;
+  };
+  const history = useLocalColorHistory<string | undefined>(true, (color, expected) =>
+    readBoardBackground() === expected && saveBackground(color),
+  );
+  const updateBackground = (color?: string) => {
+    if (!saveBackground(color)) return false;
+    history.record(background, color);
+    return true;
   };
   const group = useId();
   const [failed, setFailed] = useState(false);
@@ -58,7 +68,10 @@ export default function AppearanceSettings() {
       </fieldset>
       <fieldset className="appearance-settings">
         <legend>Доски</legend>
-        <div className="appearance-choice appearance-board-background">
+        <div
+          className="appearance-choice appearance-board-background"
+          onKeyDownCapture={history.onKeyDownCapture}
+        >
           Фон доски
           <ColorPicker
             label="Фон доски"

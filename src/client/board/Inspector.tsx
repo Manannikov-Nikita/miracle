@@ -35,6 +35,7 @@ import ColorPicker from "../colors/ColorPicker";
 import { Select } from "../components/Select";
 import { useAppearance } from "../appearance";
 import { chartSurfaceColors } from "./chart-surface";
+import { presentationColors } from "./presentation-colors";
 import TextBlockSettings from "./TextBlockSettings";
 
 const cardHeadingFields = [
@@ -394,7 +395,7 @@ export default function Inspector({
           <ShapeSettings
             key={node.id}
             shape={node.data.shape ?? { type: "rectangle" }}
-            ink={defaultInk}
+            ink={presentation ? presentationColors(presentationBackground ?? "#ffffff").text : canvasInk}
             disabled={!editable}
             onConvert={convertShape && (() => convertShape(node.id))}
             onChange={(shape) => {

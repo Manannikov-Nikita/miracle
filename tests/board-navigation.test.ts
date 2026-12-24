@@ -944,6 +944,98 @@ describe("board navigation is local view state", () => {
     expect(host.querySelector(".board-inspector")).not.toBeNull();
   });
 
+  describe("inspector color history", () => {
+    async function inspectColor(label: string) {
+      await open();
+      await act(async () => flow.actions!.inspect("note"));
+      const trigger = host.querySelector<HTMLButtonElement>(
+        `.board-inspector button[aria-label="${label}"]`,
+      )!;
+      async function choose(name: string) {
+        const button = [...document.querySelectorAll<HTMLButtonElement>(".miracle-color-picker button")]
+          .find(item => (item.getAttribute("aria-label") ?? item.textContent?.trim()) === name);
+        expect(button, name).toBeDefined();
+        await act(async () => button!.click());
+      }
+      return {
+        open: () => act(async () => trigger.click()),
+        choose,
+        async close() {
+          await choose("Закрыть выбор цвета");
+          // Radix restores focus after the portal unmounts.
+          await act(async () => vi.advanceTimersByTimeAsync(0));
+          expect(document.activeElement).toBe(trigger);
+        },
+        async history(redo = false) {
+          await act(async () => {
+            expect(pressCanvasHistory(trigger, redo).defaultPrevented).toBe(true);
+          });
+        },
+      };
+    }
+
+    it("undoes all live fill choices in one Cmd+Z on the trigger, even across a save", async () => {
+      const shape = { type: "rectangle" as const, fill: "#123456", stroke: "#654321" };
+      boards[0].document.nodes[0].data = { kind: "shape", title: "Box", shape };
+      const picker = await inspectColor("Цвет · Заливка");
+      const current = () => flow.props.nodes![0].data.shape;
+      await picker.open();
+      await picker.choose("Базовый цвет #3B82F6");
+      expect(current()).toEqual({ ...shape, fill: "#3b82f6" });
+      await act(async () => project.prepare());
+      expect(boards[0].document.nodes[0].data.shape?.fill).toBe("#3b82f6");
+      await picker.choose("Без заливки");
+      expect(current()).toEqual({ ...shape, fill: "transparent" });
+      await picker.choose("Базовый цвет #EF4444");
+      const final = { ...shape, fill: "#ef4444" };
+      expect(current()).toEqual(final);
+      await picker.close();
+      await picker.history();
+      expect(current()).toEqual(shape);
+      // Opening and closing without choosing a color keeps the redo branch.
+      await picker.open();
+      await picker.close();
+      await picker.history(true);
+      expect(current()).toEqual(final);
+    });
+
+    it("starts a separate step on reopening the same picker and includes the Auto reset", async () => {
+      resizeFixture("table").data.titleColor = "#123456";
+      const picker = await inspectColor("Цвет заголовка");
+      const color = () => flow.props.nodes![0].data.titleColor;
+      await picker.open();
+      await picker.choose("Базовый цвет #3B82F6");
+      await picker.close();
+      await picker.open();
+      await picker.choose("Базовый цвет #EF4444");
+      expect(color()).toBe("#ef4444");
+      await picker.choose("Авто");
+      expect(color()).toBeUndefined();
+      await picker.close();
+      await picker.history();
+      expect(color()).toBe("#3b82f6");
+      await picker.history();
+      expect(color()).toBe("#123456");
+    });
+
+    it("preserves redo when the last swatch restores the original fill", async () => {
+      const shape = { type: "rectangle" as const, fill: "#dbeafe", stroke: "#000000" };
+      boards[0].document.nodes[0].data = { kind: "shape", title: "Box", shape };
+      const picker = await inspectColor("Цвет · Заливка");
+      await picker.open();
+      await picker.choose("Базовый цвет #EF4444");
+      await picker.close();
+      await picker.history();
+      await picker.open();
+      await picker.choose("Базовый цвет #22C55E");
+      await picker.choose("Базовый цвет #DBEAFE");
+      await picker.close();
+      expect(flow.props.nodes![0].data.shape).toEqual(shape);
+      await picker.history(true);
+      expect(flow.props.nodes![0].data.shape).toEqual({ ...shape, fill: "#ef4444" });
+    });
+  });
+
   it("keeps the same dots in Blueprint and adjusts their contrast for a custom board color", async () => {
     await open();
     const canvas = host.querySelector<HTMLElement>(".board-canvas")!;

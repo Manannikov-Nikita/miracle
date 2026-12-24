@@ -3,6 +3,7 @@ import { Check } from "@phosphor-icons/react";
 import type { ChartSpec } from "../../shared/types";
 import { chartPalette } from "../../shared/chart-appearance";
 import { barLabelInk } from "./chart-surface";
+import { useColorEdit } from "../colors/color-edit";
 
 type Props = {
   spec: ChartSpec;
@@ -21,31 +22,30 @@ function PaletteOptions({
   const palette = chartPalette(spec);
   const colors = [...new Set(palette.colors.map((hex) => hex.toLowerCase()))];
   return (
-    <>
-      <Menu.Label title={palette.name}>{palette.name}</Menu.Label>
-      <Menu.RadioGroup
-        value={value.toLowerCase()}
-        onValueChange={onChange}
-        style={{
-          gridTemplateColumns: `repeat(${Math.min(colors.length, 6)}, 28px)`,
-        }}
-      >
-        {colors.map((hex) => (
-          <Menu.RadioItem
-            key={hex}
-            value={hex}
-            aria-label={`${palette.name} · ${hex.toUpperCase()}`}
-            title={hex.toUpperCase()}
-            textValue={hex}
-            style={{ backgroundColor: hex, color: barLabelInk(hex) }}
-          >
-            <Menu.ItemIndicator>
-              <Check size={16} weight="bold" aria-hidden="true" />
-            </Menu.ItemIndicator>
-          </Menu.RadioItem>
-        ))}
-      </Menu.RadioGroup>
-    </>
+    <Menu.RadioGroup
+      aria-label={palette.name}
+      value={value.toLowerCase()}
+      onValueChange={onChange}
+      style={{
+        gridTemplateColumns: `repeat(${Math.min(colors.length, 6)}, 28px)`,
+      }}
+    >
+      {colors.map((hex) => (
+        <Menu.RadioItem
+          key={hex}
+          value={hex}
+          onSelect={(event) => event.preventDefault()}
+          aria-label={`${palette.name} · ${hex.toUpperCase()}`}
+          title={hex.toUpperCase()}
+          textValue={hex}
+          style={{ backgroundColor: hex, color: barLabelInk(hex) }}
+        >
+          <Menu.ItemIndicator>
+            <Check size={16} weight="bold" aria-hidden="true" />
+          </Menu.ItemIndicator>
+        </Menu.RadioItem>
+      ))}
+    </Menu.RadioGroup>
   );
 }
 
@@ -54,8 +54,9 @@ export default function ChartPaletteColorPicker({
   disabled,
   ...options
 }: Props) {
+  const edit = useColorEdit();
   return (
-    <Menu.Root>
+    <Menu.Root onOpenChange={edit.onOpenChange}>
       <Menu.Trigger
         className="miracle-color-trigger is-compact"
         aria-label={label}
@@ -76,7 +77,7 @@ export default function ChartPaletteColorPicker({
           onKeyDown={(event) => event.stopPropagation()}
           onKeyUp={(event) => event.stopPropagation()}
         >
-          <PaletteOptions {...options} />
+          <PaletteOptions {...options} onChange={(color) => edit.apply(() => options.onChange(color))} />
         </Menu.Content>
       </Menu.Portal>
     </Menu.Root>

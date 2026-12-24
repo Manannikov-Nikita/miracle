@@ -12,7 +12,7 @@ export type Appearance = keyof typeof appearances;
 const storageKey = "miracle.appearance";
 const boardKey = "miracle.board.background";
 
-function readBoardBackground() {
+export function readBoardBackground() {
   try {
     return normalizeHex(window.localStorage.getItem(boardKey) ?? "") ?? undefined;
   } catch {

@@ -12,6 +12,7 @@ import {
   sqlFormatStorageKey,
 } from "../src/client/sql-format-preferences";
 import { SAVED_COLORS_STORAGE_KEY } from "../src/client/colors/saved-colors";
+import { SAVED_PALETTES_STORAGE_KEY } from "../src/client/colors/saved-palettes";
 import {
   SQL_COMMENT_STYLE_STORAGE_KEY,
   saveSqlCommentStyle,
@@ -59,6 +60,33 @@ describe("saved color settings", () => {
   }
   async function click(text: string) {
     await act(async () => button(text).click());
+  }
+  async function openPicker(label: string) {
+    await click(label);
+    const dialog = button("Закрыть выбор цвета").closest<HTMLElement>('[role="dialog"]')!;
+    const title = document.getElementById(dialog.getAttribute("aria-labelledby")!)!;
+    expect(title.hidden).toBe(true);
+    expect(title.textContent).toBeTruthy();
+    const actions = [...dialog.querySelectorAll("button")].map((item) => item.textContent?.trim());
+    for (const action of ["Отмена", "Применить", "Добавить", "Сохранить"])
+      expect(actions).not.toContain(action);
+    return dialog;
+  }
+  async function closePicker(trigger: string) {
+    await click("Закрыть выбор цвета");
+    await vi.waitFor(() => expect(document.activeElement).toBe(button(trigger)));
+  }
+  async function colorHistory(redo = false) {
+    const event = new KeyboardEvent("keydown", {
+      code: "KeyZ",
+      key: redo ? "Z" : "z",
+      metaKey: true,
+      shiftKey: redo,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => document.activeElement!.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
   }
   async function input(label: string, value: string) {
     const field = element<HTMLInputElement>(label);
@@ -207,10 +235,34 @@ describe("saved color settings", () => {
     expect(trigger.textContent).toContain("#BBAAFF");
     expect(saveBoardBackground("url(test)")).toBe(false);
     expect(localStorage.getItem("miracle.board.background")).toBe("#bbaaff");
-    await click("Фон доски");
+    const picker = await openPicker("Фон доски");
     await click("Как в теме");
     expect(trigger.textContent).toContain("Как в теме");
     expect(localStorage.getItem("miracle.board.background")).toBeNull();
+    expect(picker.isConnected).toBe(true);
+    await click("Базовый цвет #22C55E");
+    expect(trigger.textContent).toContain("#22C55E");
+    expect(localStorage.getItem("miracle.board.background")).toBe("#22c55e");
+    expect(picker.isConnected).toBe(true);
+    await click("Как в теме");
+    await click("Закрыть выбор цвета");
+    expect(localStorage.getItem("miracle.board.background")).toBeNull();
+  });
+  it("undoes background color changes together and restores theme inheritance", async () => {
+    await render();
+    await click("Оформление");
+    const trigger = "Фон доски";
+    await openPicker(trigger);
+    await click("Базовый цвет #22C55E");
+    await click("Базовый цвет #EF4444");
+    await closePicker(trigger);
+    expect(localStorage.getItem("miracle.board.background")).toBe("#ef4444");
+    await colorHistory();
+    expect(button(trigger).textContent).toContain("Как в теме");
+    expect(localStorage.getItem("miracle.board.background")).toBeNull();
+    await colorHistory(true);
+    expect(button(trigger).textContent).toContain("#EF4444");
+    expect(localStorage.getItem("miracle.board.background")).toBe("#ef4444");
   });
   it("applies the selected appearance to the document and remembers it after reopening settings", async () => {
     await render();
@@ -613,40 +665,44 @@ describe("saved color settings", () => {
       style.remove();
     }
   });
-  it("adds only the confirmed color to a named chart palette", async () => {
+  async function createChartPalette() {
     await render();
     await click("Новая палитра");
     await input("Название палитры", "Продажи");
     await click("Создать");
-    const swatches = () => element('Цвета палитры «Продажи»');
+  }
+  function chartColors(): string[] {
+    return JSON.parse(localStorage.getItem(SAVED_PALETTES_STORAGE_KEY)!).palettes[0].colors;
+  }
+  it("does not add the initial palette color on open, HEX blur or close", async () => {
+    await createChartPalette();
     const add = "Добавить цвет · Продажи";
-    expect(swatches().querySelectorAll("button")).toHaveLength(1);
-
-    await click(add);
-    await input("HEX", "#ef4444");
-    await act(async () =>
-      element("Насыщенность и яркость").dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Escape",
-          bubbles: true,
-          cancelable: true,
-        }),
-      ),
-    );
-    expect(swatches().querySelectorAll("button")).toHaveLength(1);
-
-    await click(add);
-    expect(element<HTMLInputElement>("HEX").value).toBe("3B82F6");
+    const picker = await openPicker(add);
+    const hex = element<HTMLInputElement>("HEX");
+    expect(hex.value).toBe("3B82F6");
     expect(element("Насыщенность и яркость").tabIndex).toBe(0);
     expect(document.querySelector('[aria-label="Свой цвет"]')).toBeNull();
     expect(document.querySelector('[aria-label="Палитра цветов"]')).toBeNull();
-    expect(document.querySelector(".miracle-color-heading h2")?.textContent).toBe("Продажи");
-    await input("HEX", "#f59e0b");
-    await click("Отмена");
-    expect(swatches().querySelectorAll("button")).toHaveLength(1);
-
-    await click(add);
+    expect(picker.querySelector('[aria-label="Удалить цвет"]')).toBeNull();
+    expect(chartColors()).toEqual([]);
+    await act(async () => hex.focus());
+    await act(async () => button("Закрыть выбор цвета").focus());
+    expect(chartColors()).toEqual([]);
+    await click("Закрыть выбор цвета");
+    expect(picker.isConnected).toBe(false);
+    expect(chartColors()).toEqual([]);
+    expect(element("Цвета палитры «Продажи»").querySelectorAll("button")).toHaveLength(1);
+  });
+  it("adds one chart color on the first valid change and updates it until Escape", async () => {
+    await createChartPalette();
+    const add = "Добавить цвет · Продажи";
+    const picker = await openPicker(add);
+    await input("HEX", "ef");
+    expect(chartColors()).toEqual([]);
     await input("HEX", "#ef4444");
+    expect(chartColors()).toEqual(["#ef4444"]);
+    expect(button("Изменить цвет 1 · #EF4444 · Продажи")).toBeTruthy();
+    expect(picker.querySelector('[aria-label="Удалить цвет"]')).not.toBeNull();
     await act(async () =>
       element("Насыщенность и яркость").dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -656,35 +712,72 @@ describe("saved color settings", () => {
         }),
       ),
     );
+    expect(chartColors()).toHaveLength(1);
+    expect(chartColors()[0]).not.toBe("#ef4444");
     await input("HEX", "#22c55e");
-    expect(swatches().querySelectorAll("button")).toHaveLength(1);
-    await click("Добавить");
-    expect(swatches().querySelectorAll("button")).toHaveLength(2);
-    expect(swatches().querySelector("button")?.getAttribute("aria-label")).toContain(
-      "#22C55E",
+    expect(chartColors()).toEqual(["#22c55e"]);
+    expect(picker.isConnected).toBe(true);
+    await act(async () =>
+      element("HEX").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      ),
     );
-    expect(swatches().lastElementChild?.getAttribute("aria-label")).toBe(add);
+    expect(picker.isConnected).toBe(false);
+    expect(chartColors()).toEqual(["#22c55e"]);
+    const swatches = element("Цвета палитры «Продажи»");
+    expect([...swatches.querySelectorAll("button")].map((item) =>
+      item.getAttribute("aria-label"),
+    )).toEqual(["Изменить цвет 1 · #22C55E · Продажи", add]);
+
+    const another = await openPicker(add);
+    await input("HEX", "#ef4444");
+    expect(chartColors()).toEqual(["#22c55e", "#ef4444"]);
+    await click("Удалить цвет");
+    expect(another.isConnected).toBe(false);
+    expect(chartColors()).toEqual(["#22c55e"]);
   });
-  it("edits and removes only the selected swatch", async () => {
-    await render();
-    await click("Новая палитра");
-    await input("Название палитры", "Продажи");
-    await click("Создать");
+  it("undoes adding and editing a chart swatch as separate picker sessions", async () => {
+    await createChartPalette();
+    const add = "Добавить цвет · Продажи";
+    const first = "Изменить цвет 1 · #22C55E · Продажи";
+    await openPicker(add);
+    await input("HEX", "#ef4444");
+    await input("HEX", "#22c55e");
+    await closePicker(first);
+    await colorHistory();
+    expect(chartColors()).toEqual([]);
+    await colorHistory(true);
+    expect(chartColors()).toEqual(["#22c55e"]);
+
+    await openPicker(first);
+    await input("HEX", "#f59e0b");
+    await input("HEX", "#123456");
+    await closePicker("Изменить цвет 1 · #123456 · Продажи");
+    await colorHistory();
+    expect(chartColors()).toEqual(["#22c55e"]);
+    await colorHistory(true);
+    expect(chartColors()).toEqual(["#123456"]);
+  });
+  it("edits a chart color live and removes only the selected swatch", async () => {
+    await createChartPalette();
     const add = "Добавить цвет · Продажи";
     await click(add);
     await input("HEX", "#ef4444");
-    await click("Добавить");
+    await click("Закрыть выбор цвета");
     await click(add);
     await input("HEX", "#22c55e");
-    await click("Добавить");
+    await click("Закрыть выбор цвета");
 
-    await click("Изменить цвет 1 · #EF4444 · Продажи");
+    const picker = await openPicker("Изменить цвет 1 · #EF4444 · Продажи");
     await input("HEX", "#f59e0b");
-    await click("Сохранить");
+    expect(chartColors()).toEqual(["#f59e0b", "#22c55e"]);
+    expect(picker.isConnected).toBe(true);
     expect(button("Изменить цвет 2 · #22C55E · Продажи")).toBeTruthy();
-
-    await click("Изменить цвет 1 · #F59E0B · Продажи");
+    await click("Закрыть выбор цвета");
+    const reopened = await openPicker("Изменить цвет 1 · #F59E0B · Продажи");
     await click("Удалить цвет");
+    expect(reopened.isConnected).toBe(false);
+    expect(chartColors()).toEqual(["#22c55e"]);
     const swatches = element('Цвета палитры «Продажи»');
     expect([...swatches.querySelectorAll("button")].map((item) =>
       item.getAttribute("aria-label"),
@@ -696,13 +789,20 @@ describe("saved color settings", () => {
       "Сохранённые цвета",
     );
     expect(document.body.textContent).toContain("Добавьте первый цвет");
-    await input("Название нового цвета", "Мой акцент");
+    const picker = await openPicker("Новый цвет");
+    await input("Название цвета", "Мой акцент");
+    await input("HEX", "#abcdef");
+    expect(button("Новый цвет").getAttribute("aria-description")).toBe("#ABCDEF");
+    expect(picker.isConnected).toBe(true);
+    await click("Закрыть выбор цвета");
+    expect(element<HTMLInputElement>("Название нового цвета").value).toBe("Мой акцент");
+    expect(document.querySelector('[aria-label="Изменить цвет · Мой акцент"]')).toBeNull();
     await click("Добавить цвет");
     expect(saved()).toEqual([
       {
         id: expect.any(String),
         name: "Мой акцент",
-        color: expect.stringMatching(/^#[0-9A-F]{6}$/),
+        color: "#ABCDEF",
       },
     ]);
     expect(element<HTMLInputElement>("Название цвета · Мой акцент").value).toBe(
@@ -716,13 +816,15 @@ describe("saved color settings", () => {
     const name = await input("Название цвета · Мята", "Акцент");
     await act(async () => name.blur());
     expect(saved()[0].name).toBe("Акцент");
-    await click("Изменить цвет · Акцент");
+    const picker = await openPicker("Изменить цвет · Акцент");
     expect(element<HTMLInputElement>("Название цвета").value).toBe("Акцент");
     const title = await input("Название цвета", "Тёмный акцент");
     await act(async () => title.blur());
     expect(saved()[0].name).toBe("Тёмный акцент");
     const hex = await input("HEX", "#123abc");
     expect(hex.value).toBe("123abc");
+    expect(saved()[0]).toEqual({ id: "mint", name: "Тёмный акцент", color: "#123ABC" });
+    expect(picker.isConnected).toBe(true);
     await act(async () =>
       hex.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
@@ -730,6 +832,47 @@ describe("saved color settings", () => {
     );
     expect(saved()[0].color).toBe("#123ABC");
     expect(saved()[0].id).toBe("mint");
+  });
+  it("keeps a separate undo step for each opening of a named color picker", async () => {
+    seed();
+    await render();
+    const trigger = "Изменить цвет · Мята";
+    await openPicker(trigger);
+    await input("HEX", "#f59e0b");
+    await input("HEX", "#abcdef");
+    await closePicker(trigger);
+    await openPicker(trigger);
+    await input("HEX", "#22c55e");
+    await input("HEX", "#ef4444");
+    await closePicker(trigger);
+
+    await colorHistory();
+    expect(saved()[0]).toEqual({ id: "mint", name: "Мята", color: "#ABCDEF" });
+    await colorHistory();
+    expect(saved()).toEqual([
+      { id: "mint", name: "Мята", color: "#83F3C0" },
+      { id: "blue", name: "Синий", color: "#0088FF" },
+    ]);
+    await colorHistory(true);
+    expect(saved()[0].color).toBe("#ABCDEF");
+    await colorHistory(true);
+    expect(saved()[0].color).toBe("#EF4444");
+    expect(button(trigger).getAttribute("aria-description")).toBe("#EF4444");
+  });
+  it("does not overwrite a newer color from another tab on undo", async () => {
+    seed();
+    await render();
+    const trigger = "Изменить цвет · Мята";
+    await openPicker(trigger);
+    await input("HEX", "#ef4444");
+    await closePicker(trigger);
+    const colors = saved();
+    colors[0].color = "#ABCDEF";
+    // The storage event has not yet reached this tab.
+    localStorage.setItem(SAVED_COLORS_STORAGE_KEY, JSON.stringify({ version: 1, colors }));
+    await colorHistory();
+    expect(saved()).toEqual(colors);
+    expect(button(trigger).getAttribute("aria-description")).toBe("#ABCDEF");
   });
   it("preserves a name being typed across cross-tab edits and syncs untouched names", async () => {
     seed();

@@ -153,11 +153,19 @@ function createStore(browser: Window) {
   function changePalette(
     id: string,
     change: (palette: CustomChartPalette) => CustomChartPalette | string | null,
+    expectedColors?: readonly string[],
   ): boolean {
     if (!refresh()) return false;
     const index = snapshot.palettes.findIndex((entry) => entry.id === id);
     if (index < 0) return fail("Эта палитра уже удалена.");
-    const replacement = change(snapshot.palettes[index]);
+    const palette = snapshot.palettes[index];
+    if (
+      expectedColors &&
+      (expectedColors.length !== palette.colors.length ||
+        expectedColors.some((color, i) => color !== palette.colors[i]))
+    )
+      return fail("Цвета палитры изменились в другой вкладке. Откройте выбор цвета заново.");
+    const replacement = change(palette);
     if (typeof replacement === "string") return fail(replacement);
     const palettes = [...snapshot.palettes];
     if (replacement) palettes[index] = replacement;
@@ -165,18 +173,14 @@ function createStore(browser: Window) {
     return persist(palettes);
   }
 
-  function changeColor(id: string, index: number, value?: string): boolean {
-    const before = snapshot.palettes.find(
-      (palette) => palette.id === id,
-    )?.colors;
+  function changeColor(
+    id: string,
+    index: number,
+    value: string | undefined,
+    expectedColors = snapshot.palettes.find((palette) => palette.id === id)?.colors,
+  ): boolean {
     return changePalette(id, (palette) => {
       const { colors } = palette;
-      if (
-        before &&
-        (before.length !== colors.length ||
-          before.some((color, i) => color !== colors[i]))
-      )
-        return "Цвета палитры изменились в другой вкладке. Повторите действие.";
       if (!Number.isInteger(index) || index < 0 || index >= colors.length)
         return "Этот цвет уже удалён из палитры.";
       const next = [...colors];
@@ -188,7 +192,7 @@ function createStore(browser: Window) {
         next[index] = color;
       }
       return { ...palette, colors: next };
-    });
+    }, expectedColors);
   }
 
   function onStorage(event: StorageEvent) {
@@ -238,20 +242,27 @@ function createStore(browser: Window) {
     remove(id: string): boolean {
       return changePalette(id, () => null);
     },
-    addColor(id: string, value: string): boolean {
+    addColor(id: string, value: string, expectedColors?: string[]): boolean {
       return changePalette(id, (palette) => {
         const color = normalizeHex(value);
         if (!color) return COLOR_ERROR;
         if (palette.colors.length >= MAX_PALETTE_COLORS)
           return `В палитре может быть не больше ${MAX_PALETTE_COLORS} цветов.`;
         return { ...palette, colors: [...palette.colors, color] };
-      });
+      }, expectedColors);
     },
-    updateColor(id: string, index: number, value: string): boolean {
-      return changeColor(id, index, value);
+    updateColor(id: string, index: number, value: string, expectedColors?: string[]): boolean {
+      return changeColor(id, index, value, expectedColors);
     },
-    removeColor(id: string, index: number): boolean {
-      return changeColor(id, index);
+    removeColor(id: string, index: number, expectedColors?: string[]): boolean {
+      return changeColor(id, index, undefined, expectedColors);
+    },
+    restoreColors(id: string, colors: string[], expectedColors: string[]): boolean {
+      return changePalette(id, (palette) => {
+        if (colors.length > MAX_PALETTE_COLORS || colors.some((color) => normalizeHex(color) !== color))
+          return COLOR_ERROR;
+        return { ...palette, colors: [...colors] };
+      }, expectedColors);
     },
   };
 }
@@ -268,6 +279,7 @@ const serverStore: Store = {
   addColor: unavailable,
   updateColor: unavailable,
   removeColor: unavailable,
+  restoreColors: unavailable,
 };
 
 export function useSavedPalettes() {
@@ -289,5 +301,6 @@ export function useSavedPalettes() {
     addColor: store.addColor,
     updateColor: store.updateColor,
     removeColor: store.removeColor,
+    restoreColors: store.restoreColors,
   };
 }

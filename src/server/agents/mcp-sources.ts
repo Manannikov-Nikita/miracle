@@ -9,6 +9,7 @@ import {
   effectiveAgentEnvironment,
 } from "./command.js";
 import { agentError, AgentTransport } from "./transport.js";
+import { AgentLaunchError } from "./executable.js";
 
 const maxBytes = 2 * 1024 * 1024;
 const maxSources = 1024;
@@ -66,6 +67,7 @@ async function codexSources(
   });
   try {
     const result = await Promise.race([cli.closed, interrupted]);
+    if (result.error instanceof AgentLaunchError) throw result.error;
     if (result.code !== 0 || result.error) throw new Error();
     const rows: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     if (!Array.isArray(rows)) throw new Error();
@@ -225,14 +227,16 @@ export async function discoverMcpSources(
     const sources = await discover(built, cwd, env, deadline);
     deadline.throwIfAborted();
     return [...sources.values()].sort((a, b) => a.name.localeCompare(b.name));
-  } catch {
+  } catch (error) {
     // CLI diagnostics, JSON errors and even executable paths can contain secrets.
     if (signal?.aborted) throw agentError("Запрос отменён", "AGENT_CANCELLED");
     throw Object.assign(
       agentError(
-        timeout.aborted
-          ? "Не удалось получить список MCP за 8 секунд."
-          : "Не удалось получить список MCP. Проверьте команду и настройки профиля.",
+        error instanceof AgentLaunchError
+          ? error.message
+          : timeout.aborted
+            ? "Не удалось получить список MCP за 8 секунд."
+            : "Не удалось получить список MCP. Проверьте команду и настройки профиля.",
         "AGENT_MCP_SOURCES_UNAVAILABLE",
       ),
       { statusCode: 400 },

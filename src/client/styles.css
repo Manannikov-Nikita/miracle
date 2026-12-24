@@ -985,6 +985,28 @@ svg {
 .query-tab > button[role="tab"] > svg {
   color: var(--muted);
 }
+.query-tab[data-notebook-status] .notebook-tab-icon {
+  flex: none;
+  color: var(--notebook-status-color, var(--accent));
+}
+.query-tab[data-notebook-status="queued"] {
+  --notebook-status-color: var(--warning);
+}
+.query-tab[data-notebook-status="success"] {
+  --notebook-status-color: var(--mint);
+}
+.query-tab[data-notebook-status="error"] {
+  --notebook-status-color: var(--danger);
+}
+.query-tab:is([data-notebook-status="success"], [data-notebook-status="error"]) {
+  background: color-mix(in srgb, var(--notebook-status-color) 15%, var(--surface));
+}
+.query-tab:is([data-notebook-status="success"], [data-notebook-status="error"]) > button[role="tab"] {
+  color: var(--notebook-status-color);
+}
+@media (prefers-reduced-motion: reduce) {
+  .notebook-tab-icon.spin { animation: none; }
+}
 .query-tab .icon-button {
   width: 20px;
   height: 22px;

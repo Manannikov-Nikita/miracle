@@ -190,14 +190,10 @@ export default function TableAppearanceSettings({
           addTrigger={!color}
           disabled={disabled}
           onChange={(value) => set(field, value)}
-          confirmation={{
-            label: "Применить",
-            onRemove: color
-              ? () => {
-                  set(field, undefined);
-                  return true;
-                }
-              : undefined,
+          defaultOption={{
+            label: "Авто",
+            selected: !color,
+            onSelect: () => set(field, undefined),
           }}
         />
       </div>

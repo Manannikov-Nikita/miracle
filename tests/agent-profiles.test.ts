@@ -239,6 +239,95 @@ it("retries a failed first validation on the saved id instead of creating a dupl
   expect(ready()).toBe(true);
 });
 
+const missingProgram = (executablePaths: string[]) =>
+  Object.assign(new Error("Программа не найдена"), {
+    code: "AGENT_EXECUTABLE_NOT_FOUND",
+    status: 400,
+    executablePaths,
+  });
+
+it("keeps a suggested launcher in the draft until the user saves and checks it", async () => {
+  const command = "MODE='two words' launcher agent codex --model example";
+  const profile = { ...profiles[0], command };
+  const path = "/Users/demo/Agent Tools/launcher";
+  vi.mocked(api)
+    .mockResolvedValueOnce(profile)
+    .mockRejectedValueOnce(missingProgram([path, "/Users/demo/bin/launcher"]));
+  await render("codex", [profile]);
+  await edit(profile.name);
+  await click("Сохранить и проверить");
+  expect(commandInput().value).toBe(command);
+  expect(ready()).toBe(false);
+  const suggested = [...host.querySelectorAll("button")].find((item) =>
+    item.textContent?.includes(path),
+  )!;
+  await act(async () => suggested.click());
+  const updated =
+    "MODE='two words' '/Users/demo/Agent Tools/launcher' agent codex --model example";
+  expect(commandInput().value).toBe(updated);
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(host.textContent).not.toContain("Программа не найдена");
+  vi.mocked(api)
+    .mockResolvedValueOnce({ ...profile, command: updated })
+    .mockResolvedValueOnce(validation);
+  await click("Сохранить и проверить");
+  expect(
+    JSON.parse(vi.mocked(api).mock.calls[2][1]!.body as string),
+  ).toMatchObject({
+    command: updated,
+  });
+  expect(api).toHaveBeenLastCalledWith("/api/agent-profiles/codex/validate", {
+    method: "POST",
+  });
+});
+
+it("lets users enter a literal path and discards suggestions after editing the command", async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(profiles[0])
+    .mockRejectedValueOnce(missingProgram([]));
+  await render("codex");
+  await edit("Local Codex");
+  await click("Сохранить и проверить");
+  const field = host.querySelector<HTMLInputElement>(
+    '[aria-label="Полный путь к программе агента"]',
+  )!;
+  await fill(field, "relative");
+  await click("Подставить");
+  expect(commandInput().value).toBe("codex");
+  expect(host.textContent).toContain("начиная с /");
+  await fill(field, "/opt/my tools/codex");
+  await click("Подставить");
+  expect(commandInput().value).toBe("'/opt/my tools/codex'");
+  vi.mocked(api)
+    .mockResolvedValueOnce(profiles[0])
+    .mockRejectedValueOnce(missingProgram(["/opt/other/codex"]));
+  await click("Сохранить и проверить");
+  expect(host.textContent).toContain("/opt/other/codex");
+  await fill(commandInput(), "custom-wrapper");
+  expect(host.textContent).not.toContain("/opt/other/codex");
+});
+
+it("does not commit or run the macOS picker selection, and treats cancellation as a no-op", async () => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce("/opt/bin/codex");
+  vi.stubGlobal("__MIRACLE_MACOS_PROJECT__", "demo");
+  vi.stubGlobal("__TAURI__", { core: { invoke } });
+  vi.mocked(api)
+    .mockResolvedValueOnce(profiles[0])
+    .mockRejectedValueOnce(missingProgram([]));
+  await render("codex");
+  await edit("Local Codex");
+  await click("Сохранить и проверить");
+  await click("Выбрать файл…");
+  expect(invoke).toHaveBeenCalledWith("choose_agent_executable");
+  expect(commandInput().value).toBe("codex");
+  await click("Выбрать файл…");
+  expect(commandInput().value).toBe("/opt/bin/codex");
+  expect(api).toHaveBeenCalledTimes(2);
+});
+
 it("creates and validates a separate profile without overwriting or selecting it for the current chat", async () => {
   const { onChanged } = await render();
   await click("Новый профиль");

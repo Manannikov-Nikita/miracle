@@ -1,7 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { jupyterExecutionFailed } from "../../shared/jupyter";
 import type {
-  AgentCellExecutionState,
   JupyterCell,
   JupyterCompletion,
   JupyterInspection,
@@ -56,6 +55,9 @@ type CellRun = {
   cancelled: boolean;
 };
 type CellRequest = { path: string; cellId: string; mutationId: string };
+type RunResult = "success" | "error";
+type RunCompletion = { status: RunResult; dismiss(): void };
+export type NotebookTabStatus = CellRun["status"] | RunResult | "agent";
 type NotebookRun = {
   kind: "execute" | "runAll";
   ticket: symbol;
@@ -63,6 +65,7 @@ type NotebookRun = {
   jobs: Map<string, CellRun>;
   batches: number;
   runAll: boolean;
+  result?: RunResult;
   interrupt: Promise<boolean> | null;
   restart?: Promise<boolean>;
 };
@@ -249,6 +252,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     renderDocument(doc);
   }
   function replaceDocument(doc: JupyterNotebookModel | null) {
+    if (doc?.path !== scope.document?.path) setRunCompletion(undefined);
     scope.version++;
     scope.verifyRenamedContent = false;
     scope.remoteConflict = false;
@@ -277,7 +281,9 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   const kernelGeneration = scope.kernelGeneration;
   const [busy, setBusy] = useState("");
   const [runningCell, setRunningCell] = useState<number | null>(null);
+  const [preparingCell, setPreparingCell] = useState<number | null>(null);
   const [queuedCells, setQueuedCells] = useState<number[]>([]);
+  const [runCompletion, setRunCompletion] = useState<RunCompletion>();
   const [interrupting, setInterrupting] = useState(false);
   const [failure, setFailure] = useState<{
     kind: string;
@@ -316,7 +322,9 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     renderDocument(scope.document);
     renderSavedContent(scope.savedContent);
     setRunningCell(null);
+    setPreparingCell(null);
     setQueuedCells([]);
+    setRunCompletion(undefined);
     setHasKernel(false);
     setInterrupting(false);
     setKernelName(initialKernel);
@@ -333,7 +341,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   const path = document?.path;
   const lastModified = document?.last_modified;
   const project = useProjectSync();
-  type AgentRun = Pick<AgentCellExecutionState, "cellId" | "status">;
+  type AgentRun = { cellId?: string; status: CellRun["status"] };
   const [agentRuns, setAgentRuns] = useState<AgentRun[]>([]);
   useEffect(() => {
     setAgentRuns([]);
@@ -372,6 +380,16 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     return cells;
   }
   const cellLocks = useMemo(() => indexCellLocks(locks, path), [locks, connectionId, path]);
+  const tabWork = agentWork ?? cellLocks.values().next().value;
+  const agentActive = !!tabWork || agentRuns.length > 0;
+  useEffect(() => {
+    if (agentActive) runCompletion?.dismiss();
+  }, [agentActive, runCompletion]);
+  const tabStatus: NotebookTabStatus | undefined = agentActive ? "agent"
+    : runningCell !== null ? "running"
+    : preparingCell !== null ? "preparing"
+    : queuedCells.length ? "queued"
+    : runCompletion?.status;
   function liveCellLocks() {
     const active = currentAgentWork(project), file = scope.document?.path;
     return active === locks && file === path ? cellLocks : indexCellLocks(active, file);
@@ -692,6 +710,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
           operation.current = null;
           setBusy("");
           setRunningCell(null);
+          setPreparingCell(null);
+          setQueuedCells([]);
           setInterrupting(false);
         }
       }
@@ -1035,14 +1055,18 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     if (!scope.active || scope.run !== run) return;
     const queued: number[] = [];
     let running: number | null = null;
+    let preparing: number | null = null;
     for (const job of run.jobs.values()) {
       if (job.cancelled) continue;
       const index = scope.keys.indexOf(job.key);
       if (index < 0) continue;
       if (job.status === "running") running = index;
+      else if (job.status === "preparing" && preparing === null && running === null && !queued.length)
+        preparing = index;
       else queued.push(index);
     }
     setQueuedCells(queued);
+    setPreparingCell(preparing);
     setRunningCell(running);
     run.kind = run.runAll ? "runAll" : "execute";
     if (operation.current === run.ticket) setBusy(run.kind);
@@ -1067,7 +1091,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       for (const job of run.jobs.values()) {
         if (!job.sent || !job.kernelId) continue;
         void api<{ status: string }>(executionUrl(job)).then(({ status }) => {
-          if (scope.run === run && run.jobs.get(job.key) === job && (status === "queued" || status === "running")) {
+          if (scope.run === run && run.jobs.get(job.key) === job &&
+              (status === "preparing" || status === "queued" || status === "running")) {
             job.status = status;
             publishRuns(run);
           }
@@ -1123,6 +1148,10 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       const current = scope.document;
       if (!current) return false;
       if (scope.checkingRemote || (current.content !== scope.savedContent && lockedDraft(current))) {
+        if (!scope.checkingRemote && job.status !== "queued") {
+          job.status = "queued";
+          publishRuns(run);
+        }
         // Waiting is event driven. No polling of either Jupyter or the kernel.
         let wake!: () => void;
         await new Promise<void>((resolve) => { wake = resolve; scope.wake.add(wake); });
@@ -1178,8 +1207,11 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     if (run.restart) await run.restart;
     if (!scope.active || scope.run !== run || scope.kernelGeneration !== kernelGeneration || job.cancelled) return false;
     receiveExecution(job, result, request.path);
-    if (jupyterExecutionFailed(result) && job.batch && !run.stopped)
-      throw new Error(`Выполнение остановлено из-за ошибки в ячейке ${index + 1}.`);
+    if (jupyterExecutionFailed(result)) {
+      run.result = "error";
+      if (job.batch && !run.stopped)
+        throw new Error(`Выполнение остановлено из-за ошибки в ячейке ${index + 1}.`);
+    } else run.result ??= "success";
     return !run.stopped;
   }
 
@@ -1195,6 +1227,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     if (!keys.length || keys.some((key) => previous?.jobs.has(key))) return false;
     // At the last cell, navigation can append the next draft before the run locks the structure.
     onStart?.();
+    if (!previous) setRunCompletion(undefined);
     const run: NotebookRun = previous ?? {
       kind: "execute", ticket: Symbol("execute"), stopped: false, jobs: new Map(),
       batches: 0, runAll: false, interrupt: null,
@@ -1229,9 +1262,11 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       }
       return completed;
     } catch (error) {
-      if (scope.active && scope.run === run && !run.stopped)
+      if (scope.active && scope.run === run && !run.stopped) {
+        run.result = "error";
         setFailure({ kind: onlyIndex === undefined ? "runAll" : "execute",
           message: error instanceof Error ? error.message : String(error) });
+      }
       return false;
     } finally {
       for (const job of batch)
@@ -1242,6 +1277,15 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       if (scope.active && scope.run === run) {
         publishRuns(run);
         if (!run.batches && operation.current === run.ticket) {
+          // A series of manual submissions shares one indicator until the
+          // last batch settles. Cancellation alone has no result to announce.
+          if (!run.stopped && run.result) {
+            const completion: RunCompletion = {
+              status: run.result,
+              dismiss: () => setRunCompletion(current => current === completion ? undefined : current),
+            };
+            setRunCompletion(completion);
+          }
           scope.run = null;
           operation.current = null;
           setBusy("");
@@ -1509,7 +1553,9 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     document,
     busy: transport.busy || busy,
     agentWork,
-    tabWork: agentWork ?? cellLocks.values().next().value,
+    tabWork,
+    tabStatus,
+    runCompletion,
     cellWorkAt,
     hasCellWork: cellLocks.size > 0,
     selectedCellKey,
@@ -1541,6 +1587,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       catch { /* The preference still applies to the current editor. */ }
     },
     runningCell,
+    preparingCell,
     runningOutputUrl: runningJob?.kernelId ? executionUrl(runningJob) : undefined,
     queuedCells,
     agentRuns,

@@ -8,6 +8,7 @@ import TextBlockSettings from "../src/client/board/TextBlockSettings";
 import type { TextStyleRun, TextStyleSpec } from "../src/shared/text-style";
 import BoardFlow from "../src/client/board/BoardFlow";
 import ArtifactNode, { BoardActions } from "../src/client/board/ArtifactNode";
+import { chooseSelectOption } from "./helpers/select";
 
 const nodeTypes = { artifact: ArtifactNode };
 const textEditor = '.board-text-editor[contenteditable="true"]';
@@ -61,11 +62,12 @@ describe("standalone text content", () => {
     vi.restoreAllMocks();
   });
 
-  async function render(settings = false, editable = true) {
+  async function render(settings = false, editable = true, textRuns?: TextStyleRun[]) {
     function Canvas() {
       const [value, setValue] = useState<typeof current>({
         text: "<b>Заголовок</b>\nВторая строка",
         textStyle: style,
+        textRuns,
       });
       const [canEdit, setCanEdit] = useState(editable);
       current = value;
@@ -284,6 +286,67 @@ describe("standalone text content", () => {
     expect(document.getSelection()!.toString()).toBe(current.text);
   });
 
+  it("applies palette and custom colors immediately to the same selection", async () => {
+    await render();
+    await edit();
+    const editor = host.querySelector<HTMLElement>(textEditor)!;
+    await act(async () => {
+      document.getSelection()!.setBaseAndExtent(editor.firstChild!, 3, editor.firstChild!, 12);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const trigger = document.querySelector<HTMLButtonElement>('[aria-label="Цвет выделенного текста"]')!;
+    await act(async () => {
+      // Some browsers blur the editor on mousedown without focusing the button.
+      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      if (trigger.dispatchEvent(down)) editor.blur();
+    });
+    await act(async () => trigger.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    const title = document.getElementById(dialog.getAttribute("aria-labelledby")!)!;
+    expect(title.hidden).toBe(true);
+    expect(title.textContent).toBe("Цвет выделенного текста");
+    expect(dialog.textContent).not.toMatch(/Отмена|Применить/);
+    const palette = dialog.querySelector<HTMLElement>('[aria-label="Палитра цветов"]')!;
+    await chooseSelectOption(palette, "Холодная");
+    await vi.waitFor(() => expect(document.activeElement).toBe(palette));
+    await act(async () => palette.blur());
+    expect(dialog.isConnected).toBe(true);
+    const swatch = dialog.querySelector<HTMLButtonElement>('[aria-label="Холодная · #75B9F2"]')!;
+    await act(async () => swatch.click());
+    expect(swatch.getAttribute("aria-pressed")).toBe("true");
+    expect(current.textRuns).toEqual([{ start: 3, end: 12, textColor: "#75b9f2" }]);
+    expect(editor.querySelector("span")?.textContent).toBe("Заголовок");
+    expect(dialog.isConnected).toBe(true);
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="Свой цвет"]')!.click());
+    await input(dialog.querySelector<HTMLInputElement>('[aria-label="HEX"]')!, "abcdef");
+    expect(current.textRuns).toEqual([{ start: 3, end: 12, textColor: "#abcdef" }]);
+    expect(editor.querySelector("span")?.style.color).toBe("rgb(171, 205, 239)");
+    expect(dialog.isConnected).toBe(true);
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="Закрыть выбор цвета"]')!.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+    await act(async () => trigger.blur());
+    expect(host.querySelector(textEditor)).toBeNull();
+    expect(current.textRuns).toEqual([{ start: 3, end: 12, textColor: "#abcdef" }]);
+  });
+
+  it("can apply the first letter's color to a mixed selection", async () => {
+    await render(false, true, [{ start: 0, end: 1, textColor: "#22c55e" }]);
+    await edit();
+    const editor = host.querySelector<HTMLElement>(textEditor)!;
+    await act(async () => {
+      document.getSelection()!.selectAllChildren(editor);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const trigger = document.querySelector<HTMLButtonElement>('[aria-label="Цвет выделенного текста"]')!;
+    await act(async () => trigger.click());
+    const swatch = document.querySelector<HTMLButtonElement>('[aria-label="Базовый цвет #22C55E"]')!;
+    expect(swatch.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => swatch.click());
+    expect(current.textRuns).toEqual([{ start: 0, end: current.text.length, textColor: "#22c55e" }]);
+    expect(swatch.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("preserves offsets when applying a color then pasting literal multiline text", async () => {
     await render();
     await edit();
@@ -300,8 +363,9 @@ describe("standalone text content", () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog).not.toBeNull();
     await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="Базовый цвет #22C55E"]')!.click());
-    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Применить")!.click());
     expect(current.textRuns).toEqual([{ start: 3, end: 12, textColor: "#22c55e" }]);
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="Закрыть выбор цвета"]')!.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(host.querySelector(textEditor)).toBe(editor);
 
     const paste = new Event("paste", { bubbles: true, cancelable: true });

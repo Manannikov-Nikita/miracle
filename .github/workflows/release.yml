@@ -7,7 +7,7 @@ permissions:
 jobs:
   source:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 50
     permissions:
       contents: read
       actions: read
@@ -20,7 +20,7 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           node -e 'const p=require("./package.json"),l=require("./package-lock.json"),v=process.env.VERSION.slice(1);if(!/^\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?$/.test(v)||[p.version,l.version,l.packages[""].version].some(x=>x!==v))throw Error("Release tag must match manifests")'
-      - name: Find a verified native build of the tagged commit
+      - name: Find the release candidate for the exact tagged commit
         id: lookup
         env:
           GH_TOKEN: ${{ github.token }}
@@ -29,28 +29,38 @@ jobs:
         run: |
           api="repos/$GITHUB_REPOSITORY/actions"
           sha=$(git rev-parse HEAD)
-          deadline=$((SECONDS + 900))
+          # Only full release checks on the default branch can supply artifacts.
+          # Allow one runner queue interval plus the 30-minute native job limit.
+          deadline=$((SECONDS + 2700))
           while true; do
-            if ! run=$(timeout 20s gh api --method GET "$api/workflows/checks.yml/runs" \
-              -f event=push -f branch="$DEFAULT_BRANCH" -f head_sha="$sha" -F per_page=1 \
-              --jq '.workflow_runs[0] | select(.id != null) | [.id, .status, (.conclusion // "-")] | @tsv'); then
-              echo "::warning::Could not look up checks for $sha."
-              break
-            fi
+            run=$(timeout 20s gh api --method GET "$api/workflows/checks.yml/runs" \
+              -f event=workflow_dispatch -f branch="$DEFAULT_BRANCH" -f head_sha="$sha" -F per_page=1 \
+              --jq '.workflow_runs[0] | select(.id != null) | [.id, .status, (.conclusion // "-")] | @tsv')
+            [[ -n "$run" ]] || break
             read -r run_id status conclusion <<< "$run"
-            [[ "$run_id" =~ ^[0-9]+$ ]] || break
+            [[ "$run_id" =~ ^[0-9]+$ ]] || exit 1
+            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
             if [[ "$status" == completed ]]; then
-              if [[ "$conclusion" == success ]] && timeout 20s gh api "$api/runs/$run_id/artifacts?per_page=100" | jq -e \
+              if [[ "$conclusion" != success ]]; then
+                echo "::error::Release checks ended with $conclusion. Re-run failed jobs at $url, then retry this job."
+                exit 1
+              fi
+              artifacts=$(timeout 20s gh api "$api/runs/$run_id/artifacts?per_page=100")
+              if jq -e \
                 '[.artifacts[] | select(.expired == false) | .name] as $available |
-                 (["desktop-macos-arm64", "desktop-windows-x64", "landing", "native-darwin-arm64", "native-linux-arm64", "native-linux-x64"] - $available) == []' >/dev/null; then
+                 (["desktop-macos-arm64", "desktop-windows-x64", "landing", "native-darwin-arm64", "native-linux-arm64", "native-linux-x64"] - $available) == []' \
+                 <<< "$artifacts" >/dev/null; then
                 echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-                echo "Reusing verified artifacts from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+                echo "Reusing verified artifacts from $url"
                 exit 0
               fi
               break
             fi
             remaining=$((deadline - SECONDS))
-            (( remaining > 0 )) || break
+            if (( remaining <= 0 )); then
+              echo "::error::Checks still running at $url. Retry this job after they finish."
+              exit 1
+            fi
             echo "Waiting for native checks $run_id ($status), up to ${remaining}s remaining."
             sleep "$(( remaining < 30 ? remaining : 30 ))"
           done

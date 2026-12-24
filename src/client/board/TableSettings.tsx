@@ -393,7 +393,6 @@ function ColorScaleSettings({
             value={scale[end]}
             compact
             disabled={disabled}
-            confirmation={{ label: "Применить" }}
             onChange={(color) => change({ ...scale, [end]: color })}
           />
         </div>

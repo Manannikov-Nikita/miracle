@@ -190,6 +190,9 @@ describe("chart appearance controls", () => {
     const item = items.find((el) => el.getAttribute("aria-label") === option);
     expect(item, option).toBeDefined();
     await act(async () => item!.click());
+    expect(control(label).getAttribute("aria-expanded")).toBe("true");
+    expect(item!.getAttribute("aria-checked")).toBe("true");
+    await keydown(item!, "Escape");
     expect(control(label).getAttribute("aria-expanded")).toBe("false");
   }
   const addMetric = () =>
@@ -843,6 +846,7 @@ describe("chart appearance controls", () => {
       "#eb8c87",
     );
     expect(host.textContent).not.toContain("Свой цвет ·");
+    await keydown(items[1], "Escape");
     await click("Данные");
     await openAxis("Ось Y");
     expectColor("Цвет метрики · Выручка", "#eb8c87");

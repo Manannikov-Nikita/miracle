@@ -1076,6 +1076,32 @@ const notebookTarget = (id?: string, connection = connectionId) => id === undefi
   : { kind: "notebook-cell" as const, connectionId: connection, path: notebookPath, id };
 const tickAdmission = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+it("reports only a real wait and lets another notebook bypass a busy kernel and its queue", async () => {
+  const work = store.work;
+  work.registerNotebookConnection(connectionId, "remote");
+  const release = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const run = (path: string, kernel: string, label: string) => work.duringNotebookExecution(
+    connectionId, path, "same-cell", kernel, undefined, async () => {
+      events.push(label);
+      if (label === "first") await release.promise;
+    }, () => events.push(label + " queued"),
+  );
+  const first = run(notebookPath, "kernel-a", "first");
+  await tickAdmission();
+  const next = run(notebookPath, "kernel-a", "next");
+  try {
+    const other = run("other/analysis.ipynb", "kernel-b", "other");
+    await tickAdmission();
+    expect(events).toEqual(["first", "next queued", "other"]);
+    await other;
+  } finally {
+    release.resolve();
+    await Promise.all([first, next]);
+  }
+  expect(events).toEqual(["first", "next queued", "other", "next"]);
+});
+
 it("retains a browser's cell reservation through persistence before admitting a queued claim and protecting the next invocation", async () => {
   const work = store.work;
   const peer = randomUUID();

@@ -44,6 +44,7 @@ async function setup(store?: ProjectStore) {
       ],
     },
   };
+  const files = [model];
   let runs = 0,
     saves = 1;
   const remote = vi.fn<ssh.JupyterTunnel["json"]>(
@@ -60,17 +61,19 @@ async function setup(store?: ProjectStore) {
         return { id: path.split("/")[2], name: "ds" };
       if (path.startsWith("api/kernels/")) return null;
       if (path === "api/contents") return { path: name, last_modified: "t1" };
-      if (path.startsWith("api/contents/" + model.path)) {
+      const [endpoint] = path.split("?");
+      const file = files.find(item => ssh.contentsPath(item.path) === endpoint);
+      if (file) {
         if (method === "PUT") {
-          model.content = (body as { content: typeof model.content }).content;
-          model.last_modified = "t" + ++saves;
+          file.content = (body as { content: typeof model.content }).content;
+          file.last_modified = "t" + ++saves;
         }
         if (method === "PATCH") {
-          model.path = (body as { path: string }).path;
-          model.name = model.path.split("/").at(-1)!;
-          model.last_modified = "t" + ++saves;
+          file.path = (body as { path: string }).path;
+          file.name = file.path.split("/").at(-1)!;
+          file.last_modified = "t" + ++saves;
         }
-        return structuredClone(model);
+        return structuredClone(file);
       }
       throw Error("Unexpected request " + path);
     },
@@ -89,7 +92,7 @@ async function setup(store?: ProjectStore) {
     token: "secret",
     baseUrl: "https://jupyter.example/user/alice",
   });
-  return { runtime, agent, model, remote, connectionId };
+  return { runtime, agent, model, files, remote, connectionId };
 }
 afterEach(() => vi.restoreAllMocks());
 
@@ -105,7 +108,7 @@ async function notebookChats(provider: typeof notebookProviders[number]) {
   const store = new ProjectStore(db, new SecretBox(Buffer.alloc(32)), {
     projectRoot: dir, dataDir: db.dataDir, workspaceId: crypto.randomUUID(), instanceId: crypto.randomUUID(),
   });
-  const { runtime, agent, model, connectionId } = await setup(store);
+  const { runtime, agent, model, files, connectionId } = await setup(store);
   const manager = new AgentManager(
     store, new WorkspaceOperations(store, async () => {}),
     { jupyter: agent } as AgentToolServices, () => "http://127.0.0.1",
@@ -163,10 +166,57 @@ async function notebookChats(provider: typeof notebookProviders[number]) {
     sshHost: "remote", token: "secret", baseUrl: "https://jupyter.example/user/alice",
   });
   return {
-    manager, store, model, python, auth, finish, book, cell, whole, locked, denied, edit, run, gateway,
+    manager, store, model, files, python, auth, finish, book, cell, whole, locked, denied, edit, run, gateway,
     parentTurn, parent: auth(0), other: auth(1), connectAlias,
   };
 }
+
+it.each(notebookProviders)("%s runs different notebooks concurrently in two chats on one connection", async provider => {
+  const { model, files, book, parent, other, python, gateway } = await notebookChats(provider);
+  expect(parent.turn.chatId).not.toBe(other.turn.chatId);
+  model.content.cells = [model.content.cells[0]];
+  const second = { ...structuredClone(model), path: "reports/" + model.path };
+  files.push(second);
+
+  // Both chats reuse the same filename, cell ID and mutation ID.
+  const mutationId = crypto.randomUUID();
+  const run = (active: ActiveAgent, path: string) => gateway(active, "call_tool", "jupyter_run_notebook", {
+    ...book, path, mutationId, expectedLastModified: "t1", kernelName: "ds",
+  });
+  const status = (active: ActiveAgent, path: string) =>
+    gateway(active, "read_tool", "jupyter_execution_status", { ...book, path, mutationId });
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  python.mockImplementation(async (_tunnel, id) => {
+    if (id === "kernel-1") {
+      started.resolve();
+      await release.promise;
+    }
+    return { executionCount: 1, outputs: [{ output_type: "stream", text: id }] };
+  });
+
+  const firstRun = run(parent, model.path);
+  try {
+    await started.promise;
+    const saved = await run(other, second.path);
+    expect(saved).toMatchObject({
+      status: "ok", path: second.path, cells: [{ cellId: "a", output: { preview: "kernel-2" } }],
+    });
+    await expect(status(other, second.path)).resolves.toEqual(saved);
+    await expect(status(parent, model.path)).resolves.toMatchObject({
+      status: "running", path: model.path, cellId: "a",
+    });
+    await expect(status(parent, second.path)).rejects.toMatchObject({ statusCode: 404 });
+    expect(model.content.cells[0].outputs).toEqual([]);
+    expect(second.content.cells[0].outputs).toEqual([{ output_type: "stream", text: "kernel-2" }]);
+  } finally {
+    release.resolve();
+  }
+  await expect(firstRun).resolves.toMatchObject({ status: "ok", path: model.path });
+  expect(model.content.cells[0].outputs).toEqual([{ output_type: "stream", text: "kernel-1" }]);
+  expect(second.content.cells[0].outputs).toEqual([{ output_type: "stream", text: "kernel-2" }]);
+  expect(python).toHaveBeenCalledTimes(2);
+});
 
 it.each(notebookCases(["cell", "notebook"]))("$provider keeps a chat's $scenario reservation through two notebook reviews and isolates a second chat", async ({ provider, scenario: kind }) => {
   const {
@@ -381,6 +431,8 @@ it("runs a notebook with metadata checks between cells and persists every comple
       connectionId, path: model.path, expectedLastModified: "t1",
     });
     expect(python).toHaveBeenCalledTimes(2);
+    // Each execution has a fresh WebSocket, even on a warm kernel.
+    expect(python.mock.calls.map(call => call[5])).toEqual([true, true]);
     const calls = remote.mock.calls.filter(([url]) => url === "api/contents/" + model.path);
     expect(calls.filter(([, method]) => !method || method === "GET")).toHaveLength(1);
     const writes = calls.filter(([, method]) => method === "PUT");

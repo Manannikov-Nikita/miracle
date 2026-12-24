@@ -116,6 +116,7 @@ interface DirectoryProps {
   onNotify?: (message: string, tone?: "error" | "success" | "info") => void;
   listingCache?: JupyterDirectoryCache;
   workspace: NotebookWorkspace;
+  isNotebookBusy?: (path: string) => boolean;
   onConnect: () => void;
   onDisconnect?: () => Promise<boolean>;
   onOpened: () => void;
@@ -296,6 +297,12 @@ function DirectoryBranch(
   const { connection, busy } = workspace;
   const id = connection?.id;
   const deleteLock = deleteEntry && notebookLocks.get(deleteEntry.path);
+  // A tab can be activated while its kernel runs. Only file mutations need
+  // to wait for the editor that owns this path, even in a background tab.
+  function notebookBusy(entry: JupyterEntry) {
+    return entry.type === "notebook" && (!!busy || !!props.isNotebookBusy?.(entry.path));
+  }
+  const deleteBlocked = !!deleteLock || (!!deleteEntry && notebookBusy(deleteEntry));
 
   useEffect(() => {
     if (!id) return;
@@ -376,7 +383,7 @@ function DirectoryBranch(
     if (search && !nested) onSearchStatus?.(search, searchStatus);
   }, [search, searchStatus, nested, onSearchStatus]);
   async function remove() {
-    if (!id || !deleteEntry?.last_modified || deleting || deleteLock) return;
+    if (!id || !deleteEntry?.last_modified || deleting || deleteBlocked) return;
     const target = { connectionId: id, path: deleteEntry.path };
     setDeleting(true);
     setDeleteError("");
@@ -591,7 +598,7 @@ function DirectoryBranch(
               ? entry.path === selectedPath
               : notebook && entry.path === workspace.document?.path;
             const work = notebookLocks.get(entry.path);
-            const canRename = notebook && !!onRenameNotebook && entry.writable !== false && !busy && !work;
+            const canRename = notebook && !!onRenameNotebook && entry.writable !== false && !notebookBusy(entry) && !work;
             const Icon = directory ? Folder : notebook ? Notebook : File;
             const target = { connectionId: connection.id, path: entry.path };
             const openBeside =
@@ -774,7 +781,7 @@ function DirectoryBranch(
                             <ContextMenu.Item
                               className="project-menu-delete"
                               disabled={
-                                !!work || entry.writable === false || !entry.last_modified
+                                !!work || notebookBusy(entry) || entry.writable === false || !entry.last_modified
                               }
                               onSelect={() => {
                                 setDeleteError("");
@@ -846,7 +853,7 @@ function DirectoryBranch(
             <button
               type="button"
               className="button danger"
-              disabled={deleting || !!deleteLock}
+              disabled={deleting || deleteBlocked}
               onClick={() => void remove()}
             >
               {deleting && <Spinner />}Удалить

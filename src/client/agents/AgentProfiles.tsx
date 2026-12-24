@@ -17,7 +17,8 @@ import type {
   AgentProvider,
 } from "../../shared/agents";
 import AgentMcpSettingsEditor from "./AgentMcpSettings";
-import { api, json } from "../api";
+import AgentExecutablePicker from "./AgentExecutablePicker";
+import { api, json, type ApiRequestError } from "../api";
 import { ErrorBox } from "../components/UI";
 import { useAgentPortalContainer } from "./useAgentPortalContainer";
 
@@ -211,6 +212,7 @@ function ProfileEditor({
     setCommands((prev) => ({ ...prev, [provider]: value }));
   const [preview, setPreview] = useState("");
   const [error, setError] = useState("");
+  const [executablePaths, setExecutablePaths] = useState<string[]>();
   const [pending, setPending] = useState<"save" | "trust" | "delete" | null>(
     null,
   );
@@ -218,12 +220,13 @@ function ProfileEditor({
   const busy = pending !== null;
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  const commandInput = useRef<HTMLTextAreaElement>(null);
   const cancelDelete = useRef<HTMLButtonElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!busy && (preview || error))
+    if (!busy && (preview || error || executablePaths))
       feedback.current?.scrollIntoView?.({ block: "nearest" });
-  }, [busy, preview, error]);
+  }, [busy, preview, error, executablePaths]);
   const id = saved?.id;
   const savedProfile = profiles.find((p) => p.id === id) ?? saved;
   const mcpChanged =
@@ -245,6 +248,7 @@ function ProfileEditor({
     onBusyChange?.(true);
     setPending(kind);
     setError("");
+    setExecutablePaths(undefined);
     if (kind !== "delete") setPreview("");
     try {
       await action();
@@ -289,8 +293,16 @@ function ProfileEditor({
         }>(`/api/agent-profiles/${profile.id}/validate`, { method: "POST" });
         setPreview(`${validation.version}\n${validation.commandPreview}`);
       } catch (e) {
+        const failure = e as ApiRequestError;
+        if (
+          failure.code === "AGENT_EXECUTABLE_NOT_FOUND" &&
+          failure.executablePaths
+        ) {
+          setExecutablePaths(failure.executablePaths);
+          return;
+        }
         setError(
-          `Профиль сохранён. Проверка не прошла. ${(e as Error).message}`,
+          `Профиль сохранён. Проверка не прошла. ${failure.message}`,
         );
       }
     });
@@ -351,10 +363,12 @@ function ProfileEditor({
               ? `Команда запуска · ${providers[provider]}`
               : "Команда запуска"}
             <textarea
+              ref={commandInput}
               value={command}
               maxLength={16384}
               onChange={(e) => {
                 setCommand(e.target.value);
+                setExecutablePaths(undefined);
                 setPreview("");
                 setError("");
               }}
@@ -362,6 +376,19 @@ function ProfileEditor({
               spellCheck={false}
             />
           </label>
+          {executablePaths && !editingMcp && (
+            <div ref={feedback}>
+              <AgentExecutablePicker
+                command={command}
+                paths={executablePaths}
+                onChange={(updated) => {
+                  setCommand(updated);
+                  setExecutablePaths(undefined);
+                  commandInput.current?.focus();
+                }}
+              />
+            </div>
+          )}
           <AgentMcpSettingsEditor
             key={provider}
             profileId={
@@ -426,6 +453,7 @@ function ProfileEditor({
             disabled={busy}
             onClick={() => {
               setError("");
+              setExecutablePaths(undefined);
               setDeleting(true);
             }}
           >

@@ -35,6 +35,7 @@ import { slideWork } from "./agent-work";
 import { PresentationGridSettings } from "./PresentationGrid";
 import PresentationThumbnail from "./PresentationThumbnail";
 import ColorPicker from "../colors/ColorPicker";
+import { useLocalColorHistory } from "../colors/color-edit";
 import "./presentation-slides.css";
 
 const noSlides: PresentationSlide[] = [];
@@ -156,6 +157,23 @@ export default function PresentationSlides({
   const [gradientAngle, setGradientAngle] = useState(
     String(PRESENTATION_GRADIENT_ANGLE),
   );
+  const colors = { background, gradientEnd };
+  const setColor = { background: setBackground, gradientEnd: setGradientEnd };
+  const colorHistory = useLocalColorHistory<{
+    field: keyof typeof colors;
+    value: string;
+  }>(
+    dialog?.action === "edit",
+    ({ field, value }, expected) => {
+      if (colors[field] !== expected.value) return false;
+      setColor[field](value);
+      return true;
+    },
+  );
+  function changeColor(field: keyof typeof colors, value: string) {
+    colorHistory.record({ field, value: colors[field] }, { field, value });
+    setColor[field](value);
+  }
   const backgroundColor = background.trim();
   const endColor = gradientEnd.trim();
   const angle = Number(gradientAngle);
@@ -689,6 +707,7 @@ export default function PresentationSlides({
           <Dialog.Overlay className="board-dialog-overlay" />
           <Dialog.Content
             className="board-dialog"
+            onKeyDownCapture={colorHistory.onKeyDownCapture}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               if (!openMenuRef.current) focusThumbnail();
@@ -736,7 +755,7 @@ export default function PresentationSlides({
                     hexLabel="Код цвета фона"
                     value={background}
                     fallback={dialog.slide.background}
-                    onChange={setBackground}
+                    onChange={(value) => changeColor("background", value)}
                   />
                   <label className="presentation-gradient-toggle">
                     <input
@@ -759,7 +778,7 @@ export default function PresentationSlides({
                           dialog.slide.backgroundGradient?.endColor ??
                           defaultEndColor
                         }
-                        onChange={setGradientEnd}
+                        onChange={(value) => changeColor("gradientEnd", value)}
                       />
                       <div className="presentation-gradient-preview">
                         <label>

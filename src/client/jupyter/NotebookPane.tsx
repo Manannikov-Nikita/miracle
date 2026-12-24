@@ -76,6 +76,31 @@ export function NotebookPane({
   };
   const { document, connection, busy, error } = workspace;
   const readOnly = document?.writable === false;
+  const completion = workspace.runCompletion;
+  const wasVisible = useRef(false);
+  useEffect(() => {
+    const alreadyVisible = wasVisible.current;
+    wasVisible.current = active && visible;
+    if (!active || !visible || !completion) return;
+    // Opening a background result acknowledges it. A result that arrives
+    // in the visible pane gets a brief highlight, even in a split layout.
+    if (!alreadyVisible && !window.document.hidden) {
+      completion.dismiss();
+      return;
+    }
+    let timer: number | undefined;
+    const update = () => {
+      window.clearTimeout(timer);
+      timer = window.document.hidden ? undefined : window.setTimeout(completion.dismiss, 3000);
+    };
+    update();
+    window.document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearTimeout(timer);
+      window.document.removeEventListener("visibilitychange", update);
+      if (timer !== undefined) completion.dismiss();
+    };
+  }, [active, visible, completion]);
   return (
     <div className="jupyter-editor-stack">
       {document && active && connection && (
@@ -210,8 +235,8 @@ interface CellRowProps {
   editing: boolean;
   showMarkdown: boolean;
   cellWork: ReturnType<NotebookWorkspace["cellWorkAt"]>;
-  agentRun?: "running" | "queued";
-  queued: boolean;
+  agentRun?: "preparing" | "running" | "queued";
+  pending?: "preparing" | "queued";
   running: boolean;
   sourceWritable: boolean;
   writable: boolean;
@@ -227,7 +252,7 @@ interface CellRowProps {
 
 const NotebookCellRow = memo(function NotebookCellRow({
   near, visible,
-  cell, index, cellId, isSelected, editing, showMarkdown, cellWork, queued, running, agentRun,
+  cell, index, cellId, isSelected, editing, showMarkdown, cellWork, pending, running, agentRun,
   sourceWritable, writable, runDisabled, markdownDisabled, kernelGeneration,
   notebookName, markdownLocation, saveFromOutput, toggleOutput, actions, sqlSource, sqlFormat,
 }: CellRowProps) {
@@ -309,8 +334,11 @@ const NotebookCellRow = memo(function NotebookCellRow({
                 : (cell.execution_count ?? " ")}
               ]
             </code>
-            {agentRun && <span role="status">{agentRun === "running" ? "Выполняет агент" : "Запуск агента в очереди"}</span>}
-            {queued && <span role="status">В очереди</span>}
+            {agentRun && <span role="status">{
+              agentRun === "running" ? "Выполняет агент" :
+              agentRun === "preparing" ? "Агент готовит запуск" : "Запуск агента в очереди"
+            }</span>}
+            {pending && <span role="status">{pending === "preparing" ? "Подготовка запуска" : "В очереди"}</span>}
             {isSelected && sourceWritable && !sqlFormat.disabled && sqlCommand && (
               <IconButton
                 label="Форматировать SQL в тройных кавычках (⌥⌘L / Ctrl+Alt+L)"
@@ -320,7 +348,7 @@ const NotebookCellRow = memo(function NotebookCellRow({
                 <TextAlignLeft size={15} />
               </IconButton>
             )}
-            {queued ? (
+            {pending ? (
               <IconButton label={"Отменить запуск ячейки " + (index + 1)}
                 onClick={() => void actions.current.workspace.cancelQueuedCell(index)}>
                 <X size={14} />
@@ -471,7 +499,8 @@ function NotebookCells({
   const advancingRunFocus = useRef(false);
   const runViewIndex = runView ? keys.indexOf(runView.key) : -1;
   const preserveRunView = runViewIndex >= 0 && cells[runViewIndex]?.outputs !== runView?.outputs;
-  const runViewPending = workspace.runningCell === runViewIndex || workspace.queuedCells.includes(runViewIndex);
+  const runViewPending = workspace.runningCell === runViewIndex || workspace.preparingCell === runViewIndex ||
+    workspace.queuedCells.includes(runViewIndex);
   const pendingClipboard = useRef<{
     key: string;
     command: ClipboardCommand;
@@ -964,7 +993,7 @@ function NotebookCells({
     >
       {visibleCells.map((cell, index) => {
         const isSelected = index === selected;
-        const queued = queuedCells.has(index), running = workspace.runningCell === index;
+        const running = workspace.runningCell === index;
         const agentRun = agentRuns[index];
         const cellWork = workspace.cellWorkAt(index);
         return (
@@ -983,7 +1012,7 @@ function NotebookCells({
             showMarkdown={cell.cell_type === "markdown" && index !== editingMarkdown}
             cellWork={cellWork}
             agentRun={agentRun}
-            queued={queued}
+            pending={workspace.preparingCell === index ? "preparing" : queuedCells.has(index) ? "queued" : undefined}
             running={running}
             sourceWritable={writable && !cellWork}
             writable={writable}

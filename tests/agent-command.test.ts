@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { replaceAgentExecutable } from "../src/shared/agent-command";
 import {
   parseAgentCommand,
   buildAgentCommand,
@@ -17,6 +18,43 @@ describe("agent command", () => {
       args: ["--model", "a b", ""],
       env: { MODE: "local mode" },
     });
+  });
+  it.each([
+    ["", "codex", ""],
+    [
+      "  MODE='local mode'\tA=launcher  ",
+      "launcher",
+      " agent codex --model 'a b'  ",
+    ],
+    ['TAG="🚀" ', "'/old path/my cli'", "\t--model \"a b\" ''"],
+    ["  ", "my\\ cli", " agent claude"],
+    ["A=1 ", 'laun"ch"er', "  agent codex"],
+    ["A=1 ", "/usr/bin/env", " -u REMOVE MODE=local node '/path to/cli.js'"],
+  ])("locates just the executable in %s%s%s", (before, program, after) => {
+    const command = before + program + after;
+    const updated = replaceAgentExecutable(command, "/new path/cli");
+    expect(updated).toBe(before + "'/new path/cli'" + after);
+    expect(parseAgentCommand(updated)).toEqual({
+      ...parseAgentCommand(command),
+      executable: "/new path/cli",
+    });
+  });
+  it.each(["MODE=local", "'' codex", "codex | cat", 'codex "open'])(
+    "rejects an invalid command before offering a replacement for %s",
+    (command) => {
+      expect(() => replaceAgentExecutable(command, "/new/path")).toThrow();
+    },
+  );
+  it("preserves special characters as part of the selected file name", () => {
+    const path = "/Users/demo/Tool's $CLI; agent";
+    const command = replaceAgentExecutable("launcher agent codex", path);
+    expect(parseAgentCommand(command)).toEqual({
+      executable: path,
+      args: ["agent", "codex"],
+      env: {},
+    });
+    expect(() => replaceAgentExecutable("codex", "/bad\npath")).toThrow();
+    expect(() => replaceAgentExecutable("codex", "relative/path")).toThrow();
   });
   it.each([
     "codex | cat",
