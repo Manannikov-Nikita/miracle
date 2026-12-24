@@ -20,10 +20,18 @@ beforeEach(async () => {
 });
 afterEach(() => rm(root, { recursive: true, force: true }));
 
-async function fixture(embeddedVersion = version) {
+async function fixture(embeddedVersion = version, includeRuntime = true) {
   const stage = join(root, name);
   await mkdir(join(stage, "dist"), { recursive: true });
   await writeFile(join(stage, "dist", "fixture"), "shared web assets");
+  if (includeRuntime) {
+    await mkdir(join(stage, "runtime", "bin"), { recursive: true });
+    await writeFile(join(stage, "runtime", "bin", "node"), "bundled node");
+  }
+  await mkdir(join(stage, "node_modules"));
+  await writeFile(join(stage, "node_modules", "fixture"), "dependency");
+  await writeFile(join(stage, "LICENSE"), "license");
+  await writeFile(join(stage, "THIRD_PARTY_NOTICES.md"), "notices");
   await writeFile(join(stage, "install.mjs"), "CLI only");
   await writeFile(
     join(stage, "package.json"),
@@ -42,7 +50,17 @@ it("reuses the verified archive and extracts only desktop runtime files", async 
   expect(await readFile(join(stage, "dist", "fixture"), "utf8")).toBe(
     "shared web assets",
   );
+  expect(await readFile(join(stage, "runtime", "bin", "node"), "utf8")).toBe("bundled node");
+  expect(await readFile(join(stage, "node_modules", "fixture"), "utf8")).toBe("dependency");
+  expect(await readFile(join(stage, "LICENSE"), "utf8")).toBe("license");
+  expect(await readFile(join(stage, "THIRD_PARTY_NOTICES.md"), "utf8")).toBe("notices");
   expect(existsSync(join(stage, "install.mjs"))).toBe(false);
+});
+
+it("rejects an incomplete CLI archive even if its checksum matches", async () => {
+  await fixture(version, false);
+  await expect(extractDesktopRuntime(archive, work, version, target))
+    .rejects.toThrow(/runtime: not found in archive/);
 });
 
 it("requires the right version, target and checksum before extracting", async () => {
