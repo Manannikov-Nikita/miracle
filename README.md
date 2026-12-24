@@ -8,7 +8,7 @@ Miracle — локальная среда для работы с данными.
 
 ## Быстрый старт
 
-**[Miracle 0.26.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.26.0)** доступен как [настольное приложение](docs/desktop.md) и как локальный сервер с интерфейсом в браузере.
+**[Miracle 0.26.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.26.1)** доступен как [настольное приложение](docs/desktop.md) и как локальный сервер с интерфейсом в браузере.
 
 - **Mac с Apple Silicon.** [Установите Miracle.app](docs/desktop.md#macos-на-apple-silicon) и выберите папку проекта. Сервер уже внутри приложения.
 - **Windows x64.** [Установите CLI в WSL 2](docs/desktop.md#windows-x64-с-wsl-2), распакуйте ZIP для Windows и запустите `Miracle.exe`.
@@ -71,7 +71,7 @@ Miracle хранит данные проекта локально. При обр
 
 Перед обновлением сохраните изменения и [сделайте резервную копию](docs/local-installation.md#резервное-копирование-и-восстановление). Команда `backup` сохраняет базу Miracle, ключ и зарегистрированные документы. Обычные файлы проекта скопируйте отдельно.
 
-Для обновления **с CLI 0.25.3 или 0.26.0-beta.1** выполните эти команды в папке проекта.
+Чтобы перейти с CLI **0.26.0** или **0.26.1-beta.1** на стабильную **0.26.1**, выполните команды в папке проекта.
 
 ```sh
 miracle stop
@@ -80,7 +80,7 @@ miracle update --check
 miracle update
 ```
 
-Для перехода **с CLI 0.26.1-beta.1** [используйте установщик 0.26.0](docs/local-installation.md#переход-на-0260). Команда `miracle update` в этой бете считает 0.26.0 более ранней версией. [Как обновить Desktop](docs/desktop.md#обновление-desktop).
+Для перехода с бета-версии на стабильную используйте команду без флага `--beta`. [Как обновить Desktop](docs/desktop.md#обновление-desktop).
 
 [Установка и восстановление](docs/local-installation.md) · [Эксплуатация](docs/operations.md) · [Тестовый стенд](docs/test-stand.md) · [Безопасность](SECURITY.md) · [Сообщить об ошибке](https://github.com/Manannikov-Nikita/miracle/issues/new/choose)
 
