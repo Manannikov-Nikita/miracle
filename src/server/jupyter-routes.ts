@@ -72,6 +72,26 @@ export function registerJupyterRoutes(
     await runtime.deleteFile(id, path, expectedLastModified);
     return { ok: true };
   });
+  app.post(base + "/directories", async (req) => {
+    const { id } = params(req);
+    const { path } = z.object({ path: pathInput }).parse(req.body);
+    return runtime.createDirectory(id, path);
+  });
+  app.patch(base + "/directories", async (req) => {
+    const { id } = params(req);
+    const { path, name, expectedLastModified } = z.object({
+      path: pathInput, name: z.string(), expectedLastModified: z.string().min(1).max(128),
+    }).parse(req.body);
+    return runtime.renameDirectory(id, path, name, expectedLastModified);
+  });
+  app.delete(base + "/directories", async (req) => {
+    const { id } = params(req);
+    const { path, expectedLastModified } = z.object({
+      path: pathInput, expectedLastModified: z.string().min(1).max(128),
+    }).parse(req.query);
+    await runtime.deleteDirectory(id, path, expectedLastModified);
+    return { ok: true };
+  });
   app.post(base + "/files", async (req) => {
     const { id } = params(req);
     const { path } = z.object({ path: filePath }).parse(req.body);
@@ -103,6 +123,15 @@ export function registerJupyterRoutes(
       .header("X-Content-Type-Options", "nosniff")
       .type("application/octet-stream")
       .send(asset);
+  });
+  app.post(base + "/files/download", async (req, reply) => {
+    const { id } = params(req);
+    const { path, directory } = z.object({ path: filePath, directory: pathInput }).parse(req.body);
+    const controller = new AbortController();
+    reply.raw.once("close", () => controller.abort());
+    const file = await runtime.downloadToProject(id, path, directory, controller.signal);
+    reply.code(201);
+    return file;
   });
   app.get(base + "/search", async (req, reply) => {
     const { id } = params(req);

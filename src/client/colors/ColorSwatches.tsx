@@ -1,6 +1,8 @@
 import { createContext, useContext, useState } from "react";
 import { CHART_PALETTES } from "../../shared/chart-appearance";
+import { themeBaseColors } from "../../shared/color-roles";
 import type { CustomChartPalette } from "../../shared/types";
+import { useThemeInk } from "../appearance";
 import { Select } from "../components/Select";
 import { normalizeHex } from "./color-values";
 import type { SavedColor } from "./saved-colors";
@@ -10,21 +12,15 @@ export const ColorPaletteContext = createContext<CustomChartPalette | null>(
   null,
 );
 
-const BASE_COLORS = [
-  "#ffffff",
-  "#dbeafe",
-  "#dcfce7",
-  "#fef3c7",
-  "#fee2e2",
-  "#172033",
-  "#000000",
-  "#3b82f6",
-  "#22c55e",
-  "#f59e0b",
-  "#ef4444",
-  "#a78bfa",
-];
+export type DefaultColor = {
+  label: string;
+  color: string;
+  selected: boolean;
+  onSelect: () => void;
+};
 
+// The first column holds the field's default and/or the transparent swatch.
+const BASE_COLUMNS = 7;
 function Swatches({
   label,
   colors,
@@ -32,6 +28,8 @@ function Swatches({
   select,
   name,
   transparentLabel,
+  defaultOption,
+  columns = colors.length === 5 ? 5 : 6,
 }: {
   label: string;
   colors: string[];
@@ -39,39 +37,30 @@ function Swatches({
   select: (color: string) => void;
   name: (hex: string, index: number) => string;
   transparentLabel?: string;
+  defaultOption?: DefaultColor;
+  columns?: number;
 }) {
-  const columns = transparentLabel ? 7 : colors.length === 5 ? 5 : 6;
   return (
     <div
       className="miracle-color-swatches"
       role="group"
       aria-label={label}
-      style={{
-        gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-      }}
+      style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
     >
-      {transparentLabel && (
-        <button
-          type="button"
-          className="miracle-color-swatch is-transparent"
-          aria-label={transparentLabel}
-          title={transparentLabel}
-          aria-pressed={current === "transparent"}
-          onClick={() => select("transparent")}
-        />
-      )}
       {colors.map((hex, index) => {
-        const title = name(hex.toUpperCase(), index);
+        const option = index === 0 ? defaultOption : undefined;
+        const transparent = hex === "transparent";
+        const title = transparent ? transparentLabel : option?.label ?? name(hex.toUpperCase(), index);
         return (
           <button
             key={index}
             type="button"
-            className="miracle-color-swatch"
+            className={`miracle-color-swatch${transparent ? " is-transparent" : ""}`}
             aria-label={title}
-            title={title}
-            aria-pressed={current === normalizeHex(hex)}
-            style={{ backgroundColor: hex }}
-            onClick={() => select(hex)}
+            title={option ? `${title} · ${hex.toUpperCase()}` : title}
+            aria-pressed={option ? option.selected : current === (transparent ? hex : normalizeHex(hex))}
+            style={transparent ? undefined : { backgroundColor: hex }}
+            onClick={option ? option.onSelect : () => select(hex)}
           />
         );
       })}
@@ -85,13 +74,21 @@ export function ColorSwatches({
   saved,
   paletteId,
   transparentLabel,
+  defaultOption,
 }: {
   current: string | null;
   select: (color: string) => void;
   saved: SavedColor[];
   paletteId?: string;
   transparentLabel?: string;
+  defaultOption?: DefaultColor;
 }) {
+  const { theme, text } = useThemeInk();
+  const baseColors = [defaultOption?.color ?? text, ...themeBaseColors(theme).map(item => item.color)];
+  if (transparentLabel) {
+    baseColors[BASE_COLUMNS] = defaultOption ? "transparent" : text;
+    if (!defaultOption) baseColors[0] = "transparent";
+  }
   const active = useContext(ColorPaletteContext);
   const { palettes } = useSavedPalettes();
   const [selected, setSelected] = useState<string>();
@@ -156,7 +153,9 @@ export function ColorSwatches({
         <span className="miracle-color-section-label">Базовые цвета</span>
         <Swatches
           label="Базовые цвета"
-          colors={BASE_COLORS}
+          colors={baseColors}
+          columns={BASE_COLUMNS}
+          defaultOption={defaultOption}
           transparentLabel={transparentLabel}
           name={(hex) => `Базовый цвет ${hex}`}
           current={current}

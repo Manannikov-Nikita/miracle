@@ -49,6 +49,15 @@ describe("MCP diagnostics", () => {
     expect(diagnostic.error).not.toContain("USER_INPUT_SHOULD_STAY_PRIVATE");
   });
 
+  it("points board authors to the palette without echoing invalid role names", () => {
+    const result = textStyleSchema.safeParse({ textColor: "role:PRIVATE" });
+    if (result.success) throw Error("Expected invalid color role");
+    const message = toolDiagnostic(owner(), result.error, "board_patch").error;
+    expect(message).toContain("get_color_palette");
+    expect(message).toContain("#RRGGBB");
+    expect(message).not.toContain("PRIVATE");
+  });
+
   it("shows allowed text fields without reflecting unknown keys", () => {
     const result = z
       .object({ textStyle: textStyleSchema, textRuns: z.array(textStyleRunSchema) })

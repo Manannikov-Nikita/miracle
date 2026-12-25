@@ -669,6 +669,23 @@ describe("board inspector settings integration", () => {
       expect(current.data.subtitleFontSize).toBe(1);
     },
   );
+  it("distinguishes an inherited Markdown background from transparent without resetting the font", async () => {
+    const textStyle = { background: "#ffffff", textColor: "#142536", fontSize: 17 };
+    await render({ ...fixture(), data: { kind: "markdown", title: "", textStyle } });
+    const press = (label: string) =>
+      click(document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!);
+    await press("Цвет · Фон");
+    const auto = document.querySelector<HTMLButtonElement>('[aria-label="Базовые цвета"] button')!;
+    expect(auto.title).toBe("Авто · #202225");
+    await press("Без заливки");
+    expect(current.data.textStyle).toEqual({ ...textStyle, background: "transparent" });
+    await click(auto);
+    expect(current.data.textStyle).toEqual({ textColor: "#142536", fontSize: 17 });
+    await press("Закрыть выбор цвета");
+    await press("Цвет · Цвет текста");
+    await press("Авто");
+    expect(current.data.textStyle).toEqual({ fontSize: 17 });
+  });
   it("edits and restores independent heading colors without changing the table layout", async () => {
     const node = fixture("table");
     await render(node);
@@ -681,7 +698,10 @@ describe("board inspector settings integration", () => {
     await click(document.querySelectorAll<HTMLButtonElement>(".miracle-color-swatch")[1]);
     expect(current.data.subtitleColor).toMatch(/^#[a-f0-9]{6}$/i);
     expect(current.data.subtitleColor).not.toEqual(current.data.titleColor);
-    await click(document.querySelector<HTMLButtonElement>(".miracle-color-no-fill")!);
+    const reset = document.querySelector<HTMLButtonElement>('[aria-label="Базовые цвета"] button')!;
+    expect(reset.getAttribute("aria-label")).toBe("Авто");
+    expect(reset.title).toContain("#A9ADB1");
+    await click(reset);
     expect(current.data.subtitleColor).toBeUndefined();
     expect(current.data.titleColor).toBeDefined();
     expect(current.data.table).toEqual(node.data.table);
@@ -692,16 +712,22 @@ describe("board inspector settings integration", () => {
     await render(node);
     await click(button("Вид"));
     await click(container.querySelector<HTMLElement>('summary[aria-label="Заголовки"]')!);
-    await click(tableAction("Фон заголовков"));
+    const background = tableAction("Фон заголовков");
+    expect(background.getAttribute("aria-description")).toBe("Авто");
+    expect(background.querySelector(".miracle-color-chip")).not.toBeNull();
+    await click(background);
     const picker = document.querySelector<HTMLElement>('[role="dialog"]')!;
-    const auto = picker.querySelector<HTMLButtonElement>(".miracle-color-no-fill")!;
+    const auto = picker.querySelector<HTMLButtonElement>('[aria-label="Базовые цвета"] button')!;
+    expect(auto.getAttribute("aria-label")).toBe("Авто");
+    expect(auto.title).toContain("#202225");
     expect(auto.getAttribute("aria-pressed")).toBe("true");
     expect(picker.textContent).not.toMatch(/Отмена|Применить/);
-    // White is the initial preview but must still be selectable as a fixed color.
+    // Reset stays on the inherited background even after a manual choice.
     for (const hex of ["#FFFFFF", "#EF4444"]) {
       await click(picker.querySelector<HTMLButtonElement>(`[aria-label="Базовый цвет ${hex}"]`)!);
       expect(current.data.table?.appearance).toEqual({ rowColor: "#123456", headerBackground: hex.toLowerCase() });
       expect(auto.getAttribute("aria-pressed")).toBe("false");
+      expect(auto.title).toContain("#202225");
       expect(picker.isConnected).toBe(true);
     }
     await click(auto);

@@ -3,7 +3,11 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Cell, ResultSet } from "../shared/types.js";
 import type { TableViewData } from "../shared/tableTypes.js";
-import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
+import {
+  CHART_POINT_LIMIT,
+  isCalendarHeatmap,
+} from "../shared/chart-appearance.js";
+import { calendarDayReader } from "../shared/chart-calendar.js";
 import { chartSpecSchema } from "../shared/board-schema.js";
 import { tableSpecSchema } from "../shared/table-schema.js";
 import { visualTableSpecSchema } from "../shared/visual-table.js";
@@ -19,6 +23,7 @@ import { createTableResponseCache } from "./table-response-cache.js";
 
 const querySchema = chartSpecSchema.pick({
   kind: true,
+  heatmapLayout: true,
   x: true,
   y: true,
   series: true,
@@ -47,6 +52,10 @@ export function projectChart(data: TableViewData, query: Input["query"]) {
     seriesIndex = index(series);
   const histogram = query.kind === "histogram";
   const count = !!query.countRows && !histogram && query.kind !== "scatter";
+  const calendarDay =
+    (count || analysis?.aggregate) && isCalendarHeatmap(query)
+      ? calendarDayReader()
+      : undefined;
   const metrics = count || histogram ? [] : [...new Set(y.map(index))];
   const indexes = [
     ...new Set([xIndex, seriesIndex, ...metrics].filter((i) => i >= 0)),
@@ -97,6 +106,15 @@ export function projectChart(data: TableViewData, query: Input["query"]) {
           "Для группировки по месяцам нужна дата в формате ГГГГ-ММ-ДД.",
         );
       values[0] = match[1] + "-01";
+    }
+    // Group timestamps by UTC day before aggregating and applying the point limit.
+    if (calendarDay) {
+      try {
+        values[0] = calendarDay(values[0]);
+      } catch (error) {
+        if (error instanceof Error) return empty(error.message);
+        throw error;
+      }
     }
     if (!count && !aggregate) {
       rows.push(values);

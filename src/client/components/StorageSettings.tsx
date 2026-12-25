@@ -13,6 +13,7 @@ import {
   type StorageUsage,
 } from "../../shared/storage-usage";
 import { api } from "../api";
+import { storageLabels as labels } from "./system-settings-search";
 import { ErrorBox, Spinner } from "./UI";
 import "./storage-settings.css";
 
@@ -66,82 +67,92 @@ function Breakdown({
   );
 }
 
-function Report({ usage }: { usage: StorageUsage }) {
+type StorageFilter = { matches?: (key: string) => boolean };
+
+function Report({ usage, matches }: StorageFilter & { usage: StorageUsage }) {
   const { disk, snapshots, database, partial } = usage;
+  const show = (key: keyof typeof labels) =>
+    !matches || matches("overview") || matches(key);
   const total =
     disk.project.bytes + disk.database + disk.auxiliary + disk.cache;
   const used =
     snapshots.pinned.bytes + snapshots.active.bytes + snapshots.temporary.bytes;
   return (
     <>
-      <div className="storage-group">
-        <h4>
-          Размер файлов{" "}
-          <strong>
-            {partial && "≥ "}
-            {size(total)}
-          </strong>
-        </h4>
-        <Breakdown
-          capacity={total}
-          rows={[
-            ["Локальные файлы из проводника", disk.project],
-            ["База SQLite", disk.database],
-            ["Журнал SQLite и служебные файлы", disk.auxiliary],
-            ["Кэш снимков DuckDB", disk.cache],
-          ]}
-        />
-        {partial && (
-          <p className="storage-warning" role="status">
-            Размер указан частично. Некоторые папки недоступны или достигнут
-            предел обхода.
+      {show("disk") && (
+        <div className="storage-group">
+          <h4>
+            {labels.disk.title}{" "}
+            <strong>
+              {partial && "≥ "}
+              {size(total)}
+            </strong>
+          </h4>
+          <Breakdown
+            capacity={total}
+            rows={[
+              [labels.disk.project, disk.project],
+              [labels.disk.database, disk.database],
+              [labels.disk.auxiliary, disk.auxiliary],
+              [labels.disk.cache, disk.cache],
+            ]}
+          />
+          {partial && (
+            <p className="storage-warning" role="status">
+              Размер указан частично. Некоторые папки недоступны или достигнут
+              предел обхода.
+            </p>
+          )}
+        </div>
+      )}
+      {show("snapshots") && (
+        <div className="storage-group">
+          <h4>
+            {labels.snapshots.title}
+            <strong>
+              {size(used)} из {size(snapshots.quotaBytes)}
+            </strong>
+          </h4>
+          <Breakdown
+            capacity={snapshots.quotaBytes}
+            rows={[
+              [labels.snapshots.pinned, snapshots.pinned],
+              [labels.snapshots.active, snapshots.active],
+              [labels.snapshots.temporary, snapshots.temporary],
+            ]}
+          />
+          {used >= snapshots.quotaBytes && (
+            <p className="storage-warning" role="status">
+              Квота снимков исчерпана.
+            </p>
+          )}
+          <p className="color-settings-note">
+            Снимки уже входят в размер базы и её журнала. Квота учитывает объём
+            результатов SQL. Miracle каждый час удаляет временные снимки старше
+            24 часов. SQLite может повторно использовать освободившееся место
+            без уменьшения файла.
           </p>
-        )}
-      </div>
-      <div className="storage-group">
-        <h4>
-          Снимки SQL
-          <strong>
-            {size(used)} из {size(snapshots.quotaBytes)}
-          </strong>
-        </h4>
-        <Breakdown
-          capacity={snapshots.quotaBytes}
-          rows={[
-            ["В досках, презентациях и Markdown", snapshots.pinned],
-            ["В активных и приостановленных запросах", snapshots.active],
-            ["Временные", snapshots.temporary],
-          ]}
-        />
-        {used >= snapshots.quotaBytes && (
-          <p className="storage-warning" role="status">
-            Квота снимков исчерпана.
+        </div>
+      )}
+      {show("database") && (
+        <details className="storage-more" open={matches?.("database")}>
+          <summary>{labels.database.title}</summary>
+          <Breakdown
+            rows={[
+              [labels.database.images, database.images],
+              [labels.database.messages, database.messages],
+              [labels.database.documents, database.documents],
+              [labels.database.history, database.history],
+              [labels.database.metadata, database.metadata],
+              [labels.database.reusable, database.reusable],
+            ]}
+          />
+          <p className="color-settings-note">
+            Здесь показан объём основных данных без индексов и служебной
+            информации SQLite.
           </p>
-        )}
-        <p className="color-settings-note">
-          Снимки уже входят в размер базы и её журнала. Квота учитывает объём
-          результатов SQL. Miracle каждый час удаляет временные снимки старше 24
-          часов. SQLite может повторно использовать освободившееся место без
-          уменьшения файла.
-        </p>
-      </div>
-      <details className="storage-more">
-        <summary>Другие данные внутри SQLite</summary>
-        <Breakdown
-          rows={[
-            ["Изображения в чатах и на досках", database.images],
-            ["Сообщения и контекст агента", database.messages],
-            ["Доски, запросы и документы редактора", database.documents],
-            ["История изменений проекта и запусков SQL", database.history],
-            ["Кэш метаданных подключений", database.metadata],
-            ["Доступно для повторного использования", database.reusable],
-          ]}
-        />
-        <p className="color-settings-note">
-          Здесь показан объём основных данных без индексов и служебной
-          информации SQLite.
-        </p>
-      </details>
+        </details>
+      )}
     </>
   );
 }
@@ -150,44 +161,43 @@ function cleanupOptions({ snapshots, database, disk, compact }: StorageUsage) {
   const { temporary } = snapshots;
   return {
     temporary: {
-      title: "Временные снимки SQL",
-      caption: "Результаты без закрепления · " + format.format(temporary.count),
+      ...labels.temporary,
+      caption:
+        labels.temporary.caption + " · " + format.format(temporary.count),
       available: temporary.count > 0,
       volume: size(temporary.bytes),
       warning:
         "Строки пропадут без возможности отмены. Ссылки из чатов, открытых вкладок и несохранённых отчётов могут перестать работать. Сохраните нужное на доске или в Markdown. При повторном запуске SQL данные могут отличаться.",
-      confirm: "Удалить снимки",
       done:
         "Временные снимки удалены. В квоте SQL освободилось " +
         size(temporary.bytes) +
         ". Размер файла базы может остаться прежним.",
     },
     duckdb: {
-      title: "Кэш снимков DuckDB",
-      caption: "Временные таблицы из сохранённых результатов",
+      ...labels.duckdb,
       available: disk.cache > 0,
       volume: size(disk.cache),
       warning:
         "Запросы к временным таблицам перестанут работать. Попросите агента создать таблицы заново из исходных снимков. Для удалённых снимков придётся повторить SQL.",
-      confirm: "Удалить таблицы",
       done: "Временные таблицы DuckDB удалены. Исходные снимки сохранены.",
     },
     metadata: {
-      title: "Кэш схем подключений",
-      caption: "Сведения о схемах, таблицах и столбцах",
+      ...labels.metadata,
       available: database.metadata > 0,
       volume: size(database.metadata),
       warning:
         "При следующей загрузке структуры и подсказок понадобится доступ к источнику. Без подключения часть подсказок будет недоступна. Настройки и пароли сохранятся.",
-      confirm: "Очистить кэш",
       done: "Кэш схем очищен. Сведения загрузятся при обращении к источнику.",
     },
     compact: {
-      title: "Сжатие базы SQLite",
+      ...labels.compact,
       caption:
-        "Свободные страницы · " +
+        labels.compact.caption +
+        " · " +
         size(database.reusable) +
-        "   /   Журнал · " +
+        "   /   " +
+        labels.compact.journal +
+        " · " +
         size(compact.walBytes),
       available: database.reusable + compact.walBytes > 0,
       volume: "≈ " + size(compact.estimatedSavings),
@@ -199,7 +209,6 @@ function cleanupOptions({ snapshots, database, disk, compact }: StorageUsage) {
             " свободного места."
           : "") +
         " Итоговый размер зависит от содержимого журнала.",
-      confirm: "Сжать базу",
       done: "Сжатие завершено.",
     },
   };
@@ -207,11 +216,13 @@ function cleanupOptions({ snapshots, database, disk, compact }: StorageUsage) {
 
 function Cleanup({
   usage,
+  actions,
   busy,
   onCancel,
   onConfirm,
 }: {
   usage: StorageUsage;
+  actions: readonly StorageAction[];
   busy: boolean;
   onCancel: () => void;
   onConfirm: (action: StorageAction) => void;
@@ -223,7 +234,7 @@ function Cleanup({
     <>
       <div className="color-settings-heading">
         <div>
-          <h3>Очистка хранилища</h3>
+          <h3>{labels.cleanup.title}</h3>
           <p>
             Выберите одно действие. Файлы проекта, чаты, история SQL,
             закреплённые снимки и результаты активных или приостановленных
@@ -236,15 +247,15 @@ function Cleanup({
           onClick={onCancel}
           disabled={busy}
         >
-          <ArrowLeft size={15} /> К обзору
+          <ArrowLeft size={15} /> {labels.cleanup.back}
         </button>
       </div>
       <div
         className="storage-options"
         role="radiogroup"
-        aria-label="Что очистить"
+        aria-label={labels.cleanup.prompt}
       >
-        {storageActions.map((action) => {
+        {actions.map((action) => {
           const option = options[action];
           return (
             <label key={action}>
@@ -271,7 +282,7 @@ function Cleanup({
             <div>
               <Warning size={18} />
               <div>
-                <strong>Что изменится</strong>
+                <strong>{labels.cleanup.review}</strong>
                 <p>{choice.warning}</p>
               </div>
             </div>
@@ -282,7 +293,7 @@ function Cleanup({
                 onClick={onCancel}
                 disabled={busy}
               >
-                Отмена
+                {labels.cleanup.cancel}
               </button>
               <button
                 type="button"
@@ -301,7 +312,7 @@ function Cleanup({
           </>
         ) : (
           <p className="color-settings-note">
-            {storageActions.some((action) => options[action].available)
+            {actions.some((action) => options[action].available)
               ? "После удаления снимков или кэша схем место внутри базы можно использовать повторно. Чтобы уменьшить файл на диске, отдельно сожмите базу."
               : "Сейчас здесь нечего очищать."}
           </p>
@@ -311,12 +322,12 @@ function Cleanup({
   );
 }
 
-export default function StorageSettings() {
+export default function StorageSettings({ matches }: StorageFilter) {
   const [usage, setUsage] = useState<StorageUsage>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error>();
   const [attempt, setAttempt] = useState(0);
-  const [review, setReview] = useState(false);
+  const [review, setReview] = useState<readonly StorageAction[]>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; before?: number }>();
   const saved =
@@ -349,7 +360,7 @@ export default function StorageSettings() {
       );
     } finally {
       setBusy(false);
-      setReview(false);
+      setReview(undefined);
     }
   }
 
@@ -374,16 +385,23 @@ export default function StorageSettings() {
     return () => controller.abort();
   }, [attempt]);
 
-  if (review && usage)
+  const actions =
+    !matches || matches("cleanup")
+      ? storageActions
+      : storageActions.filter(matches);
+  const canReview = actions.length > 0;
+  if (review && usage && (busy || review.join() === actions.join()))
     return (
       <Cleanup
+        actions={review}
         usage={usage}
         busy={busy}
-        onCancel={() => setReview(false)}
+        onCancel={() => setReview(undefined)}
         onConfirm={confirm}
       />
     );
 
+  const preview = matches && canReview && usage && cleanupOptions(usage);
   return (
     <>
       <div className="color-settings-heading">
@@ -404,19 +422,21 @@ export default function StorageSettings() {
             }}
           >
             {loading ? <Spinner /> : <ArrowClockwise size={15} />}
-            {error ? "Повторить" : "Обновить"}
+            {error ? labels.overview.retry : labels.overview.refresh}
           </button>
-          <button
-            type="button"
-            className="button"
-            disabled={loading || !!error || !usage}
-            onClick={() => {
-              setNotice(undefined);
-              setReview(true);
-            }}
-          >
-            <Broom size={15} /> Очистить…
-          </button>
+          {canReview && (
+            <button
+              type="button"
+              className="button"
+              disabled={loading || !!error || !usage}
+              onClick={() => {
+                setNotice(undefined);
+                setReview(actions);
+              }}
+            >
+              <Broom size={15} /> {labels.cleanup.open}
+            </button>
+          )}
         </div>
       </div>
       {notice && (
@@ -432,7 +452,25 @@ export default function StorageSettings() {
         </div>
       )}
       {error && <ErrorBox error={error} />}
-      {usage && <Report usage={usage} />}
+      {preview && (
+        <section className="storage-group">
+          <h4>{labels.cleanup.title}</h4>
+          <div className="storage-breakdown">
+            <dl>
+              {actions.map((action) => (
+                <div key={action}>
+                  <dt>
+                    {preview[action].title}{" "}
+                    <span>· {preview[action].caption}</span>
+                  </dt>
+                  <dd>{preview[action].volume}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </section>
+      )}
+      {usage && <Report usage={usage} matches={matches} />}
     </>
   );
 }

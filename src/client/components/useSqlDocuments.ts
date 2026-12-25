@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFileAutosave } from "../use-file-autosave";
 import { disposeEditorModel, getEditorModel } from "./DeferredEditor";
 import { createSqlModelRetention } from "./sql-model-retention";
+import type { TabStatus } from "./TabStatus";
 import type {
   DateRangeOptions,
   QueryRun,
@@ -54,6 +55,9 @@ import {
   placeSqlDocument,
   readSqlColumnLayout,
   remapSqlDocument,
+  SQL_COLUMN_IDS,
+  sqlColumnValues,
+  sqlDocumentColumn,
   type SqlDocumentDrop,
   type SqlColumnId,
 } from "./sql-column-layout";
@@ -61,6 +65,19 @@ import type {
   SqlExplorerEditor,
   SqlWorkspaceProps as Props,
 } from "./sql-workspace-types";
+
+const queryStatuses = {
+  running: { state: "running", label: "Запрос выполняется" },
+  paused: { state: "paused", label: "Серия приостановлена" },
+  cancelling: { state: "cancelling", label: "Остановка запроса" },
+  completed: { state: "success", label: "Запрос выполнен" },
+  failed: { state: "error", label: "Ошибка запроса" },
+  cancelled: { state: "cancelled", label: "Запрос отменён" },
+  interrupted: { state: "interrupted", label: "Запрос прерван" },
+} satisfies Record<QueryRun["status"], TabStatus>;
+const inProgress = (run?: QueryRun) =>
+  run?.status === "running" || run?.status === "cancelling" || run?.status === "paused";
+
 function loadTabs(key: string): Tab[] {
   try {
     const stored = JSON.parse(localStorage.getItem(key) || "[]");
@@ -192,11 +209,14 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       localStorage.getItem(activeStorage) ??
         localStorage.getItem(storage + ":active") ??
         "",
+      p.columns?.hosts.length ?? 1,
     ),
   );
   const placementRef = useRef(placement);
   placementRef.current = placement;
-  const recent = useRef<[string[], string[]]>([[], []]);
+  const recent = useRef(sqlColumnValues(column =>
+    placement.selected[column] ? [placement.selected[column]] : [],
+  ));
   const columns = useRef(p.columns);
   columns.current = p.columns;
   const [focusRequest, setFocusRequest] = useState<{
@@ -218,23 +238,19 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       .current?.onSelectFile,
   ) => {
     const current = placementRef.current;
-    const other = column === 0 ? 1 : 0;
+    const previous = sqlDocumentColumn(current, id);
     const next = placeSqlDocument(current, id, column);
-    if (current.selected[other] === id && !next.selected[other]) {
-      const available = new Set(
-        [...tabsRef.current, ...filesRef.current].map((doc) => doc.id),
-      );
-      next.selected[other] =
-        recent.current[other].find(
-          (candidate) =>
-            candidate !== id &&
-            available.has(candidate) &&
-            current.secondary.includes(candidate) === (other === 1),
+    if (previous !== column) {
+      recent.current[previous] = recent.current[previous].filter(candidate => candidate !== id);
+      if (current.selected[previous] === id) {
+        const available = new Set(
+          [...tabsRef.current, ...filesRef.current].map(doc => doc.id),
+        );
+        next.selected[previous] = recent.current[previous].find(candidate =>
+          available.has(candidate) && sqlDocumentColumn(next, candidate) === previous,
         ) ?? "";
+      }
     }
-    recent.current[other] = recent.current[other].filter(
-      (candidate) => candidate !== id,
-    );
     recent.current[column] = [
       id,
       ...recent.current[column].filter((candidate) => candidate !== id),
@@ -259,9 +275,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       : requested !== undefined
         ? requested
         : existing
-          ? placementRef.current.secondary.includes(id)
-            ? 1
-            : 0
+          ? sqlDocumentColumn(placementRef.current, id)
           : layout.focused;
     selectDocument(id, target);
     if (layout && (target !== layout.focused || !layout.visible[target]))
@@ -270,6 +284,13 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   useEffect(() => {
     if (p.columns) localStorage.setItem(layoutKey, JSON.stringify(placement));
   }, [layoutKey, placement, Boolean(p.columns)]);
+  function remapDocument(from: string, to: string) {
+    const next = remapSqlDocument(placementRef.current, from, to);
+    placementRef.current = next;
+    setPlacement(next);
+    for (const column of SQL_COLUMN_IDS)
+      recent.current[column] = recent.current[column].map(id => id === from ? to : id).filter(Boolean);
+  }
   const [batchRequest, setBatchRequest] = useState<{
     tabId: string;
     source: QuerySource;
@@ -291,7 +312,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       // Keep Monaco's model, undo stack and selection with the text being edited.
       modelIds.current.set(to, modelIds.current.get(from) ?? from);
       modelIds.current.set(from, to);
-      setPlacement((current) => remapSqlDocument(current, from, to));
+      remapDocument(from, to);
       setBatchRequest((batch) =>
         batch?.tabId === from ? { ...batch, tabId: to } : batch,
       );
@@ -337,7 +358,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   );
   const projectSync = useProjectSync();
   const canvases = useCanvasWorkspace();
-  useAgentWorkLocks();
+  const locks = useAgentWorkLocks();
   const tabsRef = useRef(tabs);
   tabsRef.current = documentSync.sync.tabs;
   const sync = documentSync.sync;
@@ -346,9 +367,9 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     path => sync.tabs.find(tab => modelPath(tab.id) === path)?.sql,
   ), [sync, modelPath]);
   useEffect(modelRetention.listen, [modelRetention]);
-  // Both SQL columns share the model registry. A conflict can pass the same
+  // All SQL columns share the model registry. A conflict can pass the same
   // model (including its undo stack) to a different document before closing
-  // the original tab. Compare actual URIs after committing both columns.
+  // the original tab. Compare actual URIs after committing all columns.
   const previousModels = useRef(new Set<string>());
   const ownersKey = JSON.stringify([files.map(f => f.id), tabs.map(t => t.id)]);
   useEffect(() => {
@@ -452,6 +473,55 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const [trackingErrors, setTrackingErrors] = useState<
     Record<string, { message: string; paused: boolean }>
   >({});
+  const [completions, setCompletions] = useState<
+    Record<string, { runId?: string; status: TabStatus }>
+  >({});
+  useEffect(() => {
+    if (!locks.length) return;
+    for (const [tabId, completion] of Object.entries(completions))
+      if (workForId(tabId)) completion.status.dismiss?.();
+  }, [locks, completions, workForId]);
+  function clearCompletion(tabId: string, expected?: TabStatus) {
+    setCompletions((current) => {
+      if (!current[tabId] || (expected && current[tabId].status !== expected)) return current;
+      const next = { ...current };
+      delete next[tabId];
+      return next;
+    });
+  }
+  function completeTab(tabId: string, runId: string | undefined, outcome: TabStatus) {
+    // A previous run's timer must never dismiss a newer outcome in the same tab.
+    const status: TabStatus = { ...outcome, dismiss: () => clearCompletion(tabId, status) };
+    setCompletions((current) => ({ ...current, [tabId]: { runId, status } }));
+  }
+  function receiveRun(tabId: string, run: QueryRun, launched = false) {
+    const previous = runsRef.current[tabId];
+    runsRef.current = { ...runsRef.current, [tabId]: run };
+    setRuns((current) => ({ ...current, [tabId]: run }));
+    // A launch may already be finished when POST returns. A terminal snapshot
+    // read from history, or a duplicate poll after dismissal, is not a new event.
+    if (!inProgress(run) && (launched || (previous?.id === run.id && inProgress(previous))))
+      completeTab(tabId, run.id, queryStatuses[run.status]);
+  }
+  function tabStatus(tabId: string): TabStatus | undefined {
+    if (launchingTabs.has(tabId)) return { state: "preparing", label: "Запуск запроса" };
+    if (runActions[tabId] === "resume")
+      return { state: "preparing", label: "Возобновление запроса" };
+    if (runActions[tabId] === "cancel") return queryStatuses.cancelling;
+    const runId = openTabs.get(tabId)?.runId;
+    const run = runs[tabId];
+    if (runId && trackingErrors[tabId]) {
+      return {
+        state: "waiting",
+        label: trackingErrors[tabId].paused
+          ? "Не удалось обновить статус запроса"
+          : "Ожидание ответа сервера",
+      };
+    }
+    if (run && run.id === runId && inProgress(run)) return queryStatuses[run.status];
+    const completion = completions[tabId];
+    if (completion && completion.runId === runId) return completion.status;
+  }
   const mounted = useRef(true);
   const completionMetadata = useMemo(
     () => createSqlMetadataLoader(p.metadata),
@@ -523,7 +593,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       context: () => {
         const layout = columns.current;
         const column = layout?.focused ?? 0;
-        if (layout ? !layout.visible[column] : p.visible === false) return {};
+        if (layout ? !layout.visible[column] || layout.notebookActive?.[column] : p.visible === false) return {};
         return contexts.current[column]?.() ?? {};
       },
       flush: async (context) => {
@@ -675,8 +745,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         try {
           const update = await readEditorRun(id, runsRef.current[tabId], controller.signal);
           if (!valid()) return;
-          runsRef.current = { ...runsRef.current, [tabId]: update };
-          setRuns((current) => ({ ...current, [tabId]: update }));
+          receiveRun(tabId, update);
           const terminal = !["running", "cancelling"].includes(update.status);
           if (!terminal) pendingRunErrors.current.add(id);
           if (
@@ -752,6 +821,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     }
   }
   const trackingKey = JSON.stringify(tabs.map(t => [t.id, t.resultSetId, t.runId, t.boardSource?.resultSetId]));
+  const openTabs = useMemo(() => new Map(tabs.map(t => [t.id, t])), [tabs]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -765,7 +835,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   useEffect(() => {
     // A result appearing in one tab must not restart any other tab's poller,
     // including the backoff for a transient failure or an explicit retry.
-    const open = new Map(tabs.map(t => [t.id, t]));
+    const open = openTabs;
     const openRuns = new Set(tabs.map(t => t.runId));
     for (const id of pendingRunErrors.current)
       if (!openRuns.has(id)) pendingRunErrors.current.delete(id);
@@ -834,6 +904,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       return next;
     }
     setRuns(current => retain(current, (tab, run) => tab.runId === run.id));
+    setCompletions(current => retain(current, (tab, completion) => tab.runId === completion.runId));
     setResults(current => retain(current, (tab, result) => tab.resultSetId === result.id));
     setTrackingErrors(current => retain(current, tab => !!tab.runId));
     setRunActionErrors(current => retain(current, tab => !!tab.runId));
@@ -1255,7 +1326,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       launchingRef.current.has(id) ||
       runActionsRef.current.has(id) ||
       (!run && pollers.current.has(id)) ||
-      ["running", "cancelling", "paused"].includes(run?.status || "")
+      inProgress(run)
     );
   }, []);
   const mutateProjectFiles = useCallback(
@@ -1776,6 +1847,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     )
       return;
     const launch = { id: tabId };
+    clearCompletion(tabId);
     launchingRef.current.set(tabId, launch);
     setLaunchingTabs(new Set(launchingRef.current.keys()));
     pollers.current.get(tabId)?.abort();
@@ -1804,9 +1876,13 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       if (requested.boardSource && source.sql.trim() === requested.sql.trim())
         sourceRuns.current.set(started.id, requested.boardSource);
       pendingRunErrors.current.add(started.id);
-      setRuns((current) => ({ ...current, [tabId]: started }));
+      receiveRun(tabId, started, true);
       void track(tabId, started.id);
       return true;
+    } catch (error) {
+      if (mounted.current && tabsRef.current.some(t => t.id === launch.id && t.runId === requested.runId))
+        completeTab(launch.id, requested.runId, { state: "error", label: "Не удалось запустить запрос" });
+      throw error;
     } finally {
       launchingRef.current.delete(launch.id);
       if (mounted.current)
@@ -1818,6 +1894,8 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     const currentRun = runsRef.current[tabId];
     if (!currentRun || runActionsRef.current.has(tabId)) return;
     if (action === "resume" && currentRun.status !== "paused") return;
+    const stillCurrent = () =>
+      mounted.current && tabsRef.current.some((tab) => tab.id === tabId && tab.runId === currentRun.id);
     runActionsRef.current.set(tabId, action);
     setRunActions(Object.fromEntries(runActionsRef.current));
     setRunActionErrors((current) => ({ ...current, [tabId]: "" }));
@@ -1826,13 +1904,12 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         `/api/query-runs/${currentRun.id}/${action}`,
         { method: "POST" },
       );
-      if (!mounted.current || !tabsRef.current.some((tab) => tab.id === tabId))
-        return;
+      if (!stillCurrent()) return;
       if (action === "resume") pendingRunErrors.current.add(run.id);
-      setRuns((s) => ({ ...s, [tabId]: run }));
+      receiveRun(tabId, run);
       void track(tabId, run.id);
     } catch (e) {
-      if (!mounted.current) return;
+      if (!stillCurrent()) return;
       const message = describeError(e).details;
       setRunActionErrors((current) => ({ ...current, [tabId]: message }));
       p.onNotify(message, "error");
@@ -1856,7 +1933,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         ? await documentSync.sync.remove(id, filesRef.current.some(file => file.id === id))
         : id;
       tabsRef.current = documentSync.sync.tabs;
-      setPlacement((current) => remapSqlDocument(current, removed, ""));
+      remapDocument(removed, "");
       onRemoved?.(removed);
       return removed;
     };
@@ -1893,7 +1970,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   }
   function canReplace(id: string, column: SqlColumnId) {
     if (
-      placementRef.current.secondary.includes(id) !== (column === 1) ||
+      sqlDocumentColumn(placementRef.current, id) !== column ||
       fileQueryActive(id) ||
       closingEditorTabs.current.has(id)
     )
@@ -1938,7 +2015,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       const current = placementRef.current;
       if (
         mounted.current &&
-        current.secondary.includes(tab.id) !== (column === 1)
+        sqlDocumentColumn(current, tab.id) !== column
       ) {
         const next = {
           ...placeSqlDocument(current, tab.id, column),
@@ -1954,7 +2031,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const explorerEditor: SqlExplorerEditor = {
     windows() {
       const byId = new Map(files.map((file) => [file.id, file]));
-      const columnOf = (id: string): SqlColumnId => placementRef.current.secondary.includes(id) ? 1 : 0;
+      const columnOf = (id: string) => sqlDocumentColumn(placementRef.current, id);
       return [
         ...sqlTabs.map((tab) => ({
           id: tab.id, name: byId.get(tab.id)?.name ?? tab.name, kind: "sql" as const,
@@ -1969,7 +2046,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     },
     select(id, column, focus) {
       if (![...sqlTabs, ...textFiles].some((tab) => tab.id === id) ||
-          placementRef.current.secondary.includes(id) !== (column === 1)) return false;
+          sqlDocumentColumn(placementRef.current, id) !== column) return false;
       selectExplorerDocument(id, column, focus);
       return true;
     },
@@ -1991,7 +2068,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       const available = [...sql, ...text].filter(
         (tab) =>
           isTabVisible(tab) &&
-          placement.secondary.includes(tab.id) === (column === 1),
+          sqlDocumentColumn(placement, tab.id) === column,
       );
       return (
         available.find((tab) => tab.id === placement.selected[column])?.id ??
@@ -2090,8 +2167,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       }
     },
     async close(id, column, replacementId, signal) {
-      const inGroup = () =>
-        placementRef.current.secondary.includes(id) === (column === 1);
+      const inGroup = () => sqlDocumentColumn(placementRef.current, id) === column;
       if (id === replacementId || signal?.aborted || !canReplace(id, column))
         return false;
       const file = filesRef.current.find((entry) => entry.id === id);
@@ -2127,6 +2203,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const moveDocument = useCallback<SqlDocumentDrop>((id, target) => {
     if (
       !columns.current ||
+      !SQL_COLUMN_IDS.includes(target) || target >= columns.current.hosts.length ||
       (!tabsRef.current.some((t) => t.id === id) &&
         !filesRef.current.some((f) => f.id === id))
     )
@@ -2170,6 +2247,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     batchRequest,
     setBatchRequest,
     launchingTabs,
+    tabStatus,
     documentSync,
     projectSync,
     closingEditorTabs,

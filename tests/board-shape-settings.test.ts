@@ -236,7 +236,12 @@ describe("shape inspector", () => {
     const shape = { type: "ellipse", fill: "transparent", strokeStyle: "dashed", strokeWidth: 3 } as const;
     await render(true, presentation, shape);
     const outline = () => button("Цвет · Обводка").getAttribute("aria-description");
-    expect(outline()).toBe(stroke.toUpperCase());
+    expect(outline()).toBe("Авто");
+    await click("Цвет · Обводка");
+    const first = document.querySelector<HTMLElement>('[aria-label="Базовые цвета"] button')!;
+    expect(first.getAttribute("aria-label")).toBe("Авто");
+    expect(first.title).toContain(stroke.toUpperCase());
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Закрыть выбор цвета"]')!.click());
     await customColor("Заливка", "#abcdef");
     expect(current.data.shape).toEqual({ ...shape, fill: "#abcdef", stroke });
     expect(outline()).toBe(stroke.toUpperCase());

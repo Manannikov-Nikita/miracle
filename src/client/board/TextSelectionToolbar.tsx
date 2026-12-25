@@ -16,6 +16,7 @@ import { createPortal } from "react-dom";
 import ColorPicker from "../colors/ColorPicker";
 import { clamp } from "../colors/color-values";
 import FontSelect from "../components/FontSelect";
+import type { TextRunPatch } from "../../shared/text-runs";
 import type { TextStyleRun } from "../../shared/text-style";
 import {
   textSelectionRange,
@@ -41,6 +42,7 @@ export default function TextSelectionToolbar({
   editor,
   toolbar,
   selection,
+  baseColor,
   color,
   mixedColor,
   fontSize,
@@ -55,14 +57,15 @@ export default function TextSelectionToolbar({
   editor: HTMLElement;
   toolbar: RefObject<HTMLDivElement | null>;
   selection: TextEditorSelection;
-  color: string;
+  baseColor: string;
+  color?: string;
   mixedColor: boolean;
   fontSize?: number;
   fontFamily: InlineStyle["fontFamily"];
   marks: Pick<InlineStyle, (typeof selectionMarks)[number]["style"]>;
   canReset: boolean;
   onReset: () => void;
-  onChange: (patch: InlineStyle) => void;
+  onChange: (patch: TextRunPatch) => void;
   onReturnToEditor: (collapse?: boolean) => void;
   onFinish: () => void;
 }) {
@@ -249,10 +252,15 @@ export default function TextSelectionToolbar({
       <span className="board-text-format-divider" aria-hidden="true" />
       <ColorPicker
         beside={toolbar}
-        value={color}
+        value={color ?? baseColor}
         mixed={mixedColor}
-        compact
         label="Цвет выделенного текста"
+        defaultOption={{
+          color: baseColor,
+          label: "Авто",
+          selected: !mixedColor && color === undefined,
+          onSelect: () => onChange({ textColor: null }),
+        }}
         onChange={(textColor) => onChange({ textColor })}
       />
       <button

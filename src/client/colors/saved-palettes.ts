@@ -4,6 +4,7 @@ import {
   MAX_PALETTE_NAME_LENGTH,
 } from "../../shared/chart-appearance";
 import type { CustomChartPalette } from "../../shared/types";
+import { getProjectSettings, useProjectSettings } from "../project-settings";
 import { normalizeHex } from "./color-values";
 
 export const SAVED_PALETTES_STORAGE_KEY = "miracle.saved-palettes.v1";
@@ -51,7 +52,7 @@ function nameError(name: string): string | null {
   return null;
 }
 
-function readLibrary(raw: string | null): ReadResult {
+export function parseSavedPalettes(raw: string | null): ReadResult {
   if (raw === null) return emptyLibrary;
   let payload: unknown;
   try {
@@ -127,14 +128,14 @@ function createStore(browser: Window) {
     try {
       const raw = browser.localStorage.getItem(SAVED_PALETTES_STORAGE_KEY);
       if (raw !== lastRaw) {
-        library = readLibrary(raw);
+        library = parseSavedPalettes(raw);
         lastRaw = raw;
       }
     } catch {
       return fail(STORAGE_ERROR);
     }
     publish(library.snapshot);
-    return library.writable;
+    return library.writable && !getProjectSettings().settings?.palettes;
   }
 
   function persist(palettes: CustomChartPalette[]): boolean {
@@ -283,6 +284,7 @@ const serverStore: Store = {
 };
 
 export function useSavedPalettes() {
+  const project = useProjectSettings().settings?.palettes;
   let store = typeof window === "undefined" ? serverStore : stores.get(window);
   if (!store) {
     store = createStore(window);
@@ -294,7 +296,9 @@ export function useSavedPalettes() {
     serverStore.getSnapshot,
   );
   return {
-    ...snapshot,
+    palettes: project?.sets ?? snapshot.palettes,
+    error: project ? null : snapshot.error,
+    locked: Boolean(project),
     create: store.create,
     rename: store.rename,
     remove: store.remove,

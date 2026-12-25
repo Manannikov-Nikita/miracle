@@ -62,7 +62,6 @@ export default function FrameSettings({
       <div className="shape-color-row">
         <span>Фон фрейма</span>
         <ColorPicker
-          compact
           value={frame.background}
           disabled={disabled}
           label="Фон фрейма"

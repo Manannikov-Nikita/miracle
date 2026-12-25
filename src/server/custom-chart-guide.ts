@@ -76,6 +76,8 @@ return () => {
 
 export const customChartGuide = {
   version: 1,
+  placement:
+    "Set node.data to {kind:'result',title,view:'custom',resultSetId,source,customChart}. Use the exact source object with connectionId and sql. The example section supplies the customChart object only. For edits read and replace the whole data.customChart. This view uses the SQL snapshot with data.table and visibleColumns. It does not evaluate data.visualTable formulas or cell edits.",
   contract:
     "Create kind:'result', view:'custom', resultSetId, SQL source and customChart:{version:1,description,html,css,javascript} through board_patch. javascript is the synchronous body of function(api); it may return a cleanup function. api={root:HTMLElement,columns:Column[],rows:Cell[][],displayRows:string[][],cellColors:(TableColor|null)[][],width:number,height:number,theme:'dark'|'light'}. Column={id,name,type}; cells retain exact strings and nulls. Table filters, sorting, hidden/order settings, aggregation, melt and raw pivot apply before rendering. Column names include table labels. rows remains raw for calculations; displayRows contains formatted labels/mappings and cellColors contains threshold/mapping color tokens green/yellow/red/blue/purple or null. Use these presentation arrays for labels/colors without coercing numeric strings. Bind by verified column ID/name, handle missing columns and empty rows explicitly. Use root.ownerDocument for DOM/SVG. Do not embed snapshot rows in source.",
   limits: CUSTOM_CHART_LIMITS,

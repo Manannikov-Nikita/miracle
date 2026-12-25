@@ -603,7 +603,7 @@ export default function WorkspaceSearch({
 
   const content = (
     <>
-      <div className="workspace-search-input-row">
+      <div className="workspace-search-input-row search-field">
         <MagnifyingGlass size={24} aria-hidden="true" />
         <input
           ref={field}

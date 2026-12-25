@@ -13,18 +13,15 @@ import { canListFonts, listSystemFonts, useSystemFonts } from "../local-fonts";
 import FontSelect from "./FontSelect";
 import { Select } from "./Select";
 import { IconButton } from "./UI";
+import { useProjectSettings } from "../project-settings";
+import { ProjectSettingsNotice } from "./SharedSettingsPanel";
+import { fontExamples as examples } from "./settings-items";
+import type { SettingsFilter } from "./settings-search";
 import "./font-settings.css";
 
-const examples = {
-  interface: ["Интерфейс", "Новый чат · Открыть файл"],
-  code: ["Код в SQL и Jupyter", "SELECT 'Привет', 42"],
-  text: ["Текст", "Итоги квартала"],
-  shape: ["Надписи в фигурах", "Проверка данных"],
-  table: ["Таблицы", "Выручка   147 200 ₽"],
-};
-
-export default function FontSettings() {
+export default function FontSettings({ matches }: { matches?: SettingsFilter }) {
   const fonts = useFonts();
+  const locked = Boolean(useProjectSettings().settings?.fonts);
   const [failed, setFailed] = useState(false);
   const { status, options } = useSystemFonts();
   const supported = canListFonts();
@@ -39,7 +36,9 @@ export default function FontSettings() {
           : "Список доступен с вашего разрешения. Файлы остаются на компьютере.";
 
   const save = (next: FontPreferences) => setFailed(!saveFonts(next));
+  const show = (key: string) => !matches || matches(key) || matches("reset");
   function row(key: keyof FontPreferences) {
+    if (!show(key)) return null;
     const [label, sample] = examples[key];
     const value = fonts[key];
     const family =
@@ -57,6 +56,7 @@ export default function FontSettings() {
         {key === "code" ? (
           <Select
             aria-label={label}
+            disabled={locked}
             value={fonts.code}
             options={fontOptions.code}
             onValueChange={(next) => {
@@ -67,6 +67,7 @@ export default function FontSettings() {
         ) : (
           <FontSelect
             aria-label={label}
+            disabled={locked}
             value={fonts[key]}
             choices={fontOptions[key]}
             onValueChange={(next) => save({ ...fonts, [key]: next })}
@@ -74,7 +75,7 @@ export default function FontSettings() {
         )}
         <IconButton
           label={`Сбросить шрифт — ${label}`}
-          disabled={value === defaultFonts[key]}
+          disabled={locked || value === defaultFonts[key]}
           onClick={() => save({ ...fonts, [key]: defaultFonts[key] })}
         >
           <ArrowCounterClockwise size={16} />
@@ -86,58 +87,70 @@ export default function FontSettings() {
     <div className="font-settings">
       <div className="color-settings-heading">
         <div>
-          <p>Выбор сохраняется в этом браузере.</p>
+          <ProjectSettingsNotice section="fonts" />
+          <p>
+            {locked
+              ? "Если выбранного шрифта нет на компьютере, используется запасной."
+              : "Выбор сохраняется в этом браузере."}
+          </p>
         </div>
         <button
           type="button"
           className="button ghost"
-          disabled={isDefaultFonts(fonts)}
+          disabled={locked || isDefaultFonts(fonts)}
           onClick={() => save(defaultFonts)}
         >
           <ArrowCounterClockwise size={15} /> Сбросить всё
         </button>
       </div>
-      <div className="font-local-access">
-        {supported && (
-          <button
-            type="button"
-            className="button ghost"
-            onClick={listSystemFonts}
-            disabled={status === "loading"}
-          >
-            <Desktop size={16} aria-hidden="true" />
-            {status === "loading"
-              ? "Читаю список…"
-              : status === "ready"
-                ? "Обновить список"
-                : "Показать системные шрифты"}
-          </button>
-        )}
-        <p role="status">{hint}</p>
-      </div>
-      {failed && (
+      {!locked && show("system") && (
+        <div className="font-local-access">
+          {supported && (
+            <button
+              type="button"
+              className="button ghost"
+              onClick={listSystemFonts}
+              disabled={status === "loading"}
+            >
+              <Desktop size={16} aria-hidden="true" />
+              {status === "loading"
+                ? "Читаю список…"
+                : status === "ready"
+                  ? "Обновить список"
+                  : "Показать системные шрифты"}
+            </button>
+          )}
+          <p role="status">{hint}</p>
+        </div>
+      )}
+      {failed && !locked && (
         <p className="color-settings-error" role="alert">
           Не удалось сохранить шрифты в браузере.
         </p>
       )}
-      <div className="font-settings-group">
-        {row("interface")}
-        {row("code")}
-      </div>
-      <div className="color-settings-heading">
-        <div>
-          <h3>Доски и слайды</h3>
-          <p>
-            Для новых блоков и элементов без выбранного шрифта. Ручное
-            оформление сохранится.
-          </p>
+      {(show("interface") || show("code")) && (
+        <div className="font-settings-group">
+          {row("interface")}
+          {row("code")}
         </div>
-      </div>
-      <div className="font-settings-group">
-        {row("text")}
-        {row("shape")}
-        {row("table")}
-      </div>
+      )}
+      {(show("text") || show("shape") || show("table")) && (
+        <>
+          <div className="color-settings-heading">
+            <div>
+              <h3>Доски и слайды</h3>
+              <p>
+                Для новых блоков и элементов без выбранного шрифта. Ручное оформление сохранится.
+              </p>
+            </div>
+          </div>
+          <div className="font-settings-group">
+            {row("text")}
+            {row("shape")}
+            {row("table")}
+          </div>
+        </>
+      )}
     </div>
   );
 }

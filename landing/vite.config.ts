@@ -41,6 +41,7 @@ export default defineConfig({
         "../src/shared",
         "../public",
         "../docs/assets/screenshots",
+        "../examples/boards",
         "../node_modules",
       ].map((path) => fileURLToPath(new URL(path, import.meta.url))),
     },

@@ -44,7 +44,7 @@ export default function AgentHistory({
               <X size={18} />
             </Dialog.Close>
           </div>
-          <div className="agent-history-search">
+          <div className="agent-history-search search-field">
             <MagnifyingGlass size={17} />
             <input
               aria-label="Найти чат"

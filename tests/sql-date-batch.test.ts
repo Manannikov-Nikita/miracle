@@ -8,6 +8,7 @@ import { editorApi } from "./helpers/editor-api";
 import SqlWorkspace from "../src/client/components/SqlWorkspace";
 import type { BoardSqlSource } from "../src/shared/agents";
 import * as canvases from "../src/client/canvas-workspace";
+import * as projectSync from "../src/client/agents/ProjectSync";
 import { createMetadataStore } from "../src/client/metadata-store";
 import type { QueryRun, ResultSet } from "../src/shared/types";
 
@@ -328,6 +329,47 @@ function button(label: string) {
       b.textContent?.includes(label) || b.getAttribute("aria-label") === label,
   )!;
 }
+function tabStatus() {
+  return container.querySelector(".query-tab.active")?.getAttribute("data-tab-status");
+}
+
+it("tracks a fast SQL completion, then replaces it during a new launch and a launch error", async () => {
+  currentRun = { ...currentRun, batch: undefined, status: "completed" };
+  await render("SELECT 1");
+  await act(async () => button("Выполнить").click());
+  expect(tabStatus()).toBe("success");
+  const pending = Promise.withResolvers<Response>();
+  const originalFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", (path: string, options: RequestInit = {}) =>
+    path === "/api/query-runs" ? pending.promise : originalFetch(path, options),
+  );
+  await act(async () => button("Выполнить").click());
+  expect(tabStatus()).toBe("preparing");
+  await act(async () => pending.reject(new TypeError("Connection lost")));
+  expect(tabStatus()).toBe("error");
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(tabStatus()).toBeNull();
+});
+
+it("marks polling failures without claiming a completed SQL run", async () => {
+  currentRun = { ...currentRun, batch: undefined };
+  await render("SELECT 1");
+  await act(async () => button("Выполнить").click());
+  expect(tabStatus()).toBe("running");
+  const originalFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", (path: string, options: RequestInit = {}) =>
+    path === "/api/query-runs/run"
+      ? Promise.resolve(Response.json({ error: "Unavailable" }, { status: 503 }))
+      : originalFetch(path, options),
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(650));
+  expect(tabStatus()).toBe("waiting");
+  await act(async () => vi.advanceTimersByTimeAsync(12_000));
+  expect(tabStatus()).toBe("waiting");
+  expect(container.querySelector('.query-tab.active [role="tab"]')?.getAttribute("aria-description"))
+    .toContain("Не удалось обновить статус запроса");
+});
+
 it("keeps a card bound across consecutive executions and a reload, without applying selected snippets", async () => {
   const boardSource = {
     kind: "board", boardId: "report", nodeId: "sales", resultSetId: currentResult.id,
@@ -424,6 +466,7 @@ it.each([3, 0, 501])(
       rowCount,
     };
     await render(query.sql, currentRun);
+    expect(tabStatus()).toBeNull();
 
     const pane = container.querySelector(".query-results")!;
     expect(pane.querySelectorAll(".results-heading")).toHaveLength(1);
@@ -462,7 +505,7 @@ it.each([3, 0, 501])(
   },
 );
 
-describe("SQL run error notifications", () => {
+describe("SQL run notifications", () => {
   const memoryError =
     "Code: 241. DB::Exception: Memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)";
   const memoryTitle = "Запрос превысил доступный объём памяти.";
@@ -490,6 +533,35 @@ describe("SQL run error notifications", () => {
     expect(container.querySelector(".query-error")).toBeNull();
   }
 
+  it.each(["view", "agent"])("clears background success on %s takeover", async (event) => {
+    const project = new projectSync.ProjectSync();
+    vi.spyOn(projectSync, "useProjectSync").mockReturnValue(project);
+    currentRun = { ...currentRun, batch: undefined };
+    await render("SELECT 1");
+    await act(async () => button("Выполнить").click());
+    await openSuccessfulSibling();
+    const background = container.querySelector(".query-tab:not(.active)")!;
+    expect(background.getAttribute("data-tab-status")).toBe("running");
+    expect(tabStatus()).toBeNull();
+    currentRun = { ...currentRun, status: "completed" };
+    await act(async () => vi.advanceTimersByTimeAsync(650));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(background.getAttribute("data-tab-status")).toBe("success");
+    if (event === "view") {
+      await act(async () => background.querySelector<HTMLButtonElement>('[role="tab"]')!.click());
+      expect(background.classList.contains("active")).toBe(true);
+    } else {
+      await act(async () => project.receiveWorkSnapshot({
+        revision: 1, locks: [{
+          target: { kind: "editor", id: "tab" }, turnId: "turn", chatId: "chat", startedAt: "now",
+        }],
+      }));
+      expect(background.classList.contains("agent-work-active")).toBe(true);
+      await act(async () => project.receiveWorkSnapshot({ revision: 2, locks: [] }));
+    }
+    expect(background.getAttribute("data-tab-status")).toBeNull();
+  });
+
   it.each(["failed", "interrupted"] as const)(
     "keeps a historical %s error inline without notifying on open, sibling changes or restoration",
     async (status) => {
@@ -501,6 +573,7 @@ describe("SQL run error notifications", () => {
         error: memoryError,
       };
       await render("SELECT 1", currentRun);
+      expect(tabStatus()).toBeNull();
       expect(container.querySelector(".query-error")?.textContent).toContain(
         memoryTitle,
       );
@@ -533,9 +606,11 @@ describe("SQL run error notifications", () => {
       };
       await render("SELECT 1");
       await act(async () => button("Выполнить").click());
+      expect(tabStatus()).toBe("running");
       expect(notify).not.toHaveBeenCalled();
       currentRun = { ...currentRun, status, error: memoryError };
       await act(async () => vi.advanceTimersByTimeAsync(650));
+      expect(tabStatus()).toBe(status === "failed" ? "error" : "interrupted");
       expect(notify).toHaveBeenCalledExactlyOnceWith(memoryError, "error");
       await openSuccessfulSibling();
       await render("SELECT 1", currentRun, { seed: false });
@@ -683,6 +758,7 @@ describe("SQL batch execution", () => {
     await render();
     await start();
     await pauseRun();
+    expect(tabStatus()).toBe("paused");
     expect(container.textContent).toContain("Серия приостановлена");
     expect(container.textContent).toContain("Ошибка · 2026-10-02");
     expect(container.textContent).toContain("Engine unavailable");
@@ -719,6 +795,7 @@ describe("SQL batch execution", () => {
     });
     expect(requests.filter((r) => r.path.endsWith("/resume"))).toHaveLength(1);
     expect(resume.disabled).toBe(true);
+    expect(tabStatus()).toBe("preparing");
     expect(container.querySelector(".result-table")?.textContent).toContain(
       "2026-10-01",
     );
@@ -737,6 +814,7 @@ describe("SQL batch execution", () => {
       },
     };
     await act(async () => resolve(new Response(JSON.stringify(currentRun))));
+    expect(tabStatus()).toBe("success");
     expect(container.querySelector(".result-table")?.textContent).toContain(
       "2026-10-02",
     );
@@ -823,9 +901,11 @@ describe("SQL batch execution", () => {
       }),
     );
     await act(async () => button("Остановить").click());
+    expect(tabStatus()).toBe("cancelling");
     expect(container.textContent).toContain("Останавливаем серию");
     currentRun = { ...currentRun, status: "cancelled" };
     await act(async () => vi.advanceTimersByTimeAsync(650));
+    expect(tabStatus()).toBe("cancelled");
     expect(container.textContent).toContain("Серия остановлена");
     expect(container.textContent).not.toContain("Останавливаем серию");
     expect(button("Перенести результат").disabled).toBe(false);

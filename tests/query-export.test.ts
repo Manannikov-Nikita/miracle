@@ -120,6 +120,58 @@ it("exports 50,001 ClickHouse rows with exact big integers, decimals, quoted tex
   }
 }, 30000);
 
+it("honors stricter ClickHouse profile caps on export without relaxing or replaying failed queries", async () => {
+  const ctx = context();
+  const attempts: number[][] = [];
+  let mode = "normal";
+  const server = createServer((req, res) => {
+    const args = new URL(req.url!, "http://localhost").searchParams;
+    const rows = Number(args.get("max_result_rows"));
+    const bytes = Number(args.get("max_result_bytes"));
+    attempts.push([rows, bytes]);
+    function reject(setting: string, maximum: number) {
+      res.writeHead(500);
+      res.end(`Code: 452. DB::Exception: Setting ${setting} shouldn't be greater than ${maximum}. (SETTING_CONSTRAINT_VIOLATION) (version 25.8)`);
+    }
+    if (mode === "relax") return reject("max_result_rows", rows + 1);
+    if (mode === "other") return reject("max_execution_time", 1);
+    if (mode === "repeat") return reject("max_result_rows", rows - 1);
+    if (rows > 2) return reject("max_result_rows", 2);
+    if (bytes > 1024) return reject("max_result_bytes", 1024);
+    res.write('["x"]\n["UInt8"]\n[1]\n[2]\n');
+    res.end(mode === "overflow" ? "[3]\n" : "");
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const connection: EngineConnection = {
+      engine: "clickhouse", username: "", password: "",
+      url: "http://127.0.0.1:" + (server.address() as { port: number }).port,
+    };
+    const limits = { maxRows: 100, maxBytes: 4096, timeoutMs: 10000 };
+    const run = () => exportQueryFile(
+      ctx, connection, { connectionId: "test", sql: "SELECT 1" },
+      mode + ".parquet", limits, new AbortController().signal, vi.fn(),
+    );
+    expect(await run()).toEqual({ path: "exports/normal.parquet", rowCount: 2 });
+    const constrained = [[100, 4096], [2, 4096], [2, 1024]];
+    expect(attempts).toEqual(constrained);
+    expect(limits).toMatchObject({ maxRows: 100, maxBytes: 4096 });
+    mode = "overflow";
+    attempts.length = 0;
+    await expect(run()).rejects.toThrow("Превышен лимит результата");
+    expect(attempts).toEqual(constrained);
+    expect(existsSync(join(ctx.projectRoot, "exports/overflow.parquet"))).toBe(false);
+    for (mode of ["relax", "other", "repeat"]) {
+      attempts.length = 0;
+      await expect(run()).rejects.toMatchObject({ code: "CONNECTION_HTTP" });
+      expect(attempts).toEqual(mode === "repeat" ? [[100, 4096], [99, 4096]] : [[100, 4096]]);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 it("rejects traversal, hidden, protected, and symlinked destinations", () => {
   const ctx = context();
   mkdirSync(join(ctx.projectRoot, "exports"));

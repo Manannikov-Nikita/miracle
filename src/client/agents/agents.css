@@ -40,6 +40,10 @@
   height: 26px;
   border-radius: 5px;
 }
+.agent-window-status {
+  display: inline-flex;
+  margin-inline: 5px;
+}
 .agent-locked-files {
   flex: 0 0 auto;
   min-width: 0;
@@ -131,12 +135,8 @@
   background: #363a40;
   transform: translateY(-2px);
 }
-.agent-toggle.busy {
-  border-color: var(--mint);
-}
-.agent-toggle.waiting {
-  color: var(--mint);
-  border-color: var(--mint);
+.agent-toggle[data-tab-status] {
+  border-color: var(--tab-status-color);
 }
 .agent-unread {
   position: absolute;
@@ -957,16 +957,9 @@
 .agent-history-search input {
   min-width: 0;
   width: 100%;
-  background: transparent;
-  border: 0;
   padding: 12px 0;
   color: var(--agent-text);
   font-size: 13px;
-}
-.agent-history-search input:focus {
-  border-color: transparent;
-  outline: none;
-  box-shadow: none;
 }
 .agent-history-list {
   padding: 0 8px 12px;
@@ -1501,7 +1494,7 @@
   padding: 12px 20px 16px;
   border-top: 1px solid var(--agent-line);
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 12px;
 }
 .agent-profile-actions[hidden] {
@@ -1512,7 +1505,9 @@
 }
 .agent-profile-actions .button {
   min-height: 36px;
-  margin-left: auto;
+}
+.agent-profile-delete {
+  margin-right: auto;
 }
 .agent-profile-delete:hover {
   color: var(--danger);

@@ -47,11 +47,12 @@ async function render(
 ) {
   const onChanged = vi.fn(async () => {});
   const onBusyChange = vi.fn();
+  const onOpenChange = vi.fn();
   await act(async () =>
     root.render(
       createElement(
         Dialog.Root,
-        { open: true },
+        { open: true, onOpenChange },
         createElement(AgentProfiles, {
           profiles: values,
           currentProfileId,
@@ -62,7 +63,7 @@ async function render(
       ),
     ),
   );
-  return { onChanged, onBusyChange };
+  return { onChanged, onBusyChange, onOpenChange };
 }
 function button(name: string) {
   return [...host.querySelectorAll<HTMLButtonElement>("button")].find(
@@ -98,36 +99,72 @@ const validation = {
   executable: "codex",
 };
 
-it("does not report a trusted profile ready before validating its current command", async () => {
-  await render("codex");
+it("closes an unchanged trusted profile without running or claiming a successful check", async () => {
+  const { onOpenChange } = await render("codex");
   expect(ready()).toBe(false);
   await edit("Local Codex");
   expect(ready()).toBe(false);
+  expect(button("Готово").matches(".primary")).toBe(true);
+  expect(button("Проверить").matches(".primary")).toBe(false);
+  await click("Готово");
+  expect(onOpenChange).toHaveBeenCalledWith(false);
   expect(api).not.toHaveBeenCalled();
+});
+
+it("closes settings after saving and validating changes without running the CLI again", async () => {
+  const updated = { ...profiles[0], command: "codex --model example" };
+  vi.mocked(api)
+    .mockResolvedValueOnce(updated)
+    .mockResolvedValueOnce(validation);
+  await render("codex");
+  await edit("Local Codex");
+  await fill(commandInput(), updated.command);
+  expect(button("Готово")).toBeUndefined();
+  await click("Сохранить и проверить");
+  const { onOpenChange } = await render("codex", [updated]);
+  expect(ready()).toBe(true);
+  expect(button("Сохранить и проверить")).toBeUndefined();
+  expect(button("Готово").matches(".primary")).toBe(true);
+  await click("Готово");
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+  expect(
+    vi.mocked(api).mock.calls.map(([path, opts]) => [opts?.method, path]),
+  ).toEqual([
+    ["PATCH", "/api/agent-profiles/codex"],
+    ["POST", "/api/agent-profiles/codex/validate"],
+  ]);
 });
 
 it("reports readiness only after validation succeeds and withdraws it while rechecking or after failure", async () => {
   let resolveValidation!: (value: unknown) => void;
   let rejectValidation!: (error: Error) => void;
-  vi.mocked(api).mockImplementation((path) =>
-    path.endsWith("/validate")
-      ? (new Promise((resolve, reject) => {
-          resolveValidation = resolve;
-          rejectValidation = reject;
-        }) as never)
-      : (Promise.resolve(profiles[0]) as never),
+  vi.mocked(api).mockImplementation(
+    () =>
+      new Promise((resolve, reject) => {
+        resolveValidation = resolve;
+        rejectValidation = reject;
+      }) as never,
   );
-  await render("codex");
+  const { onChanged } = await render("codex");
   await edit("Local Codex");
-  await click("Сохранить и проверить");
+  await click("Проверить");
   expect(ready()).toBe(false);
+  expect(button("Проверяем…").disabled).toBe(true);
+  expect(button("Готово").disabled).toBe(true);
   await act(async () => resolveValidation(validation));
   expect(ready()).toBe(true);
+  expect(button("Готово").disabled).toBe(false);
 
-  await click("Сохранить и проверить");
+  await click("Проверить");
   expect(ready()).toBe(false);
   await act(async () => rejectValidation(new Error("Invalid configuration")));
+  expect(vi.mocked(api).mock.calls).toEqual([
+    ["/api/agent-profiles/codex/validate", { method: "POST" }],
+    ["/api/agent-profiles/codex/validate", { method: "POST" }],
+  ]);
+  expect(onChanged).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Invalid configuration");
+  expect(host.textContent).not.toContain("Профиль сохранён");
   expect(ready()).toBe(false);
   expect(
     host.querySelector('[aria-label="Фактическая команда запуска"]'),
@@ -139,20 +176,38 @@ it("reports readiness only after validation succeeds and withdraws it while rech
 });
 
 it("invalidates a successful validation when the command changes", async () => {
-  vi.mocked(api).mockImplementation(
-    (path) =>
-      Promise.resolve(
-        path.endsWith("/validate") ? validation : profiles[0],
-      ) as never,
-  );
+  vi.mocked(api).mockResolvedValueOnce(validation);
   await render("codex");
   await edit("Local Codex");
-  await click("Сохранить и проверить");
+  await click("Проверить");
   expect(ready()).toBe(true);
   await fill(commandInput(), "codex --model different");
   expect(ready()).toBe(false);
+  expect(button("Сохранить и проверить")).toBeTruthy();
   await fill(commandInput(), "codex");
   expect(ready()).toBe(false);
+  expect(button("Готово")).toBeTruthy();
+});
+
+it("requires a save for MCP changes until the previous settings are restored", async () => {
+  const server = {
+    name: "docs",
+    type: "http" as const,
+    enabled: true,
+    url: "https://example.com/mcp",
+  };
+  await render("codex", [
+    { ...profiles[0], mcpSettings: { servers: [server], disabled: [] } },
+  ]);
+  await edit("Local Codex");
+  await click("MCP-подключения");
+  await click("Сервер профиля · docs");
+  expect(button("Готово")).toBeUndefined();
+  expect(button("Проверить")).toBeUndefined();
+  expect(button("Сохранить и проверить")).toBeTruthy();
+  await click("Сервер профиля · docs");
+  expect(button("Готово")).toBeTruthy();
+  expect(api).not.toHaveBeenCalled();
 });
 
 it("trusts an unchanged untrusted profile before validating it without a PATCH", async () => {
@@ -163,6 +218,7 @@ it("trusts an unchanged untrusted profile before validating it without a PATCH",
   const { onChanged } = await render("codex", untrusted);
   await edit("Local Codex");
   expect(ready()).toBe(false);
+  expect(button("Проверить")).toBeUndefined();
   await click("Доверять и проверить");
   expect(vi.mocked(api).mock.calls).toEqual([
     ["/api/agent-profiles/codex/trust", { method: "POST" }],
@@ -171,6 +227,7 @@ it("trusts an unchanged untrusted profile before validating it without a PATCH",
   expect(onChanged).toHaveBeenCalledOnce();
   await render("codex");
   expect(ready()).toBe(true);
+  expect(button("Готово")).toBeTruthy();
 });
 
 it("marks only the chat or draft profile in the list and never substitutes another for a missing id", async () => {
@@ -221,22 +278,21 @@ it("retries a failed first validation on the saved id instead of creating a dupl
   vi.mocked(api)
     .mockResolvedValueOnce(profiles[0])
     .mockRejectedValueOnce(new Error("CLI not found"))
-    .mockResolvedValueOnce(profiles[0])
     .mockResolvedValueOnce(validation);
   await click("Создать и проверить");
   expect(host.textContent).toContain("Профиль сохранён");
   expect(host.textContent).toContain("CLI not found");
   expect(ready()).toBe(false);
-  await click("Сохранить и проверить");
+  await click("Проверить");
   expect(
     vi.mocked(api).mock.calls.map(([path, opts]) => [opts?.method, path]),
   ).toEqual([
     ["POST", "/api/agent-profiles"],
     ["POST", "/api/agent-profiles/codex/validate"],
-    ["PATCH", "/api/agent-profiles/codex"],
     ["POST", "/api/agent-profiles/codex/validate"],
   ]);
   expect(ready()).toBe(true);
+  expect(button("Готово")).toBeTruthy();
 });
 
 const missingProgram = (executablePaths: string[]) =>
@@ -251,11 +307,10 @@ it("keeps a suggested launcher in the draft until the user saves and checks it",
   const profile = { ...profiles[0], command };
   const path = "/Users/demo/Agent Tools/launcher";
   vi.mocked(api)
-    .mockResolvedValueOnce(profile)
     .mockRejectedValueOnce(missingProgram([path, "/Users/demo/bin/launcher"]));
   await render("codex", [profile]);
   await edit(profile.name);
-  await click("Сохранить и проверить");
+  await click("Проверить");
   expect(commandInput().value).toBe(command);
   expect(ready()).toBe(false);
   const suggested = [...host.querySelectorAll("button")].find((item) =>
@@ -265,14 +320,14 @@ it("keeps a suggested launcher in the draft until the user saves and checks it",
   const updated =
     "MODE='two words' '/Users/demo/Agent Tools/launcher' agent codex --model example";
   expect(commandInput().value).toBe(updated);
-  expect(api).toHaveBeenCalledTimes(2);
+  expect(api).toHaveBeenCalledOnce();
   expect(host.textContent).not.toContain("Программа не найдена");
   vi.mocked(api)
     .mockResolvedValueOnce({ ...profile, command: updated })
     .mockResolvedValueOnce(validation);
   await click("Сохранить и проверить");
   expect(
-    JSON.parse(vi.mocked(api).mock.calls[2][1]!.body as string),
+    JSON.parse(vi.mocked(api).mock.calls[1][1]!.body as string),
   ).toMatchObject({
     command: updated,
   });
@@ -282,12 +337,10 @@ it("keeps a suggested launcher in the draft until the user saves and checks it",
 });
 
 it("lets users enter a literal path and discards suggestions after editing the command", async () => {
-  vi.mocked(api)
-    .mockResolvedValueOnce(profiles[0])
-    .mockRejectedValueOnce(missingProgram([]));
+  vi.mocked(api).mockRejectedValueOnce(missingProgram([]));
   await render("codex");
   await edit("Local Codex");
-  await click("Сохранить и проверить");
+  await click("Проверить");
   const field = host.querySelector<HTMLInputElement>(
     '[aria-label="Полный путь к программе агента"]',
   )!;
@@ -314,18 +367,16 @@ it("does not commit or run the macOS picker selection, and treats cancellation a
     .mockResolvedValueOnce("/opt/bin/codex");
   vi.stubGlobal("__MIRACLE_MACOS_PROJECT__", "demo");
   vi.stubGlobal("__TAURI__", { core: { invoke } });
-  vi.mocked(api)
-    .mockResolvedValueOnce(profiles[0])
-    .mockRejectedValueOnce(missingProgram([]));
+  vi.mocked(api).mockRejectedValueOnce(missingProgram([]));
   await render("codex");
   await edit("Local Codex");
-  await click("Сохранить и проверить");
+  await click("Проверить");
   await click("Выбрать файл…");
   expect(invoke).toHaveBeenCalledWith("choose_agent_executable");
   expect(commandInput().value).toBe("codex");
   await click("Выбрать файл…");
   expect(commandInput().value).toBe("/opt/bin/codex");
-  expect(api).toHaveBeenCalledTimes(2);
+  expect(api).toHaveBeenCalledOnce();
 });
 
 it("creates and validates a separate profile without overwriting or selecting it for the current chat", async () => {

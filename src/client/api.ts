@@ -1,4 +1,6 @@
 import type { TableSpec } from "../shared/tableTypes";
+import type { SharedSettingsState } from "../shared/shared-settings";
+import { setProjectSettings } from "./project-settings";
 import { resultBlockType } from "../shared/result-block";
 import { decodeResultBlock } from "./result-block";
 import type { DateBatchItem, DateBatchProgress, QueryRun, ResultPage } from "../shared/types";
@@ -24,6 +26,7 @@ export class ApiRequestError extends Error {
   }
 }
 export interface LocalSession {
+  sharedSettings?: SharedSettingsState;
   eventCursor: number;
   workspaceId: string;
   csrfToken: string;
@@ -100,6 +103,7 @@ export function openLocalSession(): Promise<LocalSession> {
         )
           throw changedWorkspace("INSTANCE_CHANGED");
         localSession = session;
+        setProjectSettings(session.sharedSettings ?? {});
         setCsrfToken(session.csrfToken);
         if (restarted) {
           instanceVersion++;

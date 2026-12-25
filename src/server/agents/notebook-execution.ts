@@ -6,6 +6,14 @@ export interface NotebookResource {
   cell?: string;
 }
 
+// Contents API keys pair a physical server with a path, independent of the connection alias.
+export function inNotebookDirectories(fileScope: string, directories: string[]) {
+  return (key: string) => {
+    const [scope, path]: [string, string] = JSON.parse(key);
+    return scope === fileScope && directories.some((directory) => path === directory || path.startsWith(directory + "/"));
+  };
+}
+
 interface Claim extends NotebookResource {
   owner: string;
 }
@@ -154,6 +162,11 @@ export class NotebookExecution {
       job.token !== current
         ? job.targets.filter((target) => target.notebook === notebook)
         : []);
+  }
+
+  hasJobs(matches: (notebook: string) => boolean) {
+    return [...this.running, ...this.waiting].some((job) =>
+      job.targets.some((target) => matches(target.notebook)));
   }
 
   cancelConnection(connectionId: string) {

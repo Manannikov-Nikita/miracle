@@ -1,5 +1,13 @@
+import { CaretLeft, CaretRight } from "@phosphor-icons/react";
+import { barLabelInk } from "../chart-surface";
+import {
+  calendarPage,
+  calendarTooltip,
+  heatmapColumns,
+  heatmapRows,
+} from "./heatmap-calendar";
 import { isPanningPointer } from "./svg-point";
-import { categoryTick, xLabelLayout } from "./x-axis-labels";
+import { categoryTick, labelWidth, xLabelLayout } from "./x-axis-labels";
 import { formatChartDate } from "../../../shared/chart-date";
 // Bklit UI's heatmap rectangle layout and column-wave entrance, adapted for
 // SQL categories and signed metrics. bklit/bklit-ui@76299da (MIT).
@@ -27,7 +35,11 @@ function shorten(value: string, pixels: number) {
   return value.length <= count ? value : `${value.slice(0, count - 1)}…`;
 }
 
-export default function MatrixPlot({
+export default function MatrixPlot(props: ChartPlotProps) {
+  return <Heatmap key={props.spec.heatmapLayout ?? "matrix"} {...props} />;
+}
+
+function Heatmap({
   columns,
   spec,
   series,
@@ -46,69 +58,110 @@ export default function MatrixPlot({
     row: number;
     pointer: boolean;
   } | null>(null);
-  const { categories, bins, min, max } = useMemo(() => {
-    const categories = series[0]?.xCategories ?? [
-      ...new Set(series.flatMap((item) => item.data.map(([x]) => String(x)))),
-    ];
+  const [page, setPage] = useState(0);
+  const calendar = useMemo(() => {
+    const mode = spec.heatmapLayout;
+    if (loading || !series[0] || !mode || mode === "matrix") return;
+    return calendarPage(series[0], mode, page, width, spec.calendarMonths);
+  }, [series, spec.heatmapLayout, spec.calendarMonths, page, width, loading]);
+  const { categories, bins, min, max, rowLabels, rows } = useMemo(() => {
+    const categories = calendar?.ticks ??
+      series[0]?.xCategories ?? [
+        ...new Set(series.flatMap((item) => item.data.map(([x]) => String(x)))),
+      ];
     const lookup = series.map(
       (item) => new Map(item.data.map(([x], i) => [String(x), i])),
     );
     const values = series.flatMap((item) =>
       item.data.flatMap(([, value]) => (value === null ? [] : [value])),
     );
-    const bins = categories.map((x) =>
-      series.map((item, row) => {
-        const index = lookup[row].get(x) ?? -1;
-        return { index, value: item.data[index]?.[1] ?? undefined };
+    const rows = calendar?.rows ?? series.length;
+    const bins = categories.map((x, col) =>
+      Array.from({ length: rows }, (_, row) => {
+        const source = calendar ? 0 : row;
+        const date = calendar?.dateAt(col, row);
+        const index = lookup[source].get(date ?? x) ?? -1;
+        return {
+          source,
+          date,
+          index,
+          value: series[source].data[index]?.[1] ?? undefined,
+        };
       }),
     );
     return {
       categories,
       bins,
+      rows,
+      rowLabels: calendar?.rowLabels ?? series.map((item) => item.name),
       min: values.length ? Math.min(...values) : undefined,
       max: values.length ? Math.max(...values) : undefined,
     };
-  }, [series]);
+  }, [series, calendar]);
   const hasScale = spec.legend && min !== undefined && max !== undefined;
   const scaleHeight = hasScale ? 24 : 0;
-  const xTitle = spec.showXAxis !== false && spec.xLabel?.trim();
-  const yTitle = spec.showYAxis !== false && spec.yLabel?.trim();
+  const showX = !calendar && spec.showXAxis !== false;
+  const showY = calendar ? !calendar.monthly : spec.showYAxis !== false;
+  const xTitle = showX && spec.xLabel?.trim();
+  const yTitle = showY && !calendar && spec.yLabel?.trim();
   const titleFor = (col: number) =>
     series[0]?.categoryLabels?.[categories[col]] ?? categories[col];
   const ticks = useMemo(
     () =>
+      calendar?.ticks ??
       categories.map((key) =>
         formatChartDate(
           series[0]?.categoryLabels?.[key] ?? key,
           spec.categoryDateFormat,
         ),
       ),
-    [categories, series, spec.categoryDateFormat],
+    [categories, series, spec.categoryDateFormat, calendar],
   );
   const xLabels = useMemo(
     () => xLabelLayout(spec, width, height - scaleHeight, ticks),
     [spec, width, height, scaleHeight, ticks],
   );
-  const labelWidth = spec.showYAxis !== false ? Math.min(100, width * 0.22) : 0;
-  const left = Math.max(labelWidth + (yTitle ? 16 : 0) + 5, xLabels.leftInset);
-  const top = 4;
+  const labelSpace = showY
+    ? Math.min(labelWidth(rowLabels, true), 172, width * 0.28)
+    : 0;
+  const startX = Math.max(
+    labelSpace + (yTitle ? 16 : 0) + (showY ? 8 : 2),
+    showX ? xLabels.leftInset : 0,
+  );
+  const quarters = calendar?.quarters;
+  const startY = quarters ? 28 : calendar ? 48 : 3;
   const bottom =
     scaleHeight +
-    (spec.showXAxis !== false ? 20 : 0) +
+    (showX ? 21 + xLabels.extraHeight : 0) +
     (xTitle ? 15 : 0) +
-    4 +
-    xLabels.extraHeight;
-  const gridWidth = Math.max(1, width - left - Math.max(5, xLabels.rightInset));
-  const gridHeight = Math.max(1, height - top - bottom);
-  const columnSlot = gridWidth / Math.max(1, categories.length);
-  const rowSlot = gridHeight / Math.max(1, series.length);
-  // Keep a dense single row or column visible, even at subpixel bin widths.
-  const cellSize = Math.max(16, Math.min(rowSlot, columnSlot));
-  const xStep = Math.min(cellSize, columnSlot);
-  const yStep = Math.min(cellSize, rowSlot);
-  const gap = Math.min(2.5, xStep / 6, yStep / 6);
-  const startX = left + (gridWidth - xStep * categories.length) / 2;
-  const startY = top + (gridHeight - yStep * series.length) / 2;
+    3;
+  const gridWidth = Math.max(
+    1,
+    width - startX - Math.max(2, showX ? xLabels.rightInset : 0),
+  );
+  const gridHeight = Math.max(1, height - startY - bottom);
+  const groups = calendar?.groups ?? 1;
+  const grid = useMemo(
+    () => heatmapColumns(gridWidth, categories.length, groups),
+    [gridWidth, categories.length, groups],
+  );
+  const xStep = grid.step;
+  const vertical = useMemo(
+    () => heatmapRows(gridHeight, rows, quarters),
+    [gridHeight, rows, quarters],
+  );
+  const yStep = vertical.step;
+  const gap = Math.min(
+    5,
+    Math.max(2, Math.min(xStep, yStep) * 0.1),
+    xStep / 6,
+    yStep / 6,
+  );
+  const radius = Math.min(7, xStep * 0.16, yStep * 0.16);
+  const valueSize = Math.min(
+    17,
+    Math.max(11, Math.floor(Math.min(xStep, yStep) * 0.38)),
+  );
   const cells = useMemo(
     () =>
       heatmapRectCells({
@@ -118,24 +171,25 @@ export default function MatrixPlot({
         binWidth: xStep,
         binHeight: yStep,
         gap,
-        xScale: (column) => startX + column * xStep + gap / 2,
-        yScale: (row) => startY + row * yStep - gap / 2,
+        xScale: (column) => startX + grid.left(column) + gap / 2,
+        yScale: (row) => startY + vertical.top(row) - gap / 2,
       }),
-    [bins, xStep, yStep, gap, startX, startY],
+    [bins, grid, vertical, xStep, yStep, gap, startX, startY],
   );
   const svgCells = useMemo(
     () =>
       cells.map((column, col) => (
         <g
-          key={categories[col]}
+          key={calendar ? col : categories[col]}
           className="matrix-column"
           style={{
             animationDelay: `${(col / Math.max(1, categories.length - 1)) * 480}ms`,
           }}
         >
           {column.map((cell) => {
-            const row = cell.row;
-            const item = series[row];
+            const { source, date, index } = cell.bin;
+            if (calendar && !date) return null;
+            const item = series[source];
             const value = cell.count;
             const intensity =
               value === undefined || min === undefined || max === undefined
@@ -145,45 +199,84 @@ export default function MatrixPlot({
                   : 0.2 + 0.8 * unitPosition(value, min, max);
             const { style, color } = pointAppearance(
               item,
-              cell.bin.index,
-              colors[row],
+              index,
+              colors[source],
             );
             const text =
               value !== undefined && (style?.showLabel ?? spec.showLabels)
                 ? metricText(item, cell.bin.index, spec)
                 : "";
-            const showValue =
-              text && yStep >= 19 && text.length * 7 < xStep - 4;
+            const opacity = intensity * (style?.opacity ?? 1);
+            const showDay =
+              date &&
+              spec.showDayNumbers !== false &&
+              cell.height >= 12 &&
+              cell.width >= 13;
+            const fontSize = Math.min(
+              valueSize,
+              Math.floor(
+                (cell.width - Math.min(6, cell.width * 0.16)) /
+                  (Math.max(1, text.length) * 0.66),
+              ),
+              Math.floor(cell.height - (showDay ? 18 : 3)),
+            );
+            const showValue = !!text && fontSize >= 10;
+            const middle = cell.y + cell.height / 2;
+            const ink =
+              (showValue || showDay) && value !== undefined
+                ? barLabelInk(color, opacity, presentationBackground)
+                : "var(--bk-muted, currentColor)";
             return (
-              <g key={item.colorKey ?? row}>
+              <g key={cell.row} data-date={date}>
                 <rect
                   x={cell.x}
                   y={cell.y}
                   width={cell.width}
                   height={cell.height}
-                  rx={Math.min(2, xStep / 6, yStep / 6)}
+                  rx={radius}
                   {...(value === undefined
-                    ? {
-                        fill: "none",
-                        stroke: "currentColor",
-                        strokeOpacity: 0.25,
-                        strokeWidth: Math.min(1, cell.width / 4),
-                      }
+                    ? date
+                      ? { fill: "currentColor" }
+                      : {
+                          fill: "none",
+                          stroke: "currentColor",
+                          strokeOpacity: 0.25,
+                          strokeWidth: Math.min(1, cell.width / 4),
+                        }
                     : paint.fill(style, color))}
-                  fillOpacity={intensity * (style?.opacity ?? 1)}
+                  fillOpacity={date && value === undefined ? 0.055 : opacity}
                 />
+                {showDay && (
+                  <text
+                    className="matrix-day"
+                    fill={ink}
+                    x={cell.x + cell.width / 2}
+                    y={middle - (showValue ? fontSize / 2 + 2 : 0)}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={
+                      showValue
+                        ? 10
+                        : Math.min(
+                            valueSize,
+                            Math.floor(cell.width * 0.66),
+                            Math.floor(cell.height * 0.8),
+                          )
+                    }
+                    opacity={showValue ? 0.83 : 1}
+                  >
+                    {Number(date.slice(8))}
+                  </text>
+                )}
                 {showValue && (
                   <text
                     className="matrix-value"
                     x={cell.x + cell.width / 2}
-                    y={cell.y + cell.height / 2}
+                    y={middle + (showDay ? 7 : 0)}
                     textAnchor="middle"
                     dominantBaseline="central"
-                    paintOrder="stroke"
-                    stroke={
-                      presentationBackground ?? "var(--board-bg, #202123)"
-                    }
-                    strokeWidth={2.5}
+                    fill={ink}
+                    fontSize={fontSize}
                   >
                     {text}
                   </text>
@@ -201,24 +294,45 @@ export default function MatrixPlot({
       max,
       min,
       series,
-      spec.showLabels,
       spec,
-      xStep,
-      yStep,
+      calendar,
+      radius,
+      valueSize,
       presentationBackground,
     ],
   );
   useEffect(() => {
     if (loading) setFocus(null);
   }, [loading]);
-  const active = !loading && focus ? cells[focus.col]?.[focus.row] : null;
-  const item = active && series[active.row];
+  const selected = !loading && focus ? cells[focus.col]?.[focus.row] : null;
+  const active = calendar && !selected?.bin.date ? null : selected;
+  const item = active && series[active.bin.source];
+  function turnPage(next: number) {
+    setFocus(null);
+    pointerInspection.current = false;
+    setPage(next);
+  }
   const xLabelStride =
     spec.xLabelStep ?? Math.max(1, Math.ceil(xLabels.spacing / xStep));
   const yLabelStride = Math.max(1, Math.ceil(15 / yStep));
   const onKeyDown = (event: KeyboardEvent<SVGSVGElement>) => {
-    let col = focus?.col ?? 0,
-      row = focus?.row ?? 0;
+    if (calendar && (event.key === "PageUp" || event.key === "PageDown")) {
+      event.preventDefault();
+      event.stopPropagation();
+      turnPage(
+        Math.max(
+          0,
+          Math.min(
+            calendar.pages - 1,
+            calendar.index + (event.key === "PageUp" ? -1 : 1),
+          ),
+        ),
+      );
+      return;
+    }
+    const first = calendar?.position(0) ?? { col: 0, row: 0 };
+    const origin = active && focus ? focus : first;
+    let { col, row } = origin;
     switch (event.key) {
       case "ArrowLeft":
         col--;
@@ -248,11 +362,21 @@ export default function MatrixPlot({
     pointerInspection.current = false;
     event.preventDefault();
     event.stopPropagation();
-    setFocus({
-      pointer: false,
-      col: Math.max(0, Math.min(categories.length - 1, col)),
-      row: Math.max(0, Math.min(series.length - 1, row)),
-    });
+    if (calendar) {
+      const index =
+        event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? calendar.length - 1
+            : calendar.ordinal(col, row, origin.col, origin.row);
+      setFocus({ pointer: false, ...calendar.position(index) });
+    } else {
+      setFocus({
+        pointer: false,
+        col: Math.max(0, Math.min(categories.length - 1, col)),
+        row: Math.max(0, Math.min(rows - 1, row)),
+      });
+    }
   };
   return (
     <div
@@ -260,6 +384,39 @@ export default function MatrixPlot({
       className="matrix-plot"
       data-pointer={focus?.pointer || undefined}
     >
+      {calendar && (
+        <div
+          className="matrix-periods nodrag nopan"
+          style={{ gap: grid.gutter }}
+          aria-live="polite"
+        >
+          {calendar.titles.map((title, i) => (
+            <div className="matrix-period" key={i}>
+              <strong title={title}>{title}</strong>
+              {i === calendar.titles.length - 1 && calendar.pages > 1 && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Предыдущий период"
+                    disabled={!calendar.index}
+                    onClick={() => turnPage(calendar.index - 1)}
+                  >
+                    <CaretLeft size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Следующий период"
+                    disabled={calendar.index + 1 >= calendar.pages}
+                    onClick={() => turnPage(calendar.index + 1)}
+                  >
+                    <CaretRight size={14} />
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
       {width > 0 && height > 0 && (
         <svg
           role="img"
@@ -273,7 +430,11 @@ export default function MatrixPlot({
           onKeyDown={onKeyDown}
           onFocus={() =>
             setFocus(
-              (previous) => previous ?? { col: 0, row: 0, pointer: false },
+              (previous) =>
+                previous ?? {
+                  ...(calendar?.position(0) ?? { col: 0, row: 0 }),
+                  pointer: false,
+                },
             )
           }
           onBlur={() => {
@@ -294,19 +455,18 @@ export default function MatrixPlot({
             }
             pointerInspection.current = true;
             const rect = event.currentTarget.getBoundingClientRect();
-            const col = Math.floor(
-              (((event.clientX - rect.left) / rect.width) * width - startX) /
-                xStep,
+            const col = grid.columnAt(
+              ((event.clientX - rect.left) / rect.width) * width - startX,
             );
-            const row = Math.floor(
-              (((event.clientY - rect.top) / rect.height) * height - startY) /
-                yStep,
+            const row = vertical.rowAt(
+              ((event.clientY - rect.top) / rect.height) * height - startY,
             );
             if (
               col >= 0 &&
               row >= 0 &&
               col < categories.length &&
-              row < series.length
+              row < rows &&
+              (!calendar || cells[col][row].bin.date)
             )
               setFocus((previous) =>
                 previous?.col === col &&
@@ -360,23 +520,64 @@ export default function MatrixPlot({
           ) : (
             <g mask={active ? `url(#${focusMask})` : undefined}>{svgCells}</g>
           )}
-          {spec.showYAxis !== false &&
-            series.map(
-              (item, row) =>
+          {showY &&
+            rowLabels.map(
+              (name, row) =>
                 row % yLabelStride === 0 && (
                   <text
-                    key={item.colorKey ?? row}
-                    x={startX - 5}
+                    key={row}
+                    x={startX - 8}
                     y={startY + (row + 0.5) * yStep}
                     textAnchor="end"
                     dominantBaseline="central"
                     className="matrix-tick"
                   >
-                    {shorten(item.name, labelWidth)}
+                    {shorten(name, labelSpace)}
                   </text>
                 ),
             )}
-          {spec.showXAxis !== false &&
+          {calendar &&
+            (quarters ?? [{ row: 0, titles: [] }]).map(({ row, titles }) => {
+              const top = startY + vertical.top(row);
+              return (
+                <g key={row}>
+                  {vertical.heading >= 11 &&
+                    titles.map((title, i) => (
+                      <text
+                        key={title}
+                        className="matrix-month"
+                        x={startX + grid.left(i * 7) + gap / 2}
+                        y={top - (vertical.showWeekdays ? 23 : 5)}
+                        fontSize={Math.min(13, vertical.heading - 2)}
+                      >
+                        {xStep < 11 ? title.slice(0, 3) : title}
+                      </text>
+                    ))}
+                  {(!quarters || vertical.showWeekdays) &&
+                    ticks.map((label, col) => {
+                      if (
+                        calendar.monthly
+                          ? xStep < 9
+                          : col % Math.ceil(42 / xStep) ||
+                            (xStep < 33 && col === ticks.length - 1)
+                      )
+                        return null;
+                      return (
+                        <text
+                          key={col}
+                          x={startX + grid.left(col) + xStep / 2}
+                          y={top - 6}
+                          textAnchor="middle"
+                          className="matrix-tick"
+                        >
+                          {calendar.monthly && xStep < 17 ? label[0] : label}
+                        </text>
+                      );
+                    })}
+                </g>
+              );
+            })}
+          {showX &&
             categories.map(
               (category, col) =>
                 col % xLabelStride === 0 && (
@@ -384,7 +585,7 @@ export default function MatrixPlot({
                     key={category}
                     {...xLabels.position(
                       startX + (col + 0.5) * xStep,
-                      startY + series.length * yStep - 1,
+                      startY + rows * yStep - 1,
                     )}
                     className="matrix-tick"
                   >
@@ -399,7 +600,7 @@ export default function MatrixPlot({
             )}
           {xTitle && (
             <text
-              x={left + gridWidth / 2}
+              x={startX + gridWidth / 2}
               y={height - scaleHeight - 4}
               textAnchor="middle"
               className="matrix-tick"
@@ -409,7 +610,7 @@ export default function MatrixPlot({
           )}
           {yTitle && (
             <text
-              transform={`translate(12,${top + gridHeight / 2}) rotate(-90)`}
+              transform={`translate(12,${startY + gridHeight / 2}) rotate(-90)`}
               textAnchor="middle"
               className="matrix-tick"
             >
@@ -426,14 +627,14 @@ export default function MatrixPlot({
               <rect
                 width={active.width}
                 height={active.height}
-                rx={Math.min(2, active.width / 4, active.height / 4)}
+                rx={radius}
                 stroke={presentationBackground ?? "var(--board-bg, #202124)"}
                 strokeWidth={3.5}
               />
               <rect
                 width={active.width}
                 height={active.height}
-                rx={Math.min(2, active.width / 4, active.height / 4)}
+                rx={radius}
                 stroke="currentColor"
                 strokeWidth={1.6}
               />
@@ -464,10 +665,12 @@ export default function MatrixPlot({
           width={width}
           height={height}
           title={
-            active.bin.index >= 0
-              ? (item.displayData?.[active.bin.index]?.x ??
-                titleFor(active.column))
-              : titleFor(active.column)
+            active.bin.date
+              ? calendarTooltip(active.bin.date)
+              : active.bin.index >= 0
+                ? (item.displayData?.[active.bin.index]?.x ??
+                  titleFor(active.column))
+                : titleFor(active.column)
           }
           rows={[
             {
@@ -476,9 +679,12 @@ export default function MatrixPlot({
               value: metricText(item, active.bin.index, spec),
               color:
                 active.count === undefined
-                  ? (item.seriesStyle?.color ?? colors[active.row])
-                  : pointAppearance(item, active.bin.index, colors[active.row])
-                      .color,
+                  ? (item.seriesStyle?.color ?? colors[active.bin.source])
+                  : pointAppearance(
+                      item,
+                      active.bin.index,
+                      colors[active.bin.source],
+                    ).color,
               active: true,
             },
           ]}

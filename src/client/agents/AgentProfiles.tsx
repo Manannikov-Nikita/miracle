@@ -213,7 +213,7 @@ function ProfileEditor({
   const [preview, setPreview] = useState("");
   const [error, setError] = useState("");
   const [executablePaths, setExecutablePaths] = useState<string[]>();
-  const [pending, setPending] = useState<"save" | "trust" | "delete" | null>(
+  const [pending, setPending] = useState<"save" | "check" | "delete" | null>(
     null,
   );
   const [deleting, setDeleting] = useState(false);
@@ -239,6 +239,7 @@ function ProfileEditor({
     savedProfile.command === command;
   const needsTrust = savedProfile && !savedProfile.trusted;
   const trustOnly = needsTrust && unchanged;
+  const canFinish = unchanged && savedProfile.trusted && pending !== "save";
   const title = saved ? `Изменить «${saved.name}»` : "Новый профиль";
   const run = async (
     kind: NonNullable<typeof pending>,
@@ -259,8 +260,29 @@ function ProfileEditor({
       onBusyChange?.(false);
     }
   };
+  const validate = async (profileId: string, justSaved: boolean) => {
+    try {
+      const validation = await api<{
+        version: string;
+        commandPreview: string;
+      }>(`/api/agent-profiles/${profileId}/validate`, { method: "POST" });
+      setPreview(`${validation.version}\n${validation.commandPreview}`);
+    } catch (e) {
+      const failure = e as ApiRequestError;
+      if (
+        failure.code === "AGENT_EXECUTABLE_NOT_FOUND" &&
+        failure.executablePaths
+      ) {
+        setExecutablePaths(failure.executablePaths);
+        return;
+      }
+      setError(
+        `${justSaved ? "Профиль сохранён. " : ""}Проверка не прошла. ${failure.message}`,
+      );
+    }
+  };
   const save = () =>
-    run(trustOnly ? "trust" : "save", async () => {
+    run("save", async () => {
       const profile = trustOnly
         ? await api<AgentProfile>(`/api/agent-profiles/${id}/trust`, {
             method: "POST",
@@ -286,25 +308,7 @@ function ProfileEditor({
         [provider]: profile.mcpSettings ?? emptyMcp,
       }));
       await onChanged();
-      try {
-        const validation = await api<{
-          version: string;
-          commandPreview: string;
-        }>(`/api/agent-profiles/${profile.id}/validate`, { method: "POST" });
-        setPreview(`${validation.version}\n${validation.commandPreview}`);
-      } catch (e) {
-        const failure = e as ApiRequestError;
-        if (
-          failure.code === "AGENT_EXECUTABLE_NOT_FOUND" &&
-          failure.executablePaths
-        ) {
-          setExecutablePaths(failure.executablePaths);
-          return;
-        }
-        setError(
-          `Профиль сохранён. Проверка не прошла. ${failure.message}`,
-        );
-      }
+      await validate(profile.id, true);
     });
   return (
     <>
@@ -413,7 +417,7 @@ function ProfileEditor({
           <p className="agent-hint">
             {needsTrust
               ? "Проверьте команду и подключения MCP. Подтверждение разрешит их запуск на этом компьютере."
-              : "Для проверки Miracle запустит локальный CLI с вашей учётной записью."}
+              : "При проверке Miracle запускает локальный CLI с вашей учётной записью."}
             {saved &&
               !unchanged &&
               " Изменения затронут все чаты с этим профилем."}
@@ -460,21 +464,37 @@ function ProfileEditor({
             <Trash size={18} aria-hidden="true" />
           </button>
         )}
-        <button
-          type="button"
-          className="button primary"
-          disabled={busy || editingMcp || !name.trim() || !command.trim()}
-          onClick={save}
-        >
-          {trustOnly && <ShieldCheck size={16} aria-hidden="true" />}
-          {pending === "save" || pending === "trust"
-            ? "Проверяем…"
-            : trustOnly
-              ? "Доверять и проверить"
-              : id
-                ? "Сохранить и проверить"
-                : "Создать и проверить"}
-        </button>
+        {canFinish ? (
+          <>
+            <button
+              type="button"
+              className="button"
+              disabled={busy || editingMcp}
+              onClick={() => run("check", () => validate(savedProfile.id, false))}
+            >
+              {pending === "check" ? "Проверяем…" : "Проверить"}
+            </button>
+            <Dialog.Close className="button primary" disabled={busy || editingMcp}>
+              Готово
+            </Dialog.Close>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="button primary"
+            disabled={busy || editingMcp || !name.trim() || !command.trim()}
+            onClick={save}
+          >
+            {trustOnly && <ShieldCheck size={16} aria-hidden="true" />}
+            {pending === "save"
+              ? "Проверяем…"
+              : trustOnly
+                ? "Доверять и проверить"
+                : id
+                  ? "Сохранить и проверить"
+                  : "Создать и проверить"}
+          </button>
+        )}
       </div>
       <Dialog.Root
         open={deleting}

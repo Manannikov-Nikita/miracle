@@ -561,7 +561,7 @@ export function useBoard(
     (
       document: BoardDocument,
       record = true,
-      options?: { deferDraft?: boolean; editedTextId?: string },
+      options?: { deferDraft?: boolean; editedTextId?: string; editedTextIds?: ReadonlySet<string> },
     ) => {
       const old = current.current;
       if (!old || saveBlockRef.current === "missing" || boardWork(locks(), old.id)) return;
@@ -602,9 +602,10 @@ export function useBoard(
         const entry = recordEdit(old.document, document);
         // A newly selected face can still be loading when we measure the
         // edit. Correct that same undo entry only while it is still current.
-        const textId = options?.editedTextId;
         const fonts = globalThis.document?.fonts;
-        if (textId && fonts?.status === "loading") {
+        if (fonts?.status === "loading" && (options?.editedTextId || options?.editedTextIds?.size)) {
+          const textIds = new Set(options.editedTextIds);
+          if (options.editedTextId) textIds.add(options.editedTextId);
           void fonts.ready.then(() => {
             const active = current.current;
             if (
@@ -613,17 +614,13 @@ export function useBoard(
               active?.id !== old.id ||
               history.current.at(-1) !== entry ||
               // A save acknowledgement replaces the document object.
-              !sameCanvas(active.document, document) ||
-              !canEditNode(textId)
+              !sameCanvas(active.document, document)
             ) return;
-            const node = active.document.nodes.find((item) => item.id === textId);
-            if (!node) return;
-            const fitted = fitTextBlock(node);
-            if (fitted === node) return;
-            change({
-              ...active.document,
-              nodes: active.document.nodes.map((item) => item === node ? fitted : item),
-            }, false);
+            const nodes = active.document.nodes.map(node =>
+              textIds.has(node.id) && canEditNode(node.id) ? fitTextBlock(node) : node,
+            );
+            if (nodes.every((node, index) => node === active.document.nodes[index])) return;
+            change({ ...active.document, nodes }, false);
             entry.after = current.current!.document;
           });
         }

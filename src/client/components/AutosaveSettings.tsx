@@ -2,6 +2,8 @@ import { useId, useState } from "react";
 import {
   autosaveIntervals, saveAutosaveInterval, useAutosaveInterval, type AutosaveKind,
 } from "../autosave-preferences";
+import { autosaveFields } from "./settings-items";
+import type { SettingsFilter } from "./settings-search";
 import { Select } from "./Select";
 
 const options = autosaveIntervals.map(({ value, label }) => ({ value: String(value ?? "manual"), label }));
@@ -24,7 +26,7 @@ function IntervalSetting({ kind, label }: { kind: AutosaveKind; label: string })
   );
 }
 
-export default function AutosaveSettings() {
+export default function AutosaveSettings({ matches }: { matches?: SettingsFilter }) {
   return (
     <>
       <div className="color-settings-heading">
@@ -33,9 +35,9 @@ export default function AutosaveSettings() {
         </div>
       </div>
       <div>
-        <IntervalSetting kind="boards" label="Доски и презентации" />
-        <IntervalSetting kind="files" label="Файлы проекта и Jupyter" />
-        <IntervalSetting kind="notebooks" label="Ноутбуки Jupyter" />
+        {autosaveFields.map(([kind, label]) =>
+          !matches || matches(kind) ? <IntervalSetting key={kind} kind={kind} label={label} /> : null
+        )}
       </div>
     </>
   );

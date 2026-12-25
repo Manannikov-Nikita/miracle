@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { JupyterProfile } from "../shared/jupyter.js";
 import type { Database } from "./db.js";
+import { sendSettingsJson } from "./json-response.js";
 import type { JupyterService } from "./jupyter-service.js";
 import { connectionFields, normalizeJupyterConnection } from "./jupyter-ssh.js";
 import { problem } from "./project-store.js";
@@ -72,9 +73,9 @@ export function registerJupyterProfiles(
     need(req);
     return z.object({ id: z.string().uuid() }).parse(req.params).id;
   }
-  app.get(root, async (req) => {
+  app.get(root, async (req, reply) => {
     need(req);
-    return db
+    const profiles = db
       .query(
         "SELECT key,value FROM app_settings WHERE key GLOB ?1 ORDER BY rowid",
         [prefix + "*"],
@@ -85,14 +86,15 @@ export function registerJupyterProfiles(
           decode(row.value),
         ),
       );
+    return sendSettingsJson(reply, profiles);
   });
-  app.post(root, async (req) => {
+  app.post(root, async (req, reply) => {
     need(req);
-    return save(input.parse(req.body), randomUUID());
+    return sendSettingsJson(reply, save(input.parse(req.body), randomUUID()));
   });
-  app.put(item, async (req) => {
+  app.put(item, async (req, reply) => {
     const id = idOf(req);
-    return save(input.parse(req.body), id, read(id));
+    return sendSettingsJson(reply, save(input.parse(req.body), id, read(id)));
   });
   app.delete(item, async (req) => {
     const id = idOf(req);

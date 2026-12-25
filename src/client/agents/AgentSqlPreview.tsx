@@ -3,6 +3,7 @@ import { ArrowSquareOut, CircleNotch } from "@phosphor-icons/react";
 import { compile } from "monaco-editor/editor/standalone/common/monarch/monarchCompile.js";
 import { MonarchTokenizer } from "monaco-editor/editor/standalone/common/monarch/monarchLexer.js";
 import { clickhouseSqlLanguage } from "../sql-highlighting";
+import { useAnimationsEnabled } from "../appearance";
 import "./agent-sql-preview.css";
 
 // Use the editor's shared SQL lexer without creating an editor, worker or theme
@@ -70,27 +71,33 @@ export default function AgentSqlPreview({
   onOpen?: () => Promise<void>;
   onOpened?: () => void;
 }) {
+  const animations = useAnimationsEnabled();
+  const animateChanges = animations && highlightChanges;
   const content = useMemo(
-    () => highlightedSql(sql, highlightChanges),
-    [sql, highlightChanges],
+    () => highlightedSql(sql, animateChanges),
+    [sql, animateChanges],
   );
   const code = useRef<HTMLElement>(null);
   const previous = useRef<Set<string> | null>(null);
   useEffect(() => {
-    if (!highlightChanges || !code.current) return;
+    if (
+      !animateChanges ||
+      !code.current ||
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    ) {
+      previous.current = null;
+      return;
+    }
     // Inserting a newline shifts later rows. Highlight only changed text,
     // not every row whose line number moved.
     const before = previous.current;
     previous.current = new Set(sql.split(/\r\n|\r|\n/));
-    if (
-      !before ||
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-    )
-      return;
+    if (!before) return;
+    const active: Animation[] = [];
     for (const line of code.current.children) {
-      for (const animation of line.getAnimations?.() ?? []) animation.cancel();
-      if (line.textContent && !before.has(line.textContent))
-        line.animate?.(
+      if (!line.animate || !line.textContent || before.has(line.textContent)) continue;
+      active.push(
+        line.animate(
           [
             {
               backgroundColor:
@@ -99,9 +106,13 @@ export default function AgentSqlPreview({
             { backgroundColor: "transparent" },
           ],
           { duration: 1050, easing: "ease-out" },
-        );
+        ),
+      );
     }
-  }, [sql, highlightChanges]);
+    return () => {
+      for (const animation of active) animation.cancel();
+    };
+  }, [sql, animateChanges]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const inFlight = useRef(false);

@@ -1,0 +1,61 @@
+/* Follow the editor toolbar and any notices without taking height from the code. */
+.document-find-anchor {
+  position: relative;
+  flex: none;
+  height: 0;
+  z-index: 5;
+}
+.document-find {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: max-content;
+  min-width: min(205px, 100% - 8px);
+  max-width: calc(100% - 8px);
+  display: flex;
+  align-items: center;
+  padding: 3px 3px 3px 7px;
+  color: var(--muted);
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: 8px;
+  box-shadow: 0 3px 10px #0002;
+}
+.document-find:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+}
+.document-find > svg {
+  flex: none;
+}
+.document-find input {
+  flex: auto;
+  field-sizing: content;
+  min-width: 0;
+  margin: 0 3px;
+  padding: 3px 4px;
+  font-size: 13px;
+}
+.document-find [role="status"]:not(:empty) {
+  margin-right: 3px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.document-find [data-empty] {
+  color: var(--warning);
+}
+.document-find .icon-button {
+  width: 22px;
+  height: 24px;
+}
+.document-find-match {
+  /* Syntax tokens can otherwise disappear into the match background. */
+  color: var(--text) !important;
+  background-color: color-mix(in srgb, var(--warning) 28%, var(--bg));
+  border-radius: 2px;
+}
+.document-find-match.document-find-current {
+  background-color: var(--accent);
+  color: var(--accent-text) !important;
+  outline: 1px solid var(--accent);
+}

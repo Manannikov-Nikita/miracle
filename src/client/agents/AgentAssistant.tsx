@@ -1,4 +1,4 @@
-import { colorScheme, useAppearance } from "../appearance";
+import { colorScheme, useAnimationsEnabled, useAppearance } from "../appearance";
 import { useMemoryPressure } from "../memory-pressure";
 import { startPaneTabDrag } from "../components/WorkspaceColumn";
 import {
@@ -17,6 +17,7 @@ import { AgentEmblem } from "./AgentWorkIndicator";
 import { AgentLockedFiles } from "./AgentLockedFiles";
 import type { CanvasTab } from "../canvas-tabs";
 import { ErrorBox, Spinner } from "../components/UI";
+import { TabStatusIcon, useTabCompletion, type TabStatus } from "../components/TabStatus";
 import AgentProfiles from "./AgentProfiles";
 import { turnEnded, useAgentChat } from "./useAgentChat";
 import { sameAgentNotebook, type AgentNotebookReference } from "../../shared/agents";
@@ -32,7 +33,6 @@ import { AgentPanelId } from "./useAgentPortalContainer";
 import type { AgentCatalog, AgentHandle, AgentTab } from "./useAgentTabs";
 import "./agents.css";
 import "./agent-images.css";
-import { waitingForAnswer } from "./AgentQuestion";
 import { ThinkingOrb } from "thinking-orbs";
 export default function AgentAssistant({
   notebookConnectionId,
@@ -47,6 +47,7 @@ export default function AgentAssistant({
   inactive = false,
   launcher = true,
   onIdentify,
+  onTabStatus,
   onCatalog,
   onNewChat,
   onOpenHistory,
@@ -58,6 +59,7 @@ export default function AgentAssistant({
   inactive?: boolean;
   launcher?: boolean;
   onIdentify?: (key: string, chatId: string) => void;
+  onTabStatus?: (key: string, status?: TabStatus) => void;
   onCatalog?: (catalog: AgentCatalog) => void;
   onNewChat?: (profileId?: string) => void;
   onOpenHistory?: (chatId?: string) => void;
@@ -68,7 +70,16 @@ export default function AgentAssistant({
   onDockFocus?: () => void;
 } = {}) {
   const scheme = colorScheme(useAppearance());
+  const animations = useAnimationsEnabled();
   const state = useAgentChat(tab?.chatId);
+  const { tabStatus } = state;
+  useTabCompletion(!inactive && state.open ? state.selected : undefined, tabStatus?.dismiss);
+  useLayoutEffect(() => {
+    if (tab && onTabStatus) onTabStatus(tab.key, tabStatus);
+  }, [tab?.key, tabStatus, onTabStatus]);
+  useLayoutEffect(() => {
+    if (tab && onTabStatus) return () => onTabStatus(tab.key, undefined);
+  }, [tab?.key, onTabStatus]);
   const panelId = tab ? "agent-panel-" + tab.key : "agent-panel";
   const messageId = tab ? "agent-message-" + tab.key : "agent-message";
   useLayoutEffect(() => {
@@ -103,15 +114,20 @@ export default function AgentAssistant({
   const [notebooks, setNotebooks] = useState<Record<string, AgentNotebookReference[]>>({});
   useEffect(() => project?.subscribe((event) => {
     if (event.type !== "jupyter.changed" || !event.entityId || !event.data || typeof event.data !== "object") return;
-    const change = event.data as { previousPath?: string; path?: string };
+    const change = event.data as { previousPath?: string; path?: string; directory?: boolean };
     if (!change.previousPath || !change.path) return;
     const from = { connectionId: event.entityId, path: change.previousPath };
     const to = { connectionId: event.entityId, path: change.path };
     setNotebooks((drafts) => {
       const next = { ...drafts };
-      for (const [key, refs] of Object.entries(drafts))
-        if (refs.some((ref) => sameAgentNotebook(ref, from)))
-          next[key] = refs.filter((ref) => !sameAgentNotebook(ref, to)).map((ref) => sameAgentNotebook(ref, from) ? to : ref);
+      for (const [key, refs] of Object.entries(drafts)) {
+        const moved = refs.map(ref => {
+          if (!change.directory) return sameAgentNotebook(ref, from) ? to : ref;
+          if (ref.connectionId !== from.connectionId || !ref.path.startsWith(from.path + "/")) return ref;
+          return { ...ref, path: to.path + ref.path.slice(from.path.length) };
+        });
+        next[key] = moved.filter((ref, index) => moved.findIndex(other => sameAgentNotebook(ref, other)) === index);
+      }
       return next;
     });
   }), [project]);
@@ -186,17 +202,8 @@ export default function AgentAssistant({
         : { key: currentSelection, ids: [] },
     );
   }, [currentSelection]);
-  const active = state.active,
-    status =
-      active?.status === "waiting"
-        ? waitingForAnswer(state.conversation?.messages || [], active)
-          ? "Ожидает ответа"
-          : "Ожидает разрешения"
-        : active
-          ? "Работает"
-          : state.unread
-            ? "Новое сообщение"
-            : "Агент";
+  const active = state.active;
+  const status = tabStatus?.label ?? (state.unread ? "Новое сообщение" : "Агент");
   useLayoutEffect(() => {
     // Keep React's portal target constant: changing it would remount the log,
     // editor and live subscriptions when the panel changes columns.
@@ -430,7 +437,8 @@ export default function AgentAssistant({
           draggable
           onDragStart={(event) => startPaneTabDrag(event.dataTransfer, "chat")}
           type="button"
-          className={`agent-toggle ${active ? "busy" : ""} ${active?.status === "waiting" ? "waiting" : ""}`}
+          className="agent-toggle"
+          data-tab-status={!state.open ? tabStatus?.state : undefined}
           aria-label={
             state.open ? "Закрыть чат агента" : `Чат агента: ${status}`
           }
@@ -445,10 +453,13 @@ export default function AgentAssistant({
           ) : active?.status === "running" ? (
             <ThinkingOrb
               state="working"
+              paused={!animations}
               size={32}
               theme={scheme}
               aria-hidden="true"
             />
+          ) : tabStatus ? (
+            <TabStatusIcon state={tabStatus.state} size={25} />
           ) : (
             <ChatCircle size={25} />
           )}
@@ -479,9 +490,14 @@ export default function AgentAssistant({
           >
             <div className="agent-main-pane">
               {onDockChange && (!docked || !tab) && (
-                <header className="agent-placement-bar">
+                <header className="agent-placement-bar" data-tab-status={tabStatus?.state}>
                   {state.selected && <AgentEmblem chatId={state.selected} />}
-                  <span title={chatTitle}>{chatTitle}</span>
+                  <span title={tabStatus ? chatTitle + "\n" + tabStatus.label : chatTitle}>{chatTitle}</span>
+                  {tabStatus && (
+                    <i className="agent-window-status" role="status" aria-label={tabStatus.label} title={tabStatus.label}>
+                      <TabStatusIcon state={tabStatus.state} />
+                    </i>
+                  )}
                   {onOpenHistory && (
                     <button
                       type="button"

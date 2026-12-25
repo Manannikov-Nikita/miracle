@@ -28,13 +28,14 @@ const flow = vi.hoisted(() => ({
   board: {} as ReactFlowProps,
   deck: {} as ReactFlowProps,
   viewport: { x: 0, y: 0, zoom: 1 },
+  toolZoom: 1,
   fits: [] as string[][],
   camera: undefined as Promise<boolean> | undefined,
 }));
 vi.mock("@xyflow/react", async (original) => {
   const actual = await original<typeof import("@xyflow/react")>();
   const controller = {
-    getZoom: () => 1,
+    getZoom: () => flow.toolZoom,
     getViewport: () => flow.viewport,
     setViewport: async (viewport: { x: number; y: number; zoom: number }) => {
       flow.viewport = viewport;
@@ -46,8 +47,8 @@ vi.mock("@xyflow/react", async (original) => {
     },
     fitBounds: async () => true,
     screenToFlowPosition: ({ x, y }: { x: number; y: number }) => ({
-      x: x - 500,
-      y,
+      x: (x - 500) / flow.toolZoom,
+      y: y / flow.toolZoom,
     }),
   };
   return {
@@ -152,6 +153,7 @@ describe("presentation workspace routing", () => {
     localStorage.setItem("miracle.autosave.boards", "1000");
     activate.mockClear();
     flow.viewport = { x: 0, y: 0, zoom: 1 };
+    flow.toolZoom = 1;
     flow.fits = [];
     flow.camera = undefined;
     vi.useFakeTimers();
@@ -411,17 +413,19 @@ describe("presentation workspace routing", () => {
       const hit = vi
         .spyOn(document, "elementFromPoint")
         .mockReturnValue(targetCanvas);
+      // Keep these release coordinates outside the existing note's snap radius.
+      const previewY = 270, releaseY = 280;
       try {
         await act(async () => {
           pointer(tool, "pointerdown", 170, 450);
-          pointer(window, "pointermove", x, 225);
+          pointer(window, "pointermove", x, previewY);
         });
         const preview = document.body.querySelector<HTMLElement>(
           ".canvas-tool-preview",
         );
         expect(preview).not.toBeNull();
         expect(preview?.style.left).toBe(`${x}px`);
-        expect(preview?.style.top).toBe("225px");
+        expect(preview?.style.top).toBe(`${previewY}px`);
         expect(preview?.style.width).toBe(`${width}px`);
         expect(preview?.style.height).toBe(`${height}px`);
         if (kind === "note") {
@@ -438,7 +442,7 @@ describe("presentation workspace routing", () => {
         }
         expect(writes).toEqual([]);
         await act(async () => {
-          pointer(window, "pointerup", x, 220);
+          pointer(window, "pointerup", x, releaseY);
           pointerClick(tool);
         });
         expect(document.body.querySelector(".canvas-tool-preview")).toBeNull();
@@ -455,7 +459,7 @@ describe("presentation workspace routing", () => {
         expect(added[0]).toMatchObject({
           width,
           height,
-          position: { x: centerX - width / 2, y: 220 - height / 2 },
+          position: { x: centerX - width / 2, y: releaseY - height / 2 },
           data: { kind },
         });
         if (kind === "table") expect(added[0].data.title).toBe("");
@@ -494,6 +498,114 @@ describe("presentation workspace routing", () => {
       }
     },
   );
+
+  it.each([
+    ["Добавить фрейм", "frame", 640, 360],
+    ["Добавить заметку", "note", 300, 300],
+    ["Добавить Markdown", "markdown", 360, 260],
+    ["Добавить таблицу", "table", 760, 189],
+    ["Добавить фигуру", "shape", 240, 160],
+  ] as const)("snaps the %s preview and its release to the same visible edges", async (label, kind, width, height) => {
+    const tool = boardTool(label);
+    const canvas = host.querySelector(".board-canvas")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
+    const x = 500 - width / 2, y = 100 + height / 2;
+    await act(async () => {
+      pointer(tool, "pointerdown", 170, 450);
+      pointer(window, "pointermove", x + 3, y + 1);
+    });
+    const preview = document.querySelector<HTMLElement>(".canvas-tool-preview")!;
+    expect([preview.style.left, preview.style.top]).toEqual([`${x}px`, `${y}px`]);
+    expect(canvas.querySelectorAll(".board-alignment-guides line")).toHaveLength(2);
+    expect(flow.board.nodes).toHaveLength(1);
+    await act(async () => pointer(window, "pointerup", x + 4, y - 2));
+    expect(canvas.querySelector(".board-alignment-guides")).toBeNull();
+    expect(flow.board.nodes?.find(node => node.data.kind === kind && node.id !== "source")?.position)
+      .toEqual({ x: -width, y: 100 });
+  });
+
+  it("uses the measured text size in another pane and clears its guides on leaving or cancellation", async () => {
+    const tool = boardTool("Добавить текст");
+    const [board, slide] = host.querySelectorAll(".board-canvas");
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(slide);
+    const bounds = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("board-text-content") ? new DOMRect(0, 0, 104, 46) : bounds.call(this);
+    });
+    await act(async () => {
+      pointer(tool, "pointerdown", 170, 450);
+      pointer(window, "pointermove", 555, 126);
+    });
+    const preview = document.querySelector<HTMLElement>(".canvas-tool-preview")!;
+    expect([preview.style.left, preview.style.top, preview.style.width, preview.style.height])
+      .toEqual(["552px", "123px", "104px", "46px"]);
+    expect(slide.querySelector(".board-alignment-guides")).not.toBeNull();
+    expect(board.querySelector(".board-alignment-guides")).toBeNull();
+    hit.mockReturnValue(tool);
+    await act(async () => pointer(window, "pointermove", 170, 450));
+    expect(host.querySelector(".board-alignment-guides")).toBeNull();
+    hit.mockReturnValue(slide);
+    await act(async () => pointer(window, "pointermove", 555, 126));
+    expect(slide.querySelector(".board-alignment-guides")).not.toBeNull();
+    await act(async () => pointer(window, "pointercancel", 555, 126));
+    expect(host.querySelector(".board-alignment-guides")).toBeNull();
+    expect(document.querySelector(".canvas-tool-preview")).toBeNull();
+    expect(flow.deck.nodes).toHaveLength(1);
+    await act(async () => {
+      pointer(tool, "pointerdown", 170, 450);
+      pointer(window, "pointermove", 555, 126);
+      pointer(window, "pointerup", 555, 126);
+    });
+    expect(flow.deck.nodes?.find(node => node.data.kind === "text")).toMatchObject({
+      position: { x: 0, y: 100 }, width: 104, height: 46,
+    });
+  });
+
+  it("keeps a new block inside slide margins when Alt disables snapping at drop", async () => {
+    deck.document.slides![0].grid = { ...DEFAULT_PRESENTATION_GRID };
+    await act(async () => root.render(null));
+    await render("board");
+    const slide = host.querySelectorAll(".board-canvas")[1];
+    vi.spyOn(slide, "getBoundingClientRect").mockReturnValue(rect(500, 1000));
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(slide);
+    const tool = boardTool("Добавить заметку");
+    const drag = (type: string) => window.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: 1, isPrimary: true,
+      button: 0, clientX: 550, clientY: 252, altKey: true,
+    }));
+    await act(async () => {
+      pointer(tool, "pointerdown", 170, 450);
+      drag("pointermove");
+    });
+    const preview = document.querySelector<HTMLElement>(".canvas-tool-preview")!;
+    expect([preview.style.left, preview.style.top]).toEqual(["730px", "252px"]);
+    expect(slide.querySelector(".board-alignment-guides")).toBeNull();
+    await act(async () => drag("pointerup"));
+    expect(flow.deck.nodes?.find(node => node.id !== "first-note")?.position).toEqual({ x: 80, y: 102 });
+  });
+
+  it("uses a six screen-pixel snap radius and releases the preview when Alt is pressed", async () => {
+    flow.toolZoom = 2;
+    const tool = boardTool("Добавить заметку");
+    const canvas = host.querySelector(".board-canvas")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
+    await act(async () => {
+      pointer(tool, "pointerdown", 170, 450);
+      pointer(window, "pointermove", 208, 308);
+    });
+    const preview = document.querySelector<HTMLElement>(".canvas-tool-preview")!;
+    expect([preview.style.left, preview.style.top]).toEqual(["208px", "308px"]);
+    await act(async () => pointer(window, "pointermove", 205, 305));
+    expect([preview.style.left, preview.style.top]).toEqual(["200px", "300px"]);
+    expect(canvas.querySelector(".board-alignment-guides")).not.toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true })); });
+    expect([preview.style.left, preview.style.top]).toEqual(["205px", "305px"]);
+    expect(canvas.querySelector(".board-alignment-guides")).toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt" })); });
+    expect([preview.style.left, preview.style.top]).toEqual(["200px", "300px"]);
+    await act(async () => pointer(window, "pointerup", 205, 305));
+    expect(flow.board.nodes?.find(node => node.id !== "source")?.position).toEqual({ x: -300, y: 0 });
+  });
 
   it.each(["outside", "toolbar", "escape", "escape before a delayed release"])(
     "discards the tool preview without insertion on %s",

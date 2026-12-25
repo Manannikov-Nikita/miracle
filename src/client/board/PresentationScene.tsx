@@ -1,4 +1,5 @@
 import { colorScheme, useAppearance } from "../appearance";
+import { useRoleColors } from "../colors/role-colors";
 import { frameChildSurfaces } from "../../shared/board-frames";
 import { memo, useId, useMemo } from "react";
 import { ConnectionMode, ReactFlow, ReactFlowProvider } from "@xyflow/react";
@@ -28,17 +29,19 @@ function PresentationScene({
   inspectCharts?: boolean;
 }) {
   const scheme = colorScheme(useAppearance());
+  const roleColors = useRoleColors();
   const flowId = useId();
   const viewport = useMemo(() => ({ x: 0, y: 0, zoom: scale }), [scale]);
   const frameSurfaces = useMemo(
-    () => frameChildSurfaces(document.nodes),
-    [document.nodes],
+    () => frameChildSurfaces(document.nodes, roleColors),
+    [document.nodes, roleColors],
   );
   const actions = useMemo(
     () => ({
       boardId,
       editable: false,
       presentation: true,
+      roleColors,
       inspectPresentationCharts: inspectCharts,
       slideBackground: slide.background,
       slideGradientEnd: slide.backgroundGradient?.endColor,
@@ -52,7 +55,7 @@ function PresentationScene({
       resizeStart: noop,
       resize: noop,
     }),
-    [boardId, slide.background, slide.backgroundGradient?.endColor, inspectCharts, frameSurfaces],
+    [boardId, slide.background, slide.backgroundGradient?.endColor, inspectCharts, frameSurfaces, roleColors],
   );
   const scene = useMemo(() => {
     const elements = presentationSlideContent(document, slide.id);

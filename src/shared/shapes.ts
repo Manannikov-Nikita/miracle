@@ -1,4 +1,5 @@
 import { textStyleSchema } from "./text-style.js";
+import { roleColorSchema } from "./color-roles.js";
 import { z } from "zod";
 
 export const SHAPE_OPTIONS = [
@@ -28,13 +29,13 @@ export function rectangleCornerRadius(
   return Math.min(width, height) * (Math.max(0, Math.min(50, percent)) / 100);
 }
 
-const color = z.string().regex(/^#[0-9a-f]{6}$/i);
+const paint = z.union([roleColorSchema, z.literal("transparent")]);
 export const shapeSpecSchema = z
   .object({
     type: z.enum(SHAPE_OPTIONS.map(({ type }) => type)),
     rotation: z.number().finite().min(0).max(360).optional(),
-    fill: z.union([color, z.literal("transparent")]).optional(),
-    stroke: z.union([color, z.literal("transparent")]).optional(),
+    fill: paint.optional(),
+    stroke: paint.optional(),
     strokeWidth: z.number().finite().min(0).max(12).optional(),
     strokeStyle: z.enum(["solid", "dashed", "dotted"]).optional(),
     lineDirection: z
@@ -44,7 +45,7 @@ export const shapeSpecSchema = z
     lineEnd: z.enum(["none", "arrow"]).optional(),
     opacity: z.number().finite().min(0).max(1).optional(),
     cornerRadius: z.number().finite().min(0).max(50).optional(),
-    textColor: color.optional(),
+    textColor: roleColorSchema.optional(),
     fontSize: z.number().finite().min(8).max(144).optional(),
     fontFamily: textStyleSchema.shape.fontFamily,
     bold: z.boolean().optional(),

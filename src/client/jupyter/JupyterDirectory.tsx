@@ -13,6 +13,7 @@ import {
   File,
   FilePlus,
   Folder,
+  FolderPlus,
   Notebook,
   PencilSimple,
   Plugs,
@@ -22,7 +23,7 @@ import {
 } from "@phosphor-icons/react";
 import type { NotebookDirectoryListing } from "./notebook-search";
 import type { RemoteFileMount, RemoteFileSearchStatus } from "../components/ProjectFileTree";
-import type { JupyterEntry, JupyterFileTarget, JupyterNotebookRename } from "../../shared/jupyter";
+import type { JupyterDirectoryRename, JupyterEntry, JupyterFileTarget, JupyterNotebookRename } from "../../shared/jupyter";
 import { normalizeSearchText } from "../../shared/workspace-search";
 import { api, type ApiRequestError } from "../api";
 import { writeClipboardText } from "../clipboard-text";
@@ -36,10 +37,15 @@ import { AgentFileLock, workStyle, workTitle } from "../agents/AgentWorkIndicato
 import { notebookFileLocks, useAgentWorkLocks } from "../agents/useAgentWork";
 import type { AgentEntityWork } from "../../shared/agent-work";
 
+type EntryRename = JupyterNotebookRename & { directory?: boolean };
+type NameRequest =
+  | { kind: "file" | "directory"; directory: string }
+  | { kind: "rename"; directory: string; entry: JupyterEntry };
+
 interface DirectoryListing {
   entries?: JupyterEntry[];
   expanded?: ReadonlySet<string>;
-  onRename?: Set<(change: JupyterNotebookRename) => void>;
+  onChange?: Set<(rename?: EntryRename) => void>;
 }
 
 export type JupyterDirectoryCache = Map<string, DirectoryListing>;
@@ -76,23 +82,53 @@ function searchLoadedEntries(
   return found.sort(compareEntries);
 }
 
-function renamedEntries(entries: JupyterEntry[], change: JupyterNotebookRename) {
+function renamedEntries(entries: JupyterEntry[], change: EntryRename) {
   const source = entries.find((entry) => entry.path === change.previousPath);
   if (!source && entries.some((entry) => entry.path === change.path)) return entries;
   const renamed: JupyterEntry = {
-    type: "notebook", ...source, path: change.path, name: change.name, last_modified: change.lastModified,
+    ...source, type: change.directory ? "directory" : "notebook",
+    path: change.path, name: change.name, last_modified: change.lastModified,
   };
   return [...entries.filter((entry) => entry.path !== change.previousPath && entry.path !== change.path), renamed]
     .sort(compareEntries);
 }
 
-export function applyJupyterDirectoryRename(cache: JupyterDirectoryCache, change: JupyterNotebookRename) {
+export function applyJupyterDirectoryRename(cache: JupyterDirectoryCache, change: EntryRename) {
   if (change.path === change.previousPath) return;
   const parent = parentPath(change.previousPath);
   const listing = cache.get(parent);
   if (!listing) return;
+  if (change.directory) {
+    const remap = (path: string) => change.path + path.slice(change.previousPath.length);
+    if (listing.expanded?.has(change.previousPath)) {
+      const expanded = new Set(listing.expanded);
+      expanded.delete(change.previousPath);
+      expanded.add(change.path);
+      listing.expanded = expanded;
+    }
+    // Keep expanded subfolders and search results. The old branch's listeners
+    // and pending GETs belong to its old path and must not follow the move.
+    for (const [path, child] of [...cache]) {
+      if (path !== change.previousPath && !path.startsWith(change.previousPath + "/")) continue;
+      cache.delete(path);
+      cache.set(remap(path), {
+        entries: child.entries?.map(entry => ({ ...entry, path: remap(entry.path) })),
+        expanded: child.expanded && new Set([...child.expanded].map(remap)),
+      });
+    }
+  }
   if (listing.entries) listing.entries = renamedEntries(listing.entries, change);
-  for (const receive of listing.onRename ?? []) receive(change);
+  for (const receive of listing.onChange ?? []) receive(change);
+}
+
+// A child mutation changes its directory's own revision. The directory GET
+// already carries it, so no additional request for the parent is needed.
+function updateFolderRevision(cache: JupyterDirectoryCache, path: string, version: string) {
+  const parent = cache.get(parentPath(path));
+  const folder = parent?.entries?.find(entry => entry.path === path && entry.type === "directory");
+  if (!parent?.entries || !folder || folder.last_modified === version) return;
+  parent.entries = parent.entries.map(entry => entry === folder ? { ...entry, last_modified: version } : entry);
+  for (const receive of parent.onChange ?? []) receive();
 }
 
 function forgetDirectory(cache: JupyterDirectoryCache, path: string) {
@@ -122,6 +158,7 @@ interface DirectoryProps {
   onOpened: () => void;
   onOpenNotebook?: (path: string, append?: boolean) => void | Promise<void>;
   onRenameNotebook?: (entry: JupyterEntry, restoreFocus: (path: string) => void) => void;
+  onDirectoryRenamed?: (connectionId: string, change: JupyterDirectoryRename) => void;
   onCreateNotebook?: (path: string) => void | Promise<void>;
   onOpenBeside?: (path: string) => void;
   onOpenFile: (target: JupyterFileTarget, append?: boolean) => void | Promise<void>;
@@ -143,6 +180,7 @@ export function JupyterDirectory(props: DirectoryProps) {
   );
   const [treeRevision, setTreeRevision] = useState(0);
   const [selectedPath, selectPath] = useState("");
+  const pendingFocus = useMemo(() => ({ current: null as string | null }), [listings, directoryPath]);
   const revealProgress = useMemo(
     () => new Set<string>(),
     [workspaceId, id, directoryPath, props.reveal?.sequence],
@@ -183,6 +221,7 @@ export function JupyterDirectory(props: DirectoryProps) {
       key={JSON.stringify([workspaceId, id, directoryPath])}
       {...props}
       notebookLocks={notebookLocks}
+      pendingFocus={pendingFocus}
       selectedPath={selectedPath}
       selectPath={selectPath}
       revealProgress={revealProgress}
@@ -200,6 +239,7 @@ function DirectoryBranch(
     listingCache: JupyterDirectoryCache;
     reportListing: (path: string, entries?: JupyterEntry[]) => void;
     nested?: boolean;
+    pendingFocus: { current: string | null };
     selectedPath: string;
     selectPath: (path: string) => void;
     revealProgress: Set<string>;
@@ -231,6 +271,7 @@ function DirectoryBranch(
     mount,
     reveal,
     onNotify,
+    pendingFocus,
     selectedPath,
     selectPath,
     revealProgress,
@@ -249,7 +290,6 @@ function DirectoryBranch(
     : expandedFolders;
   const [entries, setEntries] = useState(() => listingCache.get(path)?.entries);
   const section = useRef<HTMLElement>(null);
-  const pendingFocus = useRef<string | null>(null);
   const restoreMenuFocus = useRef(false);
   useLayoutEffect(() => {
     if (nested || !integrated) return;
@@ -272,37 +312,46 @@ function DirectoryBranch(
     return !!row;
   }
   function restoreRenameFocus(target: string) {
-    if (!section.current || focusNotebookRow(target)) return;
-    // The parent listing may still be fetching the renamed row.
+    pendingFocus.current = null;
+    if (!section.current || focusNotebookRow(target, true)) return;
+    // The new row may arrive in a nested branch after this dialog closes.
     pendingFocus.current = target;
     section.current.closest<HTMLElement>('[role="tree"]')?.focus({ preventScroll: true });
   }
   useLayoutEffect(() => {
     const target = pendingFocus.current;
-    if (target === null) return;
+    if (target === null || !entries?.some(entry => entry.path === target)) return;
     pendingFocus.current = null;
     if (document.activeElement === section.current?.closest('[role="tree"]'))
-      focusNotebookRow(target);
-  }, [entries]);
+      focusNotebookRow(target, true);
+  }, [entries, pendingFocus]);
   const revision = props.revisionFor(path);
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
   );
   const [error, setError] = useState("");
-  const [createIn, setCreateIn] = useState<string>();
+  const [nameRequest, setNameRequest] = useState<NameRequest>();
   const [deleteEntry, setDeleteEntry] = useState<JupyterEntry>();
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [disconnecting, setDisconnecting] = useState(false);
   const { connection, busy } = workspace;
   const id = connection?.id;
-  const deleteLock = deleteEntry && notebookLocks.get(deleteEntry.path);
+  function entryLock(entry: JupyterEntry) {
+    if (entry.type === "directory") {
+      for (const [child, lock] of notebookLocks)
+        if (child.startsWith(entry.path + "/")) return lock;
+    }
+    return notebookLocks.get(entry.path);
+  }
+  const deleteLock = deleteEntry && entryLock(deleteEntry);
+  const renameEntry = nameRequest?.kind === "rename" ? nameRequest.entry : undefined;
   // A tab can be activated while its kernel runs. Only file mutations need
   // to wait for the editor that owns this path, even in a background tab.
-  function notebookBusy(entry: JupyterEntry) {
-    return entry.type === "notebook" && (!!busy || !!props.isNotebookBusy?.(entry.path));
+  function entryBusy(entry: JupyterEntry) {
+    return entry.type !== "file" && (!!busy || !!props.isNotebookBusy?.(entry.path));
   }
-  const deleteBlocked = !!deleteLock || (!!deleteEntry && notebookBusy(deleteEntry));
+  const deleteBlocked = !!deleteLock || (!!deleteEntry && entryBusy(deleteEntry));
 
   useEffect(() => {
     if (!id) return;
@@ -311,15 +360,16 @@ function DirectoryBranch(
     const listing: DirectoryListing = listingCache.get(path) ?? {};
     listingCache.set(path, listing);
     // A GET already in flight can still contain the filename from before a rename.
-    let pendingRenames: JupyterNotebookRename[] | null = [];
-    function receiveRename(change: JupyterNotebookRename) {
-      pendingRenames?.push(change);
+    let pendingRenames: EntryRename[] | null = [];
+    function receiveChange(change?: EntryRename) {
+      if (change) pendingRenames?.push(change);
       if (listing.entries) setEntries(listing.entries);
+      if (change?.directory && listing.expanded) setExpandedFolders(listing.expanded);
     }
-    (listing.onRename ??= new Set()).add(receiveRename);
+    (listing.onChange ??= new Set()).add(receiveChange);
     setStatus("loading");
     setError("");
-    void api<{ type: string; content: JupyterEntry[] }>(
+    void api<{ type: string; content: JupyterEntry[]; last_modified?: string }>(
       connectionPath(id) + "/contents?path=" + encodeURIComponent(path),
       { signal },
     )
@@ -336,6 +386,8 @@ function DirectoryBranch(
           )
         )
           throw new Error("Сервер не вернул каталог Jupyter.");
+        if (path && typeof model.last_modified === "string")
+          updateFolderRevision(listingCache, path, model.last_modified);
         const sorted = (pendingRenames ?? []).reduce(renamedEntries, [...model.content].sort(compareEntries));
         reportListing(path, sorted);
         const directories = new Set(
@@ -368,7 +420,7 @@ function DirectoryBranch(
       })
       .finally(() => { pendingRenames = null; });
     return () => {
-      listing.onRename?.delete(receiveRename);
+      listing.onChange?.delete(receiveChange);
       controller.abort();
     };
   }, [id, path, revision, workspace.revision, reportListing, listingCache]);
@@ -388,15 +440,25 @@ function DirectoryBranch(
     setDeleting(true);
     setDeleteError("");
     try {
-      const url =
-        jupyterFileUrl(target) +
-        "&" +
-        new URLSearchParams({
-          expectedLastModified: deleteEntry.last_modified,
-        });
-      await api(url, { method: "DELETE" });
+      const directory = deleteEntry.type === "directory";
+      const query = new URLSearchParams({
+        path: target.path,
+        expectedLastModified: deleteEntry.last_modified,
+      });
+      const route = directory ? "/directories" : "/files";
+      await api(connectionPath(id) + route + "?" + query, { method: "DELETE" });
       const parent = parentPath(target.path);
       const listing = listingCache.get(parent);
+      if (directory) {
+        forgetDirectory(listingCache, target.path);
+        if (listing?.expanded?.has(target.path)) {
+          const next = new Set(listing.expanded);
+          next.delete(target.path);
+          listing.expanded = next;
+          if (parent === path) setExpandedFolders(next);
+        }
+        if (search) expandFolder(target.path, false);
+      }
       if (listing?.entries) {
         listing.entries = listing.entries.filter((entry) => entry.path !== target.path);
         if (parent === path) setEntries(listing.entries);
@@ -414,6 +476,66 @@ function DirectoryBranch(
     if (onCreateNotebook) await onCreateNotebook(directory);
     else if (await workspace.createNotebook(directory)) onOpened();
     if (directory !== path) expandFolder(directory, true);
+    refresh(directory);
+  }
+  function beginRename(entry: JupyterEntry) {
+    if (entry.type === "directory")
+      setNameRequest({ kind: "rename", directory: parentPath(entry.path), entry });
+    else onRenameNotebook?.(entry, restoreRenameFocus);
+  }
+  async function submitName(request: NameRequest, name: string) {
+    if (!id) return;
+    const { directory } = request;
+    const target = directory ? `${directory}/${name}` : name;
+    const base = connectionPath(id);
+    if (request.kind === "rename") {
+      const { entry } = request;
+      if (entry.path === target) return;
+      // The project stream can deliver this move (and later moves) before
+      // PATCH returns. Do not replay a confirmed move over a newer listing.
+      let confirmed = false;
+      const receive = (change?: EntryRename) => {
+        if (change?.directory && change.path === target && change.previousPath === entry.path &&
+            change.previousLastModified === entry.last_modified) confirmed = true;
+      };
+      const listing = listingCache.get(directory);
+      const listeners = listing && (listing.onChange ??= new Set());
+      listeners?.add(receive);
+      try {
+        const change = await api<JupyterDirectoryRename>(base + "/directories", {
+          method: "PATCH",
+          body: JSON.stringify({ path: entry.path, name, expectedLastModified: entry.last_modified }),
+        });
+        if (!confirmed) {
+          if (props.onDirectoryRenamed) props.onDirectoryRenamed(id, change);
+          else applyJupyterDirectoryRename(listingCache, change);
+        }
+      } catch (reason) {
+        if (!confirmed) throw reason;
+      } finally {
+        listeners?.delete(receive);
+      }
+      if (search && expanded.has(entry.path)) {
+        const folders = new Set(expanded);
+        folders.delete(entry.path);
+        folders.add(target);
+        setSearchExpansion({ query: search, folders });
+      }
+    } else {
+      const entry = await api<JupyterEntry>(base + (request.kind === "file" ? "/files" : "/directories"), {
+        method: "POST",
+        body: JSON.stringify({ path: target }),
+      });
+      if (!section.current?.isConnected) return;
+      if (directory !== path) expandFolder(directory, true);
+      if (request.kind === "file") {
+        refresh(directory);
+        return openEntry(entry, true).catch((reason) =>
+          setError(reason instanceof Error ? reason.message : String(reason)),
+        );
+      }
+    }
+    selectPath(target);
     refresh(directory);
   }
   function expandFolder(child: string, open: boolean) {
@@ -500,8 +622,11 @@ function DirectoryBranch(
               sideOffset={4}
               collisionPadding={8}
             >
-              <DropdownMenu.Item onSelect={() => setCreateIn(path)}>
+              <DropdownMenu.Item onSelect={() => setNameRequest({ kind: "file", directory: path })}>
                 <FilePlus size={16} /> Новый файл…
+              </DropdownMenu.Item>
+              <DropdownMenu.Item onSelect={() => setNameRequest({ kind: "directory", directory: path })}>
+                <FolderPlus size={16} /> Новая папка…
               </DropdownMenu.Item>
               <DropdownMenu.Item onSelect={() => void createNotebook(path)}>
                 <Notebook size={16} /> Новый ноутбук
@@ -598,7 +723,8 @@ function DirectoryBranch(
               ? entry.path === selectedPath
               : notebook && entry.path === workspace.document?.path;
             const work = notebookLocks.get(entry.path);
-            const canRename = notebook && !!onRenameNotebook && entry.writable !== false && !notebookBusy(entry) && !work;
+            const locked = !!entryLock(entry) || entryBusy(entry) || entry.writable === false;
+            const canRename = !locked && (directory ? !!entry.path && !!entry.last_modified : notebook && !!onRenameNotebook);
             const Icon = directory ? Folder : notebook ? Notebook : File;
             const target = { connectionId: connection.id, path: entry.path };
             const openBeside =
@@ -637,11 +763,16 @@ function DirectoryBranch(
                         }}
                         draggable={!directory && !!workspaceId}
                         onDragStart={(event) => {
-                          if (!directory)
-                            startCatalogDrag(event.dataTransfer, workspaceId, {
-                              kind: notebook ? "notebook" : "remote",
-                              ...target,
-                            });
+                          if (directory) return;
+                          startCatalogDrag(event.dataTransfer, workspaceId, {
+                            kind: notebook ? "notebook" : "remote",
+                            ...target,
+                          });
+                          // Chromium can also offer the file to the OS. Keep the
+                          // actual Jupyter address and credentials on the server.
+                          const url = new URL(jupyterFileUrl(target, "/download"), window.location.origin);
+                          const name = entry.name.replace(/[:/\\\x00-\x1f\x7f]/g, "_");
+                          event.dataTransfer.setData("DownloadURL", `application/octet-stream:${name}:${url.href}`);
                         }}
                         className={
                           "project-file-row" + (directory ? " project-folder-row" : "") +
@@ -661,7 +792,7 @@ function DirectoryBranch(
                           if (event.key === "F2" && canRename && !event.repeat) {
                             event.preventDefault();
                             event.stopPropagation();
-                            onRenameNotebook?.(entry, restoreRenameFocus);
+                            beginRename(entry);
                           }
                         }}
                         {...(directory
@@ -741,10 +872,10 @@ function DirectoryBranch(
                         }}>
                           <Copy size={16} /> Копировать путь
                         </ContextMenu.Item>
-                        {notebook && onRenameNotebook && (
+                        {(directory || (notebook && onRenameNotebook)) && (
                           <ContextMenu.Item
                             disabled={!canRename}
-                            onSelect={() => onRenameNotebook(entry, restoreRenameFocus)}
+                            onSelect={() => beginRename(entry)}
                           >
                             <PencilSimple size={16} /> Переименовать…
                             <span className="project-menu-shortcut">F2</span>
@@ -754,9 +885,15 @@ function DirectoryBranch(
                           <>
                             <ContextMenu.Item
                               disabled={!!busy}
-                              onSelect={() => setCreateIn(entry.path)}
+                              onSelect={() => setNameRequest({ kind: "file", directory: entry.path })}
                             >
                               <FilePlus size={16} /> Новый файл…
+                            </ContextMenu.Item>
+                            <ContextMenu.Item
+                              disabled={!!busy || entry.writable === false}
+                              onSelect={() => setNameRequest({ kind: "directory", directory: entry.path })}
+                            >
+                              <FolderPlus size={16} /> Новая папка…
                             </ContextMenu.Item>
                             <ContextMenu.Item
                               disabled={!!busy}
@@ -775,23 +912,17 @@ function DirectoryBranch(
                             </a>
                           </ContextMenu.Item>
                         )}
-                        {!directory && (
-                          <>
-                            <ContextMenu.Separator className="project-menu-separator" />
-                            <ContextMenu.Item
-                              className="project-menu-delete"
-                              disabled={
-                                !!work || notebookBusy(entry) || entry.writable === false || !entry.last_modified
-                              }
-                              onSelect={() => {
-                                setDeleteError("");
-                                setDeleteEntry(entry);
-                              }}
-                            >
-                              <Trash size={16} /> Удалить…
-                            </ContextMenu.Item>
-                          </>
-                        )}
+                        <ContextMenu.Separator className="project-menu-separator" />
+                        <ContextMenu.Item
+                          className="project-menu-delete"
+                          disabled={!entry.path || locked || !entry.last_modified}
+                          onSelect={() => {
+                            setDeleteError("");
+                            setDeleteEntry(entry);
+                          }}
+                        >
+                          <Trash size={16} /> Удалить…
+                        </ContextMenu.Item>
                       </ContextMenu.Content>
                     </ContextMenu.Portal>
                   </ContextMenu.Root>
@@ -818,21 +949,29 @@ function DirectoryBranch(
           open
           dismissible={!deleting}
           title={
-            deleteEntry.type === "notebook"
-              ? "Удалить ноутбук Jupyter?"
-              : "Удалить файл Jupyter?"
+            deleteEntry.type === "directory"
+              ? "Удалить папку Jupyter?"
+              : deleteEntry.type === "notebook"
+                ? "Удалить ноутбук Jupyter?"
+                : "Удалить файл Jupyter?"
           }
           onOpenChange={(open) => {
             if (!open) setDeleteEntry(undefined);
           }}
         >
-          <p>
-            Файл <strong>{deleteEntry.path}</strong> будет удалён с сервера{" "}
-            {connection.host}.
-          </p>
+          {deleteEntry.type === "directory" ? (
+            <p>
+              Папка <strong>{deleteEntry.path}</strong> будет удалена с сервера{" "}
+              {connection.host} вместе со всеми файлами, ноутбуками и вложенными папками.
+            </p>
+          ) : (
+            <p>
+              Файл <strong>{deleteEntry.path}</strong> будет удалён с сервера{" "}
+              {connection.host}.
+            </p>
+          )}
           <p className="muted">
-            Если файл открыт, его содержимое и несохранённые правки останутся во
-            вкладке.
+            Содержимое открытых вкладок и несохранённые правки останутся доступны для копирования.
           </p>
           {deleteLock && <p role="status">{workTitle(deleteLock)}</p>}
           {deleteError && (
@@ -861,18 +1000,13 @@ function DirectoryBranch(
           </div>
         </Modal>
       )}
-      {connection && createIn !== undefined && (
+      {connection && nameRequest && (
         <JupyterNameDialog
-          connectionId={connection.id}
-          directory={createIn}
-          onClose={() => setCreateIn(undefined)}
-          onCreated={(entry) => {
-            if (createIn !== path) expandFolder(createIn, true);
-            refresh(createIn);
-            return openEntry(entry, true).catch((reason) =>
-              setError(reason instanceof Error ? reason.message : String(reason)),
-            );
-          }}
+          request={nameRequest}
+          blocked={!!renameEntry && (!!entryLock(renameEntry) || entryBusy(renameEntry))}
+          onClose={() => setNameRequest(undefined)}
+          onSubmit={(name) => submitName(nameRequest, name)}
+          onRestoreFocus={restoreRenameFocus}
         />
       )}
     </section>
@@ -880,19 +1014,29 @@ function DirectoryBranch(
 }
 
 function JupyterNameDialog({
-  connectionId,
-  directory,
+  request,
+  blocked,
   onClose,
-  onCreated,
+  onSubmit,
+  onRestoreFocus,
 }: {
-  connectionId: string;
-  directory: string;
+  request: NameRequest;
+  blocked: boolean;
   onClose: () => void;
-  onCreated: (entry: JupyterEntry) => Promise<void>;
+  onSubmit: (name: string) => Promise<void>;
+  onRestoreFocus: (path: string) => void;
 }) {
-  const [name, setName] = useState("");
+  const { directory } = request;
+  const folder = request.kind !== "file";
+  const rename = request.kind === "rename";
+  const [name, setName] = useState(rename ? request.entry.name : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const focusPath = useRef(rename ? request.entry.path : directory);
+  useLayoutEffect(() => {
+    if (error && !busy) input.current?.focus();
+  }, [busy, error]);
   return (
     <Modal
       open
@@ -900,36 +1044,41 @@ function JupyterNameDialog({
         if (!open) onClose();
       }}
       dismissible={!busy}
-      title="Новый файл Jupyter"
+      title={rename ? "Переименовать папку Jupyter" : folder ? "Новая папка Jupyter" : "Новый файл Jupyter"}
       description={directory ? `Папка ${directory}/` : undefined}
+      onOpenAutoFocus={(event) => {
+        event.preventDefault();
+        input.current?.focus();
+        if (rename) input.current?.select();
+      }}
+      onCloseAutoFocus={(event) => {
+        if (!folder || !focusPath.current) return;
+        event.preventDefault();
+        onRestoreFocus(focusPath.current);
+      }}
     >
       <form
         onSubmit={async (event) => {
           event.preventDefault();
-          if (busy) return;
+          if (busy || blocked) return;
           const form = event.currentTarget;
+          const value = folder ? name.trim() : name;
           if (
-            name === "." ||
-            name === ".." ||
-            /[/\\\u0000-\u001f\u007f]/.test(name)
+            !value || value === "." || value === ".." ||
+            /[/\\\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(name)
           ) {
-            setError("Укажите имя файла без пути.");
+            setError(folder ? "Укажите имя папки без пути." : "Укажите имя файла без пути.");
+            input.current?.focus();
             return;
           }
           setBusy(true);
           setError("");
-          const path = directory ? `${directory}/${name}` : name;
           try {
-            const entry = await api<JupyterEntry>(
-              connectionPath(connectionId) + "/files",
-              {
-                method: "POST",
-                body: JSON.stringify({ path }),
-              },
-            );
-            // A connection switch can dismiss this dialog while the POST is in flight.
-            if (form.isConnected) await onCreated(entry);
-            if (form.isConnected) onClose();
+            await onSubmit(value);
+            if (form.isConnected) {
+              focusPath.current = directory ? `${directory}/${value}` : value;
+              onClose();
+            }
           } catch (error) {
             setError(error instanceof Error ? error.message : String(error));
           } finally {
@@ -938,30 +1087,39 @@ function JupyterNameDialog({
         }}
       >
         <label>
-          Имя файла
+          {folder ? "Имя папки" : "Имя файла"}
           <input
+            ref={input}
             required
-            maxLength={4096}
-            autoFocus
+            maxLength={folder ? 255 : 4096}
             autoComplete="off"
             spellCheck={false}
             disabled={busy}
+            aria-invalid={!!error}
             value={name}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError("");
+            }}
           />
         </label>
-        {error && (
+        {blocked ? (
+          <p role="status">Дождитесь завершения работы в этой папке.</p>
+        ) : error && (
           <p className="jupyter-error" role="alert">
             {error}
           </p>
         )}
         <div className="modal-actions">
+          <button type="button" className="button" disabled={busy} onClick={onClose}>
+            Отмена
+          </button>
           <button
             type="submit"
             className="button primary"
-            disabled={busy || !name}
+            disabled={busy || blocked || !name.trim()}
           >
-            {busy && <Spinner />} Создать
+            {busy && <Spinner />}{rename ? "Переименовать" : "Создать"}
           </button>
         </div>
       </form>

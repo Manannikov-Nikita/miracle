@@ -2,7 +2,9 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -12,10 +14,12 @@ import {
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { Readable } from "node:stream";
 import Fastify from "fastify";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   copyProjectFile,
+  importProjectFile,
   listProjectTree,
   searchProjectFiles,
   validateProjectFiles,
@@ -44,6 +48,99 @@ const file = (name: string, content = "not automatically read") => {
   return path;
 };
 const context = () => ({ projectRoot: project, dataDir });
+
+it("streams notebook, CSV and binary downloads without text conversions or editor limits", async () => {
+  mkdirSync(join(project, "downloads"));
+  for (const [name, bytes] of [
+    ["Отчёт.ipynb", Buffer.from('{"cells":[],"nbformat":4}\n')],
+    ["rows.csv", Buffer.from("\ufeffid,имя\r\n")],
+    ["big.parquet", Buffer.alloc(MAX_PROJECT_FILE_BYTES + 1, Buffer.from([255, 0, 7]))],
+    ["empty", Buffer.alloc(0)],
+  ] as const) {
+    const path = "downloads/" + name;
+    const source = Readable.from([bytes.subarray(0, 5), bytes.subarray(5)]);
+    const saved = await importProjectFile(context(), { directory: "downloads", name }, source);
+    expect(saved).toEqual({ path, name });
+    const target = join(project, path);
+    expect(readFileSync(target).equals(bytes)).toBe(true);
+    expect(statSync(target).mode & 0o077).toBe(0);
+  }
+  expect(readdirSync(dataDir)).toEqual([]);
+});
+
+it("checks each free download name and never overwrites existing or competing entries", async () => {
+  const input = { directory: "", name: "test.csv" };
+  file(input.name, "original");
+  symlinkSync(join(project, input.name), join(project, "test (копия).csv"));
+  const checked: string[] = [];
+  const saved = await importProjectFile(context(), input, Readable.from(["import"]), path => {
+    checked.push(path);
+    if (path === "test (копия 2).csv") throw problem(409, "Reserved", "FILE_ALREADY_EXISTS");
+    if (path === "test (копия 3).csv") file(path, "race");
+  });
+  expect(checked).toEqual(["test (копия 2).csv", "test (копия 3).csv", "test (копия 4).csv"]);
+  expect(saved).toEqual({ path: "test (копия 4).csv", name: "test (копия 4).csv" });
+  expect(readFileSync(join(project, input.name), "utf8")).toBe("original");
+  expect(readFileSync(join(project, "test (копия 3).csv"), "utf8")).toBe("race");
+  expect(readFileSync(join(project, saved.path), "utf8")).toBe("import");
+  expect(readdirSync(dataDir)).toEqual([]);
+});
+
+it("fits copy suffixes to the byte limit without splitting Unicode characters", async () => {
+  const name = "📓".repeat(62) + ".ipynb";
+  file(name);
+  const copy = await importProjectFile(context(), { directory: "", name }, Readable.from(["{}"]));
+  expect(copy.name).toMatch(/^📓+ \(копия\)\.ipynb$/u);
+  expect(Buffer.byteLength(copy.name)).toBeLessThanOrEqual(255);
+});
+
+it("rejects unsafe download paths and managed formats and closes the unused source", async () => {
+  symlinkSync(root, join(project, "outside"));
+  for (const change of [
+    { directory: "../" }, { directory: "private-state" }, { directory: "outside" },
+    { directory: ".git" }, { name: "../test.csv" }, { name: ".miracle" },
+    { name: "report.BOARD.JSON" }, { name: "report.presentation.json" },
+  ]) {
+    const source = new Readable({
+      read() { throw new Error("Unexpected read"); },
+      destroy(_error, done) { done(new Error("Request aborted")); },
+    });
+    const input = { directory: "", name: "test.csv", ...change };
+    await expect(importProjectFile(context(), input, source))
+      .rejects.toMatchObject({ statusCode: expect.any(Number) });
+    expect(source.destroyed).toBe(true);
+  }
+  expect(existsSync(join(root, "test.csv"))).toBe(false);
+  expect(readdirSync(project).sort()).toEqual(["outside", "private-state"]);
+  expect(readdirSync(dataDir)).toEqual([]);
+});
+
+it("does not publish partial downloads or leak temporary files on failure or a late lock", async () => {
+  const input = { directory: "", name: "test.csv" };
+  const source = Readable.from((async function* () {
+    yield Buffer.alloc(128 * 1024);
+    expect(existsSync(join(project, input.name))).toBe(false);
+    throw new Error("interrupted");
+  })());
+  await expect(importProjectFile(context(), input, source)).rejects.toThrow("interrupted");
+  await expect(importProjectFile(context(), input, Readable.from(["ok"]), () => {
+    throw problem(423, "Locked");
+  })).rejects.toMatchObject({ statusCode: 423 });
+  expect(readdirSync(project)).toEqual(["private-state"]);
+  expect(readdirSync(dataDir)).toEqual([]);
+});
+
+it("revalidates the download folder after the transfer and permission check", async () => {
+  const directory = join(project, "downloads");
+  mkdirSync(directory);
+  const input = { directory: "downloads", name: "test.csv" };
+  await expect(importProjectFile(context(), input, Readable.from(["data"]), () => {
+    renameSync(directory, join(project, "old"));
+    mkdirSync(directory);
+  })).rejects.toMatchObject({ code: "FILE_ENTRY_CHANGED" });
+  for (const path of [directory, join(project, "old"), dataDir])
+    expect(readdirSync(path)).toEqual([]);
+});
 
 it("copies saved UTF-8 bytes independently and never replaces an existing or competing file", () => {
   const source = file("queries/one.sql", "\ufeffSELECT 'тест'\r\n");
@@ -224,6 +321,16 @@ it("does not suggest internal state or dependencies, and cannot follow symlinks 
   ])
     expect(() => validateProjectFiles(context(), [path]), path).toThrow();
   expect(() => validateProjectFiles(context(), ["node_modules"])).toThrow();
+});
+
+it("keeps the Jupyter volume trash out of the project tree and search results", async () => {
+  file(".Trash-0/files/reports/result.txt");
+  file(".Trash-1000/info/result.trashinfo");
+  file(".Trash-notes/result.txt");
+  const tree = await listProjectTree(context());
+  expect(tree.entries.map(entry => entry.name)).toEqual([".Trash-notes"]);
+  expect((await searchProjectFiles(context(), "result", { explorer: true })).files)
+    .toEqual([".Trash-notes/result.txt"]);
 });
 
 it("bounds suggestions and scanning without claiming an exhaustive result", async () => {

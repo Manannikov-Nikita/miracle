@@ -152,6 +152,16 @@
   }
 }
 
+/* Include popovers, dialogs and decorative pseudo-elements outside the workspace. */
+:root[data-no-animations],
+:root[data-no-animations] *,
+:root[data-no-animations] *::before,
+:root[data-no-animations] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
 .appearance-settings {
   display: grid;
   gap: 8px;

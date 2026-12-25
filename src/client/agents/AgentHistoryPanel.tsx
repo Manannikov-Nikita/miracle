@@ -55,7 +55,7 @@ export default function AgentHistoryPanel({
   return (
     <aside className="explorer chat-history-panel" aria-label="История чатов">
       <div className="explorer-toolbar">
-        <div className="explorer-search">
+        <div className="explorer-search search-field">
           <MagnifyingGlass size={15} aria-hidden />
           <input
             aria-label="Найти чат"

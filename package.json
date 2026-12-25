@@ -1,6 +1,6 @@
 {
   "name": "miracle",
-  "version": "0.26.1",
+  "version": "0.27.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -31,6 +31,7 @@
   "dependencies": {
     "@duckdb/node-api": "2.0.0-r.1",
     "@fastify/cookie": "^11.0.2",
+    "@fastify/rate-limit": "^11.3.1",
     "@fastify/static": "^10.1.7",
     "@lezer/markdown": "^1.8.1",
     "decimal.js": "^10.6.0",

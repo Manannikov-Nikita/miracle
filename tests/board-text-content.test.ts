@@ -330,6 +330,33 @@ describe("standalone text content", () => {
     expect(current.textRuns).toEqual([{ start: 3, end: 12, textColor: "#abcdef" }]);
   });
 
+  it("restores only the block color inside a formatted selection", async () => {
+    const formatting = { bold: false, strikethrough: true };
+    const colored = { ...formatting, textColor: "#22c55e" };
+    await render(false, true, [{ start: 3, end: 12, ...colored }]);
+    await edit();
+    const editor = host.querySelector<HTMLElement>(textEditor)!;
+    const text = editor.querySelector("span")!.firstChild!;
+    await act(async () => {
+      document.getSelection()!.setBaseAndExtent(text, 3, text, 6);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const trigger = document.querySelector<HTMLButtonElement>('[aria-label="Цвет выделенного текста"]')!;
+    await act(async () => trigger.click());
+    const auto = document.querySelector<HTMLButtonElement>('[aria-label="Базовые цвета"] button:first-child')!;
+    expect(auto.getAttribute("aria-label")).toBe("Авто");
+    expect(auto.style.backgroundColor).toBe("rgb(18, 52, 86)");
+    expect(auto.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => auto.click());
+    expect(auto.getAttribute("aria-pressed")).toBe("true");
+    expect(current.textRuns).toEqual([
+      { start: 3, end: 6, ...colored },
+      { start: 6, end: 9, ...formatting },
+      { start: 9, end: 12, ...colored },
+    ]);
+    expect(current.textStyle).toEqual(style);
+  });
+
   it("can apply the first letter's color to a mixed selection", async () => {
     await render(false, true, [{ start: 0, end: 1, textColor: "#22c55e" }]);
     await edit();

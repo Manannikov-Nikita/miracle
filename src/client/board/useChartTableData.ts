@@ -29,6 +29,7 @@ export function useChartTableData(
     spec?.analysis &&
     JSON.stringify({
       kind: spec.kind,
+      heatmapLayout: spec.heatmapLayout,
       x: spec.x,
       y: spec.y,
       series: spec.series,

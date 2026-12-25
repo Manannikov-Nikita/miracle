@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from "react";
+import { sqlEditorItems } from "./settings-items";
 import { datePlaceholder } from "../../shared/date-batch";
 import { saveDateAlias, useDateAlias } from "../date-alias-preference";
 
@@ -18,7 +19,7 @@ export default function DateAliasSetting() {
         setMessage(error instanceof Error ? error.message : "Не удалось сохранить алиас.");
       }
     }}>
-      <label htmlFor={id}>Алиас даты в SQL</label>
+      <label htmlFor={id}>{sqlEditorItems.alias}</label>
       <div>
         <input id={id} value={draft} maxLength={68} spellCheck={false}
           onChange={(event) => { setDraft(event.target.value); setMessage(""); }} />

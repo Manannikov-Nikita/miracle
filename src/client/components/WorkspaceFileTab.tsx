@@ -1,7 +1,4 @@
 import {
-  CheckCircle,
-  CircleNotch,
-  Clock,
   FileText,
   Notebook,
   TerminalWindow,
@@ -9,7 +6,6 @@ import {
   SquaresFour,
   Presentation,
   Lifebuoy,
-  WarningCircle,
   X,
 } from "@phosphor-icons/react";
 import {
@@ -25,15 +21,16 @@ import { AgentEmblem, AgentWorkIndicator, workStyle, workTitle } from "../agents
 import { useAgentWorkLocks } from "../agents/useAgentWork";
 import { boardWork } from "../board/agent-work";
 import type { NotebookTabStatus } from "../jupyter/useJupyterNotebook";
+import { TabStatusIcon, type TabStatus } from "./TabStatus";
 import { IconButton } from "./UI";
 
-const notebookIndicators = {
-  preparing: { icon: CircleNotch, label: "Подготовка запуска" },
-  running: { icon: CircleNotch, label: "Выполняются ячейки" },
-  queued: { icon: Clock, label: "Запуск в очереди" },
-  success: { icon: CheckCircle, label: "Выполнение завершено" },
-  error: { icon: WarningCircle, label: "Ошибка выполнения" },
-  agent: { icon: Robot, label: "Агент работает с ноутбуком" },
+const notebookLabels: Record<NotebookTabStatus, string> = {
+  preparing: "Подготовка запуска",
+  running: "Выполняются ячейки",
+  queued: "Запуск в очереди",
+  success: "Выполнение завершено",
+  error: "Ошибка выполнения",
+  agent: "Агент работает с ноутбуком",
 };
 
 export function WorkspaceFileTab({
@@ -64,7 +61,7 @@ export function WorkspaceFileTab({
   terminal?: boolean;
   chat?: boolean;
   chatId?: string;
-  chatStatus?: "running" | "waiting";
+  chatStatus?: TabStatus;
   canvasKind?: "board" | "presentation";
   dirty: boolean;
   busy?: boolean;
@@ -77,7 +74,7 @@ export function WorkspaceFileTab({
 }) {
   const documentObject = canvasKind === "presentation" ? "презентацию" : "доску";
   const status = notebook && !work ? notebookStatus : undefined;
-  const indicator = status && notebookIndicators[status];
+  const indicator = status ? { state: status, label: notebookLabels[status] } : chatStatus;
   const description = work ? workTitle(work) : indicator?.label;
   const documentGenitive = canvasKind === "presentation" ? "презентации" : "доски";
   const saveStatus = {
@@ -112,6 +109,7 @@ export function WorkspaceFileTab({
       style={workStyle(work)}
       data-notebook-path={notebook ? path : undefined}
       data-notebook-status={status}
+      data-tab-status={indicator?.state}
     >
       <button
         role="tab"
@@ -134,21 +132,13 @@ export function WorkspaceFileTab({
                 : "Агент работает с презентацией"
             }
           />
-        ) : indicator ? (
-          <indicator.icon
-            className={status === "running" || status === "preparing" ? "notebook-tab-icon spin" : "notebook-tab-icon"}
-            size={15}
-            weight={status === "success" || status === "error" ? "fill" : "bold"}
-            aria-hidden="true"
-          />
+        ) : status ? (
+          <TabStatusIcon state={status} />
         ) : (
           <Icon size={14} />
         )}
         <span>{name}</span>
-        {chatStatus && (
-          <i className={`agent-status-dot ${chatStatus}`} role="status"
-            aria-label={chatStatus === "running" ? "Работает" : "Ждёт ответа"} />
-        )}
+        {chatStatus && <TabStatusIcon state={chatStatus.state} />}
         {work && !canvasKind && <AgentWorkIndicator work={work} compact />}
         {dirty && !canvasSaveState && (
           <i

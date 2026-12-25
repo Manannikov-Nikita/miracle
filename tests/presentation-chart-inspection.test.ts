@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import type { Board, ChartSpec } from "../src/shared/types";
+import { saveAnimations } from "../src/client/appearance";
 import { chartSeries } from "../src/client/board/model";
 import PresentationShow, {
   exitPresentationFullscreen,
@@ -400,6 +401,8 @@ it("shows notes only in the presenter window and synchronizes its navigation", a
     expect(dialog().textContent).not.toContain("Объяснить прирост");
     expect(popup.document.body.textContent).toContain("Объяснить прирост");
     expect(popup.document.body.textContent).toContain("План");
+    await act(async () => { saveAnimations(false); });
+    expect(popup.document.documentElement.hasAttribute("data-no-animations")).toBe(true);
     const next = popup.document.querySelector<HTMLButtonElement>(
       '[aria-label="Следующий слайд"]',
     )!;
@@ -409,6 +412,8 @@ it("shows notes only in the presenter window and synchronizes its navigation", a
     );
     expect(popup.document.body.textContent).toContain("Согласовать сроки");
     expect(popup.document.body.textContent).not.toContain("Объяснить прирост");
+    await act(async () => { saveAnimations(true); });
+    expect(popup.document.documentElement.hasAttribute("data-no-animations")).toBe(false);
     const end = Array.from(popup.document.querySelectorAll("button")).find(
       (button) => button.textContent === "Завершить показ",
     )!;

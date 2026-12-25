@@ -5,6 +5,7 @@ import {
 } from "../../../shared/chart-appearance";
 import type { ChartMarkStyle, ChartMetricStyle } from "../../../shared/types";
 import type { ChartSeriesItem } from "../model";
+import { calendarPage, heatmapColumns, heatmapRows } from "./heatmap-calendar";
 import type { ChartPlotProps } from "./plot-types";
 import {
   hasPointPaint,
@@ -210,11 +211,50 @@ function scatter({ series, colors }: Input, batch: Batch) {
   }
 }
 
-function heatmap({ series, colors }: Input, batch: Batch) {
+function heatmapGrid({ series, spec }: Input) {
+  if (!series.length) return;
+  const maxCols = 48;
+  const layout = spec.heatmapLayout;
+  if (layout && layout !== "matrix") {
+    // Fit the same column budget as the matrix, including the calendar gutter.
+    const page = calendarPage(
+      series[0],
+      layout,
+      0,
+      38 + 16 * maxCols,
+      spec.calendarMonths,
+    );
+    if (!page) return;
+    const { rows, cols } = page;
+    const days = new Map<string, number>();
+    for (let key = 0; key < rows * cols; key++) {
+      const date = page.dateAt(key % cols, Math.floor(key / cols));
+      if (date) days.set(date, key);
+    }
+    return {
+      rows,
+      cols,
+      panels: page.groups,
+      quarters: page.quarters,
+      cell: (x: string) => days.get(x),
+    };
+  }
   const order = categoryIndex(series);
-  const cols = Math.min(48, order.size),
+  const cols = Math.min(maxCols, order.size),
     rows = Math.min(12, series.length);
-  if (!cols || !rows) return;
+  if (!cols) return;
+  function cell(x: string, j: number) {
+    const row = Math.floor((j * rows) / series.length);
+    return row * cols + Math.floor((order.get(x)! * cols) / order.size);
+  }
+  return { rows, cols, panels: 1, quarters: undefined, cell };
+}
+
+function heatmap(input: Input, batch: Batch) {
+  const grid = heatmapGrid(input);
+  if (!grid) return;
+  const { rows, cols } = grid;
+  const { series, colors } = input;
   let min = Infinity,
     max = -Infinity;
   for (const item of series)
@@ -235,7 +275,6 @@ function heatmap({ series, colors }: Input, batch: Batch) {
     }
   >();
   series.forEach((item, j) => {
-    const row = Math.floor((j * rows) / series.length);
     // Resolve physical cells before merging adjacent screen pixels. Like the
     // full matrix, the final observation (including NULL) owns a repeated key.
     const last = new Map<string, number>();
@@ -243,8 +282,8 @@ function heatmap({ series, colors }: Input, batch: Batch) {
     for (const [x, i] of last) {
       const v = item.data[i][1];
       if (v === null || !Number.isFinite(v)) continue;
-      const col = Math.floor((order.get(x)! * cols) / order.size),
-        key = row * cols + col;
+      const key = grid.cell(x, j);
+      if (key === undefined) continue;
       const amount = min === max ? 0.75 : unitPosition(v, min, max);
       const { color, style } = pointAppearance(item, i, colors[j]);
       const alpha = style?.opacity ?? 1;
@@ -268,13 +307,10 @@ function heatmap({ series, colors }: Input, batch: Batch) {
         });
     }
   });
-  const sx = width / cols,
-    sy = height / rows;
-  const step = Math.max(4, Math.min(sx, sy)),
-    dx = Math.min(sx, step),
-    dy = Math.min(sy, step);
-  const x0 = left + (width - cols * dx) / 2,
-    y0 = top + (height - rows * dy) / 2,
+  const geometry = heatmapColumns(width, cols, grid.panels);
+  const vertical = heatmapRows(height, rows, grid.quarters, true);
+  const dx = geometry.step,
+    dy = vertical.step,
     gap = Math.min(1, dx / 8, dy / 8);
   for (const [key, c] of cells) {
     if (!c.alpha) continue;
@@ -285,8 +321,8 @@ function heatmap({ series, colors }: Input, batch: Batch) {
       c.color,
       opacity,
       rect(
-        x0 + (key % cols) * dx + gap / 2,
-        y0 + Math.floor(key / cols) * dy + gap / 2,
+        left + geometry.left(key % cols) + gap / 2,
+        top + vertical.top(Math.floor(key / cols)) + gap / 2,
         dx - gap,
         dy - gap,
       ),

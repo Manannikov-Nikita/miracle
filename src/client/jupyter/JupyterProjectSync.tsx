@@ -3,6 +3,7 @@ import { useProjectSync, type OpenEditorTab } from "../agents/ProjectSync";
 import { currentAgentWork } from "../agents/useAgentWork";
 import type { AgentEntityWork } from "../../shared/agent-work";
 import type {
+  JupyterDirectoryRename,
   JupyterNotebookChange,
   JupyterNotebookRename,
 } from "../../shared/jupyter";
@@ -16,6 +17,7 @@ export function JupyterProjectSync({
   onDeleted,
   onFileWork,
   onRenamed,
+  onDirectoryRenamed,
   directory,
   visible,
 }: {
@@ -23,6 +25,7 @@ export function JupyterProjectSync({
   onDeleted?: (connectionId: string, path: string) => void;
   onFileWork?: (connectionId: string, locks: AgentEntityWork[]) => void;
   onRenamed?: (connectionId: string, change: JupyterNotebookRename) => void;
+  onDirectoryRenamed?: (connectionId: string, change: JupyterDirectoryRename) => void;
   otherWorkspaces?: Pick<
     NotebookWorkspace,
     "connection" | "document" | "onRemoteChange" | "busy" | "dirty" | "save" | "cellKeys" | "getCellReference"
@@ -31,8 +34,8 @@ export function JupyterProjectSync({
   visible: boolean;
 }) {
   const sync = useProjectSync();
-  const latest = useRef({ workspace, otherWorkspaces, onDeleted, onFileWork, onRenamed, directory });
-  latest.current = { workspace, otherWorkspaces, onDeleted, onFileWork, onRenamed, directory };
+  const latest = useRef({ workspace, otherWorkspaces, onDeleted, onFileWork, onRenamed, onDirectoryRenamed, directory });
+  latest.current = { workspace, otherWorkspaces, onDeleted, onFileWork, onRenamed, onDirectoryRenamed, directory };
   const connectionId = workspace.connection?.id;
   const path = visible ? workspace.document?.path : undefined;
 
@@ -51,20 +54,23 @@ export function JupyterProjectSync({
         return;
       const change = event.data as Partial<JupyterNotebookChange> | null;
       if (
-        latest.current.onRenamed &&
+        (change?.directory ? latest.current.onDirectoryRenamed : latest.current.onRenamed) &&
         change &&
         typeof change.path === "string" &&
         typeof change.previousPath === "string" &&
         typeof change.lastModified === "string" &&
         typeof change.previousLastModified === "string"
       ) {
-        latest.current.onRenamed(connectionId, {
+        const rename = {
           path: change.path,
           name: change.path.split("/").at(-1)!,
           previousPath: change.previousPath,
           lastModified: change.lastModified,
           previousLastModified: change.previousLastModified,
-        });
+        };
+        if (change.directory)
+          latest.current.onDirectoryRenamed?.(connectionId, { ...rename, directory: true });
+        else latest.current.onRenamed?.(connectionId, rename);
         return;
       }
       if (change && typeof change.path === "string")

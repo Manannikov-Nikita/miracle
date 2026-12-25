@@ -68,14 +68,21 @@ export function compactBoardContext(board: Board, targets: AgentTargetContext) {
   };
 }
 
+export const paletteGuidance =
+  "Call get_color_palette before choosing colors. Match savedColors by name to the intended use and apply the exact HEX.";
+
 const boardStyleGuidance =
-  "Board cards use contrasting theme colors. Keep existing fills unless asked. To widen a board table, resize the card with board_spatial. Visible columns expand proportionally. Preserve column widths and padding. " +
-  "For kind:'text', title is metadata only. Put headings in text. Example data: {text:'Heading\\nBody',textStyle:{fontSize:18},textRuns:[{start:0,end:7,fontSize:24,bold:true}]}. Ranges are flat, sorted, non-overlapping UTF-16 offsets, end excluded. Use fontFamily, fontSize, bold, italic and underline on blocks or ranges. Use strikethrough only on ranges. No lineHeight or fontWeight. titleFontSize only affects table and result cards. Board backgrounds change with the user theme. Unless a specific color is required, OMIT textColor in both textStyle and textRuns on free text. Use weight and size for emphasis. If windowTools.available is false, verify persisted objects only. Otherwise use inspect_board_view on visible blocks. A successful write is not a rendering check.";
+  paletteGuidance +
+  " Preserve existing fills. Widen tables via board_spatial. Visible columns expand proportionally. Preserve widths and padding. " +
+  "For kind:'text', title is metadata only. Put headings in text. Example data: {text:'Heading\\nBody',textStyle:{fontSize:18},textRuns:[{start:0,end:7,fontSize:24,bold:true}]}. Ranges are flat, sorted, non-overlapping UTF-16 offsets, end excluded. Use fontFamily, fontSize, bold, italic and underline on blocks or ranges. Use strikethrough only on ranges. No lineHeight or fontWeight. titleFontSize only affects table and result cards. Board backgrounds change with the user theme. Unless a color is requested or a saved name matches, OMIT textColor in both textStyle and textRuns on free text. Use weight and size for emphasis. If windowTools.available is false, verify persisted objects only. Otherwise use inspect_board_view on visible blocks. A successful write is not a rendering check.";
 
 // A board may also be named in the request without a focused board or slide.
-export const boardDiscovery =
+export const boardDiscoveryBase =
   boardStyleGuidance +
-  " Use read_board_scene for geometry or read_board_items with nodeIds or edgeIds for selected content. Use preview_board_table for values and board_table_patch for individual edits. Use board_spatial for placement and board_patch for content. For charts, read relevant sections of chart_guide or custom_chart_guide. Verify custom charts via read_custom_chart_status. For two independent groups, launch separate delegate_board_task jobs before waiting. Use board_task_status and verify saved items.";
+  " Use read_board_scene for geometry or read_board_items with nodeIds or edgeIds for selected content. Use preview_board_table for values and board_table_patch for individual edits. Use board_spatial for placement and board_patch for content. For charts, read relevant sections of chart_guide or custom_chart_guide. Verify custom charts via read_custom_chart_status.";
+
+export const boardDiscovery = boardDiscoveryBase +
+  " For two independent groups, launch separate delegate_board_task jobs before waiting. Use board_task_status and verify saved items.";
 
 export const boardEditingInstructions =
   boardStyleGuidance +

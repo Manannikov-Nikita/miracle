@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import SettingsDialog from "../src/client/components/SettingsDialog";
 import * as client from "../src/client/api";
 import { initializeAppearance, saveBoardBackground } from "../src/client/appearance";
+import { setProjectSettings } from "../src/client/project-settings";
 import { readAutosaveInterval } from "../src/client/autosave-preferences";
 import {
   SQL_FORMAT_STORAGE_KEY,
@@ -226,22 +227,42 @@ describe("saved color settings", () => {
     await click("Сжать базу");
     expect(panel.textContent).toContain("База и журнал занимают на 384 Б меньше");
   });
+  it("locks only the project background for the applicable theme and preserves the personal color", async () => {
+    await render();
+    await click("Оформление");
+    const trigger = button("Фон доски");
+    try {
+      await act(async () => {
+        saveBoardBackground("#112233");
+        setProjectSettings({ settings: { version: 1, colorRoles: {
+          themes: { miracle: { background: "#465678" } },
+        } } });
+      });
+      expect(trigger.disabled).toBe(true);
+      expect(trigger.getAttribute("aria-description")).toBe("#465678");
+      await act(async () => setProjectSettings({}));
+      expect(trigger.disabled).toBe(false);
+      expect(trigger.getAttribute("aria-description")).toBe("#112233");
+    } finally {
+      await act(async () => { setProjectSettings({}); saveBoardBackground(); });
+    }
+  });
   it("stores a validated board background independently and lets the user return to the theme", async () => {
     await render();
     await click("Оформление");
     const trigger = button("Фон доски");
-    expect(trigger.textContent).toContain("Как в теме");
+    expect(trigger.getAttribute("aria-description")).toBe("Как в теме");
     await act(async () => { expect(saveBoardBackground("#bAf")).toBe(true); });
-    expect(trigger.textContent).toContain("#BBAAFF");
+    expect(trigger.getAttribute("aria-description")).toBe("#BBAAFF");
     expect(saveBoardBackground("url(test)")).toBe(false);
     expect(localStorage.getItem("miracle.board.background")).toBe("#bbaaff");
     const picker = await openPicker("Фон доски");
     await click("Как в теме");
-    expect(trigger.textContent).toContain("Как в теме");
+    expect(trigger.getAttribute("aria-description")).toBe("Как в теме");
     expect(localStorage.getItem("miracle.board.background")).toBeNull();
     expect(picker.isConnected).toBe(true);
     await click("Базовый цвет #22C55E");
-    expect(trigger.textContent).toContain("#22C55E");
+    expect(trigger.getAttribute("aria-description")).toBe("#22C55E");
     expect(localStorage.getItem("miracle.board.background")).toBe("#22c55e");
     expect(picker.isConnected).toBe(true);
     await click("Как в теме");
@@ -258,10 +279,10 @@ describe("saved color settings", () => {
     await closePicker(trigger);
     expect(localStorage.getItem("miracle.board.background")).toBe("#ef4444");
     await colorHistory();
-    expect(button(trigger).textContent).toContain("Как в теме");
+    expect(button(trigger).getAttribute("aria-description")).toBe("Как в теме");
     expect(localStorage.getItem("miracle.board.background")).toBeNull();
     await colorHistory(true);
-    expect(button(trigger).textContent).toContain("#EF4444");
+    expect(button(trigger).getAttribute("aria-description")).toBe("#EF4444");
     expect(localStorage.getItem("miracle.board.background")).toBe("#ef4444");
   });
   it("applies the selected appearance to the document and remembers it after reopening settings", async () => {
@@ -286,6 +307,46 @@ describe("saved color settings", () => {
     expect(document.documentElement.dataset.appearance).toBe("blueprint");
     expect(localStorage.getItem("miracle.appearance")).toBe("blueprint");
     expect(option("blueprint").closest("label")?.textContent).toContain("Чертёж");
+  });
+  it("applies animations immediately, restores the preference on startup and follows other tabs", async () => {
+    const key = "miracle.animations";
+    const disabled = () => document.documentElement.hasAttribute("data-no-animations");
+    const checkbox = () => [...document.querySelectorAll("label")]
+      .find(label => label.textContent?.includes("Анимации интерфейса и графиков"))!
+      .querySelector("input")!;
+    let stop = initializeAppearance();
+    try {
+      await render();
+      await click("Оформление");
+      expect(checkbox().checked).toBe(true);
+      await act(async () => checkbox().click());
+      expect(checkbox().checked).toBe(false);
+      expect(disabled()).toBe(true);
+      expect(localStorage.getItem(key)).toBe("false");
+      await click("Закрыть");
+      stop();
+      document.documentElement.removeAttribute("data-no-animations");
+      stop = initializeAppearance();
+      expect(disabled()).toBe(true);
+      await click("Открыть настройки");
+      expect(checkbox().checked).toBe(false);
+      await act(async () => {
+        localStorage.setItem(key, "true");
+        window.dispatchEvent(new StorageEvent("storage", { key }));
+      });
+      expect(disabled()).toBe(false);
+      expect(checkbox().checked).toBe(true);
+      await act(async () => checkbox().click());
+      await act(async () => {
+        localStorage.clear();
+        window.dispatchEvent(new StorageEvent("storage", { key: null }));
+      });
+      expect(disabled()).toBe(false);
+      expect(checkbox().checked).toBe(true);
+    } finally {
+      stop();
+      document.documentElement.removeAttribute("data-no-animations");
+    }
   });
   it("restores the saved theme on startup and follows changes and resets from another tab", async () => {
     localStorage.setItem("miracle.appearance", "material-light");
@@ -490,7 +551,7 @@ describe("saved color settings", () => {
   it("keeps SQL settings search focused after clearing with Escape or the clear button", async () => {
     await render();
     await click("Форматирование SQL");
-    const field = await input("Поиск правил форматирования", "join");
+    const field = await input("Поиск настроек", "join");
     await act(async () => {
       field.dispatchEvent(new KeyboardEvent("keydown", {
         key: "Escape", bubbles: true, cancelable: true,
@@ -499,7 +560,7 @@ describe("saved color settings", () => {
     expect(field.value).toBe("");
     expect(document.activeElement).toBe(field);
     expect(field.hasAttribute("data-escape-scope")).toBe(false);
-    await input("Поиск правил форматирования", "case");
+    await input("Поиск настроек", "case");
     await act(async () => button("Очистить поиск настроек").focus());
     await click("Очистить поиск настроек");
     expect(field.value).toBe("");
@@ -507,9 +568,14 @@ describe("saved color settings", () => {
   });
   it("searches across SQL sections and previews the selected dialect's rule", async () => {
     await render();
-    await click("Форматирование SQL");
-    await click("DuckDB");
-    await input("Поиск правил форматирования", "case then");
+    const labels = () => [...document.querySelectorAll(".sql-format-controls label")]
+      .map((label) => label.textContent);
+    await input("Поиск настроек", "DuckDB длина строки");
+    expect(button("DuckDB").getAttribute("aria-pressed")).toBe("true");
+    expect(labels()).toEqual(["Длина строки"]);
+    await input("Поиск настроек", "отступ табуляция");
+    expect(labels()).toEqual(["Отступ"]);
+    await input("Поиск настроек", "case then");
     const preview = () => element("Предпросмотр SQL").querySelector("code")!.textContent!;
     const checkbox = [...document.querySelectorAll<HTMLLabelElement>(".sql-format-align")]
       .find(label => label.textContent?.trim() === "Выравнивать THEN")!.querySelector("input")!;
@@ -522,7 +588,8 @@ describe("saved color settings", () => {
     await click("Вернуть общее значение: Выравнивать THEN");
     expect(preview()).toContain("WHEN qty = 1 THEN");
     await click("JOIN и CTE");
-    expect(element<HTMLInputElement>("Поиск правил форматирования").value).toBe("");
+    expect(element<HTMLInputElement>("Поиск настроек").value).toBe("");
+    expect(button("DuckDB").getAttribute("aria-pressed")).toBe("true");
     expect(preview()).toContain("LEFT JOIN");
     expect(localStorage.getItem(sqlFormatStorageKey("duckdb"))).toBeNull();
   });

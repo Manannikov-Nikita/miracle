@@ -4,6 +4,7 @@ import { act, createElement, Fragment, useLayoutEffect } from "react";
 import { EditorView } from "@codemirror/view";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { jupyterMonaco } from "./helpers/jupyter-monaco";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import { api } from "../src/client/api";
 import { useJupyterFileTabs } from "../src/client/jupyter/JupyterFileTabs";
@@ -103,6 +104,72 @@ it("mounts a ready text editor before the new tab's first paint", async () => {
     expect(firstLayout).toBe("ready");
   } finally {
     await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["report.py", "report.sql"])("finds text in a read-only Jupyter file %s without changing it", async (name) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const source = "records + Records\n";
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const created = vi.spyOn(jupyterMonaco.editor, "create");
+  let files!: ReturnType<typeof useJupyterFileTabs>;
+  function Probe() {
+    files = useJupyterFileTabs("qa", { id: connectionId, fileScope: "test-server", kernels: [] });
+    const tab = files.tabs[0];
+    return tab ? files.render(tab.id) : null;
+  }
+  const key = async (target: HTMLElement, key: string, ctrlKey = false) => {
+    await act(async () => target.dispatchEvent(
+      new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true }),
+    ));
+  };
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => {
+      files.open({ connectionId, path: name }, 0, {
+        kind: "text", name, path: name, content: source,
+        writable: false, lastModified: "now", size: source.length,
+      });
+    });
+    const editor = created.mock.results[0].value;
+    const field = host.querySelector("textarea")!;
+    const model = editor.getModel();
+    Object.assign(model, {
+      getValueInRange: () => field.value.slice(field.selectionStart, field.selectionEnd),
+      getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }),
+    });
+    Object.assign(editor, {
+      getSelection: () => ({}),
+      setSelection: ({ startColumn, endColumn }: { startColumn: number; endColumn: number }) =>
+        field.setSelectionRange(startColumn - 1, endColumn - 1),
+      revealRangeInCenterIfOutsideViewport() {},
+      onDidChangeModelContent: model.onDidChangeContent,
+      onDidChangeModel: () => ({ dispose() {} }),
+      createDecorationsCollection: () => ({ set() {}, clear() {} }),
+    });
+    field.select();
+    await key(field, "f", true);
+    const search = () => host.querySelector<HTMLInputElement>('[aria-label="Найти в файле"]');
+    expect(search()?.value).toBe("");
+    await key(search()!, "Escape");
+    field.setSelectionRange(0, 7);
+    await key(field, "f", true);
+    expect(search()?.value).toBe("records");
+    await key(search()!, "Enter");
+    expect(host.querySelector('[role="search"] [role="status"]')?.textContent).toBe("2/2");
+    expect(field.selectionStart).toBe(10);
+    await key(search()!, "Escape");
+    expect(search()).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(files.tabs[0].dirty).toBe(false);
+    expect(field.value).toBe(source);
+  } finally {
+    created.mockRestore();
+    await act(async () => root.unmount());
+    host.remove();
     vi.unstubAllGlobals();
   }
 });
@@ -378,6 +445,124 @@ it("retains a deleted remote file's unsaved text for copying and blocks further 
   }
 });
 
+it("preserves drafts in all tabs below a deleted Jupyter folder and leaves siblings and other connections alone", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const project = new ProjectSync();
+  const connection = { id: connectionId, fileScope: "test-server", kernels: [] };
+  let files!: ReturnType<typeof useJupyterFileTabs>;
+  function Workspace() {
+    files = useJupyterFileTabs("qa", connection);
+    return createElement(
+      ProjectSyncContext.Provider, { value: project },
+      createElement(JupyterProjectSync, {
+        workspace: { connection, onRemoteChange: vi.fn() } as NotebookWorkspace,
+        visible: false,
+        onDeleted: files.markDeleted,
+      }),
+      ...files.tabs.map(tab => files.render(tab.id)),
+    );
+  }
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(Workspace)));
+    await act(async () => {
+      const targets = [
+        { connectionId, path },
+        { connectionId, path: "notes/sub/plan.txt" },
+        { connectionId, path: "notes-2/plan.txt" },
+        { connectionId: "other", path },
+      ];
+      for (const column of [0, 1, 2, 3] as const) {
+        const target = targets[column];
+        files.open(target, column, {
+          name: target.path.split("/").pop()!, path: target.path, kind: "text",
+          content: "base", writable: true, lastModified: "t1", size: 4,
+        });
+      }
+    });
+    const editors = host.querySelectorAll("textarea");
+    await act(async () => {
+      editors[1].value = "local draft";
+      editors[1].dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => project.emit({
+      id: 1, type: "jupyter.changed", entityId: connectionId, data: { path: "notes", deleted: true },
+    }));
+    expect(files.tabs.map(tab => tab.column)).toEqual([0, 1, 2, 3]);
+    expect(files.tabs.map(tab => !!tab.deleted)).toEqual([true, true, false, false]);
+    expect(files.tabs[1].dirty).toBe(true);
+    expect(editors[1].value).toBe("local draft");
+    expect(editors[1].readOnly).toBe(true);
+    expect(editors[2].readOnly).toBe(false);
+    await act(async () => { expect(await files.close(files.tabs[2].id)).toBe(true); });
+    expect(files.tabs.map(tab => tab.column)).toEqual([0, 1, 3]);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the editor and draft across a directory rename and saves to the new path", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const project = new ProjectSync();
+  const connection = { id: connectionId, fileScope: "test-server", kernels: [] };
+  const renameNotebook = vi.fn();
+  let files!: ReturnType<typeof useJupyterFileTabs>;
+  function FileWorkspace() {
+    files = useJupyterFileTabs("qa", connection);
+    return createElement(
+      ProjectSyncContext.Provider, { value: project },
+      createElement(JupyterProjectSync, {
+        workspace: { connection, onRemoteChange: vi.fn() } as NotebookWorkspace,
+        visible: false,
+        onRenamed: renameNotebook,
+        onDirectoryRenamed: files.applyDirectoryRename,
+      }),
+      ...files.tabs.map(tab => files.render(tab.id)),
+    );
+  }
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const source = "notes/sub/plan.txt", destination = "new/sub/plan.txt";
+  const open = (path: string) => files.open({ connectionId, path }, 0, {
+    name: "plan.txt", path, kind: "text", content: "base", writable: true, lastModified: "file-t1", size: 4,
+  });
+  try {
+    await act(async () => root.render(createElement(FileWorkspace)));
+    await act(async () => { open(source); open("notes-2/plan.txt"); });
+    const [tab] = files.tabs;
+    const editor = host.querySelector("textarea")!;
+    await act(async () => {
+      editor.value = "current draft";
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => project.emit({
+      id: 1, type: "jupyter.changed", entityId: connectionId,
+      data: { directory: true, previousPath: "notes", path: "new", previousLastModified: "t1", lastModified: "t2" },
+    }));
+    expect(renameNotebook).not.toHaveBeenCalled();
+    expect(files.tabs[0]).toEqual({ ...tab, path: destination, dirty: true });
+    expect(files.tabs[1].path).toBe("notes-2/plan.txt");
+    expect(host.querySelector("textarea")).toBe(editor);
+    expect(editor.value).toBe("current draft");
+    await act(async () => { expect(open(destination)).toBe(tab.id); });
+    vi.mocked(api).mockResolvedValueOnce({ lastModified: "file-t2" });
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label^="Сохранить файл"]')!.click());
+    const [url, options] = vi.mocked(api).mock.calls.at(-1)!;
+    expect(new URL(url, "http://local").searchParams.get("path")).toBe(destination);
+    expect(JSON.parse(options?.body as string)).toEqual({
+      path: destination, content: "current draft", expectedLastModified: "file-t1",
+    });
+    await act(async () => { expect(open(source)).not.toBe(tab.id); });
+    expect(files.tabs).toHaveLength(3);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    vi.mocked(api).mockReset();
+  }
+});
+
 it("moves an open remote file with its draft intact and keeps it when opening another file fails", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const target = { connectionId, path };
@@ -429,7 +614,13 @@ it("moves an open remote file with its draft intact and keeps it when opening an
     await act(async () => {
       expect(await remote.openFromExplorer(target, 1, signal)).toBe(opened.id);
     });
-    const moved = { ...opened, column: 1, dirty: true };
+    expect(remote.tabs).toEqual([{ ...opened, column: 1, dirty: true }]);
+    await act(async () => remote.move(opened.id, 2));
+    expect(remote.tabs).toEqual([{ ...opened, column: 2, dirty: true }]);
+    await act(async () => {
+      expect(await remote.openFromExplorer(target, 3, signal)).toBe(opened.id);
+    });
+    const moved = { ...opened, column: 3, dirty: true };
     expect(remote.tabs).toEqual([moved]);
     expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
 
@@ -437,7 +628,7 @@ it("moves an open remote file with its draft intact and keeps it when opening an
       await expect(
         remote.openFromExplorer(
           { connectionId, path: "missing.md" },
-          1,
+          3,
           signal,
         ),
       ).rejects.toThrow("File not found");

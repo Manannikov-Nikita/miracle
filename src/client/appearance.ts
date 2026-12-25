@@ -1,16 +1,47 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { normalizeHex } from "./colors/color-values";
+import { appearances, type Appearance } from "../shared/color-roles";
 
-export const appearances = {
-  miracle: "Miracle",
-  blueprint: "Чертёж",
-  "material-dark": "Material Dark",
-  "material-light": "Material Light",
-} as const;
-
-export type Appearance = keyof typeof appearances;
+export { appearances, type Appearance };
 const storageKey = "miracle.appearance";
 const boardKey = "miracle.board.background";
+const animationsKey = "miracle.animations";
+
+function readAnimations() {
+  try {
+    return window.localStorage.getItem(animationsKey) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function applyAnimations() {
+  document.documentElement.toggleAttribute("data-no-animations", !readAnimations());
+  window.dispatchEvent(new Event(animationsKey));
+}
+
+export function saveAnimations(enabled: boolean) {
+  try {
+    window.localStorage.setItem(animationsKey, String(enabled));
+  } catch {
+    return false;
+  }
+  applyAnimations();
+  return true;
+}
+
+function subscribeAnimations(listener: () => void) {
+  window.addEventListener(animationsKey, listener);
+  return () => window.removeEventListener(animationsKey, listener);
+}
+
+function animationsEnabled() {
+  return !document.documentElement.hasAttribute("data-no-animations");
+}
+
+export function useAnimationsEnabled() {
+  return useSyncExternalStore(subscribeAnimations, animationsEnabled, () => true);
+}
 
 export function readBoardBackground() {
   try {
@@ -74,8 +105,10 @@ function applyAppearance() {
 }
 
 export function initializeAppearance() {
+  applyAnimations();
   applyAppearance();
   function onStorage(event: StorageEvent) {
+    if (event.key === null || event.key === animationsKey) applyAnimations();
     if (event.key === null || event.key === storageKey) applyAppearance();
   }
   window.addEventListener("storage", onStorage);
@@ -99,6 +132,20 @@ export function subscribeAppearance(listener: () => void) {
 
 export function useAppearance() {
   return useSyncExternalStore(subscribeAppearance, readAppearance, () => "miracle" as const);
+}
+
+/** Color controls need the same concrete hex values as the CSS theme. */
+export function useThemeInk() {
+  const theme = useAppearance();
+  return useMemo(() => {
+    const styles = typeof document === "undefined" ? undefined : getComputedStyle(document.documentElement);
+    const light = colorScheme(theme) === "light";
+    return {
+      theme,
+      text: styles?.getPropertyValue("--text").trim() || (light ? "#1d1b20" : "#eeeff0"),
+      muted: styles?.getPropertyValue("--muted").trim() || (light ? "#49454f" : "#a9adb1"),
+    };
+  }, [theme]);
 }
 
 export function monacoTheme(appearance: Appearance) {

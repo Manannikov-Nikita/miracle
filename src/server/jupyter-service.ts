@@ -5,6 +5,7 @@ import type { NotebookCellTarget } from "../shared/agent-work.js";
 import {
   MAX_JUPYTER_TEXT_FILE_BYTES,
   type JupyterConnectionInput,
+  type JupyterDirectoryRename,
   type JupyterEntry,
   type AgentCellExecutionState,
   type JupyterFileDocument,
@@ -12,6 +13,8 @@ import {
   type JupyterNotebookRename,
 } from "../shared/jupyter.js";
 import { problem, type ProjectStore } from "./project-store.js";
+import { importProjectFile } from "./project-files.js";
+import { assertProjectGitIdle } from "./project-git.js";
 import {
   contentsPath,
   jupyterBaseUrl,
@@ -24,7 +27,7 @@ import { CellExecution, completeRemoteCell, executeRemoteCell, inspectRemoteCell
 import { BrowserExecutions, type BrowserCellRequest } from "./jupyter-browser-executions.js";
 import { runBrowserNotebookCell } from "./jupyter-agent.js";
 import { recordGuardedNotebookSave } from "./jupyter-cell-revisions.js";
-import { NotebookExecution } from "./agents/notebook-execution.js";
+import { inNotebookDirectories, NotebookExecution } from "./agents/notebook-execution.js";
 import { NotebookSourceCache, searchRemoteNotebooks, type JupyterSearchMode } from "./jupyter-search.js";
 
 const specs = z.object({
@@ -46,10 +49,19 @@ const notebookMetadata = contentMetadata.extend({
   type: z.literal("notebook"),
   writable: z.boolean(),
 });
+const directoryMetadata = contentMetadata.extend({
+  type: z.literal("directory"),
+  writable: z.boolean(),
+});
 
 function contentsDirectory(path: string) {
   const slash = path.lastIndexOf("/");
   return slash === -1 ? "" : path.slice(0, slash);
+}
+
+function validateDirectoryName(name: string) {
+  if (!name.trim() || name.includes("/") || name.length > 255)
+    throw problem(400, "Введите имя папки без пути длиной до 255 символов.");
 }
 
 function namedNotebookPath(directory: string, name: string) {
@@ -72,7 +84,7 @@ async function assertContentsAbsent(tunnel: JupyterTunnel, target: string) {
     if (hasContentsStatus(error, 404)) return;
     throw error;
   }
-  throw problem(409, "Файл с таким именем уже существует в Jupyter.");
+  throw problem(409, "В Jupyter уже есть файл или папка с таким именем.");
 }
 
 const cellShape = z.object({
@@ -205,7 +217,7 @@ interface Connection {
   tunnel: JupyterTunnel;
   specs: JupyterKernelSpec[];
   kernels: Map<string, Kernel>;
-  starting: Set<Promise<{ id: string }>>;
+  starting: Map<Promise<{ id: string }>, string>;
   agentKernels: Map<string, Set<AgentKernel>>;
   lastUsed: number;
 }
@@ -243,6 +255,7 @@ export class JupyterService {
   duringNotebookExecution<T>(connectionId: string, path: string, cellId: string | undefined, kernelKey: string,
     signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>, onQueued?: () => void) {
     const item = this.connection(connectionId);
+    this.checkDirectoryChange([JSON.stringify([item.tunnel.serverKey, path])]);
     const kernel = item.kernels.get(kernelKey);
     if (!kernel || kernel.path !== path) throw problem(409, "Ядро не связано с этим ноутбуком.");
     assertKernelReady(kernel);
@@ -285,6 +298,7 @@ export class JupyterService {
   private readonly scopeKey = randomUUID();
   private connections = new Map<string, Connection>();
   private saves = new Map<string, Promise<void>>();
+  private readonly changingDirectories = new Set<(key: string) => boolean>();
   private opening = 0;
 
   async connect(input: JupyterConnectionInput, profileScope?: string) {
@@ -320,7 +334,7 @@ export class JupyterService {
           tunnel,
           specs: kernels,
           kernels: new Map(),
-          starting: new Set(),
+          starting: new Map(),
           agentKernels: new Map(),
           receipts: new Map(),
           sources: new NotebookSourceCache(),
@@ -373,7 +387,7 @@ export class JupyterService {
     item.fileSearch?.abort();
     for (const kernel of item.kernels.values()) cancelEditorRequests(kernel);
     try {
-      await Promise.allSettled(item.starting);
+      await Promise.allSettled(item.starting.keys());
       await Promise.allSettled(
         Array.from(item.kernels, ([key, kernel]) =>
           this.shutdown(item, key, kernel),
@@ -542,6 +556,105 @@ export class JupyterService {
       }
     });
   }
+  private async updateDirectories<T>(connectionId: string, paths: string[], change: (item: Connection) => Promise<T>) {
+    const item = this.connection(connectionId);
+    const contains = inNotebookDirectories(item.tunnel.serverKey, paths);
+    if ([...this.saves.keys()].some(contains))
+      throw problem(409, "Дождитесь завершения изменений в папке Jupyter.");
+    for (const peer of this.connections.values()) {
+      if (peer.fileScope === item.fileScope && [...peer.starting.values()].some(child =>
+        paths.some(path => child === path || child.startsWith(path + "/"))))
+        throw problem(409, "В папке запускается ядро Jupyter. Дождитесь завершения запуска.");
+    }
+    if (!this.store && this.localExecutions.hasJobs(inNotebookDirectories(item.fileScope, paths)))
+      throw problem(409, "В папке выполняется ноутбук. Дождитесь завершения работы.");
+    return this.updateContents(item, paths, async () => {
+      this.changingDirectories.add(contains);
+      try {
+        return this.store
+          ? await this.store.work.duringNotebookDirectoryChange(connectionId, paths, () => change(item))
+          : await change(item);
+      } finally {
+        this.changingDirectories.delete(contains);
+      }
+    });
+  }
+  private async directoryAtRevision(item: Connection, path: string, expectedLastModified: string) {
+    const metadata = directoryMetadata.safeParse(await item.tunnel.json(contentsPath(path) + "?content=0"));
+    if (!metadata.success || metadata.data.path !== path)
+      throw problem(400, "Выберите папку Jupyter.");
+    if (!metadata.data.writable)
+      throw problem(403, "Папка Jupyter доступна только для чтения.");
+    if (metadata.data.last_modified !== expectedLastModified)
+      throw problem(409, "Папка изменилась на сервере. Обновите каталог.", "REVISION_CONFLICT");
+    return metadata.data;
+  }
+  async createDirectory(connectionId: string, path: string): Promise<JupyterEntry> {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    validateDirectoryName(name);
+    const target = contentsPath(path);
+    return this.updateDirectories(connectionId, [path], async item => {
+      await assertContentsAbsent(item.tunnel, target);
+      this.connection(connectionId);
+      const saved = directoryMetadata.safeParse(await item.tunnel.json(target, "PUT", { type: "directory" }));
+      if (!saved.success || saved.data.path !== path)
+        throw problem(422, "Jupyter не подтвердил создание папки. Обновите каталог.");
+      for (const [id, peer] of this.connections) {
+        if (peer.fileScope !== item.fileScope) continue;
+        this.store?.publish("jupyter.changed", id, {
+          path, created: true, directory: true, lastModified: saved.data.last_modified,
+        });
+      }
+      return { ...saved.data, name };
+    });
+  }
+  async renameDirectory(connectionId: string, path: string, name: string, expectedLastModified: string): Promise<JupyterDirectoryRename> {
+    if (!path) throw problem(400, "Нельзя переименовать корневую папку Jupyter.");
+    validateDirectoryName(name);
+    const source = contentsPath(path);
+    const destination = path.slice(0, path.lastIndexOf("/") + 1) + name;
+    const target = contentsPath(destination);
+    const paths = path === destination ? [path] : [path, destination];
+    return this.updateDirectories(connectionId, paths, async item => {
+      const current = await this.directoryAtRevision(item, path, expectedLastModified);
+      const result: JupyterDirectoryRename = {
+        path: destination, name, directory: true, previousPath: path,
+        previousLastModified: current.last_modified, lastModified: current.last_modified,
+      };
+      if (path === destination) return result;
+      await assertContentsAbsent(item.tunnel, target);
+      this.connection(connectionId);
+      const moved = directoryMetadata.safeParse(await item.tunnel.json(source, "PATCH", { path: destination }));
+      if (!moved.success || moved.data.path !== destination)
+        throw problem(422, "Jupyter не подтвердил переименование папки. Обновите каталог.");
+      result.lastModified = moved.data.last_modified;
+      for (const [id, peer] of this.connections) {
+        if (peer.fileScope !== item.fileScope) continue;
+        this.moveKernelPaths(peer, path, destination);
+        peer.sources.invalidateDirectory(path);
+        peer.sources.invalidateDirectory(destination);
+        this.store?.publish("jupyter.changed", id, result);
+      }
+      return result;
+    });
+  }
+  async deleteDirectory(connectionId: string, path: string, expectedLastModified: string) {
+    if (!path) throw problem(400, "Нельзя удалить корневую папку Jupyter.");
+    const target = contentsPath(path);
+    await this.updateDirectories(connectionId, [path], async item => {
+      await this.directoryAtRevision(item, path, expectedLastModified);
+      this.connection(connectionId);
+      // Let the server enforce its own directory and trash policy. Never
+      // fall back to deleting individual children if it rejects the request.
+      await item.tunnel.json(target, "DELETE");
+      for (const [id, peer] of this.connections) {
+        if (peer.fileScope !== item.fileScope) continue;
+        this.moveKernelPaths(peer, path, null);
+        peer.sources.invalidateDirectory(path);
+        this.store?.publish("jupyter.changed", id, { path, deleted: true });
+      }
+    });
+  }
   async saveFile(
     connectionId: string,
     path: string,
@@ -579,6 +692,20 @@ export class JupyterService {
   downloadFile(connectionId: string, path: string, signal: AbortSignal) {
     const target = contentsPath(path).replace(/^api\/contents\//, "files/");
     return this.connection(connectionId).tunnel.download(target, signal);
+  }
+  async downloadToProject(connectionId: string, path: string, directory: string, signal: AbortSignal) {
+    const store = this.store;
+    if (!store) throw problem(409, "Откройте проект для скачивания файла.");
+    assertProjectGitIdle(store.context);
+    const source = await this.downloadFile(connectionId, path, signal);
+    const name = path.split("/").at(-1)!;
+    return importProjectFile(store.context, { directory, name }, source, (destination) => {
+      signal.throwIfAborted();
+      assertProjectGitIdle(store.context);
+      store.work.checkProjectFileEntries([destination], false);
+      if (store.documents?.lookup(destination))
+        throw problem(409, "Имя занято документом проекта", "FILE_ALREADY_EXISTS");
+    });
   }
   async searchNotebooks(
     connectionId: string,
@@ -761,18 +888,22 @@ export class JupyterService {
   // A kernel can outlive a file. Never run old queued requests against a
   // replacement notebook later created at that same path.
   private moveKernelPaths(peer: Connection, previous: string, destination: string | null) {
+    const move = (path: string | null) => {
+      if (path === null) return null;
+      if (path === previous || path.startsWith(previous + "/"))
+        return destination === null ? null : destination + path.slice(previous.length);
+      if (destination && (path === destination || path.startsWith(destination + "/"))) return null;
+      return path;
+    };
     for (const kernel of peer.kernels.values()) {
-      if (kernel.path !== previous && (!destination || kernel.path !== destination)) continue;
-      kernel.path = kernel.path === previous ? destination : null;
+      const path = move(kernel.path);
+      if (path === kernel.path) continue;
+      kernel.path = path;
       kernel.lifetime.abort(problem(409, "Путь ноутбука изменился. Проверьте ячейку перед запуском."));
       kernel.lifetime = new AbortController();
     }
-    for (const entries of peer.agentKernels.values()) {
-      for (const kernel of entries) {
-        if (kernel.path === previous) kernel.path = destination;
-        else if (destination && kernel.path === destination) kernel.path = null;
-      }
-    }
+    for (const entries of peer.agentKernels.values())
+      for (const kernel of entries) kernel.path = move(kernel.path);
   }
 
   async saveNotebook(
@@ -832,6 +963,10 @@ export class JupyterService {
       return { ok: true, lastModified: saved.last_modified };
     }, waitForWrite);
   }
+  private checkDirectoryChange(keys: string[]) {
+    for (const contains of this.changingDirectories)
+      if (keys.some(contains)) throw problem(409, "Дождитесь завершения изменений в папке Jupyter.");
+  }
   private async updateContents<T>(
     item: Connection,
     paths: string | string[],
@@ -841,6 +976,7 @@ export class JupyterService {
     const keys = (Array.isArray(paths) ? paths : [paths]).map(
       (path) => JSON.stringify([item.tunnel.serverKey, path]),
     );
+    this.checkDirectoryChange(keys);
     const pending = keys.flatMap(key => this.saves.get(key) ?? []);
     if (!waitForWrite && pending.length)
       throw problem(409, "Изменение файла Jupyter уже выполняется.");
@@ -863,6 +999,7 @@ export class JupyterService {
   ) {
     const item = this.connection(connectionId);
     contentsPath(path);
+    this.checkDirectoryChange([JSON.stringify([item.tunnel.serverKey, path])]);
     if (!item.specs.some((spec) => spec.name === name))
       throw problem(400, "Выберите доступное ядро Python.");
     if (item.kernels.size + item.starting.size >= 8)
@@ -884,7 +1021,7 @@ export class JupyterService {
       return result;
     };
     const pending = start();
-    item.starting.add(pending);
+    item.starting.set(pending, path);
     try {
       return await pending;
     } finally {

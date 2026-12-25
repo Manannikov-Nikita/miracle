@@ -137,6 +137,14 @@ input::placeholder,
 textarea::placeholder {
   color: var(--text-quiet);
 }
+/* The wrapper owns the entire search surface, including its focus indicator. */
+.search-field > input,
+.search-field > input:focus-visible {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
 label {
   display: flex;
   flex-direction: column;
@@ -412,6 +420,26 @@ svg {
   display: flex;
   min-width: 0;
 }
+.main-split { min-width: 0; }
+.workspace-cell, .workspace-cell > div { height: 100%; min-width: 0; min-height: 0; }
+.workspace-parked { display: none; }
+.workspace-empty-cell {
+  height: 100%;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  color: var(--text-quiet);
+  font-size: 12px;
+}
+.workspace-empty-cell button {
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+.workspace-empty-cell button:hover { color: var(--text); background: var(--hover); }
 .workbench-panes[hidden] {
   display: none;
 }
@@ -438,6 +466,15 @@ svg {
 .pane-host[inert] {
   visibility: hidden;
 }
+/* Keep keyboard focus visible even when the single-tab strip is tucked away. */
+.workspace-cell[data-stacked] .pane-host:focus-within:has(> .column-heading[data-single-tab][data-active-column="true"])::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--accent);
+  z-index: 20;
+  pointer-events: none;
+}
 .column-heading {
   display: flex;
   align-items: center;
@@ -453,7 +490,7 @@ svg {
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
 }
 .column-heading[data-active-column="false"] .query-tab.active {
-  background: var(--surface-raised);
+  background: var(--tab-highlight, var(--surface-raised));
   box-shadow: none;
 }
 .column-body { flex: 1; min-height: 0; min-width: 0; position: relative; }
@@ -570,16 +607,11 @@ svg {
 .explorer-search input {
   width: 100%;
   min-width: 0;
-  border: 0;
   padding: 6px;
-  background: transparent;
   font-size: 12px;
 }
 .explorer-search:has(input:focus-visible) {
   box-shadow: var(--control-focus);
-}
-.explorer-search input:focus-visible {
-  box-shadow: none;
 }
 .explorer-search .icon-button {
   width: 24px;
@@ -971,41 +1003,51 @@ svg {
   padding: 0 8px 0 13px;
   height: 100%;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--tab-label-color, var(--muted));
   max-width: 220px;
 }
 .query-tab.active > button[role="tab"] {
-  color: var(--text);
+  color: var(--tab-label-color, var(--text));
 }
 .query-tab > button[role="tab"] > span:not(.agent-work-indicator) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.query-tab > button[role="tab"] > svg {
+.query-tab > button[role="tab"] > svg:not(.tab-status-icon) {
   color: var(--muted);
 }
-.query-tab[data-notebook-status] .notebook-tab-icon {
+[data-tab-status] {
+  --tab-status-color: var(--accent);
+}
+[data-tab-status="queued"], [data-tab-status="waiting"],
+[data-tab-status="paused"], [data-tab-status="cancelling"] {
+  --tab-status-color: var(--warning);
+}
+[data-tab-status="success"] {
+  --tab-status-color: var(--mint);
+}
+[data-tab-status="error"], [data-tab-status="interrupted"] {
+  --tab-status-color: var(--danger);
+}
+[data-tab-status="cancelled"] {
+  --tab-status-color: var(--muted);
+}
+[data-tab-status] .tab-status-icon {
   flex: none;
-  color: var(--notebook-status-color, var(--accent));
+  color: var(--tab-status-color);
 }
-.query-tab[data-notebook-status="queued"] {
-  --notebook-status-color: var(--warning);
-}
-.query-tab[data-notebook-status="success"] {
-  --notebook-status-color: var(--mint);
-}
-.query-tab[data-notebook-status="error"] {
-  --notebook-status-color: var(--danger);
-}
-.query-tab:is([data-notebook-status="success"], [data-notebook-status="error"]) {
-  background: color-mix(in srgb, var(--notebook-status-color) 15%, var(--surface));
-}
-.query-tab:is([data-notebook-status="success"], [data-notebook-status="error"]) > button[role="tab"] {
-  color: var(--notebook-status-color);
+:is(.query-tab, .agent-placement-bar):is(
+  [data-tab-status="success"], [data-tab-status="error"], [data-tab-status="interrupted"],
+  [data-tab-status="cancelled"], [data-tab-status="waiting"], [data-tab-status="paused"]
+) {
+  --tab-highlight: color-mix(in srgb, var(--tab-status-color) 15%, var(--surface));
+  --tab-label-color: var(--tab-status-color);
+  background: var(--tab-highlight);
+  color: var(--tab-status-color);
 }
 @media (prefers-reduced-motion: reduce) {
-  .notebook-tab-icon.spin { animation: none; }
+  .tab-status-icon.spin { animation: none; }
 }
 .query-tab .icon-button {
   width: 20px;
@@ -1099,7 +1141,9 @@ svg {
 }
 .editor-results-group {
   flex: 1;
-  min-height: 0;
+  /* Keep both panes measurable during tab switches. If both collapse to zero,
+     the splitter can't detect the next resize (100 + 5 + 120px). */
+  min-height: 225px;
 }
 .editor-area {
   height: 100%;
@@ -2560,11 +2604,29 @@ kbd {
 .workspace-tabs .query-tab { height: calc(100% - 6px); }
 .workspace-tabs .sql-tab-host { display: contents; }
 .column-heading { height: 36px; }
+/* Only stacked panes reclaim the space of a single tab. */
+.workspace-cell[data-stacked] .column-heading[data-single-tab] {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 65;
+}
+.workspace-cell[data-stacked] .column-heading[data-single-tab]:not(:hover, :has(:focus-visible, [aria-expanded="true"])) {
+  transform: translateY(-100%);
+}
+/* Keep a narrow hover target inside the pane without covering its toolbar. */
+.workspace-cell[data-stacked] .column-heading[data-single-tab]:not(:hover, :has(:focus-visible, [aria-expanded="true"]))::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 5px;
+}
 .column-create-document { flex: none; margin-inline-end: auto; }
 .workspace-tabs > .pane-tab { flex-shrink: 0; }
 .workspace-tabs .pane-tab > button[role="tab"] { padding-inline: 8px; }
 .pane-host[data-drop-target="left"]::after { right: 50%; }
 .pane-host[data-drop-target="right"]::after { left: 50%; }
+.pane-host[data-drop-target="top"]::after { bottom: 50%; }
+.pane-host[data-drop-target="bottom"]::after { top: 50%; }
 .workspace-file-content { height: 100%; min-width: 0; }
 .workspace-file-content[hidden] { display: none; }
 .workspace-document-host, .workspace-document-body { height: 100%; min-width: 0; min-height: 0; }

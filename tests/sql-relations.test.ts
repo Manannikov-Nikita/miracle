@@ -5,6 +5,7 @@ import {
 } from "../src/client/sql-completion";
 import { sqlRelationHighlights } from "../src/client/sql-relations";
 import type { Engine, SchemaTable } from "../src/shared/types";
+import { cursorIn } from "./helpers/cursor";
 
 const tables: SchemaTable[] = [
   {
@@ -25,8 +26,7 @@ const tables: SchemaTable[] = [
   },
 ];
 const complete = (marked: string, engine: Engine, metadata = tables) => {
-  const cursor = marked.indexOf("|");
-  const sql = marked.replace("|", "");
+  const [sql, cursor] = cursorIn(marked);
   return sqlSuggestions(sql, sql.slice(0, cursor), metadata, { engine });
 };
 const colors = (sql: string, engine: Engine) =>

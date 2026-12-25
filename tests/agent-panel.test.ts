@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, createElement } from "react";
+import { act, createElement, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
   ProjectSync,
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
 import AgentAssistant from "../src/client/agents/AgentAssistant";
+import { useAgentTabs } from "../src/client/agents/useAgentTabs";
+import { WorkspaceFileTab } from "../src/client/components/WorkspaceFileTab";
+import type { PaneView } from "../src/client/workspace-panes";
 import { setMemoryPressure } from "../src/client/memory-pressure";
 vi.mock("../src/client/api", () => ({ api: vi.fn(), json: JSON.stringify }));
 import { api } from "../src/client/api";
@@ -287,6 +290,72 @@ describe("local agent panel", () => {
       column.remove();
     }
   });
+  it("keeps background agent outcomes until viewed, then times only visible results", async () => {
+    vi.useFakeTimers();
+    const column = document.createElement("div");
+    const pane: PaneView = { mode: "chat", focusedPane: "chat" };
+    function Window({ visible }: { visible: boolean }) {
+      const [view, setView] = useState(pane);
+      const agents = useAgentTabs(view, setView, () => {}, () => {});
+      useEffect(() => {
+        agents.restore({ tabs: [{ slot: "chat", key: "left", chatId: "chat" }] }, pane);
+      }, []);
+      const tab = agents.tabs[0];
+      if (!tab) return null;
+      return createElement(ProjectSyncContext.Provider, { value: project },
+        createElement(AgentAssistant, {
+          tab, inactive: !visible, docked: true, dockHost: column, onTabStatus: agents.reportStatus,
+        }),
+        createElement(WorkspaceFileTab, {
+          chat: true, chatId: tab.chatId, chatStatus: agents.status(tab),
+          active: visible, name: "Analysis", path: "Analysis", dirty: false,
+          onClose: vi.fn(), onSelect: vi.fn(), onDragStart: vi.fn(),
+        }),
+      );
+    }
+    const render = (visible: boolean) => act(async () => root.render(createElement(Window, { visible })));
+    const turn = (id: number, status: string) => act(async () => project.emit({
+      id, type: "turn.updated", data: { id: id < 4 ? "turn" : "another", chatId: "chat", status },
+    }));
+    const status = () => host.querySelector<HTMLElement>(".query-tab")?.dataset.tabStatus;
+    await render(false);
+    await turn(1, "running");
+    expect(status()).toBe("running");
+    expect(host.querySelector(".tab-status-icon.spin")).not.toBeNull();
+    expect(host.querySelector(".agent-emblem")).not.toBeNull();
+    await turn(2, "waiting");
+    expect(status()).toBe("waiting");
+    expect(host.querySelector('[role="tab"]')?.getAttribute("aria-description")).toBe("Ожидает разрешения");
+    await turn(3, "completed");
+    await act(async () => vi.advanceTimersByTimeAsync(6000));
+    expect(status()).toBe("success");
+    await render(true);
+    expect(status()).toBeUndefined();
+    await turn(4, "running");
+    await turn(5, "failed");
+    await act(async () => vi.advanceTimersByTimeAsync(2999));
+    expect(status()).toBe("error");
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(status()).toBeUndefined();
+    expect(host.querySelector(".tab-status-icon")).toBeNull();
+  });
+  it("keeps a completed task on the floating launcher until the chat opens", async () => {
+    vi.useFakeTimers();
+    await act(async () => root.render(createElement(
+      ProjectSyncContext.Provider, { value: project }, createElement(AgentAssistant, { onDockChange: vi.fn() }),
+    )));
+    const toggle = host.querySelector<HTMLButtonElement>(".agent-toggle")!;
+    await act(async () => project.emit({
+      id: 1, type: "turn.updated", data: { id: "turn", chatId: "chat", status: "completed" },
+    }));
+    await act(async () => vi.advanceTimersByTimeAsync(6000));
+    expect(toggle.dataset.tabStatus).toBe("success");
+    expect(toggle.getAttribute("aria-label")).toContain("Задача выполнена");
+    await act(async () => toggle.click());
+    expect(host.querySelector(".agent-placement-bar")?.hasAttribute("data-tab-status")).toBe(false);
+    await act(async () => toggle.click());
+    expect(toggle.dataset.tabStatus).toBeUndefined();
+  });
   it("shows waiting state, native approvals and closes without cancelling the running agent", async () => {
     await act(async () =>
       root.render(
@@ -301,6 +370,8 @@ describe("local agent panel", () => {
       'button[aria-controls="agent-panel"]',
     )!;
     expect(toggle.getAttribute("aria-label")).toContain("Ожидает разрешения");
+    expect(toggle.dataset.tabStatus).toBe("waiting");
+    expect(toggle.querySelector(".tab-status-icon")).not.toBeNull();
     await act(async () => toggle.click());
     expect(host.querySelector('[role="complementary"]')).not.toBeNull();
     const allow = [...host.querySelectorAll("button")].find(
@@ -572,6 +643,11 @@ describe("local agent panel", () => {
         return dialog;
       };
       const dialog = await openSettings();
+      await act(async () => {
+        const name = dialog.querySelector("input")!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Renamed");
+        name.dispatchEvent(new Event("input", { bubbles: true }));
+      });
       await act(async () =>
         [...dialog.querySelectorAll<HTMLButtonElement>("button")]
           .find((button) => button.textContent === "Сохранить и проверить")!

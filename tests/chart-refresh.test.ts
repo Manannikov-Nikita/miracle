@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, getResultRows } from "../src/client/api";
+import { saveAnimations } from "../src/client/appearance";
 import ResultView from "../src/client/board/ResultView";
 import { BoardChartOverviewContext } from "../src/client/board/board-chart-overview";
 import type { ChartSpec, ResultPage, ResultSet } from "../src/shared/types";
@@ -118,6 +119,26 @@ it("uses a lightweight status before the first thumbnail and clears it for an em
   expect(loading()).toBeNull();
   expect(host.textContent).toContain("В результате нет строк.");
   expect(host.querySelector(".bk-chart-thumbnail")).toBeNull();
+});
+
+it("replaces animated placeholders with a status without restarting the data load", async () => {
+  const metadata = Promise.withResolvers<ResultPage>();
+  const result = page("static", 3);
+  vi.mocked(getResultRows).mockReturnValueOnce(metadata.promise);
+  vi.mocked(api).mockResolvedValueOnce(result);
+  await render("static");
+  expectSkeleton();
+  try {
+    await act(async () => { saveAnimations(false); });
+    expect(loading()).toBeTruthy();
+    expect(status()).toContain("Загрузка графика");
+    expect(host.querySelector(".chart-skeleton")).toBeNull();
+    await act(async () => metadata.resolve(result));
+    expectReady();
+    expect(getResultRows).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => { saveAnimations(true); });
+  }
 });
 
 it("shows loading feedback through metadata and full rows, and discards superseded reads", async () => {

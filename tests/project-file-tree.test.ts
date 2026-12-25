@@ -108,6 +108,47 @@ describe("project file tree", () => {
     });
   }
 
+  it("shows document icons on first expansion before files have document IDs", async () => {
+    await render();
+    const names = ["Plan.board.json", "Review.PRESENTATION.JSON", "Analysis.ipynb", "settings.json"];
+    vi.mocked(api).mockResolvedValueOnce({
+      ...docsTree,
+      entries: names.map((name) => ({ kind: "file", name, path: `docs/${name}` })),
+    });
+    await click("docs");
+
+    expect(names.map((name) =>
+      item(`docs/${name}`).querySelector("svg")?.getAttribute("data-document-kind"),
+    )).toEqual(["board", "presentation", "notebook", null]);
+  });
+
+  it("hides only board and presentation extensions in file labels", async () => {
+    localStorage.setItem("miracle.showModifiedTime", "true");
+    const names = ["Итоги.v2.board.json", "Обзор.PRESENTATION.JSON", "data.json", "query.sql"];
+    vi.mocked(api).mockResolvedValueOnce({
+      ...rootTree,
+      entries: names.map((name) => ({ kind: "file", name, path: name })),
+    });
+    await render();
+
+    const labels = ["Итоги.v2", "Обзор", "data.json", "query.sql"];
+    expect(names.map((path) => item(path).querySelector(".project-file-name")?.textContent)).toEqual(labels);
+    expect(names.map((path) => item(path).getAttribute("aria-label"))).toEqual(labels);
+  });
+
+  it("highlights the visible document title in search while preserving the original path", async () => {
+    const path = "docs/Рынок квартир.presentation.json";
+    await render();
+    vi.mocked(api).mockResolvedValueOnce({ files: [path], truncated: false });
+    await render({ filter: "квартир" });
+    await act(async () => vi.advanceTimersByTime(180));
+
+    const row = item(path);
+    expect(row.textContent).not.toContain(".presentation.json");
+    expect(row.querySelector("mark")?.textContent).toBe("квартир");
+    expect(row.querySelector("small")?.textContent).toBe("docs");
+  });
+
   it("opens a managed file by document id and drags its project-scoped path", async () => {
     const doc = { kind: "board", id: "board-1" } as const;
     vi.mocked(api)
@@ -142,6 +183,7 @@ describe("project file tree", () => {
     ).not.toBeNull();
     await click("planning");
     const path = "planning/Q1.board.json";
+    expect(item(path).querySelector(".project-file-name")?.textContent).toBe("Q1");
     await click(path);
     expect(onOpenDocument).toHaveBeenCalledWith(
       doc,

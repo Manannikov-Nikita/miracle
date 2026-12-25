@@ -94,10 +94,31 @@ it("gives MCP resize examples that match the actual Shift corner geometry", () =
   });
 });
 
-it("validates the published numeric, percent stack and KPI recipes against both contracts", () => {
+it("validates the published chart recipes against both contracts", () => {
   const validate = new Ajv({ strict: false, validateFormats: false }).compile(chartInputSchema);
   const { composed, shares, sparkline } = chartGuide.research;
-  for (const chart of [composed, shares, sparkline, chartGuide.histogram.example]) {
+  const { week, month, year } = chartGuide.heatmap;
+  expect(week).toMatchObject({ showDayNumbers: false, showLabels: false });
+  expect(month).toMatchObject({
+    calendarMonths: 3,
+    showDayNumbers: false,
+    showLabels: true,
+  });
+  expect(year).toMatchObject({
+    heatmapLayout: "year",
+    showDayNumbers: true,
+    showLabels: false,
+  });
+  expect(year).not.toHaveProperty("calendarMonths");
+  for (const chart of [
+    composed,
+    shares,
+    sparkline,
+    chartGuide.histogram.example,
+    week,
+    month,
+    year,
+  ]) {
     expect(validate(chart)).toBe(true);
     expect(chartSpecSchema.parse(chart)).toEqual(chart);
   }
@@ -107,6 +128,11 @@ it("validates the published numeric, percent stack and KPI recipes against both 
     { axisSettings: { right: { decimals: 9 } } },
     { axisSettings: { x: { scale: "millions" } } },
     { stackMode: "100%" },
+    { heatmapLayout: "quarter" },
+    { calendarMonths: 0 },
+    { calendarMonths: 1.5 },
+    { calendarMonths: 4 },
+    { showDayNumbers: "false" },
     { kpi: { enabled: true, delta: "percent" } },
     { surface: { mode: "solid", color: "red" } },
   ]) {

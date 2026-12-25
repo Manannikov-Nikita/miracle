@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { resolveRoleColor, roleColorSchema, type RoleColors } from "./color-roles.js";
 import { mapPadding, paddingSchema, paddingSides } from "./board-padding.js";
 import { getNodeVisualBounds, type VisualBounds } from "./board-geometry.js";
 import type { BoardNode, BoardNodeData } from "./types.js";
@@ -6,7 +7,7 @@ import type { BoardNode, BoardNodeData } from "./types.js";
 export const FRAME_SPACING_LIMIT = 500;
 export const boardFrameSchema = z
   .object({
-    background: z.string().regex(/^#[0-9a-f]{6}$/i),
+    background: roleColorSchema,
     cornerRadius: z.number().min(0).max(200).optional(),
     layout: z.enum(["free", "row", "column"]),
     padding: paddingSchema(z.number().min(0).max(FRAME_SPACING_LIMIT)),
@@ -24,11 +25,13 @@ export function getBoardFrame(
 }
 
 /** The immediate frame supplies the surface under chart labels and table cells. */
-export function frameChildSurfaces(nodes: readonly BoardNode[]) {
+export function frameChildSurfaces(nodes: readonly BoardNode[], colors?: RoleColors) {
   const surfaces = new Map<string, string>();
   for (const node of nodes) {
     const frame = getBoardFrame(node.data);
-    if (frame) for (const id of frame.childIds) surfaces.set(id, frame.background);
+    if (!frame) continue;
+    const fill = colors ? resolveRoleColor(frame.background, colors) : frame.background;
+    for (const id of frame.childIds) surfaces.set(id, fill);
   }
   return surfaces;
 }

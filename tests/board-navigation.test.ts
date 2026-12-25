@@ -974,6 +974,24 @@ describe("board navigation is local view state", () => {
       };
     }
 
+    it("changes only the selected fill and restores its theme reference on undo", async () => {
+      const shape = { type: "rectangle" as const, fill: "role:card", stroke: "role:border" };
+      boards[0].document.nodes[0].data = { kind: "shape", title: "Box", shape };
+      const picker = await inspectColor("Цвет · Заливка");
+      try {
+        await picker.open();
+        await picker.choose("Базовый цвет #3B82F6");
+        await picker.close();
+        await act(async () => { saveAppearance("material-light"); });
+        await act(async () => project.prepare());
+        expect(boards[0].document.nodes[0].data.shape).toEqual({ ...shape, fill: "#3b82f6" });
+        await picker.history();
+        expect(flow.props.nodes![0].data.shape).toEqual(shape);
+      } finally {
+        await act(async () => { saveAppearance("miracle"); });
+      }
+    });
+
     it("undoes all live fill choices in one Cmd+Z on the trigger, even across a save", async () => {
       const shape = { type: "rectangle" as const, fill: "#123456", stroke: "#654321" };
       boards[0].document.nodes[0].data = { kind: "shape", title: "Box", shape };

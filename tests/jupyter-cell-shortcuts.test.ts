@@ -435,6 +435,134 @@ async function commandMode(index = 0) {
   expect(document.activeElement).toBe(cells()[index]);
 }
 
+function findField() {
+  return host.querySelector<HTMLInputElement>('[aria-label="Найти в ноутбуке"]')!;
+}
+async function findText(value: string) {
+  const field = findField();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("finds across code cells, cycles in both directions and returns to the match without running code", async () => {
+  await focusEditor(0);
+  expect((await press("а", { code: "KeyF", metaKey: true })).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(findField());
+  await findText("A");
+  const status = () => host.querySelector('[role="search"] [role="status"]')?.textContent;
+  expect(status()).toBe("1/3");
+  expect(host.querySelectorAll(".cm-content .document-find-match")).toHaveLength(3);
+  await press("Enter", { shiftKey: true });
+  expect(status()).toBe("3/3");
+  expect(cells()[1].querySelector(".document-find-current")?.textContent).toBe("a");
+  await press("Enter");
+  expect(status()).toBe("1/3");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label^="Предыдущее совпадение"]')!.click());
+  expect(status()).toBe("3/3");
+  expect(document.activeElement).toBe(findField());
+  await press("Escape");
+  expect(findField()).toBeNull();
+  expect(host.querySelector(".document-find-match")).toBeNull();
+  expect(document.activeElement).toBe(editor(1).contentDOM);
+  expect(editor(1).state.selection.main).toMatchObject({ from: 3, to: 4 });
+  expect(executions).toEqual([]);
+  expect(workspace.dirty).toBe(false);
+});
+
+it("searches current Markdown source and code drafts, excluding cell output", async () => {
+  await act(async () => { await workspace.runCell(1); });
+  await act(async () => {
+    workspace.changeCellType(0, "markdown");
+    workspace.editCell(0, "# Cost [1]");
+    workspace.editCell(1, "cost = data[1]");
+  });
+  await act(async () => cells()[0].focus());
+  await press("f", { ctrlKey: true });
+  expect(findField()).toBeTruthy();
+  await findText("beta");
+  expect(host.querySelector('[role="search"]')?.textContent).toContain("0/0");
+  await findText("[1]");
+  expect(host.querySelector('[role="search"]')?.textContent).toContain("1/2");
+  expect(cells()[0].querySelector(".document-find-current")?.textContent).toBe("[1]");
+  await press("Escape");
+  const field = cells()[0].querySelector("textarea")!;
+  expect(document.activeElement).toBe(field);
+  expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe("[1]");
+  expect(sources()).toEqual(["# Cost [1]", "cost = data[1]"]);
+});
+
+it("offers the selected code and clears stale marks as the author edits without moving focus", async () => {
+  await focusEditor(0);
+  await act(async () => editor(0).dispatch({ selection: { anchor: 1, head: 4 } }));
+  await press("f", { ctrlKey: true });
+  expect(findField()?.value).toBe("lph");
+  expect(cells()[0].querySelector(".document-find-current")?.textContent).toBe("lph");
+  await focusEditor(0);
+  await act(async () => editor(0).dispatch({ changes: { from: 0, to: 5, insert: "z" } }));
+  expect(host.querySelector(".document-find-match")).toBeNull();
+  expect(document.activeElement).toBe(editor(0).contentDOM);
+  expect(host.querySelector('[role="search"]')?.textContent).toContain("0/0");
+});
+
+it("lets the author edit matching Markdown while the find bar remains open", async () => {
+  await act(async () => { workspace.changeCellType(0, "markdown"); });
+  await act(async () => cells()[0].focus());
+  await press("f", { ctrlKey: true });
+  await findText("alpha");
+  await act(async () => {
+    cells()[0].querySelector(".document-find-current")!.dispatchEvent(
+      new MouseEvent("dblclick", { bubbles: true }),
+    );
+  });
+  expect(document.activeElement).toBe(cells()[0].querySelector("textarea"));
+  expect(findField().value).toBe("alpha");
+});
+
+it("reveals matches in unmounted cells and does not search a hidden notebook", async () => {
+  vi.stubGlobal("IntersectionObserver", class {
+    observe() {}
+    disconnect() {}
+  });
+  stored.cells = Array.from({ length: 50 }, (_, i) => ({
+    ...notebook.cells[0],
+    id: "cell-" + i,
+    source: i === 49 ? ["# end\r\n", "needle = 1"] : "other",
+  }));
+  await act(async () => { await workspace.reloadRemote(); });
+  expect(cells()[49].querySelector(".cm-content")).toBeNull();
+  await act(async () => cells()[0].focus());
+  await press("f", { ctrlKey: true });
+  await findText("needle");
+  expect(cells()[49].querySelector(".document-find-current")?.textContent).toBe("needle");
+  expect(cells()[48].querySelector(".cm-content")).toBeNull();
+  await press("Escape");
+  expect(document.activeElement).toBe(editor(49).contentDOM);
+  expect(editor(49).state.selection.main).toMatchObject({ from: 6, to: 12 });
+  await press("f", { metaKey: true });
+  await act(async () => root.render(createElement(Pane, { visible: false })));
+  expect(findField()).toBeNull();
+  await act(async () => root.render(createElement(Pane, { visible: true })));
+  expect(findField()).toBeNull();
+});
+
+it("handles find from the active tab strip without taking it from another field", async () => {
+  host.classList.add("pane-host");
+  const strip = document.createElement("div");
+  strip.className = "column-heading";
+  const tab = document.createElement("button");
+  const other = document.createElement("input");
+  strip.append(tab);
+  host.append(strip, other);
+  other.focus();
+  expect((await press("f", { ctrlKey: true })).defaultPrevented).toBe(false);
+  tab.focus();
+  expect((await press("f", { ctrlKey: true, shiftKey: true })).defaultPrevented).toBe(false);
+  expect((await press("f", { ctrlKey: true })).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(findField());
+});
+
 it("completes imports from the selected environment on typing before a cell runs, and replaces the list on a kernel switch", async () => {
   const request = vi.mocked(api);
   const existing = request.getMockImplementation()!;

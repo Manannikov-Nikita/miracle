@@ -43,6 +43,33 @@ async function stop(server: Server) {
     server.close((error) => (error ? reject(error) : resolve())),
   );
 }
+it("pins ClickHouse requests to the configured path and checks stored options before connecting", async () => {
+  const paths: string[] = [];
+  const server = createServer((req, res) => {
+    paths.push(req.url!);
+    res.end('["n"]\n["Int64"]\n[1]\n');
+  });
+  const url = (await serve(server)) + "/proxy/ch/";
+  const run = (endpoint: string, requestTimeoutMs = 1000) => executeEngine(
+    { engine: "clickhouse", name: "test", url: endpoint, username: "test", password: "", clickhouse: { requestTimeoutMs } },
+    { connectionId: "test", sql: "SELECT 1", database: "a & b" }, "test",
+    { timeoutMs: 2000, maxRows: 10, maxBytes: 10000 }, AbortSignal.timeout(3000), () => {},
+  );
+  try {
+    expect((await run(url)).rows).toEqual([[1]]);
+    const sent = new URL(paths[0], url);
+    expect(sent.pathname).toBe("/proxy/ch/");
+    expect(sent.searchParams.get("database")).toBe("a & b");
+    for (const invalid of [url + "?query=x", url + "#fragment", url.replace("://", "://user@")])
+      await expect(run(invalid)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    for (const timeout of [0, -1, 1000.5, 600001, NaN, Infinity])
+      await expect(run(url, timeout)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(paths).toHaveLength(1);
+  } finally {
+    await stop(server);
+  }
+});
+
 it.each(["initial", "continuation", "cancel"] as const)(
   "rejects cross-origin Trino %s redirects without forwarding identity",
   async (stage) => {

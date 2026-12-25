@@ -4,17 +4,19 @@ import {
   panesInTabGroup,
   placePaneTab,
   setPaneVisible,
+  viewWithPanes,
   type Pane,
+  type PaneEdge,
   type PaneView,
 } from "./workspace-panes";
 
-// The two existing canvas panel IDs remain resize/layout slots. Either can host any document kind.
-export type CanvasSlot = BoardKind;
-export const canvasSlots: readonly CanvasSlot[] = ["board", "presentation"];
-export const otherCanvasSlot = (slot: CanvasSlot): CanvasSlot =>
-  slot === "board" ? "presentation" : "board";
+// The original two slot IDs double as document kinds in legacy presets.
+export type CanvasSlot = BoardKind | "canvas3" | "canvas4";
+export const canvasSlots: readonly CanvasSlot[] = ["board", "presentation", "canvas3", "canvas4"];
+export const isCanvasKind = (value: unknown): value is BoardKind =>
+  value === "board" || value === "presentation";
 export const isCanvasSlot = (pane: Pane): pane is CanvasSlot =>
-  pane === "board" || pane === "presentation";
+  isCanvasKind(pane) || pane === "canvas3" || pane === "canvas4";
 
 export interface CanvasTab {
   id: string;
@@ -24,7 +26,7 @@ export interface CanvasTab {
 }
 export interface CanvasTabs {
   tabs: CanvasTab[];
-  selected: Record<CanvasSlot, string | null>;
+  selected: Partial<Record<CanvasSlot, string | null>>;
   library: Partial<Record<CanvasSlot, BoardKind>>;
 }
 export function legacyCanvasTabs(): CanvasTabs {
@@ -54,29 +56,24 @@ export function readCanvasTabs(workspaceId: string): CanvasTabs {
         !tab.id ||
         seen.has(tab.id) ||
         typeof tab.name !== "string" ||
-        !canvasSlots.includes(tab.kind) ||
+        !isCanvasKind(tab.kind) ||
         !canvasSlots.includes(tab.slot)
       )
         continue;
       tabs.push({ id: tab.id, name: tab.name, kind: tab.kind, slot: tab.slot });
       seen.add(tab.id);
     }
-    const selected = {
-      board: null,
-      presentation: null,
-    } as CanvasTabs["selected"];
+    const selected: CanvasTabs["selected"] = { board: null, presentation: null };
     const library: CanvasTabs["library"] = {};
     for (const slot of canvasSlots) {
-      const match = tabs.find(
-        (tab) => tab.slot === slot && tab.id === raw.selected?.[slot],
-      );
-      selected[slot] =
-        raw.selected?.[slot] === null &&
-        canvasSlots.includes(raw.library?.[slot])
-          ? null
-          : (match?.id ?? tabs.find((tab) => tab.slot === slot)?.id ?? null);
-      if (canvasSlots.includes(raw.library?.[slot]))
-        library[slot] = raw.library[slot];
+      const current = raw.selected?.[slot];
+      const kind = raw.library?.[slot];
+      if (isCanvasKind(kind)) library[slot] = kind;
+      const documents = tabs.filter((tab) => tab.slot === slot);
+      if (!documents.length && !library[slot] && current === undefined) continue;
+      selected[slot] = current === null && library[slot]
+        ? null
+        : (documents.find((tab) => tab.id === current)?.id ?? documents[0]?.id ?? null);
     }
     return { tabs, selected, library };
   } catch {
@@ -145,38 +142,21 @@ export function placeCanvasDocument(
   kind: BoardKind,
   target?: Pane,
   replaceId?: string,
+  edge?: PaneEdge,
 ) {
   const existing = layout.tabs.find((tab) => tab.id === doc.id)?.slot;
   const group = target && panesInTabGroup(view, target);
   const replaced = layout.tabs.find(
     (tab) => tab.id === replaceId && group?.includes(tab.slot),
   );
-  let slot = kind;
+  let slot: CanvasSlot = kind;
   if (replaced) slot = replaced.slot;
-  else if (existing && (!group || group.includes(existing))) slot = existing;
+  else if (!edge && existing && (!group || group.includes(existing))) slot = existing;
   else if (target)
-    slot = isCanvasSlot(target) ? target : targetCanvasSlot(view, target, kind);
-  const columns = orderedPanes(view);
-  const peer = columns.find((pane) => pane !== target);
-  if (
-    peer &&
-    canvasSlots.every((item) => panesInTabGroup(view, peer).includes(item))
-  ) {
-    // Older layouts can stack both canvas slots in the peer column. Keep its
-    // documents together when freeing the slot required by this column.
-    const retained = isCanvasSlot(peer)
-      ? peer
-      : panesInTabGroup(view, peer).find(isCanvasSlot)!;
-    slot = otherCanvasSlot(retained);
-    layout = {
-      ...layout,
-      tabs: layout.tabs.map((tab) =>
-        tab.slot === slot ? { ...tab, slot: retained } : tab,
-      ),
-    };
-  }
-  const other = otherCanvasSlot(slot);
-  if (layout.library[other] === kind) {
+    slot = targetCanvasSlot(view, target, kind, edge);
+  if (target) layout = freeCanvasSlot(view, layout, slot, target, edge);
+  for (const other of canvasSlots) {
+    if (other === slot || layout.library[other] !== kind) continue;
     // A pending library picks its last-used document on mount. An explicit
     // choice in this column supersedes that pending selection.
     const library = { ...layout.library };
@@ -202,8 +182,8 @@ export function placeCanvasDocument(
     nextLayout = { ...removeCanvasTab(nextLayout, replaced.id), tabs };
   }
   const nextView = target
-    ? placePaneTab(view, slot, target)
-    : { mode: slot, focusedPane: slot };
+    ? placePaneTab(view, slot, target, edge)
+    : viewWithPanes([slot], slot);
   const visible = removeEmptyCanvasSlots(nextView, nextLayout);
   return {
     layout: nextLayout,
@@ -211,15 +191,35 @@ export function placeCanvasDocument(
   };
 }
 
+function primaryCanvasSlot(view: PaneView, pane: Pane) {
+  return isCanvasSlot(pane) ? pane : panesInTabGroup(view, pane).find(isCanvasSlot);
+}
+
+// Legacy tab groups may hold multiple slots. Keep the documents of a
+// redundant slot in their original group when another pane needs that slot.
+export function freeCanvasSlot(
+  view: PaneView, layout: CanvasTabs, slot: CanvasSlot, target: Pane, edge?: PaneEdge,
+): CanvasTabs {
+  const peer = orderedPanes(view).find((pane) => panesInTabGroup(view, pane).includes(slot));
+  if (!peer || (!edge && peer === target)) return layout;
+  const retained = primaryCanvasSlot(view, peer);
+  if (!retained || retained === slot) return layout;
+  return {
+    ...layout,
+    tabs: layout.tabs.map(tab => tab.slot === slot ? { ...tab, slot: retained } : tab),
+    selected: { ...layout.selected, [slot]: null },
+  };
+}
+
 export function targetCanvasSlot(
   view: PaneView,
   target: Pane,
   preferred: CanvasSlot,
-  edge?: "left" | "right",
+  edge?: PaneEdge,
 ): CanvasSlot {
-  const own = panesInTabGroup(view, target).find(isCanvasSlot);
-  if (own) return edge ? otherCanvasSlot(own) : own;
-  const other = orderedPanes(view).find((p) => p !== target);
-  const opposite = other && panesInTabGroup(view, other).find(isCanvasSlot);
-  return opposite ? otherCanvasSlot(opposite) : preferred;
+  const own = primaryCanvasSlot(view, target);
+  if (!edge && own) return own;
+  const used = new Set(orderedPanes(view).map(pane => primaryCanvasSlot(view, pane)));
+  if (!used.has(preferred)) return preferred;
+  return canvasSlots.find(slot => !used.has(slot)) ?? preferred;
 }

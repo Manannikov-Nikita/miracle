@@ -70,6 +70,10 @@ export class NotebookSourceCache {
       this.entries.delete(path);
     }
   }
+  invalidateDirectory(path: string) {
+    for (const key of this.entries.keys())
+      if (key.startsWith(path + "/")) this.invalidate(key);
+  }
   get(path: string, revision?: string) {
     if (projectMemory.pressure()) return;
     const entry = this.entries.get(path);

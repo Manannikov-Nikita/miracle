@@ -4,6 +4,7 @@ import { formatSql } from "../../shared/sql-format/index.js";
 import { resolveSqlFormat, type SqlFormatLayers } from "../../shared/sql-format/preferences.js";
 import type { Engine } from "../../shared/types.js";
 import type { ProjectStore } from "../project-store.js";
+import { readProjectSettings } from "../shared-settings.js";
 
 function connectionEngine(store: ProjectStore, connectionId: unknown): Engine | undefined {
   if (connectionId === LOCAL_DUCKDB_ID) return "duckdb";
@@ -13,9 +14,11 @@ function connectionEngine(store: ProjectStore, connectionId: unknown): Engine | 
 
 // Keep the formatter outside the storage and execution paths. An agent may
 // intentionally save unfinished SQL, or use syntax the parser doesn't know.
-function formatted(sql: string, engine: Engine | undefined, layers?: SqlFormatLayers) {
+function formatted(store: ProjectStore, sql: string, engine: Engine | undefined, personal?: SqlFormatLayers) {
   if (sql.length > MAX_SQL_FILE_CHARACTERS || !sql.trim() || Buffer.byteLength(sql) > MAX_PROJECT_FILE_BYTES)
     return sql;
+  // A turn may have started before a branch switch or a change to .mir.
+  const layers = readProjectSettings(store.context).settings?.sqlFormat ?? personal;
   const options = resolveSqlFormat(layers?.general, engine && layers?.[engine]);
   if (options.disabled) return sql;
   try {
@@ -40,7 +43,7 @@ export function agentSqlFields(
   const connectionId = !editorId && fields.connectionId === ""
     ? LOCAL_DUCKDB_ID
     : fields.connectionId ?? (editorId ? store.editor(editorId).connectionId : undefined);
-  return { ...fields, sql: formatted(fields.sql, connectionEngine(store, connectionId), layers) };
+  return { ...fields, sql: formatted(store, fields.sql, connectionEngine(store, connectionId), layers) };
 }
 
 export function agentSqlFile(
@@ -58,5 +61,5 @@ export function agentSqlFile(
     ).rows[0]?.connectionId;
     dialect = connectionEngine(store, connectionId);
   }
-  return formatted(content, dialect, layers);
+  return formatted(store, content, dialect, layers);
 }

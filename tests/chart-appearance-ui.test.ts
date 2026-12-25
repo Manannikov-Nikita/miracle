@@ -4,6 +4,7 @@ import { act, createElement, Fragment, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { chartSpecSchema } from "../src/shared/board-schema";
 import { ChartSettings } from "../src/client/board/ResultView";
+import { saveAppearance } from "../src/client/appearance";
 import { chartSeries } from "../src/client/board/model";
 import { SAVED_PALETTES_STORAGE_KEY } from "../src/client/colors/saved-palettes";
 import { api } from "../src/client/api";
@@ -122,6 +123,13 @@ describe("chart appearance controls", () => {
   }
   async function click(name: string) {
     await act(async () => control<HTMLInputElement>(name).click());
+  }
+  async function pick(name: string) {
+    const swatch = document.querySelector<HTMLButtonElement>(
+      `.miracle-color-picker button[aria-label="${name}"]`,
+    );
+    expect(swatch, name).not.toBeNull();
+    await act(async () => swatch!.click());
   }
   async function change(name: string, value: string) {
     const el = control<HTMLInputElement | HTMLSelectElement>(name);
@@ -520,6 +528,42 @@ describe("chart appearance controls", () => {
     }
   });
 
+  it("keeps a theme-aware automatic surface separate from no fill and explicit colors", async () => {
+    await render();
+    await click("Оформление");
+    const trigger = control("Цвет подложки");
+    expect(trigger.matches("button.is-compact")).toBe(true);
+    expect(trigger.getAttribute("aria-description")).toBe("Без подложки");
+    expect(host.querySelector('[aria-label="Подложка"]')).toBeNull();
+    await click("Цвет подложки");
+    const base = document.querySelector('[aria-label="Базовые цвета"]')!;
+    expect(base.children).toHaveLength(14);
+    const auto = base.firstElementChild!;
+    expect(auto.getAttribute("aria-label")).toBe("Авто");
+    expect(auto.getAttribute("title")).toContain("#202225");
+    const clear = base.querySelector('[aria-label="Без подложки"]')!;
+    expect(clear.getAttribute("aria-pressed")).toBe("true");
+    expect(current.surface).toBeUndefined();
+    await pick("Авто");
+    expect(current.surface).toEqual({ mode: "auto" });
+    expect(auto.getAttribute("aria-pressed")).toBe("true");
+    expect(clear.getAttribute("aria-pressed")).toBe("false");
+    try {
+      await act(async () => { saveAppearance("blueprint"); });
+      expect(auto.getAttribute("title")).toContain("#172033");
+      expect(current.surface).toEqual({ mode: "auto" });
+      await pick("Базовый цвет #55B8FF");
+    } finally {
+      await act(async () => { saveAppearance("miracle"); });
+    }
+    expect(current.surface).toEqual({ mode: "solid", color: "#55b8ff" });
+    expect(trigger.getAttribute("aria-description")).toBe("#55B8FF");
+    expect(auto.getAttribute("aria-pressed")).toBe("false");
+    await pick("Без подложки");
+    expect(current.surface).toEqual({ mode: "transparent", color: "#55b8ff" });
+    expect(clear.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("pairs the surface px fields and hides both on a transparent background", async () => {
     await render({ ...initial, surface: { mode: "auto" } });
     await click("Оформление");
@@ -537,10 +581,11 @@ describe("chart appearance controls", () => {
     await change(names[0], "0");
     await change(names[1], "64");
     expect(current.surface).toEqual({ mode: "auto", padding: 0, radius: 64 });
-    await change("Подложка", "transparent");
+    await click("Цвет подложки");
+    await pick("Без подложки");
     for (const name of names)
       expect(host.querySelector(`input[aria-label="${name}"]`)).toBeNull();
-    await change("Подложка", "solid");
+    await pick("Базовый цвет #FFFFFF");
     expect(names.map((name) => control<HTMLInputElement>(name).value)).toEqual([
       "0",
       "64",
@@ -559,7 +604,10 @@ describe("chart appearance controls", () => {
     });
     const warning = () => host.querySelector<HTMLElement>(".chart-contrast");
     expect(warning()).toBeNull();
-    await change("Подложка", "solid");
+    await click("Оформление");
+    await click("Цвет подложки");
+    await pick("Базовый цвет #FFFFFF");
+    await pick("Закрыть выбор цвета");
     expect(warning()?.textContent).toContain("Ряд «Выручка» сливается с фоном");
     const auto = warning()!.querySelector("button")!;
     expect(auto.textContent).toBe("Подобрать фон автоматически");
@@ -653,10 +701,15 @@ describe("chart appearance controls", () => {
     expect(current.markRules?.[0].style).toEqual({});
     await change("Подпись значения · Правило 1", "true");
     expect(current.markRules?.[0].style).toEqual({ showLabel: true });
-    expect(control("Цвет · Правило 1").textContent).toBe("Без изменений");
-    expect(control("Цвет обводки · Правило 1").textContent).toBe(
-      "Без изменений",
-    );
+    for (const label of ["Цвет · Правило 1", "Цвет обводки · Правило 1"]) {
+      expect(control(label).getAttribute("aria-description")).toBe("Без изменений");
+      await click(label);
+      await pick("Базовый цвет #22C55E");
+      expect(control(label).getAttribute("aria-description")).toBe("#22C55E");
+      await pick("Без изменений");
+      await pick("Закрыть выбор цвета");
+      expect(current.markRules?.[0].style).toEqual({ showLabel: true });
+    }
     await change("Серия для правила", '["value","group","North"]');
     await change("Поле условия", "column");
     await change("Столбец условия", "verified");

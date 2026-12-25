@@ -11,6 +11,7 @@ import TextBlockContent from "./TextBlockContent";
 export default function StickyNoteEditor({
   value,
   textRuns,
+  ink,
   readOnly,
   onChange,
   onHistory,
@@ -20,6 +21,7 @@ export default function StickyNoteEditor({
 }: {
   value: string;
   textRuns?: TextStyleRun[];
+  ink?: string;
   readOnly: boolean;
   onChange: (patch: Pick<BoardArtifactEdit, "text" | "textRuns">) => void;
   onHistory?: (redo: boolean) => void;
@@ -65,7 +67,7 @@ export default function StickyNoteEditor({
             fontFamily,
             fontSize,
             textAlign: "center",
-            textColor: presentation ? undefined : "#382f16",
+            textColor: ink ?? (presentation ? undefined : "#382f16"),
           }}
           editable={!readOnly}
           active={!readOnly}

@@ -29,6 +29,8 @@ import ChartThumbnail from "./chart-kit/ChartThumbnail";
 import { visibleStackData } from "./chart-kit/cartesian-stacks";
 import ScatterPlot from "./chart-kit/ScatterPlot";
 import { useAppearance } from "../appearance";
+import { useRoleColors } from "../colors/role-colors";
+import { resolveChartColors } from "../../shared/board-role-colors";
 import { BoardActions } from "./board-actions";
 import {
   boardSurface,
@@ -165,7 +167,9 @@ function fitsScaledLegend(
 }
 
 function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
-  const { series, spec } = props;
+  const { series } = props;
+  const roles = useRoleColors();
+  const spec = useMemo(() => resolveChartColors(props.spec, roles), [props.spec, roles]);
   const { canvasBackground } = useContext(BoardActions);
   const presentationBackground = props.presentationBackground ?? canvasBackground;
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());

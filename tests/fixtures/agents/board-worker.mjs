@@ -22,7 +22,7 @@ createInterface({ input: process.stdin }).once("line", async (line) => {
     typeof prompt === "string"
       ? prompt
       : prompt.map(({ text }) => text).join("\n");
-  const name = JSON.parse(text.match(/^Board worker: (.+)$/m)?.[1] || '"root"');
+  const name = JSON.parse(text.match(/^(?:Board|Notebook) worker: (.+)$/m)?.[1] || '"root"');
   const session = name + "-session";
   emit({ type: "system", subtype: "init", session_id: session });
   const path = join(process.env.FIXTURE_CONTROL, name + ".json");

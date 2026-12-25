@@ -49,6 +49,8 @@ import { writeClipboardText } from "../clipboard-text";
 import { useBoardTableMenu } from "./board-table-menu";
 import { htmlTableHeight, measureHtmlTableContent, observeBoardTableHeight } from "./table-content-size";
 import { tableAppearanceProps, tableRowHeight } from "./table-appearance";
+import { useRoleColors } from "../colors/role-colors";
+import { resolveTableColors } from "../../shared/board-role-colors";
 import { useSlideTable, useSlideTableMeasure } from "./slide-table-context";
 import { useBoardFont } from "../font-preferences";
 import BoardTableSurface from "./BoardTableSurface";
@@ -308,7 +310,10 @@ export default function TableView({
     () => branchColumns(columns, spec.nesting),
     [columns, spec.nesting],
   );
-  const displayed = slide ? { ...spec, appearance: slide.style.appearance } : spec;
+  const roles = useRoleColors();
+  const displayed = useMemo(() => slide
+    ? { ...spec, appearance: slide.style.appearance }
+    : resolveTableColors(spec, roles), [spec, roles, slide]);
   const rowHeight = tableRowHeight(displayed, slide ? 30 : 28);
   const rowFont = useBoardFont("table", spec.appearance?.rowFontFamily);
   const headerFont = useBoardFont("table", spec.appearance?.headerFontFamily);
@@ -764,7 +769,7 @@ export default function TableView({
                             key={column.id}
                             style={{
                               ...cellStyle(column, index),
-                              color: slide ? undefined : spec.appearance?.rowColor,
+                              color: slide ? undefined : displayed.appearance?.rowColor,
                               ...(mode === "color-text" && color
                                 ? { color }
                                 : {}),

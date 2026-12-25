@@ -231,6 +231,89 @@ describe("chart overview silhouettes", () => {
     const result = geom("heatmap", [item]).paths;
     expect(result.flatMap((p) => rectangles(p.d))).toHaveLength(1);
   });
+  it("uses the full plot area for rectangular matrix cells", () => {
+    const item = group([["A", 6]]);
+    const { paths } = geom("heatmap", [item]);
+    expect(rectangles(paths[0].d)).toEqual([[12.5, 7.5, 221, 104]]);
+  });
+  it("lays out each month in its own part of the heatmap thumbnail", () => {
+    const item = group([
+      ["2026-06-01", 1],
+      ["2026-07-01", 2],
+      ["2026-08-01", 3],
+    ]);
+    const { paths } = geom("heatmap", [item], {
+      heatmapLayout: "month",
+      calendarMonths: 3,
+      showDayNumbers: false,
+    });
+    const cells = paths.flatMap((p) => rectangles(p.d));
+    expect(cells.map(([x, , w]) => Math.floor((x + w / 2 - 12) / 74))).toEqual([
+      0, 1, 2,
+    ]);
+  });
+  it("places January, April, July and October in separate rows on a year thumbnail", () => {
+    const item = group([
+      ["2024-01-01", 1],
+      ["2024-04-01", 1],
+      ["2024-07-01", 1],
+      ["2024-10-07", 1],
+      ["2025-01-01", 1],
+    ]);
+    const { paths } = geom("heatmap", [item], { heatmapLayout: "year" });
+    const cells = paths.flatMap((p) => rectangles(p.d));
+    expect(cells).toHaveLength(4);
+    expect(new Set(cells.map(([x]) => x)).size).toBe(1);
+    // The first two quarters each use five week rows, the last two use six.
+    // October 7 is in the second week of the last quarter.
+    const gap = (105 / 4) * 0.12;
+    const week = (105 - 3 * gap) / 22;
+    for (const [i, offset] of [0, 5, 10, 17].entries()) {
+      expect(cells[i][1] - cells[0][1]).toBeCloseTo(offset * week + i * gap, 0);
+    }
+  });
+  it.each([
+    [
+      "week",
+      48,
+      7,
+      [
+        [0, 3],
+        [1, 0],
+        [47, 6],
+      ],
+    ],
+    [
+      "month",
+      7,
+      5,
+      [
+        [3, 0],
+        [0, 1],
+      ],
+    ],
+  ] as const)(
+    "keeps gaps, point styles and the global scale on the first %s calendar page",
+    (heatmapLayout, columns, rows, expected) => {
+      const item = group([
+        ["2026-01-01", 0], // Thursday
+        ["2026-01-05", 20], // Monday after a gap
+        ["2026-11-29", 40], // Sunday of the 48th week
+        ["2026-11-30", 100],
+      ]);
+      item.pointStyles = [undefined, { color: "#ffa500" }];
+      const { paths } = geom("heatmap", [item], { heatmapLayout });
+      const cells = paths.flatMap((p) => rectangles(p.d));
+      expect(
+        cells.map(([x, y, w, h]) => [
+          Math.floor(((x + w / 2 - 12) * columns) / 222),
+          Math.floor(((y + h / 2 - 7) * rows) / 105),
+        ]),
+      ).toEqual(expected);
+      expect(paths[1].color).toBe("#ffa500");
+      expect(paths[1].opacity).toBeCloseTo(0.36);
+    },
+  );
   it.each([
     "bar",
     "line",

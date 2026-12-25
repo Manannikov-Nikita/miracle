@@ -98,6 +98,7 @@ const labels: Record<string, string> = {
   cancel_board_task: "Отмена задачи исполнителя",
   refresh_node: "Запуск обновления результата",
   presentation_guide: "Руководство по презентациям",
+  get_color_palette: "Палитры и сохранённые цвета",
   chart_guide: "Справка по графикам",
   custom_chart_guide: "Справка по кастомным графикам",
   read_custom_chart_status: "Проверка кастомного графика",

@@ -1,6 +1,9 @@
 import {
+  type BigIntStats,
+  type Stats,
   closeSync,
   constants,
+  createWriteStream,
   fchmodSync,
   fstatSync,
   fsyncSync,
@@ -29,6 +32,8 @@ import {
   sep,
   win32,
 } from "node:path";
+import type { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { PresentationGrid } from "../shared/types.js";
 import { emptyPresentationDocument } from "../shared/presentation.js";
 import type { ProjectContext } from "../shared/agents.js";
@@ -50,6 +55,12 @@ import { BOARD_IMAGE_MAX_BYTES } from "../shared/board-images.js";
 import { problem } from "./project-store.js";
 
 type FileContext = Pick<ProjectContext, "projectRoot" | "dataDir">;
+
+// Different 64-bit inodes can round to the same JS number on APFS.
+const entryStat = (path: string) => lstatSync(path, { bigint: true });
+const sameEntry = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
+  !!a && !!b && a.dev === b.dev && a.ino === b.ino;
+
 const excludedDirectories = new Set([
   ".git",
   ".miracle",
@@ -66,6 +77,8 @@ const excludedDirectories = new Set([
   "__pycache__",
 ]);
 const internalNames = new Set([".git", ".miracle"]);
+// Jupyter can move deleted items to the trash on a shared project volume.
+const volumeTrash = /^\.Trash-\d+$/;
 const inside = (root: string, path: string) => {
   const rel = relative(root, path);
   return (
@@ -78,8 +91,21 @@ const validRelativePath = (path: string) =>
   path.length <= 4096 &&
   !isAbsolute(path) &&
   !win32.isAbsolute(path) &&
-  !/[\\\u0000-\u001f\u007f]/.test(path) &&
+  // Node encodes lone surrogates as U+FFFD, which could name a different file.
+  !/[\\\u0000-\u001f\u007f\ud800-\udfff]/u.test(path) &&
   path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+
+/** Resolve one component at a time, before inspecting any filesystem entry. */
+function projectChild(root: string, parent: string, name: string) {
+  const absolute = resolve(parent, name);
+  const prefix = root.endsWith(sep) ? root : root + sep;
+  if (!absolute.startsWith(prefix))
+    throw problem(403, "Путь находится вне проекта", "INVALID_FILE_PATH");
+  if (dirname(absolute) !== parent || basename(absolute) !== name)
+    throw problem(400, "Недопустимый путь внутри проекта", "INVALID_FILE_PATH");
+  return absolute;
+}
+
 function scope(context: FileContext) {
   const root = realpathSync.native(context.projectRoot);
   let data = resolve(context.dataDir);
@@ -201,7 +227,7 @@ export async function searchProjectFiles(
         const path = join(directory.path, entry.name);
         if (!allowed(path)) continue;
         if (entry.isDirectory()) {
-          if (excludedDirectories.has(entry.name.toLowerCase()) ||
+          if (volumeTrash.test(entry.name) || excludedDirectories.has(entry.name.toLowerCase()) ||
               entry.name.toLowerCase() === ".codegraph") continue;
           if (limits.explorer && needle && rel.normalize("NFC").toLocaleLowerCase().includes(needle)) {
             try {
@@ -275,6 +301,15 @@ function inspectExplorerEntry(
   path: string,
   kind: boolean | "entry",
 ) {
+  return inspectProjectPath(context, path, kind, entryStat);
+}
+
+function inspectProjectPath<T extends BigIntStats | Stats>(
+  context: FileContext,
+  path: string,
+  kind: boolean | "entry",
+  stat: (absolute: string) => T,
+) {
   if (!(kind === true && path === "") && !validRelativePath(path))
     throw problem(
       400,
@@ -282,20 +317,20 @@ function inspectExplorerEntry(
       "INVALID_FILE_PATH",
     );
   const { root, data, allowed } = scope(context);
-  let dataIdentity: ReturnType<typeof lstatSync> | undefined;
+  let dataIdentity: BigIntStats | undefined;
   try {
-    dataIdentity = lstatSync(data);
+    dataIdentity = entryStat(data);
   } catch {}
   let absolute = root;
   for (const part of path ? path.split("/") : []) {
-    absolute = join(absolute, part);
+    absolute = projectChild(root, absolute, part);
     if (!allowed(absolute) || internalNames.has(part.toLowerCase()))
       throw problem(
         403,
         "Служебная папка недоступна в проводнике",
         "INVALID_FILE_PATH",
       );
-    const info = lstatSync(absolute);
+    const info = entryStat(absolute);
     if (info.isSymbolicLink())
       throw problem(
         403,
@@ -306,7 +341,7 @@ function inspectExplorerEntry(
       info.isDirectory() &&
       (excludedDirectories.has(part.toLowerCase()) ||
         part.toLowerCase() === ".codegraph" ||
-        (info.dev === dataIdentity?.dev && info.ino === dataIdentity.ino))
+        sameEntry(info, dataIdentity))
     )
       throw problem(
         403,
@@ -320,7 +355,7 @@ function inspectExplorerEntry(
       "Путь находится вне доступной папки проекта",
       "INVALID_FILE_PATH",
     );
-  const info = lstatSync(absolute);
+  const info = stat(absolute);
   if (
     kind === true
       ? !info.isDirectory()
@@ -424,6 +459,8 @@ export async function listProjectTree(
   path = "",
   limits: { maxEntries?: number; pinnedDirectory?: string } = {},
 ): Promise<ProjectTree> {
+  // Keep the API's numeric sizes and Node's rounded Date values in listings.
+  const metadata = (absolute: string) => lstatSync(absolute);
   try {
     const absolute = explorerPath(context, path, true);
     const result: ProjectTree = { path, entries: [], truncated: false };
@@ -431,6 +468,7 @@ export async function listProjectTree(
     const maxEntries = limits.maxEntries ?? 2000;
     let visited = 0;
     for await (const entry of directory) {
+      if (entry.isDirectory() && volumeTrash.test(entry.name)) continue;
       if (++visited > maxEntries) {
         result.truncated = true;
         break;
@@ -438,7 +476,7 @@ export async function listProjectTree(
       if (!entry.isFile() && !entry.isDirectory()) continue;
       const child = path ? `${path}/${entry.name}` : entry.name;
       try {
-        const { info } = inspectExplorerEntry(context, child, entry.isDirectory());
+        const { info } = inspectProjectPath(context, child, entry.isDirectory(), metadata);
         result.entries.push({
           path: child,
           name: entry.name,
@@ -459,7 +497,7 @@ export async function listProjectTree(
       !result.entries.some((entry) => entry.path === pinned)) {
       // The mount may be beyond the scan limit, or disappear during enumeration.
       try {
-        const { info } = inspectExplorerEntry(context, pinned, true);
+        const { info } = inspectProjectPath(context, pinned, true, metadata);
         if (result.entries.length >= maxEntries) result.entries.pop();
         result.entries.push({
           kind: "directory",
@@ -514,9 +552,10 @@ function readProjectBytes(context: FileContext, path: string, image = false) {
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
+    // Keep fractional birthtimeMs in the persisted editor binding.
     const info = fstatSync(fd);
-    const current = lstatSync(explorerPath(context, path));
-    if (!info.isFile() || info.dev !== current.dev || info.ino !== current.ino)
+    const current = inspectExplorerEntry(context, path, false).info;
+    if (!info.isFile() || !sameEntry(fstatSync(fd, { bigint: true }), current))
       throw conflict();
     if (image && info.nlink !== 1)
       throw problem(
@@ -619,7 +658,7 @@ export async function scanProjectTextFiles(
   excludedFiles?: ReadonlySet<string>,
 ): Promise<{ incomplete: boolean }> {
   const { root, data, allowed } = scope(context);
-  const dataIdentity = await lstat(data).catch(() => undefined);
+  const dataIdentity = await lstat(data, { bigint: true }).catch(() => undefined);
   const check = () => signal?.throwIfAborted();
   const accessible = async (path: string, directory = false) => {
     check();
@@ -627,22 +666,22 @@ export async function scanProjectTextFiles(
       throw problem(403, "Недоступный путь проекта", "INVALID_FILE_PATH");
     let absolute = root;
     for (const part of path ? path.split("/") : []) {
-      absolute = join(absolute, part);
+      absolute = projectChild(root, absolute, part);
       if (!allowed(absolute) || internalNames.has(part.toLowerCase()))
         throw problem(403, "Служебная папка", "INVALID_FILE_PATH");
-      const info = await lstat(absolute);
+      const info = await lstat(absolute, { bigint: true });
       if (
         info.isSymbolicLink() ||
         (info.isDirectory() &&
           (excludedDirectories.has(part.toLowerCase()) ||
             part.toLowerCase() === ".codegraph" ||
-            (info.dev === dataIdentity?.dev && info.ino === dataIdentity.ino)))
+            sameEntry(info, dataIdentity)))
       )
         throw problem(403, "Недоступный путь проекта", "INVALID_FILE_PATH");
     }
     if (!allowed(await realpath(absolute)))
       throw problem(403, "Путь вне проекта", "INVALID_FILE_PATH");
-    const info = await lstat(absolute);
+    const info = await lstat(absolute, { bigint: true });
     if (directory ? !info.isDirectory() : !info.isFile()) throw conflict();
     check();
     return { absolute, info };
@@ -656,11 +695,7 @@ export async function scanProjectTextFiles(
     try {
       const info = await handle.stat();
       const current = await accessible(path);
-      if (
-        !info.isFile() ||
-        info.dev !== current.info.dev ||
-        info.ino !== current.info.ino
-      )
+      if (!info.isFile() || !sameEntry(await handle.stat({ bigint: true }), current.info))
         throw conflict();
       if (info.size > MAX_PROJECT_FILE_BYTES) throw tooLarge();
       const buffer = Buffer.alloc(
@@ -737,6 +772,7 @@ export async function scanProjectTextFiles(
             continue;
           if (entry.isDirectory()) {
             if (
+              !volumeTrash.test(entry.name) &&
               !excludedDirectories.has(entry.name.toLowerCase()) &&
               entry.name.toLowerCase() !== ".codegraph"
             )
@@ -796,20 +832,14 @@ export function ensureProjectDirectory(
     throw problem(400, "Нужен относительный путь внутри проекта", "INVALID_FILE_PATH");
   const parts = path.split("/");
   parts.forEach(validateEntryName);
-  const root = realpathSync.native(context.projectRoot);
-  const prefix = root.endsWith(sep) ? root : root + sep;
   let directory = "";
   for (const name of parts) {
     const entry = createEntryPath(context, { directory, name }, true);
-    const absolute = resolve(entry.absolute);
-    if (!absolute.startsWith(prefix))
-      throw problem(403, "Папка находится вне проекта", "INVALID_FILE_PATH");
-    if (!lstatSync(absolute, { throwIfNoEntry: false })) {
-      const parent = lstatSync(dirname(absolute));
+    if (!lstatSync(entry.absolute, { throwIfNoEntry: false })) {
+      const checkParent = guardParent(context, entry);
       beforeWrite?.(entry.path);
-      if (!sameEntry(parent, inspectExplorerEntry(context, directory, true).info))
-        throw entryChanged();
-      mkdirSync(absolute, { mode: 0o700 });
+      checkParent();
+      mkdirSync(entry.absolute, { mode: 0o700 });
     }
     // Validate every existing component, including symlinks, before descending.
     explorerPath(context, entry.path, true);
@@ -828,8 +858,8 @@ export function createEntryPath(
   const path = directory ? `${directory}/${name}` : name;
   if (!validRelativePath(path))
     throw problem(400, "Слишком длинный путь к файлу", "INVALID_FILE_PATH");
-  const absolute = join(parent, name);
-  const { allowed } = scope(context);
+  const { root, allowed } = scope(context);
+  const absolute = projectChild(root, parent, name);
   if (
     !allowed(absolute) ||
     internalNames.has(name.toLowerCase()) ||
@@ -861,20 +891,38 @@ function mutationFileError(error: unknown): never {
 
 const entryChanged = () =>
   problem(409, "Файл или папка изменились на диске", "FILE_ENTRY_CHANGED");
-type EntryStat = ReturnType<typeof lstatSync>;
-const sameEntry = (a: EntryStat | undefined, b: EntryStat | undefined) =>
-  !!a && !!b && a.dev === b.dev && a.ino === b.ino;
+
+/** A write must still target the directory selected before authorization. */
+function guardParent(
+  context: FileContext,
+  target: ReturnType<typeof createEntryPath>,
+) {
+  const parent = dirname(target.absolute);
+  const directory = dirname(target.path);
+  const original = entryStat(parent);
+  return () => {
+    const current = inspectExplorerEntry(
+      context,
+      directory === "." ? "" : directory,
+      true,
+    );
+    if (
+      !sameEntry(original, current.info) ||
+      realpathSync.native(current.absolute) !== parent
+    )
+      throw entryChanged();
+  };
+}
 
 function inspectMutationEntry(context: FileContext, path: string) {
-  const absolute = explorerPath(context, path, "entry");
-  return { path, absolute, info: lstatSync(absolute) };
+  return { path, ...inspectExplorerEntry(context, path, "entry") };
 }
 
 /** Do not filter or cap this walk: any protected descendant blocks the action. */
 function inspectMutationTree(
   context: FileContext,
   path: string,
-  original: EntryStat,
+  original: BigIntStats,
 ) {
   const source = inspectMutationEntry(context, path);
   if (!sameEntry(source.info, original)) throw entryChanged();
@@ -886,7 +934,7 @@ function inspectMutationTree(
         "Папка содержит служебные файлы Miracle",
         "INVALID_FILE_PATH",
       );
-    if (source.info.dev !== lstatSync(dirname(source.absolute)).dev)
+    if (source.info.dev !== entryStat(dirname(source.absolute)).dev)
       throw problem(403, "Папка находится на другом томе", "INVALID_FILE_PATH");
   }
   const entries = [source];
@@ -894,7 +942,7 @@ function inspectMutationTree(
     const entry = entries[cursor];
     if (!entry.info.isDirectory()) continue;
     if (
-      !sameEntry(lstatSync(explorerPath(context, entry.path, true)), entry.info)
+      !sameEntry(inspectExplorerEntry(context, entry.path, true).info, entry.info)
     )
       throw entryChanged();
     for (const bytes of readdirSync(entry.absolute, { encoding: "buffer" })) {
@@ -920,11 +968,13 @@ export function createProjectDirectory(
   beforeWrite?: (path: string) => void,
 ): ProjectTreeEntry {
   try {
-    const { path, absolute } = createEntryPath(context, input, true);
-    if (lstatSync(absolute, { throwIfNoEntry: false })) throw alreadyExists();
-    beforeWrite?.(path);
-    mkdirSync(absolute);
-    return { path, name: input.name, kind: "directory" };
+    const target = createEntryPath(context, input, true);
+    if (lstatSync(target.absolute, { throwIfNoEntry: false })) throw alreadyExists();
+    const checkParent = guardParent(context, target);
+    beforeWrite?.(target.path);
+    checkParent();
+    mkdirSync(target.absolute);
+    return { path: target.path, name: input.name, kind: "directory" };
   } catch (error) {
     return mutationFileError(error);
   }
@@ -936,7 +986,7 @@ export function moveProjectFile(
   beforeWrite?: (from: string, to: string, descendants: boolean) => void,
 ): ProjectFileMove {
   let destination: ReturnType<typeof createEntryPath> | undefined;
-  let reserved: EntryStat | undefined;
+  let reserved: BigIntStats | undefined;
   try {
     const { absolute, info: original } = inspectMutationEntry(
       context,
@@ -951,7 +1001,7 @@ export function moveProjectFile(
       folder,
     );
     const parent = dirname(target.absolute);
-    const originalParent = lstatSync(parent);
+    const checkParent = guardParent(context, target);
     const result = { from: input.path, path: target.path, name };
     if (source === target.absolute || (folder && inside(source, parent)))
       throw problem(
@@ -965,7 +1015,7 @@ export function moveProjectFile(
         "Служебный путь недоступен в проводнике",
         "INVALID_FILE_PATH",
       );
-    const existing = lstatSync(target.absolute, { throwIfNoEntry: false });
+    const existing = lstatSync(target.absolute, { bigint: true, throwIfNoEntry: false });
     // A casing change may resolve to the source. A different hard link to
     // the same inode has its own realpath and remains a collision.
     const renameAlias =
@@ -975,17 +1025,12 @@ export function moveProjectFile(
     if (existing && !renameAlias) throw alreadyExists();
     beforeWrite?.(input.path, target.path, folder);
     if (folder) inspectMutationTree(context, input.path, original);
-    if (
-      !sameEntry(
-        lstatSync(explorerPath(context, input.directory, true)),
-        originalParent,
-      ) ||
-      !sameEntry(inspectMutationEntry(context, input.path).info, original)
-    )
+    checkParent();
+    if (!sameEntry(inspectMutationEntry(context, input.path).info, original))
       throw entryChanged();
     if (renameAlias) {
       if (
-        !sameEntry(lstatSync(target.absolute), original) ||
+        !sameEntry(entryStat(target.absolute), original) ||
         realpathSync.native(target.absolute) !== source
       )
         throw entryChanged();
@@ -999,12 +1044,12 @@ export function moveProjectFile(
       // still replace this empty placeholder after the final identity check.
       mkdirSync(target.absolute, { mode: 0o700 });
       destination = target;
-      const placeholder = lstatSync(target.absolute);
+      const placeholder = entryStat(target.absolute);
       if (!placeholder.isDirectory()) throw entryChanged();
       reserved = placeholder;
       if (
         !sameEntry(
-          lstatSync(explorerPath(context, target.path, true)),
+          inspectExplorerEntry(context, target.path, true).info,
           reserved,
         )
       )
@@ -1018,8 +1063,8 @@ export function moveProjectFile(
     linkSync(source, target.absolute);
     destination = target;
     reserved = original;
-    const linked = lstatSync(target.absolute);
-    const current = lstatSync(explorerPath(context, input.path));
+    const linked = entryStat(target.absolute);
+    const current = inspectExplorerEntry(context, input.path, false).info;
     explorerPath(context, target.path);
     if (
       !linked.isFile() ||
@@ -1036,9 +1081,7 @@ export function moveProjectFile(
     // Undo only our empty directory reservation or our newly created hard link.
     if (destination && reserved) {
       try {
-        const current = lstatSync(
-          explorerPath(context, destination.path, "entry"),
-        );
+        const current = inspectMutationEntry(context, destination.path).info;
         if (sameEntry(current, reserved)) {
           if (reserved.isDirectory()) rmdirSync(destination.absolute);
           else unlinkSync(destination.absolute);
@@ -1075,7 +1118,14 @@ export function deleteProjectEntry(
   }
 }
 
-/** Create exclusively. Only remove our own partial file if writing fails. */
+/** A failed write must never remove a file that has replaced our own. */
+function removePartialFile(absolute: string, fd: number) {
+  try {
+    if (sameEntry(entryStat(absolute), fstatSync(fd, { bigint: true })))
+      unlinkSync(absolute);
+  } catch {}
+}
+
 function writeNewFile(absolute: string, content: string, mode = 0o666) {
   const fd = openSync(
     absolute,
@@ -1089,9 +1139,7 @@ function writeNewFile(absolute: string, content: string, mode = 0o666) {
     if (content) writeFileSync(fd, content);
     fsyncSync(fd);
   } catch (error) {
-    try {
-      if (sameEntry(lstatSync(absolute), fstatSync(fd))) unlinkSync(absolute);
-    } catch {}
+    removePartialFile(absolute, fd);
     throw error;
   } finally {
     closeSync(fd);
@@ -1119,17 +1167,90 @@ export function copyProjectFile(
         "INVALID_FILE_NAME",
       );
     if (lstatSync(absolute, { throwIfNoEntry: false })) throw alreadyExists();
-    const parent = lstatSync(dirname(absolute));
+    const checkParent = guardParent(context, { path, absolute });
     const source = readProjectFile(context, sourcePath);
     beforeWrite?.(source, path);
-    const directory = explorerPath(context, input.directory, true);
-    if (!sameEntry(parent, lstatSync(directory)))
-      throw entryChanged();
+    checkParent();
     // The copy has its own identity and cannot grant others access to private text.
     writeNewFile(absolute, source.content, 0o600);
     return { path, name: input.name };
   } catch (error) {
     return mutationFileError(error);
+  }
+}
+
+function importName(name: string, attempt: number) {
+  if (!attempt) return name;
+  const extension = extname(name);
+  const suffix = (attempt === 1 ? " (копия)" : ` (копия ${attempt})`) + extension;
+  const stem = Array.from(name.slice(0, name.length - extension.length));
+  // Keep the extension and truncate long names only at a Unicode boundary.
+  while (stem.length && Buffer.byteLength(stem.join("") + suffix) > 255)
+    stem.pop();
+  return stem.join("") + suffix;
+}
+
+/** Stream raw bytes without the text editor's size or encoding restrictions. */
+export async function importProjectFile(
+  context: FileContext,
+  input: CreateProjectFile,
+  source: Readable,
+  beforeWrite?: (path: string) => void,
+): Promise<{ path: string; name: string }> {
+  let temporary: string | undefined;
+  let original: BigIntStats | undefined;
+  try {
+    const { directory, name: requestedName } = input;
+    const target = createEntryPath(context, input);
+    if (projectDocumentFileKind(target.path))
+      throw problem(
+        400,
+        "Доски и презентации нельзя импортировать как обычные файлы",
+        "INVALID_PROJECT_DOCUMENT",
+      );
+    const folder = dirname(target.absolute);
+    const parent = entryStat(folder);
+    // Keep partial downloads private. For a mounted folder, stage on its own
+    // volume so the final exclusive hard link never needs a second copy.
+    const data = lstatSync(context.dataDir, { bigint: true, throwIfNoEntry: false });
+    const staging =
+      data?.isDirectory() && data.dev === parent.dev ? context.dataDir : folder;
+    temporary = join(staging, `.miracle-import-${randomUUID()}.tmp`);
+    const fd = openSync(temporary, "wx", 0o600);
+    original = fstatSync(fd, { bigint: true });
+    await pipeline(source, createWriteStream(temporary, { fd, flush: true }));
+
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      const name = importName(requestedName, attempt);
+      const { path, absolute } = createEntryPath(context, { directory, name });
+      if (lstatSync(absolute, { throwIfNoEntry: false })) continue;
+      try {
+        beforeWrite?.(path);
+        if (
+          !sameEntry(parent, inspectExplorerEntry(context, directory, true).info) ||
+          !sameEntry(original, entryStat(temporary))
+        )
+          throw entryChanged();
+        // A competing import can take this name even after the existence check.
+        linkSync(temporary, absolute);
+        return { path, name };
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "EEXIST" && code !== "FILE_ALREADY_EXISTS") throw error;
+      }
+    }
+    throw alreadyExists();
+  } catch (error) {
+    // Undici reports an abort error when a rejected download is closed before
+    // pipeline has installed its error handlers.
+    if (!source.destroyed) source.once("error", () => {}).destroy();
+    return mutationFileError(error);
+  } finally {
+    if (temporary && original) {
+      try {
+        if (sameEntry(original, entryStat(temporary))) unlinkSync(temporary);
+      } catch {}
+    }
   }
 }
 
@@ -1149,6 +1270,7 @@ export function createProjectFile(
       ensureProjectDirectory(context, input.directory, beforeWrite);
     }
     const { path, absolute } = createEntryPath(context, input);
+    const checkParent = guardParent(context, { path, absolute });
     beforeWrite?.(path);
     const kind = projectDocumentFileKind(path);
     const grid = kind === "presentation" ? defaultPresentationGrid?.() : undefined;
@@ -1158,6 +1280,7 @@ export function createProjectFile(
         : kind === "board"
           ? { schemaVersion: 1, nodes: [], edges: [] }
           : null;
+    checkParent();
     writeNewFile(
       absolute,
       document ? JSON.stringify(document, null, 2) + "\n" : initialText,
@@ -1174,7 +1297,6 @@ export function saveProjectFile(
   input: SaveProjectFile,
   bind?: BindFileEditor,
 ): ProjectTextFile {
-  let temporary: string | undefined;
   try {
     const bytes = Buffer.from(input.content, "utf8");
     if (bytes.length > MAX_PROJECT_FILE_BYTES) throw tooLarge();
@@ -1185,7 +1307,7 @@ export function saveProjectFile(
       throw notText();
     const current = readText(context, path);
     if (current.document.revision !== input.baseRevision) throw conflict();
-    temporary = join(
+    const temporary = join(
       dirname(current.absolute),
       `.miracle-edit-${randomUUID()}.tmp`,
     );
@@ -1201,26 +1323,25 @@ export function saveProjectFile(
       writeFileSync(fd, bytes);
       fchmodSync(fd, current.mode & 0o777);
       fsyncSync(fd);
+      // Recheck the target and the staged file while its inode is still pinned.
+      if (readText(context, path).document.revision !== input.baseRevision)
+        throw conflict();
+      const staged = lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+      if (!sameEntry(staged, fstatSync(fd, { bigint: true })))
+        throw entryChanged();
+      renameSync(temporary, current.absolute);
+    } catch (error) {
+      removePartialFile(temporary, fd);
+      throw error;
     } finally {
       closeSync(fd);
     }
-    // Recheck both confinement and content immediately before replacing the file.
-    if (readText(context, path).document.revision !== input.baseRevision)
-      throw conflict();
-    renameSync(temporary, current.absolute);
-    temporary = undefined;
     const saved = readText(context, path);
     return bind
       ? bind(saved.document, saved.identity, current.identity)
       : saved.document;
   } catch (error) {
     return fileError(error);
-  } finally {
-    if (temporary) {
-      try {
-        unlinkSync(temporary);
-      } catch {}
-    }
   }
 }
 
@@ -1257,6 +1378,8 @@ export function queryExportDestination(
   const target = createEntryPath(context, { directory, name });
   if (lstatSync(target.absolute, { throwIfNoEntry: false }))
     throw alreadyExists();
+  const checkParent = guardParent(context, target);
   beforeWrite?.(target.path);
+  checkParent();
   return target;
 }

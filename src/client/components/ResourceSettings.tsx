@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ResourceUsage } from "../../shared/resource-usage";
 import { api } from "../api";
 import { loadedMonaco } from "./DeferredEditor";
+import { resourceLabels as labels } from "./system-settings-search";
 import { Spinner } from "./UI";
 import "./storage-settings.css";
 
@@ -54,7 +55,13 @@ function Group({
   );
 }
 
-export default function ResourceSettings() {
+export default function ResourceSettings({
+  matches,
+}: {
+  matches?: (key: string) => boolean;
+}) {
+  const show = (key: keyof typeof labels) =>
+    !matches || matches("monitor") || matches(key);
   const [sample, setSample] = useState<ReturnType<typeof summarize>>();
   const [error, setError] = useState("");
   const [paused, setPaused] = useState(false);
@@ -115,7 +122,7 @@ export default function ResourceSettings() {
           disabled={!sample}
           onClick={() => setPaused(!paused)}
         >
-          {paused ? "Продолжить" : "Пауза"}
+          {paused ? labels.monitor.resume : labels.monitor.pause}
         </button>
       </div>
       {error && (
@@ -126,56 +133,72 @@ export default function ResourceSettings() {
       {!sample && !error && <Spinner />}
       {sample && (
         <>
-          <Group
-            title="Процесс проекта"
-            items={[
-              ["Оперативная память (RSS)", bytes(sample.rss)],
-              ["Максимум за время наблюдения", bytes(peak.current)],
-              ["Объекты JavaScript", bytes(sample.heapUsed)],
-              ["Внешние буферы и объекты", bytes(sample.external)],
-              ["Процессор", percent(sample.cpu)],
-              ["Занятость цикла событий", percent(sample.loop)],
-            ]}
-          />
-          <p className="color-settings-note">
-            Память браузера, ядер Python и отдельных процессов сюда не входит.
-            Категории памяти пересекаются. 100% CPU соответствует одному ядру.
-          </p>
-          {sample.memory && (
+          {show("process") && (
+            <>
+              <Group
+                title={labels.process.title}
+                items={[
+                  [labels.process.rss, bytes(sample.rss)],
+                  [labels.process.peak, bytes(peak.current)],
+                  [labels.process.heap, bytes(sample.heapUsed)],
+                  [labels.process.external, bytes(sample.external)],
+                  [labels.process.cpu, percent(sample.cpu)],
+                  [labels.process.loop, percent(sample.loop)],
+                ]}
+              />
+              <p className="color-settings-note">
+                Память браузера, ядер Python и отдельных процессов сюда не
+                входит. Категории памяти пересекаются. 100% CPU соответствует
+                одному ядру.
+              </p>
+            </>
+          )}
+          {sample.memory && show("memory") && (
             <Group
-              title="Управление памятью"
+              title={labels.memory.title}
               items={[
-                ["Режим", sample.memory.pressure ? "Экономия памяти" : "Обычный"],
-                ["Лимиты DuckDB · выделено / бюджет",
-                  `${sample.memory.reserved / 1e6} / ${sample.memory.budget / 1e6} МБ`],
-                ["Ожидают памяти DuckDB", sample.memory.queued],
+                [
+                  labels.memory.mode,
+                  sample.memory.pressure
+                    ? labels.memory.pressure
+                    : labels.memory.normal,
+                ],
+                [
+                  labels.memory.limits,
+                  `${sample.memory.reserved / 1e6} / ${sample.memory.budget / 1e6} МБ`,
+                ],
+                [labels.memory.queued, sample.memory.queued],
               ]}
             />
           )}
-          <Group
-            title="Задачи и данные"
-            items={[
-              ["Запуски SQL и выгрузки", sample.activeRuns],
-              [
-                "Расчёты таблиц · активно / в очереди",
-                sample.tables.active + " / " + sample.tables.queued,
-              ],
-              ["Запущенные и ожидающие ходы агента", sample.activeTurns],
-              [
-                "Сохранённые результаты · " + sample.results.count,
-                bytes(sample.results.bytes),
-              ],
-            ]}
-          />
-          <Group
-            title="В этом окне"
-            items={[
-              ["Скрытые представления", sample.hidden],
-              ["Модели Monaco", sample.editors],
-              ["Редакторы CodeMirror", sample.cells],
-              ["Сетки таблиц на досках", sample.grids],
-            ]}
-          />
+          {show("tasks") && (
+            <Group
+              title={labels.tasks.title}
+              items={[
+                [labels.tasks.runs, sample.activeRuns],
+                [
+                  labels.tasks.tables,
+                  sample.tables.active + " / " + sample.tables.queued,
+                ],
+                [labels.tasks.turns, sample.activeTurns],
+                [
+                  labels.tasks.results + " · " + sample.results.count,
+                  bytes(sample.results.bytes),
+                ],
+              ]}
+            />
+          )}
+          {show("window") && (
+            <Group
+              title={labels.window.title}
+              items={[
+                [labels.window.hidden, sample.hidden],
+                [labels.window.editors, sample.editors],
+                [labels.window.cells, sample.cells],
+                [labels.window.grids, sample.grids],
+              ]}
+            />
+          )}
         </>
       )}
     </>

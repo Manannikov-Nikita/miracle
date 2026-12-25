@@ -84,6 +84,8 @@ export function cellCommand(event: KeyboardEvent) {
 }
 
 export const notebookShortcuts = [
+  ["Найти в ячейках ноутбука", "⌘ / Ctrl + F"],
+  ["Следующее / предыдущее совпадение", "Enter / Shift+Enter"],
   ["Выбрать ячейку / редактировать текст", "Esc / Enter"],
   ["Предыдущая / следующая ячейка", "↑ / ↓ или K / J"],
   ["Первая / последняя ячейка", "Home / End"],

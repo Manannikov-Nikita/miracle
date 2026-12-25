@@ -1,8 +1,11 @@
-import { monacoTheme, readAppearance } from "../appearance";
+import { monacoTheme, readAppearance, useAnimationsEnabled } from "../appearance";
 import { useCodeFont } from "../font-preferences";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { MonacoHost } from "../components/DeferredEditor";
+import type { SqlColumnId as Column } from "../components/sql-column-layout";
+import { useDocumentFindShortcut } from "../components/DocumentFind";
+import MonacoDocumentFind from "../components/MonacoDocumentFind";
 import PythonSqlFormat, { type PythonSqlOptions } from "../components/PythonSqlFormat";
 import { deferredDocument } from "../components/DeferredContent";
 import { revealMonacoText, type EditorLinkNavigation } from "../components/text-editor-reveal";
@@ -10,6 +13,7 @@ import { DownloadSimple, File, FloppyDisk } from "@phosphor-icons/react";
 import {
   MAX_JUPYTER_TEXT_FILE_BYTES,
   type JupyterConnection,
+  type JupyterDirectoryRename,
   type JupyterFileDocument,
   type JupyterFileTarget,
 } from "../../shared/jupyter";
@@ -21,16 +25,15 @@ import { api } from "../api";
 import type { MarkdownFileLinks } from "../wiki-files";
 import { IconButton, Spinner } from "../components/UI";
 import { ensureFileLanguage } from "../file-highlighting";
-import { fileLanguage } from "../project-file-drafts";
+import { fileLanguage, projectPathContains } from "../project-file-drafts";
 import { jupyterFileUrl } from "./jupyter-files";
 import "../components/project-text-editor.css";
 import "./jupyter-file.css";
 
 const MarkdownEditor = deferredDocument(() => import("../board/MarkdownEditor").then(module => module.default));
 
-type Column = 0 | 1;
 type FileTab = {
-  windowKey: string;
+  fileScope: string;
   id: string;
   workspaceId: string;
   target: JupyterFileTarget;
@@ -59,6 +62,7 @@ export function useJupyterFileTabs(
   const [files, setFiles] = useState<FileTab[]>([]);
   const latest = useRef<FileTab[]>([]);
   const loading = useRef(new Map<string, AbortController>());
+  const opening = useRef(new Set<{ target: JupyterFileTarget; moved: boolean }>());
   const saves = useRef(new Map<string, Promise<void>>());
   const claims = useRef(new Map<string, AgentEntityWork>());
   const disconnectLock = useRef<string | undefined>(undefined);
@@ -153,26 +157,52 @@ export function useJupyterFileTabs(
           loading.current.delete(tab.id);
       });
   }
-  function fileId(target: JupyterFileTarget) {
-    const scope =
-      connection?.id === target.connectionId ? connection.fileScope : undefined;
-    return JSON.stringify([
-      workspaceId,
-      scope ?? target.connectionId,
-      target.path,
-    ]);
+  function fileScope(target: JupyterFileTarget) {
+    return connection?.id === target.connectionId
+      ? connection.fileScope ?? target.connectionId
+      : target.connectionId;
+  }
+  // The tab, Monaco model and selected column keep their identity on a move.
+  function findFile(target: JupyterFileTarget) {
+    const scope = fileScope(target);
+    return latest.current.find(tab => tab.workspaceId === workspaceId &&
+      tab.fileScope === scope && tab.target.path === target.path);
+  }
+  function applyDirectoryRename(id: string, change: JupyterDirectoryRename) {
+    if (id !== connectionId || change.path === change.previousPath) return;
+    const affected = (target: JupyterFileTarget) =>
+      target.connectionId === id && target.path.startsWith(change.previousPath + "/");
+    for (const request of opening.current)
+      if (affected(request.target)) request.moved = true;
+    const reload: FileTab[] = [];
+    let changed = false;
+    const tabs = latest.current.map((tab) => {
+      if (tab.workspaceId !== workspaceId || tab.deleted || !affected(tab.target)) return tab;
+      changed = true;
+      loading.current.get(tab.id)?.abort();
+      const path = change.path + tab.target.path.slice(change.previousPath.length);
+      const target = { connectionId: id, path };
+      // Another window may have reused the path of a still-open deleted draft.
+      if (findFile(target)) return { ...tab, deleted: true };
+      const document = tab.document && { ...tab.document, path };
+      const moved = { ...tab, target, document };
+      if (!document) reload.push(moved);
+      return moved;
+    });
+    if (changed) write(tabs);
+    for (const tab of reload) load(tab);
   }
   function open(
     target: JupyterFileTarget,
     column: Column,
     initial?: JupyterFileDocument,
   ) {
-    const id = fileId(target);
+    const existing = findFile(target);
+    const id = existing?.id ?? crypto.randomUUID();
     const loaded = {
       document: initial,
       draft: initial?.kind === "text" ? initial.content : undefined,
     };
-    const existing = latest.current.find((tab) => tab.id === id);
     if (existing) {
       const reconnect = existing.target.connectionId !== target.connectionId;
       if (
@@ -195,7 +225,7 @@ export function useJupyterFileTabs(
         patch(id, { target, column });
       }
     } else {
-      const tab = { windowKey: crypto.randomUUID(), id, workspaceId, target, column, ...loaded };
+      const tab = { fileScope: fileScope(target), id, workspaceId, target, column, ...loaded };
       write([
         ...latest.current.filter((entry) => entry.workspaceId === workspaceId),
         tab,
@@ -210,7 +240,7 @@ export function useJupyterFileTabs(
     signal: AbortSignal,
   ) {
     if (connectionId !== target.connectionId) return;
-    const existing = latest.current.find((tab) => tab.id === fileId(target));
+    const existing = findFile(target);
     if (existing?.deleted && isDirty(existing))
       throw new Error("Файл удалён на сервере Jupyter. Несохранённый текст доступен в исходной вкладке.");
     const reuse =
@@ -219,11 +249,21 @@ export function useJupyterFileTabs(
         (existing.document &&
           !existing.deleted &&
           existing.target.connectionId === connectionId));
-    const document = reuse
-      ? undefined
-      : await api<JupyterFileDocument>(jupyterFileUrl(target), { signal });
-    signal.throwIfAborted();
-    return open(target, column, document);
+    if (reuse) {
+      signal.throwIfAborted();
+      return open(target, column);
+    }
+    const request = { target, moved: false };
+    opening.current.add(request);
+    try {
+      const document = await api<JupyterFileDocument>(jupyterFileUrl(target), { signal });
+      signal.throwIfAborted();
+      if (!request.moved) return open(target, column, document);
+    } catch (error) {
+      if (!request.moved) throw error;
+    } finally {
+      opening.current.delete(request);
+    }
   }
   function save(id: string) {
     const tab = latest.current.find((entry) => entry.id === id);
@@ -253,11 +293,12 @@ export function useJupyterFileTabs(
         expectedLastModified: document.lastModified,
       }),
     })
-      .then(({ lastModified }) =>
-        patch(id, {
-          document: { ...document, lastModified, content: draft },
-        }),
-      )
+      .then(({ lastModified }) => {
+        const current = latest.current.find(tab => tab.id === id);
+        if (current) patch(id, {
+          document: { ...document, path: current.target.path, lastModified, content: draft },
+        });
+      })
       .catch((error) => patch(id, { error: errorMessage(error) }))
       .finally(() => {
         saves.current.delete(id);
@@ -313,7 +354,7 @@ export function useJupyterFileTabs(
   return {
     tabs: currentFiles.map((tab) => ({
       id: tab.id,
-      windowKey: tab.windowKey,
+      windowKey: tab.id,
       connectionId: tab.target.connectionId,
       path: tab.target.path,
       column: tab.column,
@@ -322,21 +363,21 @@ export function useJupyterFileTabs(
       work: workFor(tab),
     })),
     onFileWork,
+    applyDirectoryRename,
     open,
     openFromExplorer,
     move: (id: string, column: Column) => patch(id, { column }),
     close,
     markDeleted(id: string, path: string) {
-      const tab = latest.current.find(
-        (entry) =>
-          entry.workspaceId === workspaceId &&
-          entry.target.connectionId === id &&
-          entry.target.path === path,
-      );
-      if (tab && !tab.deleted) {
+      let changed = false;
+      const updated = latest.current.map((tab) => {
+        if (tab.deleted || tab.workspaceId !== workspaceId || tab.target.connectionId !== id ||
+            !projectPathContains(path, tab.target.path)) return tab;
+        changed = true;
         loading.current.get(tab.id)?.abort();
-        patch(tab.id, { deleted: true });
-      }
+        return { ...tab, deleted: true };
+      });
+      if (changed) write(updated);
     },
     disconnect,
     render(
@@ -407,8 +448,18 @@ function JupyterFilePane({
     connected && !tab.deleted && document?.kind === "text" && document.writable;
   const language = fileLanguage(target.path);
   const isMarkdown = language === "markdown";
-  const [pythonEditor, setPythonEditor] =
+  const [editor, setEditor] =
     useState<Monaco.editor.IStandaloneCodeEditor | null>(null);
+  const [finding, setFinding] = useState(false);
+  const findField = useRef<HTMLInputElement>(null);
+  useDocumentFindShortcut(viewer, active && !!editor, () => {
+    setFinding(true);
+    findField.current?.focus();
+    findField.current?.select();
+  });
+  useEffect(() => {
+    if (!active || !editor) setFinding(false);
+  }, [active, editor]);
   const readOnly = !editable || disconnecting || !!work;
   return (
     <div className={`jupyter-remote-file${work ? " agent-work-active" : ""}`}
@@ -422,7 +473,7 @@ function JupyterFilePane({
         <AgentWorkIndicator work={work} />
         {editable && language === "python" && sqlFormatting && (
           <PythonSqlFormat
-            editor={pythonEditor}
+            editor={editor}
             modelPath={editorPath(tab.id)}
             options={sqlFormatting}
             readOnly={readOnly}
@@ -478,6 +529,17 @@ function JupyterFilePane({
           )}
         </div>
       )}
+      {finding && editor && (
+        <MonacoDocumentFind
+          scope="файле"
+          editor={editor}
+          field={findField}
+          onClose={() => {
+            setFinding(false);
+            editor.focus();
+          }}
+        />
+      )}
       {document?.kind === "text" && (isMarkdown ? (
         <div className="project-markdown-file">
           <MarkdownEditor
@@ -498,7 +560,7 @@ function JupyterFilePane({
           {(monaco) => (
             <JupyterTextEditor
               monaco={monaco}
-              onEditor={language === "python" ? setPythonEditor : undefined}
+              onEditor={setEditor}
               id={tab.id}
               path={target.path}
               value={tab.draft ?? document.content}
@@ -561,7 +623,7 @@ function JupyterFilePane({
 
 function JupyterTextEditor(props: {
   monaco: typeof Monaco;
-  onEditor?: (editor: Monaco.editor.IStandaloneCodeEditor | null) => void;
+  onEditor: (editor: Monaco.editor.IStandaloneCodeEditor | null) => void;
   id: string;
   path: string;
   value: string;
@@ -574,6 +636,7 @@ function JupyterTextEditor(props: {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
   const fontFamily = useCodeFont();
+  const cursorBlinking = useAnimationsEnabled() ? "blink" : "solid";
   const latest = useRef(props);
   latest.current = props;
   const modelValue = useRef(props.value);
@@ -591,6 +654,7 @@ function JupyterTextEditor(props: {
       theme: monacoTheme(readAppearance()),
       ariaLabel: `Редактор файла ${path}`,
       automaticLayout: true,
+      cursorBlinking,
       fontSize: 13,
       fontFamily,
       lineHeight: 23,
@@ -600,7 +664,7 @@ function JupyterTextEditor(props: {
       stickyScroll: { enabled: false },
     });
     editor.current = instance;
-    onEditor?.(instance);
+    onEditor(instance);
     modelValue.current = value;
     const changes = model.onDidChangeContent((event) => {
       if (event.isFlush) return; // A fresh server snapshot set below.
@@ -620,7 +684,7 @@ function JupyterTextEditor(props: {
       })
       .catch(() => {});
     return () => {
-      onEditor?.(null);
+      onEditor(null);
       saveAction.dispose();
       changes.dispose();
       instance.dispose();
@@ -630,8 +694,8 @@ function JupyterTextEditor(props: {
   }, [props.id]);
 
   useLayoutEffect(() => {
-    editor.current?.updateOptions({ readOnly: props.readOnly, fontFamily });
-  }, [props.readOnly, fontFamily]);
+    editor.current?.updateOptions({ readOnly: props.readOnly, fontFamily, cursorBlinking, ariaLabel: `Редактор файла ${props.path}` });
+  }, [props.readOnly, fontFamily, cursorBlinking, props.path]);
 
   useLayoutEffect(() => {
     const model = editor.current?.getModel();

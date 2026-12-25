@@ -1,0 +1,833 @@
+{
+  "schemaVersion": 1,
+  "kind": "board",
+  "nodes": [
+    {
+      "id": "peaks",
+      "type": "artifact",
+      "position": {
+        "x": 0,
+        "y": 40
+      },
+      "width": 417,
+      "height": 281,
+      "data": {
+        "title": "Когда приходят за кофе",
+        "subtitle": "Напитков в час · 14–20.09",
+        "titleFontSize": 17,
+        "subtitleFontSize": 12,
+        "view": "chart",
+        "chart": {
+          "surface": {
+            "mode": "transparent",
+            "padding": 6,
+            "radius": 8
+          },
+          "axisSettings": {
+            "left": {
+              "min": 0,
+              "max": 40,
+              "step": 10
+            }
+          },
+          "kind": "area",
+          "x": "c0",
+          "y": [
+            "c1",
+            "c2"
+          ],
+          "legend": true,
+          "legendPosition": "bottom",
+          "xLabelStep": 1,
+          "showGrid": true,
+          "showLabels": false,
+          "customPalette": {
+            "id": "peaks",
+            "name": "Когда приходят за кофе",
+            "colors": [
+              "#F5B464",
+              "#5FE0BE"
+            ]
+          },
+          "markRules": [
+            {
+              "seriesKey": "[\"c1\",null,null]",
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "09"
+              },
+              "style": {
+                "showLabel": true
+              }
+            },
+            {
+              "seriesKey": "[\"c2\",null,null]",
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "13"
+              },
+              "style": {
+                "showLabel": true
+              }
+            }
+          ],
+          "numberFormat": "decimal"
+        },
+        "visualTable": {
+          "version": 1,
+          "columns": [
+            {
+              "id": "c0",
+              "name": "Час",
+              "type": "text"
+            },
+            {
+              "id": "c1",
+              "name": "Будни",
+              "type": "number"
+            },
+            {
+              "id": "c2",
+              "name": "Выходные",
+              "type": "number"
+            }
+          ],
+          "rows": [
+            {
+              "id": "r0",
+              "values": {
+                "c0": "08",
+                "c1": 21.8,
+                "c2": 9
+              }
+            },
+            {
+              "id": "r1",
+              "values": {
+                "c0": "09",
+                "c1": 30.8,
+                "c2": 11.5
+              }
+            },
+            {
+              "id": "r2",
+              "values": {
+                "c0": "10",
+                "c1": 19,
+                "c2": 27.5
+              }
+            },
+            {
+              "id": "r3",
+              "values": {
+                "c0": "11",
+                "c1": 19.2,
+                "c2": 26.5
+              }
+            },
+            {
+              "id": "r4",
+              "values": {
+                "c0": "12",
+                "c1": 15.2,
+                "c2": 31.5
+              }
+            },
+            {
+              "id": "r5",
+              "values": {
+                "c0": "13",
+                "c1": 17.6,
+                "c2": 34.5
+              }
+            },
+            {
+              "id": "r6",
+              "values": {
+                "c0": "14",
+                "c1": 12.4,
+                "c2": 28
+              }
+            },
+            {
+              "id": "r7",
+              "values": {
+                "c0": "15",
+                "c1": 11,
+                "c2": 23.5
+              }
+            },
+            {
+              "id": "r8",
+              "values": {
+                "c0": "16",
+                "c1": 17,
+                "c2": 17
+              }
+            },
+            {
+              "id": "r9",
+              "values": {
+                "c0": "17",
+                "c1": 17.8,
+                "c2": 17.5
+              }
+            },
+            {
+              "id": "r10",
+              "values": {
+                "c0": "18",
+                "c1": 10.4,
+                "c2": 13.5
+              }
+            },
+            {
+              "id": "r11",
+              "values": {
+                "c0": "19",
+                "c1": 7.6,
+                "c2": 9
+              }
+            }
+          ],
+          "edits": []
+        },
+        "kind": "table"
+      }
+    },
+    {
+      "id": "hours",
+      "type": "artifact",
+      "position": {
+        "x": 434,
+        "y": 118
+      },
+      "width": 363,
+      "height": 242,
+      "data": {
+        "title": "Нагрузка по дням",
+        "subtitle": "Напитков за час · сентябрь 2026",
+        "titleFontSize": 17,
+        "subtitleFontSize": 12,
+        "view": "chart",
+        "chart": {
+          "surface": {
+            "mode": "solid",
+            "color": "#26292D",
+            "padding": 6,
+            "radius": 8
+          },
+          "kind": "heatmap",
+          "x": "c0",
+          "y": [
+            "c1",
+            "c2",
+            "c3",
+            "c4",
+            "c5",
+            "c6",
+            "c7"
+          ],
+          "legend": false,
+          "legendPosition": "bottom",
+          "xLabelStep": 1,
+          "showGrid": true,
+          "showLabels": true,
+          "customPalette": {
+            "id": "hours",
+            "name": "Нагрузка по дням",
+            "colors": [
+              "#F5B464",
+              "#F5B464",
+              "#F5B464",
+              "#F5B464",
+              "#F5B464",
+              "#5FE0BE",
+              "#5FE0BE"
+            ]
+          },
+          "markRules": [
+            {
+              "seriesKey": "[\"c6\",null,null]",
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "12"
+              },
+              "style": {
+                "borderColor": "#FFE488",
+                "borderWidth": 2
+              }
+            },
+            {
+              "seriesKey": "[\"c6\",null,null]",
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "13"
+              },
+              "style": {
+                "borderColor": "#FFE488",
+                "borderWidth": 2
+              }
+            },
+            {
+              "seriesKey": "[\"c7\",null,null]",
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "12"
+              },
+              "style": {
+                "borderColor": "#FFE488",
+                "borderWidth": 2
+              }
+            },
+            {
+              "seriesKey": "[\"c7\",null,null]",
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "13"
+              },
+              "style": {
+                "borderColor": "#FFE488",
+                "borderWidth": 2
+              }
+            }
+          ],
+          "numberFormat": "integer"
+        },
+        "visualTable": {
+          "version": 1,
+          "columns": [
+            {
+              "id": "c0",
+              "name": "Час",
+              "type": "text"
+            },
+            {
+              "id": "c1",
+              "name": "Пн, 14.09",
+              "type": "number"
+            },
+            {
+              "id": "c2",
+              "name": "Вт, 15.09",
+              "type": "number"
+            },
+            {
+              "id": "c3",
+              "name": "Ср, 16.09",
+              "type": "number"
+            },
+            {
+              "id": "c4",
+              "name": "Чт, 17.09",
+              "type": "number"
+            },
+            {
+              "id": "c5",
+              "name": "Пт, 18.09",
+              "type": "number"
+            },
+            {
+              "id": "c6",
+              "name": "Сб, 19.09",
+              "type": "number"
+            },
+            {
+              "id": "c7",
+              "name": "Вс, 20.09",
+              "type": "number"
+            }
+          ],
+          "rows": [
+            {
+              "id": "r0",
+              "values": {
+                "c0": "08",
+                "c1": 18,
+                "c2": 21,
+                "c3": 25,
+                "c4": 19,
+                "c5": 26,
+                "c6": 11,
+                "c7": 7
+              }
+            },
+            {
+              "id": "r1",
+              "values": {
+                "c0": "09",
+                "c1": 30,
+                "c2": 30,
+                "c3": 29,
+                "c4": 30,
+                "c5": 35,
+                "c6": 12,
+                "c7": 11
+              }
+            },
+            {
+              "id": "r2",
+              "values": {
+                "c0": "10",
+                "c1": 17,
+                "c2": 19,
+                "c3": 18,
+                "c4": 18,
+                "c5": 23,
+                "c6": 31,
+                "c7": 24
+              }
+            },
+            {
+              "id": "r3",
+              "values": {
+                "c0": "11",
+                "c1": 19,
+                "c2": 19,
+                "c3": 15,
+                "c4": 21,
+                "c5": 22,
+                "c6": 26,
+                "c7": 27
+              }
+            },
+            {
+              "id": "r4",
+              "values": {
+                "c0": "12",
+                "c1": 11,
+                "c2": 15,
+                "c3": 17,
+                "c4": 14,
+                "c5": 19,
+                "c6": 35,
+                "c7": 28
+              }
+            },
+            {
+              "id": "r5",
+              "values": {
+                "c0": "13",
+                "c1": 15,
+                "c2": 16,
+                "c3": 17,
+                "c4": 18,
+                "c5": 22,
+                "c6": 33,
+                "c7": 36
+              }
+            },
+            {
+              "id": "r6",
+              "values": {
+                "c0": "14",
+                "c1": 10,
+                "c2": 12,
+                "c3": 10,
+                "c4": 12,
+                "c5": 18,
+                "c6": 32,
+                "c7": 24
+              }
+            },
+            {
+              "id": "r7",
+              "values": {
+                "c0": "15",
+                "c1": 9,
+                "c2": 10,
+                "c3": 8,
+                "c4": 12,
+                "c5": 16,
+                "c6": 23,
+                "c7": 24
+              }
+            },
+            {
+              "id": "r8",
+              "values": {
+                "c0": "16",
+                "c1": 13,
+                "c2": 15,
+                "c3": 16,
+                "c4": 17,
+                "c5": 24,
+                "c6": 20,
+                "c7": 14
+              }
+            },
+            {
+              "id": "r9",
+              "values": {
+                "c0": "17",
+                "c1": 15,
+                "c2": 16,
+                "c3": 14,
+                "c4": 20,
+                "c5": 24,
+                "c6": 18,
+                "c7": 17
+              }
+            },
+            {
+              "id": "r10",
+              "values": {
+                "c0": "18",
+                "c1": 8,
+                "c2": 7,
+                "c3": 10,
+                "c4": 10,
+                "c5": 17,
+                "c6": 16,
+                "c7": 11
+              }
+            },
+            {
+              "id": "r11",
+              "values": {
+                "c0": "19",
+                "c1": 6,
+                "c2": 5,
+                "c3": 6,
+                "c4": 9,
+                "c5": 12,
+                "c6": 9,
+                "c7": 9
+              }
+            }
+          ],
+          "edits": []
+        },
+        "kind": "table"
+      }
+    },
+    {
+      "id": "drinks",
+      "type": "artifact",
+      "position": {
+        "x": 0,
+        "y": 342
+      },
+      "width": 350,
+      "height": 228,
+      "data": {
+        "title": "Что заказывают",
+        "subtitle": "За неделю · 1 497 напитков",
+        "titleFontSize": 17,
+        "subtitleFontSize": 12,
+        "view": "chart",
+        "chart": {
+          "surface": {
+            "mode": "solid",
+            "color": "#26292D",
+            "padding": 6,
+            "radius": 8
+          },
+          "kind": "bar",
+          "orientation": "horizontal",
+          "x": "c0",
+          "y": [
+            "c1"
+          ],
+          "legend": false,
+          "legendPosition": "bottom",
+          "showXAxis": false,
+          "showGrid": false,
+          "showLabels": true,
+          "customPalette": {
+            "id": "drinks",
+            "name": "Что заказывают",
+            "colors": [
+              "#F5B464",
+              "#5FE0BE",
+              "#67B2FB",
+              "#A58BF5",
+              "#EE97C2"
+            ]
+          },
+          "markRules": [
+            {
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "Капучино"
+              },
+              "style": {
+                "color": "#F5B464"
+              }
+            },
+            {
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "Латте"
+              },
+              "style": {
+                "color": "#5FE0BE"
+              }
+            },
+            {
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "Фильтр"
+              },
+              "style": {
+                "color": "#67B2FB"
+              }
+            },
+            {
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "Флэт уайт"
+              },
+              "style": {
+                "color": "#A58BF5"
+              }
+            },
+            {
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "Другие"
+              },
+              "style": {
+                "color": "#EE97C2"
+              }
+            }
+          ],
+          "numberFormat": "integer"
+        },
+        "visualTable": {
+          "version": 1,
+          "columns": [
+            {
+              "id": "c0",
+              "name": "Напиток",
+              "type": "text"
+            },
+            {
+              "id": "c1",
+              "name": "Продажи",
+              "type": "number"
+            }
+          ],
+          "rows": [
+            {
+              "id": "r0",
+              "values": {
+                "c0": "Капучино",
+                "c1": 522
+              }
+            },
+            {
+              "id": "r1",
+              "values": {
+                "c0": "Латте",
+                "c1": 396
+              }
+            },
+            {
+              "id": "r2",
+              "values": {
+                "c0": "Фильтр",
+                "c1": 280
+              }
+            },
+            {
+              "id": "r3",
+              "values": {
+                "c0": "Флэт уайт",
+                "c1": 210
+              }
+            },
+            {
+              "id": "r4",
+              "values": {
+                "c0": "Другие",
+                "c1": 89
+              }
+            }
+          ],
+          "edits": []
+        },
+        "kind": "table"
+      }
+    },
+    {
+      "id": "headline",
+      "groupId": "takeaway",
+      "type": "artifact",
+      "position": {
+        "x": 392,
+        "y": 388
+      },
+      "width": 241,
+      "height": 37,
+      "data": {
+        "title": "Пик в выходные",
+        "text": "Пик в выходные",
+        "textStyle": {
+          "fontSize": 20,
+          "fontFamily": "onest",
+          "bold": true,
+          "padding": 0,
+          "sizing": "fixed"
+        },
+        "kind": "text"
+      }
+    },
+    {
+      "id": "shift",
+      "groupId": "takeaway",
+      "type": "artifact",
+      "position": {
+        "x": 388,
+        "y": 429
+      },
+      "width": 186,
+      "height": 65,
+      "data": {
+        "title": "+4 часа",
+        "text": "+4 часа",
+        "textStyle": {
+          "fontSize": 45,
+          "fontFamily": "onest",
+          "bold": true,
+          "padding": 0,
+          "sizing": "fixed"
+        },
+        "kind": "text"
+      }
+    },
+    {
+      "id": "hour",
+      "groupId": "takeaway",
+      "type": "artifact",
+      "position": {
+        "x": 392,
+        "y": 496
+      },
+      "width": 186,
+      "height": 51,
+      "data": {
+        "title": "09:00 → 13:00",
+        "text": "09:00 → 13:00",
+        "textStyle": {
+          "textColor": "#5FE0BE",
+          "fontSize": 20,
+          "fontFamily": "onest",
+          "bold": true,
+          "padding": 0,
+          "sizing": "fixed"
+        },
+        "kind": "text"
+      }
+    },
+    {
+      "id": "peak-question",
+      "type": "artifact",
+      "position": {
+        "x": 514,
+        "y": 9
+      },
+      "width": 172,
+      "height": 82,
+      "data": {
+        "title": "Это только в субботу?",
+        "text": "Это только\nв субботу?",
+        "shape": {
+          "type": "rectangle",
+          "rotation": 5,
+          "fill": "#F8E18B",
+          "stroke": "transparent",
+          "strokeWidth": 0,
+          "cornerRadius": 2,
+          "textColor": "#352d2b",
+          "fontSize": 17,
+          "fontFamily": "onest",
+          "textAlign": "center",
+          "verticalAlign": "middle"
+        },
+        "kind": "shape"
+      }
+    },
+    {
+      "id": "shift-check",
+      "type": "artifact",
+      "position": {
+        "x": 617,
+        "y": 438
+      },
+      "width": 170,
+      "height": 95,
+      "data": {
+        "title": "Второй бариста с 12 до 14?",
+        "text": "Второй бариста\nс 12 до 14?",
+        "shape": {
+          "type": "rectangle",
+          "rotation": 354,
+          "fill": "#FFB6A1",
+          "stroke": "transparent",
+          "strokeWidth": 0,
+          "cornerRadius": 2,
+          "textColor": "#352d2b",
+          "fontSize": 16,
+          "fontFamily": "onest",
+          "textAlign": "center",
+          "verticalAlign": "middle"
+        },
+        "kind": "shape"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "weekend",
+      "source": "peak-question",
+      "targetPoint": {
+        "x": 218,
+        "y": 130
+      },
+      "bend": {
+        "x": -28,
+        "y": -66
+      },
+      "sourceHandle": "left",
+      "targetHandle": "top",
+      "appearance": {
+        "path": "bezier",
+        "color": "#FFD772",
+        "width": 3,
+        "endArrow": true
+      }
+    },
+    {
+      "id": "shift-check-link",
+      "source": "shift-check",
+      "targetPoint": {
+        "x": 635,
+        "y": 362
+      },
+      "bend": {
+        "x": -41,
+        "y": 3
+      },
+      "sourceHandle": "top",
+      "targetHandle": "bottom",
+      "appearance": {
+        "path": "bezier",
+        "color": "#FFD772",
+        "width": 3,
+        "endArrow": true
+      }
+    }
+  ]
+}

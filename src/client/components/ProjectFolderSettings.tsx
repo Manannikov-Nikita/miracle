@@ -1,20 +1,13 @@
 import { useEffect, useState, type FormEvent } from "react";
-import type {
-  ProjectDocumentFolders,
-  ProjectFolderKind,
-} from "../../shared/project-files";
+import type { ProjectDocumentFolders } from "../../shared/project-files";
 import { api, json } from "../api";
 import { ErrorBox, Spinner } from "./UI";
+import { folderFields } from "./settings-items";
+import type { SettingsFilter } from "./settings-search";
 
 const route = "/api/project/document-folders";
-const fields: [ProjectFolderKind, string][] = [
-  ["query", "Сохранённые SQL-запросы"],
-  ["notebook", "Jupyter"],
-  ["board", "Доски"],
-  ["presentation", "Презентации"],
-];
 
-export default function ProjectFolderSettings() {
+export default function ProjectFolderSettings({ matches }: { matches?: SettingsFilter }) {
   const [folders, setFolders] = useState<ProjectDocumentFolders>();
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -71,8 +64,8 @@ export default function ProjectFolderSettings() {
           onSubmit={save}
           aria-busy={saving}
         >
-          {fields.map(([kind, label]) => (
-            <label key={kind}>
+          {folderFields.map(([kind, label]) => (
+            <label key={kind} data-settings-match={matches?.(kind)}>
               {label}
               <input
                 value={folders[kind]}

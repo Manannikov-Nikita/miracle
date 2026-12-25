@@ -1,8 +1,20 @@
 import { useSyncExternalStore } from "react";
-import { isLocalFont, type TextFont } from "../shared/text-style";
+import {
+  codeFontKeys,
+  defaultFonts,
+  fontPreferencesSchema,
+  interfaceFontKeys,
+  type FontPreferences,
+} from "../shared/font-preferences";
+import type { TextFont } from "../shared/text-style";
 import { fontFamilies, fontStack, textFontOptions } from "./board/text-fonts";
+import {
+  getProjectSettings,
+  subscribeProjectSettings,
+} from "./project-settings";
 
-type Font = TextFont;
+export { defaultFonts, type FontPreferences } from "../shared/font-preferences";
+
 const codeFamilies = {
   mono: fontFamilies.mono,
   fira: '"Fira Code", "JetBrains Mono", monospace',
@@ -13,39 +25,12 @@ const codeNames = {
   fira: "Fira Code",
   robotoMono: "Roboto Mono",
 };
-type CodeFont = keyof typeof codeFamilies;
-
-export type FontPreferences = {
-  interface: Font;
-  code: CodeFont;
-  text: Font;
-  shape: Font;
-  table: Font;
-};
-
-export const defaultFonts: FontPreferences = {
-  interface: "sans",
-  code: "mono",
-  text: "sans",
-  shape: "sans",
-  table: "sans",
-};
 
 export const fontOptions = {
   interface: textFontOptions.filter(({ value }) =>
-    [
-      "sans",
-      "onest",
-      "humanist",
-      "display",
-      "serif",
-      "mono",
-      "arial",
-      "arialBlack",
-      "helveticaNeue",
-    ].includes(value),
+    interfaceFontKeys.some((key) => key === value),
   ),
-  code: (Object.keys(codeFamilies) as CodeFont[]).map((value) => ({
+  code: codeFontKeys.map((value) => ({
     value,
     label: codeNames[value],
     fontFamily: codeFamilies[value],
@@ -55,7 +40,7 @@ export const fontOptions = {
   table: textFontOptions,
 };
 
-const storageKey = "miracle.fonts";
+export const FONTS_STORAGE_KEY = "miracle.fonts";
 const fields = Object.keys(defaultFonts) as (keyof FontPreferences)[];
 let snapshot: FontPreferences | undefined;
 
@@ -65,17 +50,14 @@ export function isDefaultFonts(fonts: FontPreferences) {
 
 function loadFonts(): FontPreferences {
   try {
-    const raw = window.localStorage.getItem(storageKey);
+    const raw = window.localStorage.getItem(FONTS_STORAGE_KEY);
     if (!raw) return defaultFonts;
     const stored = JSON.parse(raw);
     const fonts = { ...defaultFonts };
     for (const key of fields) {
-      if (
-        (key !== "code" && isLocalFont(stored?.[key])) ||
-        fontOptions[key].some(({ value }) => value === stored?.[key])
-      ) {
-        fonts[key] = stored[key];
-      }
+      // Retain valid roles even if one personal preference is corrupted.
+      const role = fontPreferencesSchema.shape[key].safeParse(stored?.[key]);
+      if (role.success) Object.assign(fonts, { [key]: role.data });
     }
     return fonts;
   } catch {
@@ -85,36 +67,47 @@ function loadFonts(): FontPreferences {
 
 export function readFonts(): FontPreferences {
   // A large board can contain hundreds of text and shape subscribers.
-  return (snapshot ??= loadFonts());
+  return getProjectSettings().settings?.fonts ?? (snapshot ??= loadFonts());
 }
 
 function applyFonts() {
-  const fonts = (snapshot = loadFonts());
+  snapshot = undefined;
+  const fonts = readFonts();
   const style = document.documentElement.style;
   style.setProperty("--font-sans", fontStack(fonts.interface));
   style.setProperty("--font-mono", codeFamilies[fonts.code]);
   style.setProperty("--font-table", fontStack(fonts.table));
-  window.dispatchEvent(new Event(storageKey));
+  window.dispatchEvent(new Event(FONTS_STORAGE_KEY));
 }
 
 export function initializeFonts() {
+  let project = getProjectSettings().settings?.fonts;
   applyFonts();
+  const unsubscribe = subscribeProjectSettings(() => {
+    const next = getProjectSettings().settings?.fonts;
+    if (next === project) return;
+    project = next;
+    applyFonts();
+  });
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === storageKey) applyFonts();
+    if (!project && (event.key === null || event.key === FONTS_STORAGE_KEY))
+      applyFonts();
   };
   window.addEventListener("storage", onStorage);
   return () => {
+    unsubscribe();
     window.removeEventListener("storage", onStorage);
     snapshot = undefined;
   };
 }
 
 export function saveFonts(fonts: FontPreferences) {
+  if (getProjectSettings().settings?.fonts) return false;
   try {
     if (isDefaultFonts(fonts)) {
-      window.localStorage.removeItem(storageKey);
+      window.localStorage.removeItem(FONTS_STORAGE_KEY);
     } else {
-      window.localStorage.setItem(storageKey, JSON.stringify(fonts));
+      window.localStorage.setItem(FONTS_STORAGE_KEY, JSON.stringify(fonts));
     }
   } catch {
     return false;
@@ -124,8 +117,8 @@ export function saveFonts(fonts: FontPreferences) {
 }
 
 export function subscribeFonts(listener: () => void) {
-  window.addEventListener(storageKey, listener);
-  return () => window.removeEventListener(storageKey, listener);
+  window.addEventListener(FONTS_STORAGE_KEY, listener);
+  return () => window.removeEventListener(FONTS_STORAGE_KEY, listener);
 }
 
 export function useFonts() {
@@ -146,7 +139,7 @@ export function useCodeFont() {
 
 export function useBoardFont(
   kind: "text" | "shape" | "table",
-  authored?: Font,
+  authored?: TextFont,
 ) {
   return useSyncExternalStore(
     subscribeFonts,

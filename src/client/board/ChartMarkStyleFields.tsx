@@ -1,4 +1,3 @@
-import { ArrowCounterClockwise } from "@phosphor-icons/react";
 import type { ChartMarkStyle } from "../../shared/types";
 import ColorPicker from "../colors/ColorPicker";
 import { Select } from "../components/Select";
@@ -43,23 +42,12 @@ export default function ChartMarkStyleFields({
         disabled={disabled}
         onChange={(color) => set(property, color)}
         defaultOption={{
+          color: property === "borderColor" ? style.color ?? baseColor : baseColor,
           label: "Без изменений",
           selected: style[property] === undefined,
           onSelect: () => set(property, undefined),
         }}
       />
-      {style[property] && (
-        <button
-          type="button"
-          className="chart-mark-icon"
-          disabled={disabled}
-          aria-label={`Сбросить · ${label} · ${context}`}
-          title={`Сбросить ${label.toLowerCase()}`}
-          onClick={() => set(property, undefined)}
-        >
-          <ArrowCounterClockwise size={14} aria-hidden="true" />
-        </button>
-      )}
     </div>
   );
   return (

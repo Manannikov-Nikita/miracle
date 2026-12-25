@@ -15,17 +15,83 @@ import {
 } from "../../shared/chart-appearance";
 import { useAppearance } from "../appearance";
 import { Select } from "../components/Select";
-import ColorPicker from "../colors/ColorPicker";
+import SurfaceColorPicker from "./SurfaceColorPicker";
 import ChartPaletteColorPicker from "./ChartPaletteColorPicker";
 import { focusMetricAxis } from "./ChartYColumnPicker";
 import { NumberField, SurfacePaddingField } from "./ShapeSettings";
 import { resolveChartSurface, type SeriesInk } from "./chart-surface";
+import { useRoleColors } from "../colors/role-colors";
+import { resolveChartColors } from "../../shared/board-role-colors";
 
 type Props = {
   spec: ChartSpec;
   disabled: boolean;
   onChange: (patch: Partial<ChartSpec>) => void;
 };
+
+export function CalendarFields({
+  spec,
+  columns,
+  metrics,
+  disabled,
+  onChange,
+}: Props & { columns: Column[]; metrics: Column[] }) {
+  const metric = spec.y.length === 1 ? spec.y[0] : undefined;
+  return (
+    <>
+      <label className="board-chart-field">
+        Дата
+        <Select
+          aria-label="Дата календаря"
+          disabled={disabled || !columns.length}
+          value={spec.x}
+          options={columns.map(({ id, name }) => ({ value: id, label: name }))}
+          onValueChange={(x) => onChange({ x })}
+        />
+      </label>
+      <label className="board-chart-field">
+        Значение
+        <Select
+          aria-label="Значение календаря"
+          disabled={disabled}
+          placeholder="Выберите столбец"
+          value={spec.countRows ? "count" : metric ? `metric:${metric}` : ""}
+          options={[
+            { value: "count", label: "Количество строк" },
+            ...metrics.map(({ id, name }) => ({
+              value: `metric:${id}`,
+              label: name,
+            })),
+          ]}
+          onValueChange={(value) =>
+            onChange(
+              value === "count"
+                ? { countRows: true, y: [] }
+                : { countRows: undefined, y: [value.slice("metric:".length)] },
+            )
+          }
+        />
+      </label>
+      {spec.series && (
+        <button
+          type="button"
+          className="button"
+          title={columns.find((c) => c.id === spec.series)?.name ?? spec.series}
+          disabled={disabled}
+          onClick={() => onChange({ series: undefined })}
+        >
+          Убрать разбивку
+        </button>
+      )}
+      <p>
+        {spec.countRows
+          ? "В каждой ячейке календаря — число строк за день."
+          : "Для метрики нужна одна строка на день. Если их несколько, сгруппируйте данные по дням или выберите «Количество строк»."}{" "}
+        Даты со временем учитываются по UTC.
+      </p>
+    </>
+  );
+}
 
 export function MetricRows({
   spec,
@@ -239,52 +305,37 @@ export function ChartSurfaceFields({
   const update = (patch: Partial<Surface>) =>
     onChange({ surface: { ...surface, ...patch } });
   const theme = useAppearance();
+  const roles = useRoleColors();
   const result = resolveChartSurface(
-    spec,
+    resolveChartColors(spec, roles),
     colors,
     background,
     gradientEnd,
     theme,
   );
-  const warn = result.gradient || result.quality < 1;
-  const suggestAuto =
-    warn &&
-    surface.mode !== "auto" &&
-    (result.gradient ||
-      resolveChartSurface(
+  const automatic = surface.mode === "auto"
+    ? result
+    : resolveChartSurface(
         { ...spec, surface: { mode: "auto" } },
         colors,
         background,
         gradientEnd,
         theme,
-      ).quality >= 1);
+      );
+  const warn = result.gradient || result.quality < 1;
+  const suggestAuto =
+    warn && surface.mode !== "auto" && (result.gradient || automatic.quality >= 1);
   return (
     <div className="chart-surface-settings">
-      <label className="board-chart-field">
+      <div className="chart-surface-color">
         Подложка
-        <Select
-          aria-label="Подложка"
+        <SurfaceColorPicker
+          surface={surface}
+          automatic={automatic.visible}
           disabled={disabled}
-          value={surface.mode}
-          options={[
-            { value: "auto", label: "Авто" },
-            { value: "transparent", label: "Прозрачная" },
-            { value: "solid", label: "Свой цвет" },
-          ]}
-          onValueChange={(value) => update({ mode: value as Surface["mode"] })}
+          onChange={update}
         />
-      </label>
-      {surface.mode === "solid" && (
-        <div className="chart-surface-color">
-          Цвет подложки
-          <ColorPicker
-            label="Цвет подложки"
-            value={surface.color ?? "#ffffff"}
-            disabled={disabled}
-            onChange={(color) => update({ color })}
-          />
-        </div>
-      )}
+      </div>
       {surface.mode !== "transparent" && (
         <div className="chart-surface-dimensions">
           <SurfacePaddingField

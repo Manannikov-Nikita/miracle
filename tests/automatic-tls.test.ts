@@ -195,7 +195,7 @@ it("uses automatic Trino trust for authentication challenge, token polling and r
       redirectUrl: origin + "/login",
     });
     expect(await manager.poll(login.id)).toEqual({ status: "authenticated" });
-    expect(manager.context(c, "saved:fixture").getToken()).toBe(
+    expect((await manager.context(c, "saved:fixture")).getToken()).toBe(
       "synthetic-token",
     );
     expect(requests).toEqual([

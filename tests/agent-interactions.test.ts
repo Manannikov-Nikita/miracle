@@ -358,7 +358,7 @@ it("returns a single inline Markdown link without an open browser or focus reque
   const focus = vi.spyOn(manager.windows, "focus");
   const tool = manager.availableTools(active).find((entry) => entry.name === "get_object_link");
   expect(tool?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
-  const label = "Plan [1](other) `code` <b>\n$x$ &amp; **bold**";
+  const label = "Plan [1](other) `code` <b>\n$x$ &amp;\n**bold**";
   const target = { kind: "file", path: "reports/Q(1) & notes.md", line: 4 } as const;
   const result = await callMiracleTool(manager, active, "get_object_link", { label, target }) as { markdown: string };
   const tree = unified().use(remarkParse).use(remarkGfm).use(remarkMath).parse(result.markdown);
@@ -367,7 +367,7 @@ it("returns a single inline Markdown link without an open browser or focus reque
     children: [{
       type: "link",
       url: formatAgentObjectLink(target),
-      children: [{ type: "text", value: label.replace("\n", " ") }],
+      children: [{ type: "text", value: "Plan [1](other) `code` <b> $x$ &amp; **bold**" }],
     }],
   }]);
   await expect(callMiracleTool(manager, active, "get_object_link", {

@@ -2,30 +2,38 @@ import { useId, useState } from "react";
 import {
   appearances,
   readBoardBackground,
+  saveAnimations,
   saveAppearance,
   saveBoardBackground,
+  useAnimationsEnabled,
   useAppearance,
   useBoardBackground,
   type Appearance,
 } from "../appearance";
-
 import { saveModifiedTime, useModifiedTime } from "./ProjectFileSort";
 import ColorPicker from "../colors/ColorPicker";
 import { useLocalColorHistory } from "../colors/color-edit";
 import { boardSurface } from "../board/chart-surface";
+import { projectRoles } from "../../shared/color-roles";
+import { useProjectSettings } from "../project-settings";
+import { appearanceItems as labels } from "./settings-items";
+import type { SettingsFilter } from "./settings-search";
 
-export default function AppearanceSettings() {
+export default function AppearanceSettings({ matches }: { matches?: SettingsFilter }) {
   const showModified = useModifiedTime();
   const [failedDate, setFailedDate] = useState(false);
   const current = useAppearance();
+  const animations = useAnimationsEnabled();
+  const [failedAnimations, setFailedAnimations] = useState(false);
   const background = useBoardBackground();
+  const fixedBackground = projectRoles(current, useProjectSettings().settings?.colorRoles).background;
   const [failedBoard, setFailedBoard] = useState(false);
   const saveBackground = (color?: string) => {
     const saved = saveBoardBackground(color);
     setFailedBoard(!saved);
     return saved;
   };
-  const history = useLocalColorHistory<string | undefined>(true, (color, expected) =>
+  const history = useLocalColorHistory<string | undefined>(!fixedBackground, (color, expected) =>
     readBoardBackground() === expected && saveBackground(color),
   );
   const updateBackground = (color?: string) => {
@@ -37,8 +45,8 @@ export default function AppearanceSettings() {
   const [failed, setFailed] = useState(false);
   return (
     <>
-      <fieldset className="appearance-settings">
-        <legend>Тема интерфейса</legend>
+      <fieldset className="appearance-settings" hidden={matches && !matches("theme")}>
+        <legend>{labels.theme}</legend>
         {(Object.keys(appearances) as Appearance[]).map((theme) => (
           <label key={theme} className="appearance-choice">
             <input
@@ -66,32 +74,53 @@ export default function AppearanceSettings() {
           </p>
         )}
       </fieldset>
-      <fieldset className="appearance-settings">
-        <legend>Доски</legend>
+      <fieldset className="appearance-settings" hidden={matches && !matches("animations")}>
+        <legend>{labels.performance}</legend>
+        <label className="appearance-choice">
+          <input
+            type="checkbox"
+            checked={animations}
+            onChange={(event) =>
+              setFailedAnimations(!saveAnimations(event.target.checked))
+            }
+          />
+          <span>{labels.animations}</span>
+        </label>
+        {failedAnimations && (
+          <p className="color-settings-error" role="alert">
+            Не удалось сохранить настройку в браузере.
+          </p>
+        )}
+      </fieldset>
+      <fieldset className="appearance-settings" hidden={matches && !matches("background")}>
+        <legend>{labels.boards}</legend>
         <div
           className="appearance-choice appearance-board-background"
           onKeyDownCapture={history.onKeyDownCapture}
         >
-          Фон доски
+          {labels.background}
           <ColorPicker
-            label="Фон доски"
-            value={background ?? boardSurface(current)}
+            label={labels.background}
+            disabled={!!fixedBackground}
+            value={fixedBackground ?? background ?? boardSurface(current)}
             defaultOption={{
+              color: boardSurface(current),
               label: "Как в теме",
-              selected: !background,
+              selected: !fixedBackground && !background,
               onSelect: () => updateBackground(),
             }}
             onChange={updateBackground}
           />
         </div>
-        {failedBoard && (
+        {fixedBackground && <p className="color-settings-note">Фон доски задан в .mir</p>}
+        {failedBoard && !fixedBackground && (
           <p className="color-settings-error" role="alert">
             Не удалось сохранить цвет фона доски в браузере.
           </p>
         )}
       </fieldset>
-      <fieldset className="appearance-settings">
-        <legend>Проводник</legend>
+      <fieldset className="appearance-settings" hidden={matches && !matches("modified")}>
+        <legend>{labels.explorer}</legend>
         <label className="appearance-choice">
           <input
             type="checkbox"
@@ -100,7 +129,7 @@ export default function AppearanceSettings() {
               setFailedDate(!saveModifiedTime(event.target.checked))
             }
           />
-          <span>Показывать дату изменения файлов и папок</span>
+          <span>{labels.modified}</span>
         </label>
         {failedDate && (
           <p className="color-settings-error" role="alert">

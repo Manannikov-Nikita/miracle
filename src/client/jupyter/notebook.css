@@ -162,7 +162,13 @@
   height: 25px;
   color: var(--accent);
 }
-.jupyter-cell textarea {
+.jupyter-find-source {
+  margin: 0;
+  padding: 9px 11px;
+  white-space: pre-wrap;
+}
+.jupyter-cell textarea,
+.jupyter-find-source {
   display: block;
   width: 100%;
   resize: none;

@@ -221,6 +221,98 @@ describe("shape transform gestures in the board workspace", () => {
     );
   }
 
+  it("disables the whole batch when an agent locks one of the selected objects", async () => {
+    await open();
+    await act(async () => flow.props.onNodesChange?.([
+      { type: "select", id: "shape", selected: true },
+      { type: "select", id: "note", selected: true },
+    ]));
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Общие свойства"]')!.click());
+    const color = () => host.querySelector<HTMLInputElement>('[aria-label="HEX · Текст"]')!;
+    expect(color().disabled).toBe(false);
+    await lock("note");
+    expect(color().disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="Цвет · Обводка"]')!.disabled).toBe(true);
+    await act(async () => project.emit({ id: 11, type: "agent.work", data: { locks: [] } }));
+    expect(color().disabled).toBe(false);
+    await expectNoHistory();
+  });
+
+  it.each([false, true])(
+    "applies each shared shape property to the whole selection in one undo step (saved group: %s)",
+    async (grouped) => {
+      const membership = grouped ? { groupId: "pair" } : {};
+      boards[0].document.nodes = [
+        {
+          ...membership, id: "box", type: "artifact", position: { x: 10, y: 20 }, width: 200, height: 100,
+          data: {
+            kind: "shape", title: "First", text: "Alpha",
+            shape: {
+              type: "rectangle", rotation: 30, fill: "#123456", stroke: "#005599",
+              strokeWidth: 1, strokeStyle: "dashed", fontSize: 16, bold: true,
+            },
+          },
+        },
+        {
+          ...membership, id: "oval", type: "artifact", position: { x: 320, y: 90 }, width: 140, height: 72,
+          data: {
+            kind: "shape", title: "Second", text: "Beta",
+            shape: {
+              type: "ellipse", opacity: 0.6, fill: "#ffeedc", stroke: "#992200",
+              strokeWidth: 3, fontSize: 24, italic: true, textAlign: "right",
+            },
+          },
+        },
+        boards[0].document.nodes[0],
+      ];
+      const original = structuredClone(boards[0].document.nodes);
+      await open();
+      const ids = grouped ? ["box"] : ["box", "oval"];
+      await act(async () => flow.props.onNodesChange?.(
+        ids.map(id => ({ type: "select", id, selected: true })),
+      ));
+      const properties = host.querySelector<HTMLButtonElement>('button[aria-label="Свойства"]')!;
+      expect(properties.disabled).toBe(false);
+      await act(async () => properties.click());
+      const inspector = host.querySelector('aside[aria-label="Общие свойства"]');
+      expect(inspector).not.toBeNull();
+      expect(inspector!.querySelector('[aria-label="Цвет · Обводка"]')?.getAttribute("aria-description"))
+        .toBe("Разные цвета");
+      expect(inspector!.querySelector<HTMLInputElement>('[aria-label="HEX · Обводка"]')?.value).toBe("");
+      expect(inspector!.querySelector('[aria-label="Жирный"]')?.getAttribute("aria-pressed")).toBe("mixed");
+      const edit = async (label: string, value: string) => {
+        const input = inspector!.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+        await act(async () => {
+          input.focus();
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await act(async () => input.blur());
+      };
+      await edit("Толщина обводки", "5");
+      await edit("Размер текста", "32");
+      await act(async () => project.prepare());
+      const withStroke = structuredClone(original);
+      for (const shape of withStroke.slice(0, 2)) shape.data.shape!.strokeWidth = 5;
+      const withText = structuredClone(withStroke);
+      for (const shape of withText.slice(0, 2)) shape.data.shape!.fontSize = 32;
+      expect(boards[0].document.nodes).toEqual(withText);
+
+      const expectShapes = (expected: BoardNode[]) => {
+        for (const item of expected) expect(node(item.id).data.shape).toEqual(item.data.shape);
+      };
+      await history();
+      expectShapes(withStroke);
+      await history();
+      expectShapes(original);
+      await history(true);
+      expectShapes(withStroke);
+      await history(true);
+      expectShapes(withText);
+    },
+  );
+
   it.each(["rectangle", "line"] as const)(
     "batches several %s rotation previews into one saved undo and redo step",
     async (type) => {

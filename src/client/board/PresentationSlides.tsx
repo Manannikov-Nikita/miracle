@@ -30,6 +30,7 @@ import {
   presentationBackground,
 } from "../../shared/presentation";
 import type { AgentEntityWork } from "../../shared/agent-work";
+import { useAnimationsEnabled } from "../appearance";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { slideWork } from "./agent-work";
 import { PresentationGridSettings } from "./PresentationGrid";
@@ -207,6 +208,7 @@ export default function PresentationSlides({
     dragSlide.current = null;
     setPreviewOrder(null);
   };
+  const animationsEnabled = useAnimationsEnabled();
   const previousPositions = useRef(new Map<string, DOMRect>());
   const animations = useRef(new Map<string, Animation>());
   const [menuSlide, setMenuSlide] = useState<string | null>(null);
@@ -235,7 +237,7 @@ export default function PresentationSlides({
     previousPositions.current = new Map();
     for (const animation of animations.current.values()) animation.cancel();
     animations.current.clear();
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    if (!animationsEnabled || !before.size) return;
     for (const item of Array.from(listRef.current?.children ?? [])) {
       if (!(item instanceof HTMLElement)) continue;
       const id = item.dataset.slideId!;
@@ -256,7 +258,7 @@ export default function PresentationSlides({
           ),
         );
     }
-  }, [displayedSlides]);
+  }, [displayedSlides, animationsEnabled]);
   const previewAt = (clientX: number, clientY: number) => {
     const drag = currentDrag();
     const list = listRef.current;
@@ -275,12 +277,14 @@ export default function PresentationSlides({
     if (targetIndex === drag.order.indexOf(drag.id)) return;
     const next = drag.order.filter((id) => id !== drag.id);
     next.splice(targetIndex, 0, drag.id);
-    previousPositions.current = new Map(
-      items.map((item) => [
-        item.dataset.slideId!,
-        item.getBoundingClientRect(),
-      ]),
-    );
+    if (animationsEnabled && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      previousPositions.current = new Map(
+        items.map((item) => [
+          item.dataset.slideId!,
+          item.getBoundingClientRect(),
+        ]),
+      );
+    }
     drag.order = next;
     setPreviewOrder(next);
   };

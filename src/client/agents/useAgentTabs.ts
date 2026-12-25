@@ -7,8 +7,12 @@ import {
   type SetStateAction,
 } from "react";
 import type { AgentChat, AgentTurn } from "../../shared/agents";
+import type { TabStatus } from "../components/TabStatus";
 import {
+  canSplitPane,
+  chatPanes,
   isChatPane,
+  neighborPane,
   openBeside,
   orderedPanes,
   panesInTabGroup,
@@ -16,6 +20,7 @@ import {
   setPaneVisible,
   type ChatPane,
   type Pane,
+  type PaneEdge,
   type PaneView,
 } from "../workspace-panes";
 
@@ -49,8 +54,6 @@ type AgentTabs = {
 };
 
 const recentLimit = 5;
-const slots: ChatPane[] = ["chat", "chat2"];
-const other = (slot: ChatPane) => (slot === "chat" ? "chat2" : "chat");
 const emptyCatalog: AgentCatalog = {
   chats: [],
   activeTurns: [],
@@ -89,7 +92,7 @@ export function readAgentTabs(saved: unknown, view: PaneView): AgentTabs {
       });
     }
   }
-  for (const slot of slots) {
+  for (const slot of chatPanes) {
     const group = tabs.filter((t) => t.slot === slot);
     const current =
       group.find((t) => t.key === data?.selected?.[slot]) ?? group[0];
@@ -152,7 +155,7 @@ type OpenChat = {
   profileId?: string;
   target?: Pane;
   beside?: boolean;
-  edge?: "left" | "right";
+  edge?: PaneEdge;
 };
 
 export function useAgentTabs(
@@ -167,8 +170,20 @@ export function useAgentTabs(
     recentlyClosed: [],
   });
   const [catalog, setCatalog] = useState<AgentCatalog>(emptyCatalog);
-  const [host, setHost] = useState<HTMLDivElement | null>(null);
-  const [secondHost, setSecondHost] = useState<HTMLDivElement | null>(null);
+  // The catalog only contains active turns. Each mounted chat owns its unread
+  // outcome, which must follow the tab across columns but never be persisted.
+  const [statuses, setStatuses] = useState<Map<string, TabStatus>>(() => new Map());
+  const reportStatus = useCallback((key: string, status?: TabStatus) => {
+    setStatuses(current => {
+      const previous = current.get(key);
+      if (previous?.state === status?.state && previous?.label === status?.label)
+        return current;
+      const next = new Map(current);
+      if (status) next.set(key, { state: status.state, label: status.label });
+      else next.delete(key);
+      return next;
+    });
+  }, []);
   const handles = useRef(new Map<string, AgentHandle>());
   const [focus, setFocus] = useState<{
     key: string;
@@ -227,18 +242,32 @@ export function useAgentTabs(
       key ? t.key === key : !!chatId && t.chatId === chatId,
     );
     if (key && !found) return;
-    const anchor = target ?? view.focusedPane ?? panes[0];
-    const neighbor = anchor && groupSlot(anchor);
-    const adjacent = beside || !!edge;
+    const anchor = target
+      ? panes.find((pane) => panesInTabGroup(view, pane).includes(target))
+      : view.focusedPane ?? panes[0];
+    if (target && !anchor) return;
+    // “New chat beside” first uses the existing neighboring strip. A drop
+    // on an edge, in contrast, always requests a separate pane.
+    const neighbor = anchor && neighborPane(view, anchor);
+    const split = edge ?? (beside && !neighbor ? "right" : undefined);
+    if (anchor && split && !canSplitPane(view, anchor, split)) return;
+    const strip = beside ? neighbor : anchor;
     const source = found?.slot;
-    const single = source && tabs.filter((t) => t.slot === source).length === 1;
-    let destination: ChatPane;
-    if (!adjacent && !target && source && shown.includes(source))
+    // A lone tab can carry its slot with it. Other tabs in the same strip
+    // must keep their slot, selection and live subscriptions.
+    const available =
+      source && !tabs.some((tab) => tab !== found && tab.slot === source)
+        ? source
+        : chatPanes.find((slot) => !shown.includes(slot) && !selected[slot]) ??
+          chatPanes.find((slot) => !shown.includes(slot));
+    let destination: ChatPane | undefined;
+    if (split) destination = available;
+    else if (target || beside)
+      destination = (strip && groupSlot(strip)) ?? available;
+    else if (source && shown.includes(source))
       destination = source;
-    else if (adjacent && neighbor) destination = other(neighbor);
-    else if (target && !adjacent && !neighbor && shown.length)
-      destination = single && source ? source : other(shown[0]);
-    else destination = neighbor ?? shown[0] ?? source ?? "chat";
+    else destination = (anchor && groupSlot(anchor)) ?? shown[0] ?? source ?? available;
+    if (!destination) return;
     const item: AgentTab = found
       ? { ...found, slot: destination }
       : {
@@ -269,13 +298,11 @@ export function useAgentTabs(
     if (!docked) rememberView();
     let result = view;
     const owner = panes.find((p) => groupSlot(p) === destination);
-    const opposite = panes.find((p) => p !== anchor);
     if (!anchor) result = { mode: destination, focusedPane: destination };
-    else if (edge || (target && !adjacent))
-      result = placePaneTab(view, destination, anchor, edge);
+    else if (split) result = placePaneTab(view, destination, anchor, split);
+    else if ((target || beside) && strip)
+      result = placePaneTab(view, destination, strip);
     else if (owner) result = placePaneTab(view, destination, owner);
-    else if (opposite && (adjacent || neighbor))
-      result = placePaneTab(view, destination, opposite);
     else result = openBeside(view, anchor, destination);
     if (source && source !== destination && !next.selected[source])
       result = setPaneVisible(result, source, false);
@@ -331,12 +358,6 @@ export function useAgentTabs(
       ? "Чат с агентом " + tab.number
       : "Чат с агентом";
   }
-  function status(tab: AgentTab): "running" | "waiting" | undefined {
-    const value = catalog.activeTurns.find(
-      (turn) => turn.chatId === tab.chatId,
-    )?.status;
-    return value === "running" || value === "waiting" ? value : undefined;
-  }
   function openComposer() {
     if (currentPane && selected[currentPane]) {
       handles.current.get(selected[currentPane]!)?.open(true);
@@ -348,7 +369,8 @@ export function useAgentTabs(
     tabs,
     selected,
     title,
-    status,
+    status: (tab: AgentTab) => statuses.get(tab.key),
+    reportStatus,
     catalog,
     setCatalog,
     handles,
@@ -362,10 +384,6 @@ export function useAgentTabs(
     currentPane,
     floating,
     openComposer,
-    host,
-    secondHost,
-    setHost,
-    setSecondHost,
     restore(saved: unknown, view: PaneView) {
       setCatalog(emptyCatalog);
       setLayout(readAgentTabs(saved, view));

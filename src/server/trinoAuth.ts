@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHmac, generateKeySync, randomUUID, scrypt } from "node:crypto";
 import type { EngineConnection } from "./connectors.js";
 import { ConnectionDiagnosticError } from "./connectionErrors.js";
 import { createTrinoTransport, type TrinoResponse } from "./trinoTransport.js";
@@ -31,22 +31,6 @@ const expiredError = () =>
     "Вход в Trino отменён или время ожидания истекло. Начните вход заново.",
     "TRINO_AUTH_EXPIRED",
   );
-function fingerprint(c: EngineConnection) {
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        c.engine,
-        c.url,
-        c.username,
-        c.password,
-        c.catalog || "",
-        c.schema || "",
-        Boolean(c.trino?.externalAuthentication),
-        c.trino?.tls?.caCert || "",
-      ]),
-    )
-    .digest("hex");
-}
 function safeUrl(value: string, coordinator?: string) {
   let url: URL;
   try {
@@ -145,10 +129,43 @@ async function jsonBody(
 export class TrinoAuthManager {
   private readonly tokens = new Map<string, string>();
   private readonly sessions = new Map<string, Session>();
+  readonly #fingerprintKey = generateKeySync("hmac", { length: 256 });
   private closed = false;
 
-  context(c: EngineConnection, scope: string): TrinoAuthContext {
-    const key = `${scope}:${fingerprint(c)}`;
+  private settingsKey(c: EngineConnection) {
+    return createHmac("sha256", this.#fingerprintKey)
+      .update(
+        JSON.stringify([
+          c.engine,
+          c.url,
+          c.username,
+          c.catalog || "",
+          c.schema || "",
+          Boolean(c.trino?.externalAuthentication),
+          c.trino?.tls?.caCert || "",
+        ]),
+      )
+      .digest("hex");
+  }
+
+  // External auth doesn't send a Basic password, but a change to an existing
+  // password must still invalidate its token. Use a manager- and profile-bound
+  // salt, and keep password derivation off the event loop.
+  private async fingerprint(c: EngineConnection) {
+    const salt = this.settingsKey(c);
+    if (!c.password || !c.trino?.externalAuthentication) return salt;
+    return new Promise<string>((resolve, reject) => {
+      scrypt(JSON.stringify(c.password), salt, 32, (error, key) => {
+        if (error) reject(error);
+        else resolve(key.toString("hex"));
+      });
+    });
+  }
+
+  async context(c: EngineConnection, scope: string): Promise<TrinoAuthContext> {
+    return this.tokenContext(`${scope}:${await this.fingerprint(c)}`);
+  }
+  private tokenContext(key: string): TrinoAuthContext {
     return {
       getToken: () => (this.closed ? undefined : this.tokens.get(key)),
       rejectToken: (token) => {
@@ -159,27 +176,39 @@ export class TrinoAuthManager {
       },
     };
   }
-  sessionContext(
+  async sessionContext(
     c: EngineConnection,
     id: string,
     scope?: string,
-  ): TrinoAuthContext {
-    const session = this.matchingSession(c, id, scope);
-    return this.context(c, session.scope);
-  }
-  private matchingSession(c: EngineConnection, id: string, scope?: string) {
+  ) {
+    if (!this.sessions.has(id)) throw expiredError();
+    const fingerprint = await this.fingerprint(c);
     const session = this.sessions.get(id);
     if (
       !session ||
       session.status !== "authenticated" ||
-      session.fingerprint !== fingerprint(c) ||
+      session.fingerprint !== fingerprint ||
       (!session.scope.startsWith("draft:") && session.scope !== scope)
     )
       throw expiredError();
-    return session;
+    const key = session.key;
+    const assertCurrent = () => {
+      this.ensureActive(session);
+      if (session.key !== key) throw expiredError();
+    };
+    return {
+      ...this.tokenContext(key),
+      // Another save can claim a draft while this caller is awaiting verification.
+      assertCurrent,
+      promote: (target: string) => {
+        assertCurrent();
+        if (!session.scope.startsWith("draft:") && session.scope !== target)
+          throw expiredError();
+        this.promote(session, target);
+      },
+    };
   }
-  promote(c: EngineConnection, id: string, scope: string) {
-    const session = this.matchingSession(c, id, scope);
+  private promote(session: Session, scope: string) {
     const token = this.tokens.get(session.key);
     const nextKey = `${scope}:${session.fingerprint}`;
     if (token) this.tokens.set(nextKey, token);
@@ -199,9 +228,9 @@ export class TrinoAuthManager {
         this.tokens.delete(key);
   }
   changed(a: EngineConnection, b: EngineConnection) {
-    return fingerprint(a) !== fingerprint(b);
+    return a.password !== b.password || this.settingsKey(a) !== this.settingsKey(b);
   }
-  async start(c: EngineConnection, savedScope?: string) {
+  async start(c: EngineConnection, savedScope?: string, assertCurrent?: () => void) {
     if (this.closed) throw expiredError();
     if (
       c.engine !== "trino" ||
@@ -212,14 +241,16 @@ export class TrinoAuthManager {
         "Выберите внешнюю авторизацию Trino и HTTPS.",
         "TRINO_AUTH_CONFIG",
       );
+    const fp = await this.fingerprint(c);
+    if (this.closed) throw expiredError();
+    assertCurrent?.();
     if (this.sessions.size >= 32)
       throw new ConnectionDiagnosticError(
         "Завершите или отмените предыдущие попытки входа в Trino.",
         "TRINO_AUTH_BUSY",
       );
     const id = randomUUID(),
-      scope = savedScope || `draft:${id}`,
-      fp = fingerprint(c);
+      scope = savedScope || `draft:${id}`;
     const key = `${scope}:${fp}`;
     for (const old of this.sessions.values())
       if (old.key === key) this.cancel(old.id);
@@ -230,7 +261,7 @@ export class TrinoAuthManager {
       scope,
       key,
       fingerprint: fp,
-      connection: { ...c, trinoAuth: undefined },
+      connection: { ...c, password: "", trinoAuth: undefined },
       controller: new AbortController(),
       timer,
       status: "pending",

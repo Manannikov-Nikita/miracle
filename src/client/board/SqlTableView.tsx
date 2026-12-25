@@ -11,6 +11,8 @@ import {
 } from "react";
 import { createGrid, type ColDef, type GridApi } from "ag-grid-community";
 import { tableColumnWidths } from "../../shared/tableTypes";
+import { useRoleColors } from "../colors/role-colors";
+import { resolveTableColors } from "../../shared/board-role-colors";
 import {
   ArrowCounterClockwise,
   ArrowClockwise,
@@ -159,9 +161,10 @@ export default function SqlTableView(props: Props) {
   const slide = !expanded ? frame : null;
   const offset = slide?.start ?? gridOffset;
   const layout = props.layout;
-  const displayed = slide
+  const roles = useRoleColors();
+  const displayed = useMemo(() => slide
     ? { ...layout!, appearance: slide.style.appearance }
-    : layout;
+    : layout && resolveTableColors(layout, roles), [layout, roles, slide]);
   const rangeColumns = useMemo(
     () =>
       spec.columns

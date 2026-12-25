@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Terminal as XTerm } from "@xterm/xterm";
+import { saveAnimations } from "../src/client/appearance";
 
 // Keep xterm's real input processing. A jsdom terminal has no physical screen.
 afterEach(() => {
@@ -55,6 +56,12 @@ it("sends the entire command typed across ticket creation and WebSocket startup,
       root.render(createElement(ProjectTerminal, { active: true })),
     );
     await act(async () => terminal.input("echo ", true));
+    const original = terminal;
+    await act(async () => { saveAnimations(false); });
+    expect(terminal.options.cursorBlink).toBe(false);
+    await act(async () => { saveAnimations(true); });
+    expect(terminal.options.cursorBlink).toBe(true);
+    expect(terminal).toBe(original);
     await act(async () =>
       ticket.resolve(Response.json({ token: "one-use-ticket" })),
     );

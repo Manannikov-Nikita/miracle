@@ -25,6 +25,8 @@ it("keeps the workspace grid across restarts and preserves it after an invalid e
     expect((await app.inject({ url, headers })).json()).toEqual(DEFAULT_PRESENTATION_GRID);
     const saved = await app.inject({ method: "PUT", url, headers, payload: grid });
     expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.headers["content-type"]).toMatch(/^application\/json/);
+    expect(saved.headers["x-content-type-options"]).toBe("nosniff");
     expect(saved.json()).toEqual(grid);
     const invalid = await app.inject({ method: "PUT", url, headers, payload: { ...grid, columns: 24, gutter: 200 } });
     expect(invalid.statusCode).toBe(400);

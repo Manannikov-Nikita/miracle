@@ -1,7 +1,10 @@
-import { X509Certificate, createPrivateKey } from "node:crypto";
+import { createPrivateKey } from "node:crypto";
 import { z } from "zod";
+import { parseCertificateChain } from "./certificate-chain.js";
 import {
   CLICKHOUSE_CERT_MAX_BYTES,
+  CLICKHOUSE_REQUEST_TIMEOUT_MAX,
+  CLICKHOUSE_REQUEST_TIMEOUT_MIN,
 } from "../shared/clickhouse-options.js";
 import { clickHouseSettingError } from "../shared/clickhouse-setting-validation.js";
 import type {
@@ -21,7 +24,7 @@ const material = z
   .optional();
 export const clickhouseOptionsSchema = z
   .object({
-    requestTimeoutMs: z.number().int().min(1000).max(600000).optional(),
+    requestTimeoutMs: z.number().int().min(CLICKHOUSE_REQUEST_TIMEOUT_MIN).max(CLICKHOUSE_REQUEST_TIMEOUT_MAX).optional(),
     compression: z.boolean().optional(),
     settings: z.preprocess((value, ctx) => {
       // z.record omits this own key while copying the record. Reject it before copying.
@@ -81,44 +84,15 @@ export function validateClickHouseConnection(c: ConnectionInput) {
   if (!!tls.clientCert !== !!tls.clientKey)
     throw new Error("Для mTLS нужны сертификат клиента и закрытый ключ вместе");
   try {
-    if (tls.caCert) {
-      const certs = tls.caCert.match(
-        /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g,
-      );
-      if (
-        !certs?.length ||
-        tls.caCert
-          .replace(
-            /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g,
-            "",
-          )
-          .trim()
-      )
-        throw new Error();
-      for (const cert of certs) new X509Certificate(cert);
-    }
+    if (tls.caCert) parseCertificateChain(tls.caCert);
     if (tls.clientCert && tls.clientKey) {
-      const certs = tls.clientCert.match(
-        /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g,
-      );
-      if (
-        !certs?.length ||
-        tls.clientCert
-          .replace(
-            /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g,
-            "",
-          )
-          .trim()
-      )
-        throw new Error();
-      for (const chainCert of certs) new X509Certificate(chainCert);
+      const cert = parseCertificateChain(tls.clientCert);
       if (
         !/^\s*-----BEGIN (PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY)-----[\s\S]*-----END \1-----\s*$/.test(
           tls.clientKey,
         )
       )
         throw new Error();
-      const cert = new X509Certificate(certs[0]);
       if (!cert.checkPrivateKey(createPrivateKey(tls.clientKey)))
         throw new Error();
     }

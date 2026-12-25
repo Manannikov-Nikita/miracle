@@ -1,3 +1,5 @@
+import { Fragment, type KeyboardEvent } from "react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   AlignLeft,
   AlignCenterVertical,
@@ -10,6 +12,8 @@ import {
   BoundingBox,
   PresentationChart,
   SquaresFour,
+  SlidersHorizontal,
+  CaretDown,
 } from "@phosphor-icons/react";
 import type { AlignmentAction } from "./alignment";
 
@@ -44,6 +48,22 @@ const commands = [
   Icon: typeof AlignLeft;
 }[];
 
+function navigateRow(event: KeyboardEvent<HTMLDivElement>) {
+  const { key, currentTarget, target } = event;
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
+  const items = Array.from(currentTarget.querySelectorAll<HTMLElement>(
+    'button:not(:disabled), [role="menuitem"]:not([aria-disabled="true"])',
+  ));
+  if (!items.length) return;
+  const current = items.indexOf(target as HTMLElement);
+  let next = 0;
+  if (key === "End") next = items.length - 1;
+  if (key === "ArrowLeft") next = current <= 0 ? items.length - 1 : current - 1;
+  if (key === "ArrowRight") next = (current + 1) % items.length;
+  event.preventDefault();
+  items[next]?.focus();
+}
+
 export function AlignmentToolbar({
   count,
   onAlign,
@@ -52,6 +72,8 @@ export function AlignmentToolbar({
   locked,
   onGroup,
   onTransfer,
+  onInspect,
+  inspecting,
 }: {
   count: number;
   onAlign: (action: AlignmentAction) => void;
@@ -60,38 +82,30 @@ export function AlignmentToolbar({
   locked: boolean;
   onGroup: (group: boolean) => void;
   onTransfer?: () => void;
+  onInspect?: () => void;
+  inspecting?: boolean;
 }) {
   return (
     <div
       className="board-alignment-toolbar nodrag nopan"
       role="toolbar"
       aria-label="Действия с выбранными блоками"
-      onKeyDown={(event) => {
-        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
-          return;
-        const buttons = Array.from(
-          event.currentTarget.querySelectorAll<HTMLButtonElement>(
-            "button:not(:disabled)",
-          ),
-        );
-        const current = buttons.indexOf(event.target as HTMLButtonElement);
-        if (current < 0) return;
-        event.preventDefault();
-        const next =
-          event.key === "Home"
-            ? 0
-            : event.key === "End"
-              ? buttons.length - 1
-              : (current +
-                  (event.key === "ArrowLeft" ? -1 : 1) +
-                  buttons.length) %
-                buttons.length;
-        buttons[next]?.focus();
-      }}
+      onKeyDown={navigateRow}
     >
       <span className="board-selection-count" aria-live="polite">
         Выбрано: {count}
       </span>
+      {onInspect && (
+        <button
+          type="button"
+          aria-label="Общие свойства"
+          title="Общие свойства"
+          aria-pressed={inspecting}
+          onClick={onInspect}
+        >
+          <SlidersHorizontal size={18} aria-hidden="true" />
+        </button>
+      )}
       {canGroup && (
         <button
           type="button"
@@ -124,24 +138,49 @@ export function AlignmentToolbar({
           <PresentationChart size={18} aria-hidden="true" />
         </button>
       )}
-      {!canUngroup &&
-        commands.map(({ action, label, Icon }, index) => (
-          <button
-            key={action}
-            type="button"
-            aria-label={label}
-            title={label}
-            className={
-              index === 3 || index === 6
-                ? "board-alignment-separated"
-                : undefined
-            }
-            disabled={index >= 6 && count < 3}
-            onClick={() => onAlign(action)}
+      {!canUngroup && (
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger
+            className="board-alignment-trigger"
+            aria-label="Выравнивание"
+            title="Выравнивание"
           >
-            <Icon size={18} aria-hidden="true" />
-          </button>
-        ))}
+            <AlignLeft size={18} aria-hidden="true" />
+            <CaretDown size={12} aria-hidden="true" />
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              className="dropdown-menu board-alignment-menu nodrag nopan nowheel nokey"
+              aria-label="Выравнивание"
+              aria-orientation="horizontal"
+              align="end"
+              sideOffset={10}
+              collisionPadding={8}
+              onKeyDown={event => {
+                event.stopPropagation();
+                navigateRow(event);
+              }}
+            >
+              {commands.map(({ action, label, Icon }) => (
+                <Fragment key={action}>
+                  {(action === "top" || action === "distribute-x") && (
+                    <DropdownMenu.Separator aria-orientation="vertical" />
+                  )}
+                  <DropdownMenu.Item
+                    aria-label={label}
+                    title={label}
+                    textValue={label}
+                    disabled={action.startsWith("distribute-") && count < 3}
+                    onSelect={() => onAlign(action)}
+                  >
+                    <Icon size={17} aria-hidden="true" />
+                  </DropdownMenu.Item>
+                </Fragment>
+              ))}
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+      )}
     </div>
   );
 }

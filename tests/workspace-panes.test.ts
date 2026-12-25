@@ -4,6 +4,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import App from "../src/client/App";
 import { saveCanvasTabs } from "../src/client/canvas-tabs";
+import type { CanvasHandle } from "../src/client/canvas-workspace";
 import { api } from "../src/client/api";
 import type { SqlSourceRequest } from "../src/client/components/SqlWorkspace";
 import type { SqlWorkspaceColumns } from "../src/client/components/sql-column-layout";
@@ -14,6 +15,7 @@ const captured = vi.hoisted(() => ({
   sourceToOpen: null as SqlSourceRequest | null,
   workspaceId: "",
   editorVisible: undefined as boolean | undefined,
+  flushCanvas: vi.fn(async (_id: string) => {}),
 }));
 
 vi.mock("../src/client/api", () => ({
@@ -73,6 +75,8 @@ vi.mock("../src/client/components/SqlWorkspace", async () => {
       useEffect(() => {
         reportCount?.(0, 1);
         reportCount?.(1, 0);
+        reportCount?.(2, 0);
+        reportCount?.(3, 0);
       }, [workspaceId, reportCount]);
       return createElement(
         "section",
@@ -93,15 +97,26 @@ vi.mock("../src/client/components/SqlWorkspace", async () => {
   };
 });
 vi.mock("../src/client/board/BoardWorkspace", async () => {
-  const { createElement } = await import("react");
+  const { createElement, useLayoutEffect } = await import("react");
+  const { useCanvasWorkspace } = await import("../src/client/canvas-workspace");
   return {
     default: ({
       kind = "board",
       active,
+      documentId,
     }: {
       kind?: "board" | "presentation";
       active?: boolean;
+      documentId?: string;
     }) => {
+      const workspace = useCanvasWorkspace();
+      useLayoutEffect(() => {
+        if (!documentId) return;
+        return workspace?.register(kind, {
+          destination: () => ({ kind, boardId: documentId }),
+          flush: () => captured.flushCanvas(documentId),
+        } as CanvasHandle, documentId);
+      }, [workspace, kind, documentId]);
       return createElement("section", {
         "data-testid": kind + "-content",
         "data-active": active,
@@ -296,10 +311,13 @@ describe("independent workspace panes on desktop", () => {
     const trigger = pane(name)
       .closest(".pane-host")!
       .querySelector<HTMLElement>('[aria-label^="Действия колонки"]')!;
-    const option = (await menuItems(trigger)).find(
-      (item) => item.textContent === "Скрыть колонку",
+    await choose(trigger, "Скрыть колонку");
+  }
+  async function choose(menu: string | HTMLElement, label: string) {
+    const option = (await menuItems(menu)).find(
+      (item) => item.textContent?.trim() === label,
     );
-    expect(option).toBeDefined();
+    expect(option, label).toBeDefined();
     await act(async () => option!.click());
     await settle();
   }
@@ -401,6 +419,7 @@ describe("independent workspace panes on desktop", () => {
     source: HTMLElement,
     target: HTMLElement,
     clientX?: number,
+    clientY?: number,
   ) {
     const entries = new Map<string, string>();
     const dataTransfer = {
@@ -414,20 +433,23 @@ describe("independent workspace panes on desktop", () => {
         return entries.get(type) ?? "";
       },
     };
+    function dispatch(type: string, element: HTMLElement) {
+      const event = new MouseEvent(type, {
+        bubbles: true, cancelable: true, clientX, clientY,
+      });
+      Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+      element.dispatchEvent(event);
+    }
     await act(async () => {
-      for (const [type, element] of [
-        ["dragstart", source],
-        ["drop", target],
-      ] as const) {
-        const event = new MouseEvent(type, {
-          bubbles: true,
-          cancelable: true,
-          clientX,
-        });
-        Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
-        element.dispatchEvent(event);
-      }
+      dispatch("dragstart", source);
+      dispatch("dragover", target);
     });
+    const preview = target.closest<HTMLElement>(".pane-host")?.dataset.dropTarget;
+    await act(async () => {
+      dispatch("drop", target);
+      dispatch("dragend", source);
+    });
+    return preview;
   }
 
   it("restores canvases from the empty workspace and splits their grouped tabs at a column edge", async () => {
@@ -754,6 +776,140 @@ describe("independent workspace panes on desktop", () => {
     });
   }
 
+  function expectColumns(columns: string[][], focused?: string) {
+    const mounted = [...host.querySelectorAll<HTMLElement>(".workspace-cell .pane-host:not([inert])")];
+    expect(mounted.map(element => element.dataset.pane)).toEqual(columns.flat());
+    const layout = JSON.parse(localStorage.getItem(viewKey)!);
+    if (columns.some(column => column.length > 1)) {
+      expect(layout.paneMode).toBe("grid");
+      expect(layout.columns).toEqual(columns);
+    }
+    expect(host.querySelectorAll(".main-split .resize-separator.vertical"))
+      .toHaveLength(columns.length - 1);
+    expect(host.querySelectorAll(".main-split .resize-separator.horizontal"))
+      .toHaveLength(columns.filter(column => column.length > 1).length);
+    if (focused) {
+      expect(layout.focusedPane).toBe(focused);
+      expect(mounted.filter(element => element.querySelector('[data-active-column="true"][data-file-destination]'))
+        .map(element => element.dataset.pane)).toEqual([focused]);
+    }
+  }
+
+  it("cycles visible panes in column order with both shifted brackets, wrapping at each end", async () => {
+    await render("sql");
+    const cycle = async (key: string) => {
+      const event = new KeyboardEvent("keydown", { key, metaKey: true, shiftKey: true, bubbles: true, cancelable: true });
+      await act(async () => { document.activeElement!.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    expect(await cycle("]")).toBe(false);
+    await choose("Вид и раскладка", "Четыре окна");
+    const grid = [["sql", "quaternary"], ["secondary", "tertiary"]];
+    for (const [key, pane] of [
+      ["[", "tertiary"], ["}", "sql"], ["]", "quaternary"], ["}", "secondary"], ["{", "quaternary"],
+    ]) {
+      expect(await cycle(key)).toBe(true);
+      expectColumns(grid, pane);
+      expect(document.activeElement?.closest<HTMLElement>(".pane-host")?.dataset.pane).toBe(pane);
+    }
+  });
+
+  it("extends a reversed legacy pair to three and four windows and restores the lower editor's focus", async () => {
+    localStorage.setItem(viewKey, JSON.stringify({
+      paneMode: "split", reversed: true, focusedPane: "sql", explorer: null,
+    }));
+    await act(async () => root.render(createElement(App)));
+    await settle();
+    expectColumns([["board"], ["sql"]], "sql");
+    const editor = sqlDraft();
+    await editSqlDraft("select 'grid draft'");
+    await choose("Вид и раскладка", "Три окна");
+    expectColumns([["board"], ["sql", "secondary"]], "sql");
+    await choose("Вид и раскладка", "Четыре окна");
+    const grid = [["board", "tertiary"], ["sql", "secondary"]];
+    expectColumns(grid, "sql");
+    expect(sqlDraft()).toBe(editor);
+    expect(editor.value).toBe("select 'grid draft'");
+    const lower = host.querySelector<HTMLElement>('[data-pane="secondary"] .workspace-empty-cell')!;
+    await act(async () => {
+      lower.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    expectColumns(grid, "secondary");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(createElement(App)));
+    await settle();
+    expectColumns(grid, "secondary");
+    expect(host.querySelectorAll(".workspace-cell .workspace-empty-cell")).toHaveLength(2);
+    await choose("Действия колонки: Второй редактор", "Скрыть колонку");
+    expectColumns([["board", "tertiary"], ["sql"]]);
+    await choose("Действия колонки: Третий редактор", "Скрыть колонку");
+    expectColumns([["board"], ["sql"]]);
+    expect(JSON.parse(localStorage.getItem(viewKey)!)).toMatchObject({ paneMode: "split", reversed: true });
+  });
+
+  it("splits right and down from the column menu without remounting the draft or allowing a fifth cell", async () => {
+    await render("sql");
+    const editor = sqlDraft();
+    await editSqlDraft("select 123");
+    await choose("Действия колонки: Редактор", "Разделить вправо");
+    expectColumns([["sql"], ["secondary"]], "secondary");
+    await choose("Действия колонки: Редактор", "Разделить вниз");
+    expectColumns([["sql", "tertiary"], ["secondary"]], "tertiary");
+    await choose("Действия колонки: Второй редактор", "Разделить вниз");
+    expectColumns([["sql", "tertiary"], ["secondary", "quaternary"]], "quaternary");
+    const actions = await menuItems("Действия колонки: Четвёртый редактор");
+    expect(actions.some(item => item.textContent?.includes("Разделить"))).toBe(false);
+    const hide = actions.find(item => item.textContent?.trim() === "Скрыть колонку")!;
+    await act(async () => hide.click());
+    await settle();
+    expectColumns([["sql", "tertiary"], ["secondary"]]);
+    expect(sqlDraft()).toBe(editor);
+    expect(editor.value).toBe("select 123");
+  });
+
+  it("restores the same three empty cells and SQL draft after maximizing the editor", async () => {
+    await render("sql");
+    const editor = sqlDraft();
+    await editSqlDraft("select 'keep'");
+    await choose("Вид и раскладка", "Четыре окна");
+    const grid = [["sql", "quaternary"], ["secondary", "tertiary"]];
+    expectColumns(grid, "sql");
+    expect(host.querySelectorAll(".workspace-cell .workspace-empty-cell")).toHaveLength(3);
+    await choose("Действия колонки: Редактор", "Развернуть редактор");
+    expectColumns([["sql"]]);
+    await choose("Действия колонки: Редактор", "Вернуть колонки");
+    expectColumns(grid, "sql");
+    expect(host.querySelectorAll(".workspace-cell .workspace-empty-cell")).toHaveLength(3);
+    expect(sqlDraft()).toBe(editor);
+    expect(editor.value).toBe("select 'keep'");
+  });
+
+  it("previews a bottom-edge drop, splits a grouped tab under its neighbor and closes it back to a pair", async () => {
+    await render("split");
+    const editor = sqlDraft();
+    await editSqlDraft("select 456");
+    await preset("Доска и презентация");
+    await dragTo(documentTab("План запуска"), pane("board"));
+    await act(async () => documentTab("Расходы").click());
+    await preset("Редактор и доска");
+    const board = pane("board");
+    const column = board.closest<HTMLElement>(".pane-host")!;
+    vi.spyOn(column, "getBoundingClientRect").mockReturnValue(new DOMRect(490, 60, 480, 640));
+    const preview = await dragTo(documentTab("План запуска"), board, 730, 665);
+    expect(preview).toBe("bottom");
+    expect(column.dataset.dropTarget).toBeUndefined();
+    expectColumns([["sql"], ["board", "presentation"]], "presentation");
+    expect(documentTab("План запуска").getAttribute("aria-selected")).toBe("true");
+    expect(documentTab("Расходы").getAttribute("aria-selected")).toBe("true");
+    await click("Закрыть вкладку План запуска");
+    expect(captured.flushCanvas).toHaveBeenCalledWith("presentation-example");
+    expectColumns([["sql"], ["board"]]);
+    expect(pane("board")).toBe(board);
+    expect(sqlDraft()).toBe(editor);
+    expect(editor.value).toBe("select 456");
+  });
+
   it("swaps columns from the menu without losing the mounted draft and restores their order", async () => {
     await render("split");
     const editor = pane("sql");
@@ -894,13 +1050,6 @@ describe("independent workspace panes on desktop", () => {
 
   it("keeps the editor and board hidden when the user closes the last chat column after reload", async () => {
     await render("split");
-    async function choose(menu: string, label: string) {
-      const item = (await menuItems(menu)).find(
-        (item) => item.textContent === label,
-      );
-      expect(item).toBeDefined();
-      await act(async () => item!.click());
-    }
     const dock = () => choose("Вид и раскладка", "Открыть чат в колонке");
     const undock = () =>
       choose("Действия колонки: Чат с агентом", "Скрыть колонку");

@@ -59,22 +59,25 @@ const stages = [
   "Агент переносит вывод на слайд. Каждая точка на нём — одна проданная квартира.",
 ];
 
-export function useInView(ref: RefObject<HTMLElement | null>) {
+export function useInView(ref: RefObject<HTMLElement | null>, threshold = 0) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     let inView = false;
     const update = () => setVisible(inView && !document.hidden);
-    const observer = new IntersectionObserver(([entry]) => {
-      inView = entry.isIntersecting;
-      update();
-    });
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        inView = entry.isIntersecting && entry.intersectionRatio >= threshold;
+        update();
+      },
+      { threshold },
+    );
     observer.observe(ref.current!);
     document.addEventListener("visibilitychange", update);
     return () => {
       observer.disconnect();
       document.removeEventListener("visibilitychange", update);
     };
-  }, [ref]);
+  }, [ref, threshold]);
   return visible;
 }
 
@@ -129,14 +132,12 @@ export function Viewer({
   );
 }
 
-function Screen({
-  step,
-  time,
-  pipeline,
+export function DemoScreen({
+  label,
+  children,
 }: {
-  step: number;
-  time: number;
-  pipeline: boolean;
+  label: string;
+  children: ReactNode;
 }) {
   const screen = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -149,38 +150,27 @@ function Screen({
     return () => observer.disconnect();
   }, []);
   return (
-    <div
-      ref={screen}
-      className="demo-screen"
-      role="img"
-      aria-label={pipeline ? stages[step] : tools[step].caption}
-    >
-      <Workspace step={step} time={time} pipeline={pipeline} />
+    <div ref={screen} className="demo-screen" role="img" aria-label={label}>
+      {children}
     </div>
   );
 }
 
-export function Showcase({ pipeline = false }: { pipeline?: boolean }) {
-  const id = pipeline ? "pipeline" : "tour";
-  const duration = pipeline ? 4.7 : 8;
-  const ref = useRef<HTMLDivElement>(null);
-  const visible = useInView(ref);
+export function useDemoPlayback(
+  visible: boolean,
+  duration: number,
+  count = 1,
+  manual = false,
+) {
   const reduce = useReducedMotion();
   const [paused, pause] = useState(reduce);
-  const [focus, setFocus] = useState(false);
-  const [manual, setManual] = useState(false);
   const [position, setPosition] = useState(reduce ? 0.94 : 0);
-  const step = Math.floor(position);
-  const time = position - step;
   useEffect(() => {
     if (reduce) {
       pause(true);
       setPosition((p) => Math.floor(p) + 0.94);
     }
   }, [reduce]);
-  useEffect(() => {
-    if (visible) void loadNotebook();
-  }, [visible]);
   useEffect(() => {
     if (paused || !visible) return;
     let last = 0;
@@ -192,14 +182,72 @@ export function Showcase({ pipeline = false }: { pipeline?: boolean }) {
         last = now;
         setPosition((p) => {
           const next = p + Math.min(dt, 100) / (duration * 1000);
-          return manual ? Math.floor(p) + (next % 1) : next % tools.length;
+          return manual ? Math.floor(p) + (next % 1) : next % count;
         });
       }
       frame = requestAnimationFrame(tick);
     }
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [duration, manual, paused, visible]);
+  }, [duration, manual, paused, visible, count]);
+
+  return { paused, pause, position, setPosition };
+}
+
+export function DemoControls({
+  paused,
+  toggle,
+  replay,
+  expand,
+}: {
+  paused: boolean;
+  toggle: () => void;
+  replay: () => void;
+  expand?: () => void;
+}) {
+  return (
+    <div className="demo-controls">
+      <button
+        className="control"
+        aria-label={paused ? "Воспроизвести" : "Пауза"}
+        onClick={toggle}
+      >
+        {paused ? <Play weight="fill" /> : <Pause weight="fill" />}
+      </button>
+      <button className="control" aria-label="Повторить" onClick={replay}>
+        <ArrowClockwise />
+      </button>
+      {expand && (
+        <button
+          className="control"
+          aria-label="Увеличить демонстрацию"
+          onClick={expand}
+        >
+          <ArrowsOut />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function Showcase({ pipeline = false }: { pipeline?: boolean }) {
+  const id = pipeline ? "pipeline" : "tour";
+  const duration = pipeline ? 4.7 : 8;
+  const ref = useRef<HTMLDivElement>(null);
+  const visible = useInView(ref);
+  const [focus, setFocus] = useState(false);
+  const [manual, setManual] = useState(false);
+  const { paused, pause, position, setPosition } = useDemoPlayback(
+    visible,
+    duration,
+    tools.length,
+    manual,
+  );
+  const step = Math.floor(position);
+  const time = position - step;
+  useEffect(() => {
+    if (visible) void loadNotebook();
+  }, [visible]);
 
   function select(index: number) {
     const bounds = ref.current?.getBoundingClientRect();
@@ -209,36 +257,21 @@ export function Showcase({ pipeline = false }: { pipeline?: boolean }) {
     setManual(!pipeline);
     setPosition(index + (paused ? 0.94 : 0));
   }
-  const screen = <Screen step={step} time={time} pipeline={pipeline} />;
+  const screen = (
+    <DemoScreen label={pipeline ? stages[step] : tools[step].caption}>
+      <Workspace step={step} time={time} pipeline={pipeline} />
+    </DemoScreen>
+  );
   const controls = (
-    <div className="demo-controls">
-      <button
-        className="control"
-        aria-label={paused ? "Воспроизвести" : "Пауза"}
-        onClick={() => pause(!paused)}
-      >
-        {paused ? <Play weight="fill" /> : <Pause weight="fill" />}
-      </button>
-      <button
-        className="control"
-        aria-label="Повторить"
-        onClick={() => {
-          setPosition(pipeline ? 0 : step);
-          pause(false);
-        }}
-      >
-        <ArrowClockwise />
-      </button>
-      {!focus && (
-        <button
-          className="control"
-          aria-label="Увеличить демонстрацию"
-          onClick={() => setFocus(true)}
-        >
-          <ArrowsOut />
-        </button>
-      )}
-    </div>
+    <DemoControls
+      paused={paused}
+      toggle={() => pause(!paused)}
+      replay={() => {
+        setPosition(pipeline ? 0 : step);
+        pause(false);
+      }}
+      expand={focus ? undefined : () => setFocus(true)}
+    />
   );
   const tabs = (
     <div

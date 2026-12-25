@@ -35,6 +35,30 @@ export function requireSecureSqlTransport(url: URL) {
   );
 }
 
+export function parseSqlEndpoint(value: string): URL {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new ConnectionDiagnosticError(
+      "Некорректный адрес сервера. Укажите полный URL с http:// или https://.",
+      "VALIDATION_ERROR",
+      "url: Invalid URL",
+    );
+  }
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username || url.password || url.search || url.hash
+  )
+    throw new ConnectionDiagnosticError(
+      "URL должен быть http(s), без пароля и параметров. Укажите логин и пароль в отдельных полях.",
+      "VALIDATION_ERROR",
+      "url: URL должен быть http(s), без пароля и параметров",
+    );
+  requireSecureSqlTransport(url);
+  return url;
+}
+
 // Preserve Host and Trino continuation URLs, while keeping localhost off DNS.
 export const loopbackLookup: LookupFunction = (_host, options, done) => {
   const ipv4 = { address: "127.0.0.1", family: 4 };

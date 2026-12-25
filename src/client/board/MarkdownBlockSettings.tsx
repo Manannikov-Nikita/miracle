@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import {
   ArrowCounterClockwise,
   TextAlignCenter,
@@ -6,8 +5,9 @@ import {
   TextAlignRight,
 } from "@phosphor-icons/react";
 import type { TextStyleSpec } from "../../shared/text-style";
-import { useAppearance } from "../appearance";
-import { boardSurface, chartSurfaceColors } from "./chart-surface";
+import { chartSurfaceColors } from "./chart-surface";
+import { resolveRoleColor } from "../../shared/color-roles";
+import { useRoleColors } from "../colors/role-colors";
 import { ColorField, NumberField, SurfacePaddingField } from "./ShapeSettings";
 import FontSelect from "../components/FontSelect";
 import { markdownInsets } from "./text-block-layout";
@@ -27,17 +27,22 @@ export default function MarkdownBlockSettings({
   disabled: boolean;
   onChange: (style: TextStyleSpec | undefined) => void;
 }) {
-  const theme = useAppearance();
-  const themeText = useMemo(() => {
-    const color = typeof document !== "undefined" &&
-      getComputedStyle(document.documentElement).getPropertyValue("--text").trim();
-    return color || chartSurfaceColors(boardSurface(theme)).text;
-  }, [theme]);
+  const roles = useRoleColors();
   const background = textStyle?.background;
   const automaticText = background && background !== "transparent"
-    ? chartSurfaceColors(background).text
-    : themeText;
+    ? chartSurfaceColors(resolveRoleColor(background, roles)).text
+    : roles.text;
   const update = (patch: TextStyleSpec) => onChange({ ...textStyle, ...patch });
+  const automatic = (field: "textColor" | "background", color: string) => ({
+    color,
+    label: "Авто",
+    selected: textStyle?.[field] === undefined,
+    onSelect: () => {
+      const next = { ...textStyle };
+      delete next[field];
+      onChange(Object.keys(next).length ? next : undefined);
+    },
+  });
 
   return (
     <div
@@ -87,6 +92,7 @@ export default function MarkdownBlockSettings({
         <ColorField
           label="Цвет текста"
           value={textStyle?.textColor ?? automaticText}
+          defaultOption={automatic("textColor", automaticText)}
           disabled={disabled}
           onChange={(textColor) => update({ textColor })}
         />
@@ -95,7 +101,8 @@ export default function MarkdownBlockSettings({
         <legend>Блок</legend>
         <ColorField
           label="Фон"
-          value={background ?? boardSurface(theme)}
+          value={background ?? roles.background}
+          defaultOption={automatic("background", roles.background)}
           allowTransparent
           disabled={disabled}
           onChange={(background) => update({ background })}

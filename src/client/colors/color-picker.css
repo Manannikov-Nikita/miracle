@@ -43,7 +43,7 @@
   height: 20px;
   flex: 0 0 auto;
   border-radius: 3px;
-  box-shadow: inset 0 0 0 1px rgb(128 128 128 / 25%);
+  box-shadow: inset 0 0 0 1px rgb(128 128 128 / 50%);
 }
 .is-transparent {
   background:
@@ -247,28 +247,6 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
 .miracle-color-channels input[aria-invalid="true"] {
   border-color: #ef6674;
 }
-.miracle-color-no-fill {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 30px;
-  width: calc(100% - 32px);
-  padding: 4px 6px;
-  color: var(--text-quiet);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  font-size: 11px;
-  text-align: left;
-  cursor: pointer;
-}
-.miracle-color-no-fill > svg {
-  margin-left: auto;
-}
-.miracle-color-no-fill[aria-pressed="true"] {
-  border-color: var(--accent);
-  color: var(--text);
-}
 .miracle-color-palette-section {
   display: grid;
   gap: 5px;
@@ -306,11 +284,6 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
   border-radius: 4px;
   cursor: pointer;
   position: relative;
-}
-/* Keep the twelve base colors in two even rows beside the clear swatch. */
-.miracle-color-swatch.is-transparent {
-  grid-row: span 2;
-  height: auto;
 }
 /* Show keyboard focus without tinting the chosen color or the gradients. */
 .miracle-color-picker :is(.miracle-color-swatch, .miracle-color-hue, .miracle-color-surface):focus-visible {

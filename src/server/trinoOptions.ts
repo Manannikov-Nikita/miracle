@@ -1,5 +1,5 @@
-import { X509Certificate } from "node:crypto";
 import { z } from "zod";
+import { parseCertificateChain } from "./certificate-chain.js";
 import { TRINO_CERT_MAX_BYTES } from "../shared/trino-options.js";
 import type {
   ConnectionInput,
@@ -56,12 +56,7 @@ export function validateTrinoConnection(connection: ConnectionInput) {
   if (new URL(connection.url).protocol !== "https:")
     throw new Error("CA-сертификат Trino требует URL https://");
   try {
-    const pattern =
-      /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
-    const certificates = ca.match(pattern);
-    if (!certificates?.length || ca.replace(pattern, "").trim())
-      throw new Error();
-    for (const certificate of certificates) new X509Certificate(certificate);
+    parseCertificateChain(ca);
   } catch {
     throw new Error(
       "Некорректный CA-сертификат Trino; выберите сертификат или цепочку в формате PEM",

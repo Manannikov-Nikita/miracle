@@ -2,11 +2,12 @@ import { z } from "zod";
 import { problem } from "../project-store.js";
 import { toolAnnotations, toolInputSchema } from "./tool-schema.js";
 import {
+  notebookEditingInstructions,
   notebookInstructions,
   sqlInstructions,
   markdownInstructions,
 } from "./prompt.js";
-import { boardDiscovery } from "./board-context.js";
+import { boardDiscovery, boardDiscoveryBase, paletteGuidance } from "./board-context.js";
 
 type Entry = {
   name: string;
@@ -31,7 +32,7 @@ const callInput = z.strictObject({
 const discovery = {
   name: "search_tools",
   description:
-    "Find Miracle actions by topic or keywords (English or Russian). Pass an exact action name for details, schema:true for its JSON schema. For multi-stage analysis search research first. Use the indicated read_tool or call_tool with {name,arguments}.",
+    "Find available Miracle actions by topic (English or Russian), or query 'all' for the catalog. Pass nextOffset as offset for more. Use an exact name with schema:true for its schema. Call the indicated gateway with {name,arguments}.",
   inputSchema: toolInputSchema(searchInput),
   annotations: toolAnnotations("read", false),
 };
@@ -116,8 +117,9 @@ const research = [
   "2. jupyter — for joins or deeper analysis, compare like populations and units. Prefer a small aggregate snapshot with consent or a known shared file. Document the question, method, data quality, checks against SQL, findings and limitations in Markdown alongside runnable cells. Run code in order from a clean state (jupyter_restart_kernel first if reusing the chat kernel). Check saved outputs and stop on error.",
   "3. board — build an audit trail: question → data and method → labelled native chart and table → conclusion with caveats. Use the actual resultSetId and matching source, or jupyter_pin_output. Link saved queries and exact cells with get_object_link in Markdown blocks. Use short human-readable column labels and axis titles in the user language. Hide unused columns. Resize the table card directly. Visible columns share extra width proportionally. Size rows to fit or use tableFillHeight:true. Keep theme-aware card backgrounds unless asked to customize them. Check preview_board_table values and geometry. If visible in the requesting browser, use inspect_board_view to check clipping and overflow.",
   "4. presentation — select only decision-critical findings. One evidence-backed takeaway per slide. Use copy_board_items to transfer verified charts without reconstructing the data. Show units, period, uncertainty and a concrete recommendation. Link the source board from a Markdown block. Add concise speaker notes. Verify every slide, then return clickable links to the artifacts.",
-  "Parallel work: call delegate_review on a saved result or notebook as soon as evidence exists, while you work on the next step. Collect via board_task_status. Split independent chart/table or slide groups with delegate_board_task once their nodes exist. Reconcile results before drawing conclusions. Never parallelize dependent kernel cells or make competing writes.",
 ].join("\n");
+const parallelResearch =
+  "\nParallel work: call delegate_review on a saved result or notebook as soon as evidence exists, while you work on the next step. Collect via board_task_status. Split independent chart/table or slide groups with delegate_board_task once their nodes exist. Reconcile results before drawing conclusions. Never parallelize dependent kernel cells or make competing writes.";
 
 const groups = {
   board: [
@@ -126,6 +128,7 @@ const groups = {
     "read_board",
     "read_board_scene",
     "read_board_items",
+    "get_color_palette",
     "board_spatial",
     "board_patch",
     "create_board",
@@ -151,6 +154,7 @@ const groups = {
   chart: [
     "render_widget",
     "inspect_board_view",
+    "get_color_palette",
     "chart_guide",
     "custom_chart_guide",
     "read_custom_chart_status",
@@ -161,6 +165,7 @@ const groups = {
   ],
   table: [
     "inspect_board_view",
+    "get_color_palette",
     "table_guide",
     "board_table_patch",
     "preview_board_table",
@@ -170,6 +175,7 @@ const groups = {
   ],
   presentation: [
     "inspect_board_view",
+    "get_color_palette",
     "presentation_guide",
     "chart_guide",
     "copy_board_items",
@@ -238,10 +244,17 @@ const groups = {
     "board_task_status",
     "cancel_board_task",
   ],
-  markdown: ["render_widget", "read_project_file", "write_project_file", "get_object_link", "begin_entity_work", "end_entity_work"],
+  markdown: ["render_widget", "get_color_palette", "read_project_file", "write_project_file", "get_object_link", "begin_entity_work", "end_entity_work"],
+  palette: ["get_color_palette"],
 };
-const aliases: [RegExp, keyof typeof groups | "jupyter" | "research"][] = [
+const aliases: [RegExp, keyof typeof groups | "all" | "guides" | "jupyter" | "research"][] = [
+  [/^(?:all|все|всё|все действия|все инструменты)$/u, "all"],
+  [/^(?:guides?|справка|справочники?|руководства?)$/u, "guides"],
   [/research|исслед|ресерч|end.to.end|workflow|анализ данных/u, "research"],
+  [
+    /\bui\b|window|\btabs?\b|focus|panel|walkthrough|terminal|\bchats?\b|agent profiles?|интерфейс|вкладк|окн|панел|профил[а-я]* агент|терминал|(?:^|\s)(?:окон|показ|чат(?:а|ов|ы|е)?)(?=\s|$)/u,
+    "ui",
+  ],
   [/тип и sql[- ]выражен|ячейк[а-я]* таблиц|табличн[а-я]* ячейк/u, "table"],
   [/jupyter|notebook|kernel|ноутбук|юпитер|ячейк|ядр/u, "jupyter"],
   [
@@ -262,15 +275,12 @@ const aliases: [RegExp, keyof typeof groups | "jupyter" | "research"][] = [
     "chart",
   ],
   [/formula|checkbox|boolean|column|чекбокс|столб(?:ец|ц)|колонк/u, "table"],
-  [/worker|parallel|delegate|agent|параллел|делег|агент/u, "parallel"],
+  [/colou?r|palette|theme|цвет|палитр|(?:^|\s)тем(?:а|ы|е|у|ой)(?=\s|$)/u, "palette"],
+  [/worker|parallel|delegate|agent|\breview\b|параллел|делег|агент|помощник/u, "parallel"],
   [/board|canvas|dashboard|доск|дашборд|холст|блок/u, "board"],
   [/editor|редактор/u, "editor"],
   [/markdown|маркдаун/u, "markdown"],
-  [
-    /\bui\b|window|tab\b|focus|panel|walkthrough|интерфейс|вкладк|окн|окно|панел|показ/u,
-    "ui",
-  ],
-  [/project|file|link|search|проект|файл|ссылк|поиск|git|коммит|pull.request|\bpr\b/u, "project"],
+  [/project|file|folder|director(?:y|ies)|link|search|проект|файл|папк|каталог|директори|ссылк|поиск|git|коммит|pull.request|\bpr\b/u, "project"],
 ];
 
 export function searchTools(
@@ -280,8 +290,9 @@ export function searchTools(
 ) {
   const { query, schema, offset = 0 } = searchInput.parse(input);
   const tools = available.filter((t) => t.name !== "permission_prompt");
+  const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const text = query.toLowerCase().replace(/^(?:select|all):\s*/, "");
-  const exact = tools.find((t) => t.name === text);
+  const exact = byName.get(text);
   const describe = (t: Entry) => ({
     name: t.name,
     via: t.annotations.readOnlyHint ? "read_tool" : "call_tool",
@@ -300,28 +311,28 @@ export function searchTools(
       }),
     };
   const parts = text.split(/[,\s]+/).filter(Boolean);
-  const named =
-    parts.length > 0 && parts.every((p) => tools.some((t) => t.name === p));
+  // An absent exact action (e.g. delegate_review in economical mode)
+  // must not return unrelated actions from a matching topic.
+  const named = parts.length > 0 && parts.every(p => byName.has(p) || /^[a-z]+(?:_[a-z0-9]+)+$/u.test(p));
   const topic = !named
     ? aliases.find(([pattern]) => pattern.test(text))?.[1]
     : undefined;
-  if (topic === "research" && !worker) return { workflow: research };
-  const names = named
-    ? parts
-    : topic === "jupyter"
-      ? tools.filter((t) => t.name.startsWith("jupyter_") || t.name === "delegate_notebook_task").map((t) => t.name)
-      : topic && topic !== "research"
-        ? groups[topic]
-        : undefined;
-  const matches = names
-    ? names.flatMap((name) => tools.filter((t) => t.name === name))
-    : tools.filter(
-        (t) =>
-          parts.length > 0 &&
-          parts.every((p) =>
-            (t.name + " " + t.description.toLowerCase()).includes(p),
-          ),
-      );
+  const helpers = byName.has("board_task_status");
+  if (topic === "research" && !worker)
+    return { workflow: helpers ? research + parallelResearch : research };
+  let matches: Entry[];
+  if (topic === "all") matches = tools;
+  else if (topic === "guides") matches = tools.filter(t => t.name.endsWith("_guide"));
+  else if (topic === "jupyter")
+    matches = tools.filter(t => t.name.startsWith("jupyter_") || t.name === "delegate_notebook_task");
+  else if (named) matches = parts.flatMap(name => byName.get(name) ?? []);
+  else if (topic && topic !== "research")
+    matches = groups[topic].flatMap(name => byName.get(name) ?? []);
+  else {
+    matches = tools.filter(t => parts.length > 0 && parts.every(p =>
+      (t.name + " " + t.description.toLowerCase()).includes(p),
+    ));
+  }
   if (
     schema &&
     (!matches.length || worker || (parts.length === 1 && text.includes("_")))
@@ -337,16 +348,23 @@ export function searchTools(
           {
             sql: sqlInstructions,
             editor: sqlInstructions,
-            board: boardDiscovery,
-            presentation: boardDiscovery,
-            jupyter: notebookInstructions,
+            board: helpers ? boardDiscovery : boardDiscoveryBase,
+            presentation: helpers ? boardDiscovery : boardDiscoveryBase,
+            jupyter: (helpers ? notebookInstructions : notebookEditingInstructions) +
+              " To browse a remote directory use jupyter_list_files and advance offset by entries.length until total. Project file actions only accept local project paths.",
+            ui: "When window tools are available use list_open_windows on the initiating page. The optional column identifies one of up to four groups. Check visible and focused separately. Use the exact windowId with focus_window for an existing tab, including a chat or terminal. Use open_object for a closed document or show_panel to reveal a panel such as agents, without changing settings. Only navigate on request. Pass the steer messageId when provided.",
+            project: "Browse a project directory with list_project_files. Follow nextOffset for listings and text. Save complete text with write_project_file using the latest revision as baseRevision or null for a new file. Use dedicated actions for managed documents. For remote paths search jupyter.",
+            guides: "Omit section for each guide's index. Request a section by name. When json is returned, concatenate pages using nextOffset as offset until null, then parse the result.",
             markdown: markdownInstructions,
             chart:
-              "Read chart_guide controls for axes, formatting and series. See research for composed, percent stack and sparkline KPI examples. Check custom render status separately.",
+              "Use get_color_palette for named colors and chart palettes. Read chart_guide controls for axes, formatting and series. See research for composed, percent stack and sparkline KPI examples. Check custom render status separately.",
+            palette:
+              paletteGuidance + " Series use chart palette HEX values.",
             table:
               "Use table_guide section edit for column types, formulas and cells. Inspect values with preview_board_table and change settings with board_table_patch.",
-            parallel:
-              "Launch up to two independent assignments before waiting. Assign disjoint IDs. Helpers share your reservations. Use inspect_entity_work to identify other chats. Collect board_task_status with waitMs:10000 until all settle, then verify work even on failure.",
+            parallel: helpers
+              ? "Launch up to two independent assignments before waiting. Use delegate_review for read-only checks. Board and notebook helpers share your reservations and edit assigned IDs unless proposalOnly:true. Assign disjoint IDs. Use inspect_entity_work to identify other chats. Collect board_task_status with waitMs:10000 until all settle, then verify work even on failure. For chat tabs search ui."
+              : "Helpers are unavailable in this mode. Use inspect_entity_work to identify other chats. For chat tabs search ui.",
           } as Partial<Record<string, string>>
         )[topic]
       : undefined;

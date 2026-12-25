@@ -30,6 +30,15 @@ export const unfinishedPeriodRule: ChartMarkRule = {
   },
 };
 
+export function isCalendarHeatmap(spec: Pick<ChartSpec, "kind" | "heatmapLayout">) {
+  return (
+    spec.kind === "heatmap" &&
+    (spec.heatmapLayout === "week" ||
+      spec.heatmapLayout === "month" ||
+      spec.heatmapLayout === "year")
+  );
+}
+
 export function supportsChartStacking(kind: ChartKind) {
   return kind === "bar" || kind === "line" || kind === "area";
 }
