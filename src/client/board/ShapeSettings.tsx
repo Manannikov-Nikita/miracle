@@ -12,10 +12,13 @@ import {
 import { resolveShape, type ShapeSpec } from "../../shared/shapes";
 import { paddingSides, type BoardPadding } from "../../shared/board-padding";
 import { Select } from "../components/Select";
-import type { resolveTextStyle, TextStyleSpec } from "../../shared/text-style";
 import ColorPicker from "../colors/ColorPicker";
+import { useRoleColors } from "../colors/role-colors";
+import { resolveRoleColor } from "../../shared/color-roles";
+import type { DefaultColor } from "../colors/ColorSwatches";
 import FontSelect from "../components/FontSelect";
 import { useBoardFont } from "../font-preferences";
+import { shapeWithFill, type TextValues } from "./selection-style";
 import "./shape-settings.css";
 
 const validColor = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
@@ -26,28 +29,34 @@ export function ColorField({
   disabled,
   allowTransparent = false,
   transparentLabel,
+  defaultOption,
   showHex = true,
   onChange,
 }: {
   label: string;
-  value: string;
+  value: string | undefined;
   disabled: boolean;
   allowTransparent?: boolean;
   transparentLabel?: string;
+  defaultOption?: DefaultColor;
   showHex?: boolean;
   onChange: (value: string) => void;
 }) {
   const transparent = value === "transparent";
-  const [draft, setDraft] = useState(transparent ? "" : value);
-  useEffect(() => setDraft(value === "transparent" ? "" : value), [value]);
+  const roles = useRoleColors();
+  const current = transparent || !value ? "" : resolveRoleColor(value, roles);
+  const [draft, setDraft] = useState(current);
+  useEffect(() => setDraft(current), [current]);
   const picker = (
     <ColorPicker
       label={`Цвет · ${label}`}
-      value={value}
+      value={value ?? "#808080"}
+      mixed={value === undefined}
+      className={value === undefined ? "shape-color-mixed" : undefined}
       disabled={disabled}
       allowTransparent={allowTransparent}
       transparentLabel={transparentLabel}
-      compact
+      defaultOption={defaultOption}
       compactLabel={showHex ? undefined : label}
       onChange={onChange}
     />
@@ -62,10 +71,10 @@ export function ColorField({
           className="shape-color-hex"
           aria-label={`HEX · ${label}`}
           aria-invalid={
-            (!validColor(draft) && !(transparent && draft === "")) || undefined
+            (!validColor(draft) && !((transparent || value === undefined) && draft === "")) || undefined
           }
           value={draft}
-          placeholder={transparent ? "Нет" : "#000000"}
+          placeholder={value === undefined ? "Разные" : transparent ? "Нет" : "#000000"}
           maxLength={7}
           spellCheck={false}
           disabled={disabled}
@@ -74,11 +83,11 @@ export function ColorField({
             setDraft(next);
             if (validColor(next)) onChange(next.toLowerCase());
           }}
-          onBlur={() => setDraft(transparent ? "" : value)}
+          onBlur={() => setDraft(current)}
           onKeyDown={(event) => {
             if (event.key === "Escape" || event.key === "Enter") {
               event.preventDefault();
-              setDraft(transparent ? "" : value);
+              setDraft(current);
               event.currentTarget.blur();
             }
           }}
@@ -253,7 +262,7 @@ function Toggle({
   onClick,
 }: {
   label: string;
-  active: boolean;
+  active: boolean | "mixed";
   disabled: boolean;
   children: ReactNode;
   onClick: () => void;
@@ -277,21 +286,32 @@ export function TextSettings({
   disabled,
   update,
   showColor = true,
+  defaultColor,
+  legend = "Оформление текста",
+  showEmphasis = true,
+  showHorizontal = true,
+  showVertical = true,
 }: {
-  value: ReturnType<typeof resolveTextStyle>;
+  value: TextValues;
   disabled: boolean;
-  update: (patch: TextStyleSpec) => void;
+  update: (patch: TextValues) => void;
   showColor?: boolean;
+  defaultColor?: DefaultColor;
+  legend?: string;
+  showEmphasis?: boolean;
+  showHorizontal?: boolean;
+  showVertical?: boolean;
 }) {
   return (
     <fieldset className="shape-settings-section">
-      <legend>Оформление текста</legend>
+      <legend>{legend}</legend>
       <div className="shape-settings-grid">
         <label>
           Шрифт
           <FontSelect
             aria-label="Шрифт"
-            value={value.fontFamily}
+            value={value.fontFamily ?? ""}
+            placeholder="Разные"
             disabled={disabled}
             onValueChange={(fontFamily) => update({ fontFamily })}
           />
@@ -305,14 +325,14 @@ export function TextSettings({
           onChange={(fontSize) => update({ fontSize })}
         />
       </div>
-      <div
+      {showEmphasis && <div
         className="shape-settings-segments"
         role="group"
         aria-label="Начертание текста"
       >
         <Toggle
           label="Жирный"
-          active={value.bold}
+          active={value.bold ?? "mixed"}
           disabled={disabled}
           onClick={() => update({ bold: !value.bold })}
         >
@@ -320,7 +340,7 @@ export function TextSettings({
         </Toggle>
         <Toggle
           label="Курсив"
-          active={value.italic}
+          active={value.italic ?? "mixed"}
           disabled={disabled}
           onClick={() => update({ italic: !value.italic })}
         >
@@ -328,23 +348,24 @@ export function TextSettings({
         </Toggle>
         <Toggle
           label="Подчёркнутый"
-          active={value.underline}
+          active={value.underline ?? "mixed"}
           disabled={disabled}
           onClick={() => update({ underline: !value.underline })}
         >
           <u>Ч</u>
         </Toggle>
-      </div>
+      </div>}
       {showColor && (
         <ColorField
           label="Текст"
           value={value.textColor}
+          defaultOption={defaultColor}
           disabled={disabled}
           onChange={(textColor) => update({ textColor })}
         />
       )}
-      <div className="shape-settings-grid shape-settings-alignment">
-        <div
+      {(showHorizontal || showVertical) && <div className="shape-settings-grid shape-settings-alignment">
+        {showHorizontal && <div
           className="shape-settings-segments"
           role="group"
           aria-label="Выравнивание текста по горизонтали"
@@ -373,8 +394,8 @@ export function TextSettings({
           >
             <TextAlignRight size={16} aria-hidden="true" />
           </Toggle>
-        </div>
-        <div
+        </div>}
+        {showVertical && <div
           className="shape-settings-segments"
           role="group"
           aria-label="Выравнивание текста по вертикали"
@@ -403,9 +424,68 @@ export function TextSettings({
           >
             <AlignBottom size={16} aria-hidden="true" />
           </Toggle>
-        </div>
-      </div>
+        </div>}
+      </div>}
     </fieldset>
+  );
+}
+
+type ShapeAppearance = Pick<ShapeSpec, "strokeStyle" | "strokeWidth" | "opacity" | "cornerRadius">;
+
+export function ShapeAppearanceFields({ value, disabled, update, rounded }: {
+  value: ShapeAppearance;
+  disabled: boolean;
+  update: (patch: ShapeAppearance) => void;
+  rounded: boolean;
+}) {
+  return (
+    <div className="shape-settings-grid">
+      <label>
+        Стиль обводки
+        <Select
+          aria-label="Стиль обводки"
+          value={value.strokeStyle ?? ""}
+          placeholder="Разные"
+          disabled={disabled}
+          options={[
+            { value: "solid", label: "Сплошная" },
+            { value: "dashed", label: "Пунктирная" },
+            { value: "dotted", label: "Точечная" },
+          ]}
+          onValueChange={(strokeStyle) =>
+            update({ strokeStyle: strokeStyle as ShapeSpec["strokeStyle"] })
+          }
+        />
+      </label>
+      <NumberField
+        label="Толщина обводки"
+        value={value.strokeWidth}
+        min={0}
+        max={12}
+        step={0.5}
+        disabled={disabled}
+        onChange={(strokeWidth) => update({ strokeWidth })}
+      />
+      <NumberField
+        label="Непрозрачность, %"
+        value={value.opacity === undefined ? undefined : Number((value.opacity * 100).toFixed(6))}
+        min={0}
+        max={100}
+        step={0.1}
+        disabled={disabled}
+        onChange={(opacity) => update({ opacity: opacity / 100 })}
+      />
+      {rounded && (
+        <NumberField
+          label="Скругление, %"
+          value={value.cornerRadius}
+          min={0}
+          max={50}
+          disabled={disabled}
+          onChange={(cornerRadius) => update({ cornerRadius })}
+        />
+      )}
+    </div>
   );
 }
 
@@ -428,11 +508,16 @@ export default function ShapeSettings({
   const update = (patch: Partial<ShapeSpec>) => {
     if (!disabled) onChange({ ...shape, ...patch });
   };
-  const updateFill = (fill: string) => {
-    // Transparent and filled shapes have different legacy stroke defaults.
-    const next = resolveShape({ ...shape, fill }, ink);
-    update(next.stroke === value.stroke ? { fill } : { fill, stroke: value.stroke });
-  };
+  // Only lines and unfilled shapes inherit the ink of the canvas or slide.
+  const defaultInk = (field: "stroke" | "textColor") =>
+    ink && (isLine || shape.fill === "transparent")
+      ? {
+          color: ink,
+          label: "Авто",
+          selected: shape[field] === undefined,
+          onSelect: () => update({ [field]: undefined }),
+        }
+      : undefined;
   return (
     <div
       className="shape-settings shape-inspector nokey"
@@ -487,7 +572,7 @@ export default function ShapeSettings({
               value={value.fill}
               disabled={disabled}
               allowTransparent
-              onChange={updateFill}
+              onChange={(fill) => update(shapeWithFill(shape, fill, ink))}
             />
           )}
           <ColorField
@@ -497,6 +582,7 @@ export default function ShapeSettings({
             disabled={disabled}
             allowTransparent
             transparentLabel="Без обводки"
+            defaultOption={defaultInk("stroke")}
             onChange={(stroke) => update({ stroke })}
           />
           {!isLine && (
@@ -504,58 +590,18 @@ export default function ShapeSettings({
               label="Текст"
               showHex={false}
               value={value.textColor}
+              defaultOption={defaultInk("textColor")}
               disabled={disabled}
               onChange={(textColor) => update({ textColor })}
             />
           )}
         </div>
-        <div className="shape-settings-grid">
-          <label>
-            Стиль обводки
-            <Select
-              aria-label="Стиль обводки"
-              value={value.strokeStyle}
-              disabled={disabled}
-              options={[
-                { value: "solid", label: "Сплошная" },
-                { value: "dashed", label: "Пунктирная" },
-                { value: "dotted", label: "Точечная" },
-              ]}
-              onValueChange={(strokeStyle) =>
-                update({ strokeStyle: strokeStyle as ShapeSpec["strokeStyle"] })
-              }
-            />
-          </label>
-          <NumberField
-            label="Толщина обводки"
-            value={value.strokeWidth}
-            min={0}
-            max={12}
-            step={0.5}
-            disabled={disabled}
-            onChange={(strokeWidth) => update({ strokeWidth })}
-          />
-          <NumberField
-            label="Непрозрачность, %"
-            value={Number((value.opacity * 100).toFixed(6))}
-            min={0}
-            max={100}
-            step={0.1}
-            disabled={disabled}
-            onChange={(opacity) => update({ opacity: opacity / 100 })}
-          />
-          {(value.type === "rectangle" ||
-            value.type === "rounded-rectangle") && (
-            <NumberField
-              label="Скругление, %"
-              value={value.cornerRadius}
-              min={0}
-              max={50}
-              disabled={disabled}
-              onChange={(cornerRadius) => update({ cornerRadius })}
-            />
-          )}
-        </div>
+        <ShapeAppearanceFields
+          value={value}
+          disabled={disabled}
+          update={update}
+          rounded={value.type === "rectangle" || value.type === "rounded-rectangle"}
+        />
       </fieldset>
       {!isLine && (
         <TextSettings value={value} disabled={disabled} update={update} showColor={false} />

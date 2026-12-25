@@ -18,6 +18,7 @@ import { Showcase } from "./Showcase";
 import { Changelog, currentRelease, releaseTopic } from "./changelog";
 import "./site.css";
 
+const BoardExamples = lazy(() => import("./BoardExamples"));
 const Features = lazy(() => import("./Features"));
 const repo = "https://github.com/Manannikov-Nikita/miracle";
 const docs = repo + "/blob/main/docs/";
@@ -106,6 +107,7 @@ function Site() {
           <nav aria-label="Навигация по сайту">
             <a href="#tour">Инструменты</a>
             <a href="#agents">Агенты</a>
+            <a href="#examples">Примеры</a>
             <a href="#features">Возможности</a>
             <a href="#changelog">Что нового</a>
             <a href={docs + "usage.md"}>
@@ -152,7 +154,8 @@ function Site() {
             </a>
           </div>
         </section>
-        <Suspense fallback={<div id="features" />}>
+        <Suspense fallback={<><div id="examples" /><div id="features" /></>}>
+          <BoardExamples />
           <Features />
         </Suspense>
         <Changelog />

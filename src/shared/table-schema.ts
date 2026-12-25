@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { roleColorSchema } from "./color-roles.js";
 import { tableColumnWidths, tableFontSize } from "./tableTypes.js";
 import { textStyleSchema } from "./text-style.js";
 
@@ -13,18 +14,18 @@ const fontSize = z
   .optional();
 const appearance = z
   .object({
-    headerBackground: hexColor.optional(),
-    headerColor: hexColor.optional(),
+    headerBackground: roleColorSchema.optional(),
+    headerColor: roleColorSchema.optional(),
     headerFontFamily: textStyleSchema.shape.fontFamily,
     headerFontSize: fontSize,
     headerAlign: textStyleSchema.shape.textAlign,
-    rowBackground: hexColor.optional(),
-    rowColor: hexColor.optional(),
+    rowBackground: roleColorSchema.optional(),
+    rowColor: roleColorSchema.optional(),
     rowFontFamily: textStyleSchema.shape.fontFamily,
     rowFontSize: fontSize,
     rowAlign: textStyleSchema.shape.textAlign,
     striped: z.boolean().optional(),
-    alternateBackground: hexColor.optional(),
+    alternateBackground: roleColorSchema.optional(),
     verticalLines: z.boolean().optional(),
     horizontalLines: z.boolean().optional(),
   })

@@ -1,14 +1,14 @@
 import type { ChartSpec } from "../../shared/types";
-import type { Appearance } from "../appearance";
-import { presentationColors } from "./presentation-colors";
+import { themeRoleColors as boardThemes, type Appearance } from "../../shared/color-roles";
+import {
+  luminance,
+  presentationColors,
+  ratio,
+  readableText,
+  rgb,
+} from "../../shared/surface-colors";
 
-// The board card and the chart contrast inspector must use the same paint.
-const boardThemes = {
-  miracle: { background: "#202225", muted: "#a9adb1" },
-  blueprint: { background: "#172033", muted: "#bbcee3" },
-  "material-dark": { background: "#141218", muted: "#cac4d0" },
-  "material-light": { background: "#fdf7ff", muted: "#49454f" },
-};
+export { chartSurfaceColors, contrastRatio } from "../../shared/surface-colors";
 
 export function boardSurface(theme: Appearance) {
   return boardThemes[theme].background;
@@ -20,35 +20,10 @@ export function chartSurfacePadding(surface: ChartSpec["surface"], fill?: string
   return fill ? (surface?.padding ?? 8) : surface?.mode === "auto" ? surface.padding : undefined;
 }
 
-function rgb(color: string) {
-  return [1, 3, 5].map((offset) =>
-    parseInt(color.slice(offset, offset + 2), 16),
-  );
-}
-function luminance(channels: number[]) {
-  const [r, g, b] = channels.map((value) => {
-    const c = value / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-const ratio = (a: number, b: number) =>
-  (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-
-export function contrastRatio(first: string, second: string) {
-  return ratio(luminance(rgb(first)), luminance(rgb(second)));
-}
-
 function composite(channels: number[], opacity: number, base: number[]) {
   return opacity === 1
     ? channels
     : channels.map((c, i) => c * opacity + base[i] * (1 - opacity));
-}
-
-function readableText(themed: string, l: number) {
-  if (ratio(luminance(rgb(themed)), l) >= 4.5) return themed;
-  return ratio(0, l) >= ratio(1, l) ? "#000000" : "#ffffff";
 }
 
 /** In-bar text sits on the painted mark, not on the slide or chart fill. */
@@ -59,16 +34,6 @@ export function barLabelInk(
 ) {
   const l = luminance(composite(rgb(color), opacity, rgb(background)));
   return readableText(presentationColors(color).text, l);
-}
-
-// The slide's preferred light or dark text can still be too close to a
-// mid-tone fill. Keep legend and card titles readable on custom colors.
-export function chartSurfaceColors(background: string) {
-  const colors = presentationColors(background);
-  return {
-    ...colors,
-    text: readableText(colors.text, luminance(rgb(background))),
-  };
 }
 
 export type SeriesInk = { color: string; opacity?: number; name?: string };

@@ -54,3 +54,5 @@ export const CLICKHOUSE_SETTING_CATALOG: readonly { name: string; label: string 
 ];
 export const CLICKHOUSE_CERT_MAX_BYTES = 128 * 1024;
 export const CLICKHOUSE_REQUEST_TIMEOUT_DEFAULT = 120_000;
+export const CLICKHOUSE_REQUEST_TIMEOUT_MIN = 1_000;
+export const CLICKHOUSE_REQUEST_TIMEOUT_MAX = 600_000;

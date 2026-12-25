@@ -472,15 +472,30 @@ it("ignores an older open request after a rename starts", async () => {
   expect(row("notes.md")).toBeTruthy();
 });
 
-it("moves a dragged folder but rejects a drop into its own subtree", async () => {
-  await click(row("docs"));
-  const transfer = { effectAllowed: "", dropEffect: "", setData: vi.fn() };
+function treeDrag() {
+  const data = new Map<string, string>();
+  let readable = false;
+  const transfer = {
+    effectAllowed: "",
+    dropEffect: "none",
+    get types() { return [...data.keys()]; },
+    setData: (type: string, value: string) => data.set(type, value),
+    getData: (type: string) => readable ? data.get(type) ?? "" : "",
+  };
   async function dispatch(node: HTMLElement, type: string) {
+    // Browsers protect drag contents during dragenter and dragover.
+    readable = type === "dragstart" || type === "drop";
     const event = new Event(type, { bubbles: true, cancelable: true });
     Object.defineProperty(event, "dataTransfer", { value: transfer });
     await act(async () => node.dispatchEvent(event));
     return event;
   }
+  return { dispatch, transfer };
+}
+
+it("moves a dragged folder but rejects a drop into its own subtree", async () => {
+  await click(row("docs"));
+  const { dispatch } = treeDrag();
   await dispatch(row("docs"), "dragstart");
   const rejected = await dispatch(row("docs/sub"), "dragover");
   expect(rejected.defaultPrevented).toBe(false);
@@ -491,6 +506,130 @@ it("moves a dragged folder but rejects a drop into its own subtree", async () =>
   await dispatch(row("archive"), "drop");
   expect(moved).toHaveBeenCalledWith({ path: "docs", directory: "archive" });
   expect(row("archive/docs/guide.md")).toBeTruthy();
+});
+
+async function mountJupyterDragSource(name: string) {
+  const path = "remote/" + name;
+  const source: JupyterEntry = {
+    name, path, type: name.endsWith(".ipynb") ? "notebook" : "file", writable: true, last_modified: "t1",
+  };
+  const writes = vi.fn();
+  entries.push({ path: "notebooks", name: "notebooks", kind: "directory", folderKinds: ["notebook"] });
+  vi.mocked(api).mockImplementation(async (url, options) => {
+    const target = new URL(url, "http://localhost");
+    const folder = target.searchParams.get("path") ?? "";
+    if (options?.method && options.method !== "GET") {
+      const body = JSON.parse((options.body as string) || "{}");
+      writes(target.pathname, options.method, body);
+      const copy = { path: body.directory ? body.directory + "/" + name : name, name };
+      entries.push({ ...copy, kind: "file" });
+      return copy;
+    }
+    if (target.pathname === "/api/project/tree")
+      return {
+        path: folder, notebookFolder: "notebooks", truncated: false,
+        entries: entries.filter(item => parent(item.path) === folder),
+      };
+    if (target.pathname === "/api/jupyter/connections/c/contents")
+      return { type: "directory", content: folder === "" ? [jupyterFolder("remote")] : [source] };
+    throw new Error("Unexpected request: " + url);
+  });
+  const workspace = { connection: { id: "c", host: "lab" }, revision: 1 } as NotebookWorkspace;
+  props = {
+    ...props, revision: 1, remoteConnected: true,
+    remoteFiles: (filter, level, onSearchStatus, mount) =>
+      createElement(JupyterDirectory, {
+        workspace, workspaceId: props.workspaceId, filter, level, onSearchStatus, mount,
+        onOpened: vi.fn(), onOpenFile: vi.fn(), onConnect: vi.fn(),
+      }),
+  };
+  await render();
+  await click(row("notebooks"));
+  await click(row("remote"));
+  expect(row(path).draggable).toBe(true);
+  return { path, writes };
+}
+
+const computerDownload = () => container.querySelector<HTMLAnchorElement>("a[download]");
+
+it.each([
+  ["Анализ.ipynb", "docs"],
+  ["prices & costs.csv", "docs"],
+  ["readme.txt", ""],
+])("copies a dragged Jupyter %s into the local project at '%s'", async (name, directory) => {
+  const { path, writes } = await mountJupyterDragSource(name);
+  const source = row(path);
+  const target = directory ? row(directory) : container.querySelector<HTMLElement>('[role="tree"]')!;
+  const { dispatch, transfer } = treeDrag();
+  await dispatch(source, "dragstart");
+  await dispatch(target, "dragenter");
+  expect((await dispatch(target, "dragover")).defaultPrevented).toBe(true);
+  expect(transfer.dropEffect).toBe("copy");
+  expect(writes).not.toHaveBeenCalled();
+  await dispatch(target, "drop");
+  await dispatch(source, "dragend");
+  expect(writes).toHaveBeenCalledExactlyOnceWith(
+    "/api/jupyter/connections/c/files/download", "POST", { path, directory },
+  );
+  expect(row(directory ? directory + "/" + name : name)).toBeTruthy();
+  expect(row(path)).toBeTruthy();
+  expect(computerDownload()).toBeNull();
+  expect(moved).not.toHaveBeenCalled();
+  expect(deleted).not.toHaveBeenCalled();
+});
+
+it.each(["notebooks", "remote"])("rejects drops back into the Jupyter folder %s", async (folder) => {
+  const { path, writes } = await mountJupyterDragSource("source.ipynb");
+  const { dispatch } = treeDrag();
+  await dispatch(row(path), "dragstart");
+  const target = row(folder);
+  expect((await dispatch(target, "dragover")).defaultPrevented).toBe(false);
+  await dispatch(target, "drop");
+  await dispatch(row(path), "dragend");
+  expect(writes).not.toHaveBeenCalled();
+});
+
+it("clears the download target and pending copy when a Jupyter drag is cancelled", async () => {
+  const { path, writes } = await mountJupyterDragSource("source.ipynb");
+  const { dispatch } = treeDrag();
+  await dispatch(row(path), "dragstart");
+  expect(computerDownload()?.textContent).toContain("Скачать на компьютер");
+  await dispatch(row("docs"), "dragover");
+  await dispatch(row(path), "dragend");
+  expect(computerDownload()).toBeNull();
+  expect((await dispatch(row("docs"), "dragover")).defaultPrevented).toBe(false);
+  expect(writes).not.toHaveBeenCalled();
+});
+
+it("offers the same local download URL to browsers supporting native file drags", async () => {
+  const { path } = await mountJupyterDragSource("тест: данные.csv");
+  const { dispatch, transfer } = treeDrag();
+  await dispatch(row(path), "dragstart");
+  expect(transfer.getData("DownloadURL")).toBe(
+    "application/octet-stream:тест_ данные.csv:" + computerDownload()!.href,
+  );
+  expect(transfer.getData("text/uri-list")).toBe("");
+  expect(transfer.getData("text/plain")).toBe("");
+});
+
+it("downloads a dragged Jupyter file to the computer without writing to the project", async () => {
+  const { path, writes } = await mountJupyterDragSource("цены & даты.csv");
+  const { dispatch, transfer } = treeDrag();
+  await dispatch(row(path), "dragstart");
+  const link = computerDownload()!;
+  expect(link).not.toBeNull();
+  const url = new URL(link.href, "http://localhost");
+  expect(url.pathname).toBe("/api/jupyter/connections/c/files/download");
+  expect(url.searchParams.get("path")).toBe(path);
+  const download = vi.fn((event: Event) => event.preventDefault());
+  link.addEventListener("click", download);
+  expect((await dispatch(link, "dragover")).defaultPrevented).toBe(true);
+  expect(transfer.dropEffect).toBe("copy");
+  await dispatch(link, "drop");
+  expect(download).toHaveBeenCalledOnce();
+  expect(computerDownload()).toBeNull();
+  await dispatch(row(path), "dragend");
+  expect(writes).not.toHaveBeenCalled();
 });
 
 it("shows the Jupyter root directly in the notebook folder and opens nested files by remote path", async () => {
@@ -784,6 +923,280 @@ it("refreshes the remote root after deleting a file", async () => {
   expect(deleted).not.toHaveBeenCalled();
 });
 
+function jupyterFolder(path: string, writable = true): JupyterEntry {
+  return { type: "directory", name: path.split("/").at(-1)!, path, writable, last_modified: "t1" };
+}
+
+it("keeps nested Jupyter folders expanded on rename and leaves similarly named paths alone", () => {
+  const sibling = { entries: [jupyterFolder("reports-old/sub")] };
+  const cache: JupyterDirectoryCache = new Map([
+    ["", { entries: [jupyterFolder("reports"), jupyterFolder("reports-old")], expanded: new Set(["reports"]) }],
+    ["reports", { entries: [jupyterFolder("reports/sub")], expanded: new Set(["reports/sub"]) }],
+    ["reports/sub", { entries: [jupyterFolder("reports/sub/notes")] }],
+    ["reports-old", sibling],
+  ]);
+  const rename = {
+    directory: true as const, previousPath: "reports", path: "Итоги", name: "Итоги",
+    previousLastModified: "t1", lastModified: "t2",
+  };
+  applyJupyterDirectoryRename(cache, rename);
+  applyJupyterDirectoryRename(cache, rename);
+  expect(cache.get("")?.expanded).toEqual(new Set(["Итоги"]));
+  expect(cache.get("Итоги")?.expanded).toEqual(new Set(["Итоги/sub"]));
+  expect(cache.get("Итоги/sub")?.entries?.[0].path).toBe("Итоги/sub/notes");
+  expect(cache.has("reports")).toBe(false);
+  expect(cache.has("reports/sub")).toBe(false);
+  expect(cache.get("reports-old")).toBe(sibling);
+});
+
+async function renderJupyterFolders(folders: JupyterEntry[], waitForContents?: (path: string) => Promise<void> | undefined) {
+  const write = vi.fn();
+  vi.mocked(api).mockImplementation(async (url, options) => {
+    const target = new URL(url, "http://localhost");
+    if (target.pathname.endsWith("/contents")) {
+      const directory = target.searchParams.get("path");
+      await waitForContents?.(directory ?? "");
+      return {
+        type: "directory", last_modified: folders.find(item => item.path === directory)?.last_modified,
+        content: folders.filter(item => parent(item.path) === directory),
+      };
+    }
+    return write(target.pathname, options?.method, JSON.parse(options?.body as string));
+  });
+  await act(async () => root.render(createElement("div", { role: "tree", tabIndex: 0 }, createElement(JupyterDirectory, {
+    workspace: { connection: { id: "c", host: "lab" }, revision: 1 } as NotebookWorkspace,
+    filter: "", onOpened: vi.fn(), onOpenFile: vi.fn(), onConnect: vi.fn(),
+  }))));
+  return write;
+}
+
+async function setDialogName(value: string) {
+  const input = dialog().querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("creates Jupyter folders from the root toolbar and a collapsed parent by remote path", async () => {
+  const folders: JupyterEntry[] = [];
+  const write = await renderJupyterFolders(folders);
+  write.mockImplementation((_url, _method, { path }) => {
+    const folder = jupyterFolder(path);
+    if (path === "reports/План & факт") folders[0] = { ...folders[0], last_modified: "t2" };
+    folders.push(folder);
+    return folder;
+  });
+  const create = container.querySelector('button[aria-label="Создать в Jupyter"]')!;
+  const openMenu = () => act(async () => create.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Enter", bubbles: true, cancelable: true,
+  })));
+  await openMenu();
+  await click(menuItem("Новая папка…"));
+  expect(dialog().textContent).toContain("Новая папка Jupyter");
+  await setDialogName("cancel");
+  await click(button("Отмена"));
+  expect(dialog()).toBeNull();
+  await openMenu();
+  await click(menuItem("Новая папка…"));
+  await setDialogName("../outside");
+  await click(button("Создать"));
+  expect(dialog().querySelector('[role="alert"]')).toBeTruthy();
+  expect(write).not.toHaveBeenCalled();
+  await setDialogName("reports");
+  await click(button("Создать"));
+  expect(dialog()).toBeNull();
+  if (row("reports").getAttribute("aria-expanded") === "true") await click(row("reports"));
+  await context(row("reports"));
+  await click(menuItem("Новая папка…"));
+  await setDialogName("План & факт");
+  await click(button("Создать"));
+  expect(write.mock.calls).toEqual([
+    ["/api/jupyter/connections/c/directories", "POST", { path: "reports" }],
+    ["/api/jupyter/connections/c/directories", "POST", { path: "reports/План & факт" }],
+  ]);
+  expect(dialog()).toBeNull();
+  expect(row("reports/План & факт")).toBeTruthy();
+  await context(row("reports"));
+  await click(menuItem("Переименовать…"));
+  await setDialogName("archive");
+  write.mockRejectedValueOnce(new Error("Имя уже занято"));
+  await click(button("Переименовать"));
+  expect(write).toHaveBeenLastCalledWith("/api/jupyter/connections/c/directories", "PATCH", {
+    path: "reports", name: "archive", expectedLastModified: "t2",
+  });
+  await click(button("Отмена"));
+});
+
+it("focuses a new Jupyter subfolder when its listing arrives after the dialog closes", async () => {
+  const folders = [jupyterFolder("reports")];
+  const contents = Promise.withResolvers<void>();
+  const write = await renderJupyterFolders(folders, path => path === "reports" ? contents.promise : undefined);
+  write.mockImplementation(() => {
+    const subfolder = jupyterFolder("reports/sub");
+    folders.push(subfolder);
+    return subfolder;
+  });
+  await context(row("reports"));
+  await click(menuItem("Новая папка…"));
+  await setDialogName("sub");
+  await click(button("Создать"));
+  await vi.waitFor(() => expect(document.activeElement).toBe(container.querySelector('[role="tree"]')));
+  await act(async () => contents.resolve());
+  expect(document.activeElement).toBe(row("reports/sub"));
+});
+
+it("renames a nested Jupyter folder from the menu or F2 and preserves its name after a conflict", async () => {
+  const folders = [jupyterFolder("reports"), jupyterFolder("reports/old")];
+  const write = await renderJupyterFolders(folders);
+  write.mockRejectedValueOnce(new Error("Имя уже занято")).mockImplementationOnce(() => {
+    folders[1] = { ...jupyterFolder("reports/Итоги"), last_modified: "t2" };
+    return {
+      directory: true, name: "Итоги", path: "reports/Итоги", lastModified: "t2",
+      previousPath: "reports/old", previousLastModified: "t1",
+    };
+  });
+  await click(row("reports"));
+  await context(row("reports/old"));
+  await click(menuItem("Переименовать…"));
+  expect(dialog().textContent).toContain("Переименовать папку Jupyter");
+  expect(dialog().querySelector("input")!.value).toBe("old");
+  await setDialogName("cancel");
+  await click(button("Отмена"));
+  expect(dialog()).toBeNull();
+  await act(async () => row("reports/old").focus());
+  await treeKey("F2");
+  expect(dialog().querySelector("input")!.value).toBe("old");
+  await setDialogName("new/folder");
+  await click(button("Переименовать"));
+  expect(dialog().querySelector('[role="alert"]')).toBeTruthy();
+  expect(write).not.toHaveBeenCalled();
+  await setDialogName("taken");
+  await click(button("Переименовать"));
+  expect(dialog().textContent).toContain("Имя уже занято");
+  expect(row("reports/old")).toBeTruthy();
+  await setDialogName("Итоги");
+  await click(button("Переименовать"));
+  expect(write).toHaveBeenLastCalledWith("/api/jupyter/connections/c/directories", "PATCH", {
+    path: "reports/old", name: "Итоги", expectedLastModified: "t1",
+  });
+  expect(dialog()).toBeNull();
+  expect(row("reports/Итоги")).toBeTruthy();
+  expect(container.querySelector('[title="reports/old"]')).toBeNull();
+  expect(moved).not.toHaveBeenCalled();
+});
+
+it("disables creation and renaming for read-only Jupyter folders", async () => {
+  const write = await renderJupyterFolders([jupyterFolder("reports", false)]);
+  await act(async () => row("reports").focus());
+  await treeKey("F2");
+  expect(dialog()).toBeNull();
+  await context(row("reports"));
+  for (const action of ["Новая папка…", "Переименовать…"])
+    expect(menuItem(action).getAttribute("aria-disabled")).toBe("true");
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("confirms a Jupyter folder deletion, keeps the folder on error and refreshes its parent on success", async () => {
+  const name = "План & отчёт";
+  const path = "reports/" + name;
+  const folder: JupyterEntry = { name, path, type: "directory", writable: true, last_modified: "t1" };
+  const listingCache: JupyterDirectoryCache = new Map();
+  const listed: string[] = [];
+  const remove = vi.fn()
+    .mockRejectedValueOnce(new Error("Сервер отклонил удаление"))
+    .mockResolvedValueOnce({ ok: true });
+  let exists = true;
+  vi.mocked(api).mockImplementation(async (url, options) => {
+    const target = new URL(url, "http://localhost");
+    const directory = target.searchParams.get("path")!;
+    if (options?.method === "DELETE") {
+      const result = await remove(target.pathname, directory, target.searchParams.get("expectedLastModified"));
+      exists = false;
+      return result;
+    }
+    listed.push(directory);
+    return { type: "directory", content: directory === "reports" && exists ? [folder] : [] };
+  });
+  await act(async () => root.render(createElement(JupyterDirectory, {
+    workspace: { connection: { id: "c", host: "lab.example" }, revision: 1 } as NotebookWorkspace,
+    directoryPath: "reports", listingCache, filter: "",
+    onOpened: vi.fn(), onOpenFile: vi.fn(), onConnect: vi.fn(),
+  })));
+  await click(row(path));
+  expect(listingCache.has(path)).toBe(true);
+  await context(row(path));
+  await click(menuItem("Удалить…"));
+  expect(dialog().textContent).toContain("Удалить папку Jupyter?");
+  expect(dialog().textContent).toContain(path);
+  expect(dialog().textContent).toContain("lab.example");
+  await click(button("Отмена"));
+  expect(dialog()).toBeNull();
+  expect(remove).not.toHaveBeenCalled();
+
+  await context(row(path));
+  await click(menuItem("Удалить…"));
+  await click(button("Удалить"));
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain("Сервер отклонил удаление");
+  expect(row(path)).toBeTruthy();
+  expect(listingCache.has(path)).toBe(true);
+  await click(button("Удалить"));
+  expect(remove.mock.calls).toEqual([
+    ["/api/jupyter/connections/c/directories", path, "t1"],
+    ["/api/jupyter/connections/c/directories", path, "t1"],
+  ]);
+  expect(dialog()).toBeNull();
+  expect(container.querySelector(`[title="${path}"]`)).toBeNull();
+  expect(listingCache.has(path)).toBe(false);
+  expect(listed).toEqual(["reports", path, "reports"]);
+});
+
+it.each([
+  { writable: false, last_modified: "t1" },
+  { writable: true, last_modified: undefined },
+])("blocks deletion of a read-only or unversioned Jupyter folder ($writable, $last_modified)", async (metadata) => {
+  vi.mocked(api).mockResolvedValueOnce({
+    type: "directory",
+    content: [{ name: "reports", path: "reports", type: "directory", ...metadata }],
+  });
+  await act(async () => root.render(createElement(JupyterDirectory, {
+    workspace: { connection: { id: "c", host: "lab" }, revision: 1 } as NotebookWorkspace,
+    filter: "", onOpened: vi.fn(), onOpenFile: vi.fn(), onConnect: vi.fn(),
+  })));
+  await context(row("reports"));
+  expect(menuItem("Удалить…").getAttribute("aria-disabled")).toBe("true");
+});
+
+it("blocks a pending Jupyter folder deletion when an agent claims a nested cell", async () => {
+  const project = new ProjectSync();
+  const claim = (path: string) => ({
+    target: { kind: "notebook-cell" as const, connectionId: "c", path, id: "cell" },
+    chatId: "chat", chatTitle: "Цены", turnId: "turn", startedAt: "now",
+  });
+  vi.mocked(api).mockResolvedValueOnce({
+    type: "directory",
+    content: [{ name: "reports", path: "reports", type: "directory", writable: true, last_modified: "t1" }],
+  });
+  project.receiveWorkSnapshot({ revision: 1, locks: [claim("reports-old/child.ipynb")] });
+  await act(async () => root.render(createElement(
+    ProjectSyncContext.Provider, { value: project },
+    createElement(JupyterDirectory, {
+      workspace: { connection: { id: "c", host: "lab" }, revision: 1 } as NotebookWorkspace,
+      filter: "", onOpened: vi.fn(), onOpenFile: vi.fn(), onConnect: vi.fn(),
+    }),
+  )));
+  await context(row("reports"));
+  await click(menuItem("Удалить…"));
+  expect(button("Удалить").disabled).toBe(false);
+  await act(async () => project.receiveWorkSnapshot({ revision: 2, locks: [claim("reports/child.ipynb")] }));
+  expect(dialog().textContent).toContain("Цены");
+  expect(button("Удалить").disabled).toBe(true);
+  await click(button("Удалить"));
+  expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === "DELETE")).toBe(false);
+  await act(async () => project.receiveWorkSnapshot({ revision: 3, locks: [] }));
+  expect(button("Удалить").disabled).toBe(false);
+});
+
 it.each([
   { local: true, remote: "empty", expectEmpty: false },
   { local: false, remote: "match", expectEmpty: false },
@@ -977,29 +1390,20 @@ it("renames a remote notebook by menu or F2 and preserves its new row through st
       }),
     ),
   );
-  const typeName = async (value: string) => {
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )!.set!.call(input(), value);
-      input().dispatchEvent(new Event("input", { bubbles: true }));
-    });
-  };
-  await typeName("../rename");
+  await setDialogName("../rename");
   await click(button("Переименовать"));
   expect(dialog().querySelector('[role="alert"]')?.textContent).toContain(
     "без пути",
   );
   expect(rename).not.toHaveBeenCalled();
-  await typeName("итог.1");
+  await setDialogName("итог.1");
   await click(button("Переименовать"));
   expect(rename).toHaveBeenLastCalledWith("итог.1.ipynb");
   expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
     "Имя уже занято",
   );
   expect(document.activeElement).toBe(input());
-  await typeName("итог.2.ipynb");
+  await setDialogName("итог.2.ipynb");
   await click(button("Переименовать"));
   expect(rename).toHaveBeenLastCalledWith("итог.2.ipynb");
   expect(button("Переименовать").disabled).toBe(true);

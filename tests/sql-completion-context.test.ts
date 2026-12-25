@@ -3,13 +3,18 @@ import {
   sqlCompletionContext,
   sqlExpressionKey,
 } from "../src/client/sql-completion-context";
+import { cursorIn } from "./helpers/cursor";
 
 function context(source: string, engine?: "clickhouse" | "trino") {
-  const cursor = source.indexOf("|");
-  return sqlCompletionContext(source.replace("|", ""), cursor, engine);
+  return sqlCompletionContext(...cursorIn(source), engine);
 }
 
 describe("SQL completion query context", () => {
+  it("preserves operators and literal pipes after the cursor marker", () => {
+    expect(cursorIn("SELECT |region || '|'")).toEqual(["SELECT region || '|'", 7]);
+    expect(() => cursorIn("SELECT region")).toThrow(/missing cursor marker/i);
+  });
+
   it.each(["ILIKE", "RLIKE", "REGEXP"])(
     "does not turn the operand of %s into an alias",
     (operator) => {

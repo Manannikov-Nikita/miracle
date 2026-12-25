@@ -85,6 +85,16 @@
 [data-miracle-macos] :is(.activity-bar, .explorer-panel-drawer) + .workbench .column-heading[data-leading] {
   padding-left: var(--mac-controls-inset);
 }
+/* With no sidebar the window controls overlap the top-left document. Keep
+   them clear of toolbar buttons without reserving a row across the grid. */
+[data-miracle-macos] .workspace-body[data-tab-strip] .workspace-cell[data-stacked] .column-heading[data-leading][data-single-tab] + .column-body
+  :is(.sql-toolbar, .jupyter-kernel-bar) {
+  padding-left: var(--mac-controls-inset);
+}
+[data-miracle-macos] .workspace-body[data-tab-strip] .workspace-cell[data-stacked] .column-heading[data-leading][data-single-tab] + .column-body
+  :is(.project-terminal, .presentation-slides, .agent-panel-docked) {
+  padding-top: var(--mac-title-height);
+}
 .macos-empty-titlebar {
   display: none;
 }

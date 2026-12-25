@@ -1,0 +1,192 @@
+.board-examples {
+  margin-block: 90px;
+  padding-top: 36px;
+  border-top: 1px solid var(--line);
+}
+.board-examples .features-heading {
+  margin-bottom: 12px;
+}
+.board-examples > p {
+  margin: 0;
+  color: var(--dim);
+  line-height: 1.5;
+  font-size: 17px;
+  letter-spacing: -0.02em;
+}
+.example-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 26px 0 16px;
+}
+.example-actions > :is(a, button) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #111214;
+  color: #b6b8bf;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.example-actions .example-charts {
+  margin-left: auto;
+}
+.example-actions a {
+  color: #ade4d0;
+}
+.example-actions button[aria-pressed="true"] {
+  position: relative;
+  color: white;
+  background: #272c2b;
+  border-color: #42514c;
+}
+.example-actions > :is(a, button):hover {
+  color: white;
+  border-color: #8ccebc;
+}
+.example-actions button i {
+  position: absolute;
+  height: 2px;
+  inset: auto 5px -5px;
+  border-radius: 2px;
+  background: #8ccebc;
+  transform-origin: left center;
+}
+.example-actions .demo-controls {
+  padding: 0 6px;
+}
+.board-examples .demo-window {
+  scroll-margin-top: 56px;
+}
+.board-examples[data-paused] .demo-app * {
+  animation-play-state: paused;
+}
+.example-plot {
+  --board-text: #f0f2f4;
+  --board-muted: #bec2c9;
+  --board-border: #42454c;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 20px 20px;
+  background: #202225;
+}
+.example-plot header {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--dim);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.example-plot header span {
+  margin-right: auto;
+}
+.example-plot h3 {
+  font-size: 22px;
+  font-weight: 550;
+  letter-spacing: -0.04em;
+  margin: 12px 0 4px;
+}
+.example-plot p {
+  color: var(--board-muted);
+  font-size: 14px;
+  margin: 0 0 10px;
+}
+.example-plot .bk-chart {
+  height: clamp(240px, 58dvh, 640px);
+}
+.viewer:has(.example-plot[data-year]) {
+  width: min(96vw, 118dvh, 1120px);
+}
+.example-plot[data-year] .bk-chart {
+  height: min(74dvh, calc(98dvh - 166px));
+}
+@media (max-width: 660px) {
+  .example-actions .example-charts {
+    margin-left: 0;
+  }
+}
+.build-canvas {
+  position: absolute;
+  transform-origin: top left;
+}
+.board-examples .board-workspace {
+  overflow: hidden;
+}
+.build-chart,
+.build-sticky,
+.build-arrow,
+.build-label {
+  position: absolute;
+}
+.build-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 13px 10px 6px;
+  border: 1px solid #ffffff20;
+  border-radius: 8px;
+  line-height: 1.24;
+  letter-spacing: -0.025em;
+}
+.build-chart > strong,
+.build-chart > span {
+  padding-inline: 5px;
+}
+.build-chart > strong {
+  font-weight: 560;
+}
+.build-chart > span {
+  color: var(--board-muted);
+}
+.build-chart .bk-chart {
+  flex: 1;
+  min-height: 0;
+}
+/* Use the player's clock for marks, including pause, replay and expanded view. */
+.build-chart .bk-chart svg :is(.bk-reveal, .bk-bar, .matrix-column) {
+  animation: none;
+}
+.build-chart .bk-reveal {
+  transform: scaleX(var(--draw));
+}
+.build-chart .matrix-plot {
+  clip-path: inset(0 calc(100% - var(--draw) * 100%) 0 0);
+}
+.build-chart[data-year] .matrix-plot {
+  clip-path: none;
+  mask-image: linear-gradient(
+    to bottom,
+    black calc(var(--draw) * 112% - 12%),
+    transparent calc(var(--draw) * 112%)
+  );
+}
+.build-sticky,
+.build-label {
+  white-space: pre-line;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+}
+.build-sticky {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  border-radius: 2px;
+  box-shadow: 2px 6px 16px #0003;
+  z-index: 2;
+}
+.build-arrow {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.build-canvas .agent-hand {
+  left: 0;
+  top: 0;
+}

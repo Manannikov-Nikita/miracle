@@ -1,4 +1,4 @@
-import { useMemo, useRef, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   ArrowCounterClockwise,
@@ -7,7 +7,7 @@ import {
   Trash,
 } from "@phosphor-icons/react";
 import type { BoardEdgeAppearance } from "../../shared/types";
-import { useAppearance } from "../appearance";
+import { useBoardColors } from "./useBoardColors";
 import ColorPicker from "../colors/ColorPicker";
 import { edgeAppearance } from "./edge-appearance";
 
@@ -109,6 +109,7 @@ function LineIcon({
 
 export default function BoardEdgeToolbar({
   appearance,
+  onSlide,
   onResetBend,
   onChange,
   onEdit,
@@ -116,6 +117,7 @@ export default function BoardEdgeToolbar({
   onClose,
 }: {
   appearance?: BoardEdgeAppearance;
+  onSlide?: boolean;
   onResetBend?: () => void;
   onChange: (patch: BoardEdgeAppearance) => void;
   onEdit: () => void;
@@ -123,12 +125,7 @@ export default function BoardEdgeToolbar({
   onClose: () => void;
 }) {
   const toolbar = useRef<HTMLDivElement>(null);
-  const theme = useAppearance();
-  const defaultColor = useMemo(() => {
-    const muted = typeof document !== "undefined" &&
-      getComputedStyle(document.documentElement).getPropertyValue("--muted").trim();
-    return muted || "#a9adb1";
-  }, [theme]);
+  const { muted: defaultColor } = useBoardColors(onSlide);
   const current = edgeAppearance(appearance);
   const update = (patch: BoardEdgeAppearance) => {
     if (
@@ -208,11 +205,11 @@ export default function BoardEdgeToolbar({
         </button>
       )}
       <ColorPicker
-        compact
         beside={toolbar}
         label="Цвет линии"
         value={appearance?.color ?? defaultColor}
         defaultOption={{
+          color: defaultColor,
           label: "По умолчанию",
           selected: appearance?.color === undefined,
           onSelect: () => update({ color: undefined }),

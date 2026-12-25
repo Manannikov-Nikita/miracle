@@ -298,9 +298,11 @@ export class BoardWorkers {
     const completion = new Promise<void>((done) => {
       resolve = done;
     });
+    const parent = this.root;
     const active: ActiveAgent = {
-      turn: this.root.turn,
-      rootMessageId: this.root.rootMessageId,
+      turn: parent.turn,
+      get colorContext() { return parent.colorContext; },
+      rootMessageId: parent.rootMessageId,
       worker: scope,
       token: randomBytes(32).toString("base64url"),
       completion,

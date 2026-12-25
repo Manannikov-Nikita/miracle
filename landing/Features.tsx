@@ -14,8 +14,8 @@ const details = [
   ],
   [
     "windows",
-    "Два окна рядом",
-    "Перетащите вкладку к краю окна, чтобы видеть запрос и график рядом.",
+    "До четырёх окон",
+    "Перетащите вкладку к краю окна, чтобы видеть запрос и график рядом. Разделите колонку по высоте, чтобы добавить ещё одно окно.",
     0.88,
   ],
   [
@@ -148,7 +148,7 @@ export default function Features() {
       target.scrollIntoView({ block: "start" });
       return;
     }
-    if (["tour", "agents", "features", "changelog", "install"].includes(id)) {
+    if (["tour", "agents", "examples", "features", "changelog", "install"].includes(id)) {
       target?.scrollIntoView({ block: "start" });
     }
   }, []);

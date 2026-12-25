@@ -6,6 +6,7 @@ import {
   composedMetricStyle,
 } from "../../shared/chart-appearance";
 import type { ChartSpec } from "../../shared/types";
+import { useAnimationsEnabled } from "../appearance";
 import {
   LoadingBars,
   LoadingCurve,
@@ -17,6 +18,8 @@ import {
 } from "./chart-kit/loading-marks";
 
 export interface ChartSkeletonProps {
+  /** The drag preview needs its chart silhouette even with animations off. */
+  preview?: boolean;
   spec?: ChartSpec;
   series?: readonly LoadingSeries[];
   count?: number;
@@ -36,9 +39,16 @@ const stops = Array.from({ length: 17 }, (_, index) => ({
   opacity: 0.05 + 0.85 * Math.sin((index / 16) * Math.PI) ** 2,
 }));
 
-function LoadingSweep({ children }: { children: (pass: number) => ReactNode }) {
+function LoadingSweep({
+  animated,
+  children,
+}: {
+  animated: boolean;
+  children: (pass: number) => ReactNode;
+}) {
   const id = useId();
   const [pass, setPass] = useState(0);
+  if (!animated) return <g opacity={0.66}>{children(0)}</g>;
   return (
     <>
       <defs>
@@ -148,14 +158,19 @@ function loadingSeries(spec?: ChartSpec): LoadingSeries[] {
 }
 
 export function SkeletonMarks({
+  preview,
   spec,
-  series = loadingSeries(spec),
+  series: providedSeries,
   count,
   gap,
   baseline,
   gridRows = defaultGridRows,
   ...viewport
 }: ChartSkeletonProps & Viewport) {
+  // Skip the SVG masks and placeholder data entirely for a static loading state.
+  const animations = useAnimationsEnabled();
+  if (!animations && !preview) return null;
+  const series = providedSeries ?? loadingSeries(spec);
   const kind = spec?.kind ?? "bar";
   const horizontal = kind === "bar" && spec?.orientation === "horizontal";
   const zero = baseline ?? (horizontal ? 0 : 1);
@@ -227,7 +242,7 @@ export function SkeletonMarks({
           </svg>
         ))}
       {(areas.length > 0 || bars.length > 0 || scatter.length > 0) && (
-        <LoadingSweep>
+        <LoadingSweep animated={animations}>
           {(pass) => (
             <>
               {stackedPaths && areas.length > 0 ? (

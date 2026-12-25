@@ -1,6 +1,7 @@
 import { chatWorkColor, type AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -21,6 +22,8 @@ import {
 } from "@xyflow/react";
 import type { BoardEdge } from "../../shared/types";
 import BoardEdgeToolbar from "./BoardEdgeToolbar";
+import { BoardActions } from "./board-actions";
+import { resolveBoardEdgeColors } from "../../shared/board-role-colors";
 import { edgeAppearance, edgeBendPoint, edgeGeometry } from "./edge-appearance";
 import {
   canonicalEdgeGeometry,
@@ -261,6 +264,7 @@ function EdgeToolbarAnchor({
     >
       <BoardEdgeToolbar
         appearance={data.edge.appearance}
+        onSlide={!!data.edge.slideId}
         onResetBend={resettable
           ? () => data.onGeometryChange({ bend: undefined }, data.edge)
           : undefined}
@@ -343,8 +347,10 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
     observer.observe(element);
     return () => observer.disconnect();
   }, [data?.edge.label, data?.editing, props.selected, data?.editable]);
+  const { roleColors } = useContext(BoardActions);
   if (!data) return null;
-  const appearance = edgeAppearance(data.edge.appearance);
+  const edge = roleColors ? resolveBoardEdgeColors(data.edge, roleColors) : data.edge;
+  const appearance = edgeAppearance(edge.appearance);
   const workColor = data.work && chatWorkColor(data.work.chatId);
   const measured =
     labelPoint?.path === path && labelPoint.position === labelPosition;

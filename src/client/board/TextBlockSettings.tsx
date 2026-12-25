@@ -82,6 +82,16 @@ export default function TextBlockSettings({
         value={resolved}
         disabled={disabled}
         update={updateStyle}
+        defaultColor={ink ? {
+          color: ink,
+          label: "Авто",
+          selected: textStyle?.textColor === undefined,
+          onSelect: () => {
+            const next = { ...textStyle };
+            delete next.textColor;
+            onChange(next);
+          },
+        } : undefined}
       />
       <fieldset className="shape-settings-section">
         <legend>Блок</legend>

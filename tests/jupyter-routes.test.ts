@@ -1,8 +1,15 @@
 import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import Fastify from "fastify";
 import { afterEach, expect, it, vi } from "vitest";
 import { registerJupyterRoutes } from "../src/server/jupyter-routes.js";
+import { JupyterService } from "../src/server/jupyter-service.js";
+import { Database, migrate } from "../src/server/db.js";
+import { ProjectStore, problem } from "../src/server/project-store.js";
+import { SecretBox } from "../src/server/secrets.js";
 import * as kernelProtocol from "../src/server/jupyter-kernel.js";
 import * as ssh from "../src/server/jupyter-ssh.js";
 
@@ -17,7 +24,7 @@ const kernelspecs = {
   ir: { spec: { language: "R", display_name: "R" } },
 };
 
-function setup() {
+function setup(store?: ProjectStore) {
   const app = Fastify();
   const remote = vi.fn<ssh.JupyterTunnel["json"]>(async (path) => {
     if (path === "api/kernelspecs") return { kernelspecs };
@@ -31,7 +38,7 @@ function setup() {
     channels: vi.fn<ssh.JupyterTunnel["channels"]>(),
   };
   vi.spyOn(ssh, "openJupyterTunnel").mockResolvedValue(tunnel);
-  registerJupyterRoutes(app, () => {});
+  registerJupyterRoutes(app, () => {}, new JupyterService(store));
   const connect = async () => {
     const response = await app.inject({
       method: "POST",
@@ -44,6 +51,48 @@ function setup() {
   return { app, remote, tunnel, connect };
 }
 afterEach(() => vi.restoreAllMocks());
+
+it("downloads original Jupyter bytes to a free project path and respects write locks", async () => {
+  const projectRoot = mkdtempSync(join(tmpdir(), "miracle-jupyter-download-"));
+  const db = new Database(join(projectRoot, ".miracle"));
+  migrate(db, () => {});
+  const store = new ProjectStore(db, new SecretBox(Buffer.alloc(32)), {
+    projectRoot, dataDir: db.dataDir, workspaceId: crypto.randomUUID(), instanceId: crypto.randomUUID(),
+  });
+  const { app, connect, tunnel, remote } = setup(store);
+  try {
+    const { id } = await connect();
+    const url = `${endpoint}/${id}/files/download`;
+    const post = (path: string, directory = "data") =>
+      app.inject({ method: "POST", url, payload: { path, directory } });
+    const path = "résultats/a #1.parquet";
+    const bytes = Buffer.from([0, 0xff, 0x80, 0x41]);
+    tunnel.download.mockImplementation(async () => Readable.from([bytes]));
+    remote.mockClear();
+    mkdirSync(join(projectRoot, "data"));
+    writeFileSync(join(projectRoot, "data/a #1.parquet"), "local");
+    const result = await post(path);
+    expect(result.statusCode).toBe(201);
+    expect(result.json()).toEqual({ name: "a #1 (копия).parquet", path: "data/a #1 (копия).parquet" });
+    expect(readFileSync(join(projectRoot, result.json().path))).toEqual(bytes);
+    expect(readFileSync(join(projectRoot, "data/a #1.parquet"), "utf8")).toBe("local");
+    expect(tunnel.download).toHaveBeenCalledWith("files/r%C3%A9sultats/a%20%231.parquet", expect.any(AbortSignal));
+    expect((await post("../outside")).statusCode).toBe(400);
+    expect(tunnel.download).toHaveBeenCalledTimes(1);
+    expect((await post(path, "../outside")).statusCode).toBeGreaterThanOrEqual(400);
+    const check = vi.spyOn(store.work, "checkProjectFileEntries").mockImplementation(() => {
+      throw problem(409, "Файл занят");
+    });
+    expect((await post("folder/locked.ipynb", "")).statusCode).toBe(409);
+    expect(check).toHaveBeenCalledWith(["locked.ipynb"], false);
+    expect(readdirSync(projectRoot).sort()).toEqual([".miracle", "data"]);
+    expect(remote).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+    db.close();
+    rmSync(projectRoot, { recursive: true, force: true });
+  }
+});
 
 it("creates a notebook with its requested name in the selected directory", async () => {
   const { app, connect, remote } = setup();
@@ -363,6 +412,173 @@ it.each(["file", "notebook"])("deletes only the selected writable %s at the conf
     metadata.writable = true;
     expect((await remove("t1")).statusCode).toBe(200);
     expect(remote.mock.calls.filter(([, method]) => method === "DELETE")).toEqual([[target, "DELETE"]]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("creates a named Jupyter directory without putting over an existing entry", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const name = "сводка ? #1", path = "reports/" + name;
+    const target = "api/contents/reports/" + encodeURIComponent(name);
+    const model = { type: "directory", path, writable: true, last_modified: "t1" };
+    const create = (path: string) => app.inject({ method: "POST", url: `${endpoint}/${id}/directories`, payload: { path } });
+    remote.mockClear();
+    for (const invalid of ["", "/", "../private", "reports/", "reports/  ", "a\\b", "x".repeat(256)])
+      expect((await create(invalid)).statusCode).toBe(400);
+    expect(remote).not.toHaveBeenCalled();
+    remote.mockResolvedValueOnce(model).mockResolvedValueOnce({ ...model, type: "file" })
+      .mockRejectedValueOnce(Object.assign(Error("denied"), { statusCode: 403 }));
+    for (const code of [409, 409, 403]) expect((await create(path)).statusCode).toBe(code);
+    expect(remote.mock.calls.every(([, method]) => !method)).toBe(true);
+    const missing = Object.assign(Error("missing"), { statusCode: 404 });
+    remote.mockClear().mockRejectedValueOnce(missing).mockResolvedValueOnce(model);
+    const response = await create(path);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ ...model, name });
+    expect(remote.mock.calls).toEqual([[target + "?content=0"], [target, "PUT", { type: "directory" }]]);
+    remote.mockRejectedValueOnce(missing).mockResolvedValueOnce({ ...model, path: "other" });
+    expect((await create(path)).statusCode).toBe(422);
+  } finally {
+    await app.close();
+  }
+});
+
+it("renames only a writable current Jupyter directory to an available sibling name", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const path = "reports/old", name = "итог #1", destination = "reports/" + name;
+    const old = { type: "directory", path, writable: true, last_modified: "t1" };
+    const rename = (newName = name, source = path) => app.inject({
+      method: "PATCH", url: `${endpoint}/${id}/directories`,
+      payload: { path: source, name: newName, expectedLastModified: "t1" },
+    });
+    remote.mockClear();
+    for (const invalid of ["", " ", ".", "..", "a/b", "a\\b", "x".repeat(256)])
+      expect((await rename(invalid)).statusCode).toBe(400);
+    for (const source of ["", "/", "a/../old"])
+      expect((await rename(name, source)).statusCode).toBe(400);
+    expect(remote).not.toHaveBeenCalled();
+    remote.mockResolvedValueOnce({ ...old, type: "file" }).mockResolvedValueOnce({ ...old, path: "other" })
+      .mockResolvedValueOnce({ ...old, writable: false }).mockResolvedValueOnce({ ...old, last_modified: "newer" })
+      .mockResolvedValueOnce(old).mockResolvedValueOnce({ ...old, path: destination });
+    for (const code of [400, 400, 403, 409, 409]) expect((await rename()).statusCode).toBe(code);
+    remote.mockResolvedValueOnce(old);
+    expect((await rename("old")).statusCode).toBe(200);
+    expect(remote.mock.calls.every(([, method]) => !method)).toBe(true);
+    const missing = Object.assign(Error("missing"), { statusCode: 404 });
+    remote.mockClear().mockResolvedValueOnce(old).mockRejectedValueOnce(missing)
+      .mockResolvedValueOnce({ ...old, path: destination, last_modified: "t2" });
+    const result = await rename();
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toEqual({
+      path: destination, name, previousPath: path, previousLastModified: "t1", lastModified: "t2", directory: true,
+    });
+    expect(remote.mock.calls).toEqual([
+      ["api/contents/reports/old?content=0"],
+      ["api/contents/reports/" + encodeURIComponent(name) + "?content=0"],
+      ["api/contents/reports/old", "PATCH", { path: destination }],
+    ]);
+    remote.mockResolvedValueOnce(old).mockRejectedValueOnce(missing)
+      .mockResolvedValueOnce({ ...old, type: "file", path: destination });
+    expect((await rename()).statusCode).toBe(422);
+  } finally {
+    await app.close();
+  }
+});
+
+it("reserves both Jupyter subtrees while renaming, and releases both on remote conflict", async () => {
+  const { app, connect, remote } = setup();
+  const pending = Promise.withResolvers<never>(), started = Promise.withResolvers<void>();
+  try {
+    const first = await connect(), second = await connect();
+    const model = { type: "directory", path: "old", writable: true, last_modified: "t1" };
+    remote.mockResolvedValueOnce(model)
+      .mockRejectedValueOnce(Object.assign(Error("missing"), { statusCode: 404 }))
+      .mockImplementationOnce(async () => { started.resolve(); return pending.promise; });
+    const renaming = app.inject({
+      method: "PATCH", url: `${endpoint}/${first.id}/directories`,
+      payload: { path: "old", name: "new", expectedLastModified: "t1" },
+    }).then(reply => reply.statusCode);
+    await started.promise;
+    const create = (path: string) => app.inject({
+      method: "POST", url: `${endpoint}/${second.id}/directories`, payload: { path },
+    });
+    for (const path of ["old/sub", "new/sub"]) expect((await create(path)).statusCode).toBe(409);
+    pending.reject(Object.assign(Error("exists"), { statusCode: 409 }));
+    expect(await renaming).toBe(409);
+    for (const path of ["old/sub", "new/sub"]) {
+      remote.mockRejectedValueOnce(Object.assign(Error("missing"), { statusCode: 404 }))
+        .mockResolvedValueOnce({ ...model, path });
+      expect((await create(path)).statusCode).toBe(200);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+it("deletes only the confirmed Jupyter directory with a single native request", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const path = "reports/план & итог";
+    const target = "api/contents/reports/" + encodeURIComponent("план & итог");
+    const model = { type: "directory", path, writable: true, last_modified: "t1" };
+    const remove = (value = path, version = "t1") => app.inject({
+      method: "DELETE", url: `${endpoint}/${id}/directories`,
+      query: { path: value, expectedLastModified: version },
+    });
+    remote.mockClear();
+    for (const invalid of ["", "/", ".", "..", "reports/../other", "reports/"])
+      expect((await remove(invalid)).statusCode).toBe(400);
+    expect(remote).not.toHaveBeenCalled();
+    remote.mockResolvedValueOnce({ ...model, type: "file" })
+      .mockResolvedValueOnce({ ...model, type: "notebook" })
+      .mockResolvedValueOnce({ ...model, path: "other" })
+      .mockResolvedValueOnce({ ...model, writable: false })
+      .mockResolvedValueOnce(model);
+    for (const expected of [400, 400, 400, 403])
+      expect((await remove()).statusCode).toBe(expected);
+    expect((await remove(path, "old")).statusCode).toBe(409);
+    expect(remote.mock.calls.every(([url, method]) => url === target + "?content=0" && !method)).toBe(true);
+    remote.mockClear().mockResolvedValueOnce(model).mockResolvedValueOnce(null);
+    expect((await remove()).statusCode).toBe(200);
+    expect(remote.mock.calls).toEqual([[target + "?content=0"], [target, "DELETE"]]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("guards the Jupyter subtree across connections and releases it after a rejected deletion", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const first = await connect(), second = await connect();
+    const pending = Promise.withResolvers<null>();
+    const started = Promise.withResolvers<void>();
+    remote.mockImplementation(async (resource, method) => {
+      if (method === "DELETE") {
+        if (resource !== "api/contents/reports") return null;
+        started.resolve();
+        return pending.promise;
+      }
+      const path = resource.slice("api/contents/".length).split("?")[0];
+      return { type: path.endsWith(".txt") ? "file" : "directory", path, writable: true, last_modified: "t1" };
+    });
+    const remove = (id: string, path: string) => app.inject({
+      method: "DELETE", url: `${endpoint}/${id}/${path.endsWith(".txt") ? "files" : "directories"}`,
+      query: { path, expectedLastModified: "t1" },
+    }).then(response => response.statusCode);
+    const deleting = remove(first.id, "reports");
+    await started.promise;
+    expect(await remove(second.id, "reports/notes.txt")).toBe(409);
+    expect(await remove(second.id, "reports/sub")).toBe(409);
+    expect(await remove(second.id, "reports-2/note.txt")).toBe(200);
+    pending.reject(Object.assign(Error("Denied"), { statusCode: 422 }));
+    expect(await deleting).toBe(422);
+    expect(await remove(second.id, "reports/notes.txt")).toBe(200);
   } finally {
     await app.close();
   }

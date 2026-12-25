@@ -2,6 +2,7 @@ import { notebookOutputSchema } from "./notebook-output.js";
 import { boardFrameSchema, frameMembershipError } from "./board-frames.js";
 import { surfacePaddingSchema } from "./board-padding.js";
 import { boardImageSchema } from "./board-images.js";
+import { roleColorSchema } from "./color-roles.js";
 import {
   chartMarkRulesSchema,
   chartSeriesStylesSchema,
@@ -63,7 +64,7 @@ export const sourceSchema = z.object({
 });
 const identifier = z.string().min(1).max(200);
 const dimension = z.number().positive().max(10000);
-const hexColor = textStyleSchema.shape.textColor.unwrap();
+const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 export const cardHeadingFontSizeSchema = z.number()
   .min(BOARD_CARD_HEADING_SIZES.min).max(BOARD_CARD_HEADING_SIZES.max);
 const finite = z.number().finite().min(-1000000).max(1000000);
@@ -99,7 +100,7 @@ export const chartSpecSchema = z.object({
   }).optional(),
   surface: z.strictObject({
     mode: z.enum(["transparent", "auto", "solid"]),
-    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    color: roleColorSchema.optional(),
     padding: surfacePaddingSchema.optional(),
     radius: z.number().int().min(0).max(64).optional(),
   }).optional(),
@@ -127,6 +128,9 @@ export const chartSpecSchema = z.object({
     "histogram",
   ]),
   binCount: z.number().int().min(1).max(HISTOGRAM_BIN_LIMIT).optional(),
+  heatmapLayout: z.enum(["matrix", "week", "month", "year"]).optional(),
+  showDayNumbers: z.boolean().optional(),
+  calendarMonths: z.literal([1, 2, 3]).optional(),
   countRows: z.boolean().optional(),
   metricAxes: z
     .record(identifier, z.enum(["left", "right"]))
@@ -174,7 +178,7 @@ export const chartSpecSchema = z.object({
       id: identifier,
       name: z.string().min(1).max(MAX_PALETTE_NAME_LENGTH).regex(/\S/),
       colors: z
-        .array(z.string().regex(/^#[0-9a-fA-F]{6}$/))
+        .array(hexColor)
         .min(1)
         .max(MAX_PALETTE_COLORS),
     })
@@ -184,7 +188,7 @@ export const chartSpecSchema = z.object({
   seriesColors: z
     .record(
       z.string().min(1).max(CHART_SERIES_COLOR_KEY_LIMIT),
-      z.string().regex(/^#[0-9a-fA-F]{6}$/),
+      hexColor,
     )
     .refine(
       (colors) => Object.keys(colors).length <= CHART_SERIES_COLOR_LIMIT,
@@ -201,7 +205,7 @@ export const boardEdgeAppearanceSchema = z
   .object({
     path: z.enum(["smoothstep", "straight", "bezier"]).optional(),
     line: z.enum(["solid", "dashed", "dotted"]).optional(),
-    color: hexColor.optional(),
+    color: roleColorSchema.optional(),
     width: z.literal([1, 2, 3]).optional(),
     startArrow: z.boolean().optional(),
     endArrow: z.boolean().optional(),
@@ -282,8 +286,8 @@ const artifactDataFields = z
     subtitle: z.string().max(BOARD_CARD_SUBTITLE_LIMIT).optional(),
     titleFontSize: cardHeadingFontSizeSchema.optional(),
     subtitleFontSize: cardHeadingFontSizeSchema.optional(),
-    titleColor: hexColor.optional(),
-    subtitleColor: hexColor.optional(),
+    titleColor: roleColorSchema.optional(),
+    subtitleColor: roleColorSchema.optional(),
     image: boardImageSchema.optional(),
     text: z.string().max(BOARD_TEXT_LIMIT).optional(),
     textStyle: textStyleSchema.optional(),
@@ -295,7 +299,10 @@ const artifactDataFields = z
         "Sorted, non-overlapping style ranges for text blocks and sticky notes. An empty array clears them.",
       ),
     shape: shapeSpecSchema.optional(),
-    color: z.string().max(100).optional(),
+    // Older notes can have a named CSS color. Only role references are reserved.
+    color: z.string().max(100).refine(
+      (value) => !value.startsWith("role:") || roleColorSchema.safeParse(value).success,
+    ).optional(),
     resultSetId: z.uuid().optional(),
     source: sourceSchema.optional(),
     view: z.enum(["table", "chart", "custom"]).optional(),

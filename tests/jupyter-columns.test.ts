@@ -102,7 +102,7 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
       editors[0].editCell(0, "draft left");
       editors[1].editCell(0, "draft right");
     });
-    expect(editors.map((e) => e.dirty)).toEqual([true, true]);
+    expect(editors.map((e) => e.dirty)).toEqual([true, true, false, false]);
     const [left, right] = editors;
     const search = searchNotebooks(
       {
@@ -128,15 +128,15 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
     await act(async () => {
       tabs.open("third.ipynb", 1, false);
     });
-    expect(tabs.selected).toEqual(["left.ipynb", "third.ipynb"]);
+    expect(tabs.selected).toEqual(["left.ipynb", "third.ipynb", null, null]);
     await act(async () => {
       tabs.open("third.ipynb", 0, true);
     });
-    expect(tabs.selected).toEqual(["third.ipynb", "right.ipynb"]);
+    expect(tabs.selected).toEqual(["third.ipynb", "right.ipynb", null, null]);
     await act(async () => {
       await tabs.close("third.ipynb");
     });
-    expect(tabs.selected).toEqual(["left.ipynb", "right.ipynb"]);
+    expect(tabs.selected).toEqual(["left.ipynb", "right.ipynb", null, null]);
     expect(editors[1].document?.content.cells[0].source).toBe("draft right");
     expect(
       request.mock.calls.filter(([url]) => url.includes("/contents?")),
@@ -185,8 +185,8 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
     await act(async () => {
       expect(await editors[0].disconnect()).toBe(true);
     });
-    expect(editors.map((e) => e.connection)).toEqual([null, null]);
-    expect(editors.map((e) => e.document)).toEqual([null, null]);
+    expect(editors.map((e) => e.connection)).toEqual([null, null, null, null]);
+    expect(editors.map((e) => e.document)).toEqual([null, null, null, null]);
   } finally {
     await act(async () => root.unmount());
   }
@@ -195,6 +195,67 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
       ([url, init]) => url === base && init?.method === "DELETE",
     ),
   ).toHaveLength(1);
+});
+
+it("preserves four independent notebook selections and restores the source group on move or close", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const reads: string[] = [];
+  vi.mocked(api).mockReset().mockImplementation(async (url) => {
+    if (url === "/api/jupyter/connections") return { id: "c", kernels: [] };
+    if (!url.includes("/contents?")) return {};
+    const path = new URL(url, "http://local").searchParams.get("path")!;
+    reads.push(path);
+    return {
+      type: "notebook", path, name: path, last_modified: "v1",
+      content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [
+        { id: "cell", cell_type: "markdown", source: path, metadata: {} },
+      ] },
+    };
+  });
+  let tabs!: ReturnType<typeof useNotebookTabs>;
+  function Probe() {
+    tabs = useNotebookTabs("grid");
+    return tabs.controllers;
+  }
+  const paths = ["a.ipynb", "b.ipynb", "c.ipynb", "d.ipynb"];
+  const extra = "extra.ipynb";
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => {
+      await tabs.workspace(null).connect({ sshHost: "test", baseUrl: "http://localhost:8888/" });
+    });
+    await act(async () => {
+      for (const column of [0, 1, 2, 3] as const) tabs.open(paths[column], column, false);
+    });
+    expect(tabs.selected).toEqual(paths);
+    await act(async () => {
+      expect(await tabs.openFromExplorer(extra, 2, new AbortController().signal)).toBe(true);
+    });
+    const key = tabs.tabs.find(tab => tab.path === extra)!.key;
+    await act(async () => {
+      tabs.workspace(extra).editCell(0, "draft");
+      expect(tabs.open(extra, 0, false)).toBe(2);
+    });
+    expect(tabs.selected).toEqual([paths[0], paths[1], extra, paths[3]]);
+    await act(async () => { tabs.open(extra, 3, true); });
+    expect(tabs.selected).toEqual([paths[0], paths[1], paths[2], extra]);
+    expect(tabs.tabs.find(tab => tab.path === extra)).toMatchObject({ column: 3, key });
+    expect(tabs.workspace(extra).document?.content.cells[0].source).toBe("draft");
+    expect(reads).toEqual([...paths, extra]);
+    vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    await act(async () => { expect(await tabs.close(extra)).toBe(false); });
+    expect(tabs.selected[3]).toBe(extra);
+    await act(async () => { expect(await tabs.close(extra)).toBe(true); });
+    expect(tabs.selected).toEqual(paths);
+    await act(async () => { expect(await tabs.close(paths[2])).toBe(true); });
+    expect(tabs.selected).toEqual([paths[0], paths[1], null, paths[3]]);
+    await act(async () => { tabs.open(paths[2], 2, true); });
+    expect(tabs.selected).toEqual(paths);
+    expect(reads).toEqual([...paths, extra, paths[2]]);
+  } finally {
+    await act(async () => root.unmount());
+  }
 });
 
 it("routes keyboard saves and agent context to the focused notebook while keeping both panes mounted", async () => {
@@ -794,7 +855,7 @@ it("retries an already-open failed notebook before replacing the selected tab", 
     await act(async () => {
       tabs.open("selected.ipynb", 0, false);
     });
-    expect(tabs.selected).toEqual(["selected.ipynb", "retry.ipynb"]);
+    expect(tabs.selected).toEqual(["selected.ipynb", "retry.ipynb", null, null]);
     expect(tabs.workspace("selected.ipynb").document?.path).toBe(
       "selected.ipynb",
     );
@@ -805,14 +866,149 @@ it("retries an already-open failed notebook before replacing the selected tab", 
       expect(await tabs.openFromExplorer("retry.ipynb", 0, signal)).toBe(false);
     });
     expect(failedReads).toBe(2);
-    expect(tabs.selected).toEqual(["selected.ipynb", "retry.ipynb"]);
+    expect(tabs.selected).toEqual(["selected.ipynb", "retry.ipynb", null, null]);
 
     unavailable = false;
     await act(async () => {
       expect(await tabs.openFromExplorer("retry.ipynb", 0, signal)).toBe(true);
     });
     expect(tabs.workspace("retry.ipynb").document?.path).toBe("retry.ipynb");
-    expect(tabs.selected).toEqual(["retry.ipynb", null]);
+    expect(tabs.selected).toEqual(["retry.ipynb", null, null, null]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("follows a folder rename across both columns without reloading drafts or using the folder's timestamp", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const renamed = vi.fn(), saved = vi.fn(), executed = vi.fn();
+  const request = vi.mocked(api).mockReset();
+  request.mockImplementation(async (url, init) => {
+    if (url === "/api/jupyter/connections")
+      return { id: "c", kernels: [{ name: "python", displayName: "Python" }] };
+    if (init?.method === "PUT") {
+      saved(JSON.parse(String(init.body)));
+      return { lastModified: "saved" };
+    }
+    if (url.endsWith("/kernels")) return { id: "live" };
+    if (url.endsWith("/live/execute")) {
+      executed(JSON.parse(String(init?.body)));
+      return {
+        status: "ok", persisted: true, source: "draft", executionCount: 1, outputs: [],
+        previousCellId: "cell", cellId: "cell", previousLastModified: "saved", lastModified: "output",
+      };
+    }
+    if (url.includes("/agent-executions?")) return [];
+    return {};
+  });
+  let tabs!: ReturnType<typeof useNotebookTabs>;
+  function Probe() {
+    tabs = useNotebookTabs("directory-rename", undefined, renamed);
+    return tabs.controllers;
+  }
+  const change = {
+    directory: true as const, previousPath: "reports", path: "results", name: "results",
+    previousLastModified: "directory-v1", lastModified: "directory-v2",
+  };
+  function open(path: string, column: 0 | 1) {
+    tabs.open(path, column, true, {
+      type: "notebook", path, name: path.split("/").at(-1)!, last_modified: "file-v1",
+      content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [
+        { id: "cell", cell_type: "code", source: "1", metadata: {}, outputs: [] },
+      ] },
+    });
+  }
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => {
+      await tabs.workspace(null).connect({ sshHost: "test", baseUrl: "http://localhost:8888/" });
+    });
+    await act(async () => {
+      open("reports-other/a.ipynb", 0);
+      open("reports/a.ipynb", 0);
+      open("reports/sub/b.ipynb", 1);
+    });
+    await act(async () => {
+      tabs.workspace("reports/a.ipynb").editCell(0, "left");
+      tabs.workspace("reports/sub/b.ipynb").editCell(0, "draft");
+    });
+    const keys = tabs.tabs.map(tab => tab.key);
+    const cells = tabs.workspace("reports/sub/b.ipynb").cellKeys;
+    await act(async () => tabs.applyDirectoryRename("other", change));
+    expect(tabs.selected).toEqual(["reports/a.ipynb", "reports/sub/b.ipynb", null, null]);
+    await act(async () => {
+      tabs.applyDirectoryRename("c", change);
+      tabs.applyDirectoryRename("c", { ...change });
+    });
+    expect(tabs.tabs.map(tab => tab.key)).toEqual(keys);
+    expect(tabs.tabs.map(tab => tab.path)).toEqual(["reports-other/a.ipynb", "results/a.ipynb", "results/sub/b.ipynb"]);
+    expect(tabs.selected).toEqual(["results/a.ipynb", "results/sub/b.ipynb", null, null]);
+    expect(tabs.workspace("results/a.ipynb").document?.content.cells[0].source).toBe("left");
+    const right = tabs.workspace("results/sub/b.ipynb");
+    expect(right.cellKeys).toEqual(cells);
+    expect(right.document).toMatchObject({ name: "b.ipynb", path: "results/sub/b.ipynb", last_modified: "file-v1" });
+    expect(right.dirty).toBe(true);
+    expect(renamed).not.toHaveBeenCalled();
+    expect(request.mock.calls.some(([url]) => url.includes("/contents"))).toBe(false);
+    await act(async () => { expect(await right.runCell(0)).toBe(true); });
+    expect(saved).toHaveBeenCalledWith(expect.objectContaining({
+      path: "results/sub/b.ipynb", expectedLastModified: "file-v1",
+    }));
+    expect(executed).toHaveBeenCalledWith(expect.objectContaining({ path: "results/sub/b.ipynb" }));
+    expect(tabs.workspace("results/sub/b.ipynb").document?.content.cells[0].execution_count).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("keeps both drafts when a renamed folder lands on the path of a deleted notebook", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const source = "old/a.ipynb", destination = "new/a.ipynb";
+  const read = vi.fn((path: string) => ({
+    path, name: "a.ipynb", type: "notebook", last_modified: path,
+    content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [
+      { id: "cell", cell_type: "code", source: path, metadata: {}, outputs: [] },
+    ] },
+  }));
+  vi.mocked(api).mockReset().mockImplementation(async (url) => {
+    if (url === "/api/jupyter/connections") return { id: "c", kernels: [] };
+    if (url.includes("/contents?")) return read(new URL(url, "http://local").searchParams.get("path")!);
+    return [];
+  });
+  let tabs!: ReturnType<typeof useNotebookTabs>;
+  function Probe() {
+    tabs = useNotebookTabs("folder-rename-collision");
+    return tabs.controllers;
+  }
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => {
+      await tabs.workspace(null).connect({ sshHost: "test", baseUrl: "http://localhost:8888/" });
+    });
+    await act(async () => {
+      tabs.open(source, 0, true);
+      tabs.open(destination, 1, true);
+    });
+    await act(async () => {
+      tabs.workspace(source).editCell(0, "source draft");
+      tabs.workspace(destination).editCell(0, "other draft");
+      tabs.workspace(destination).onRemoteChange("c", { path: destination, deleted: true });
+    });
+    read.mockClear();
+    const change = {
+      directory: true as const, previousPath: "old", path: "new", name: "new",
+      previousLastModified: "before", lastModified: "after",
+    };
+    await act(async () => tabs.applyDirectoryRename("c", change));
+    await act(async () => tabs.applyDirectoryRename("c", change));
+    expect(tabs.selected).toEqual([source, destination, null, null]);
+    expect(tabs.workspace(source).document?.content.cells[0].source).toBe("source draft");
+    expect(tabs.workspace(destination).document?.content.cells[0].source).toBe("other draft");
+    expect(tabs.workspace(source).canSave).toBe(false);
+    expect(tabs.workspace(destination).canSave).toBe(false);
+    expect(read).toHaveBeenCalledExactlyOnceWith(destination);
   } finally {
     await act(async () => root.unmount());
   }
@@ -932,7 +1128,7 @@ it("follows a rename during run preparation, saving the draft and executing its 
       }),
     );
     expect(project.context().jupyterNotebook?.path).toBe(path);
-    expect(tabs.selected).toEqual(["left.ipynb", path]);
+    expect(tabs.selected).toEqual(["left.ipynb", path, null, null]);
     expect(tabs.tabs[1].key).toBe(originalKey);
     expect(tabs.editors.has(previousPath)).toBe(false);
     expect(tabs.workspace(path)).toMatchObject({
@@ -1054,7 +1250,7 @@ it("reads only metadata to rename an unopened notebook without a listing revisio
     expect(tabs.workspace(null).revision).toBe(revision);
     expect(renamed).toHaveBeenCalledExactlyOnceWith("c", change);
     expect(tabs.tabs).toEqual([]);
-    expect(tabs.selected).toEqual([null, null]);
+    expect(tabs.selected).toEqual([null, null, null, null]);
   } finally {
     await act(async () => root.unmount());
   }
@@ -1128,7 +1324,7 @@ it.each(["received", "lost"])("keeps the reverse project rename when the origina
       ["c", change],
       ["c", reverse],
     ]);
-    expect(tabs.selected).toEqual([old, null]);
+    expect(tabs.selected).toEqual([old, null, null, null]);
     expect(tabs.workspace(old)).toMatchObject({
       dirty: true,
       document: {

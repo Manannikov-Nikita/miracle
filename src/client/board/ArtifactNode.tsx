@@ -41,6 +41,7 @@ import {
   Trash,
 } from "@phosphor-icons/react";
 import type { BoardNodeData } from "../../shared/types";
+import { resolveBoardDataColors } from "../../shared/board-role-colors";
 import { BoardActions, cardPlacementTrigger } from "./board-actions";
 import {
   BOARD_CARD_HEADING_SIZES,
@@ -157,7 +158,7 @@ const ArtifactResult = memo(function ArtifactResult({
 
 function ArtifactNode({
   id,
-  data,
+  data: source,
   selected,
   width,
   height,
@@ -165,6 +166,14 @@ function ArtifactNode({
   positionAbsoluteY,
 }: NodeProps<ArtifactFlowNode>) {
   const actions = useContext(BoardActions);
+  // Only the paint layer sees concrete colors. Editors must keep references
+  // intact when they change text, resize rows, reorder columns or move shapes.
+  const data = useMemo(() => actions.roleColors
+    ? resolveBoardDataColors(source, actions.roleColors) as typeof source
+    : source, [source, actions.roleColors]);
+  const noteFill = data.kind === "note" && /^#[\da-f]{6}$/i.test(data.color ?? "")
+    ? data.color : undefined;
+  const noteText = noteFill ? chartSurfaceColors(noteFill).text : undefined;
   const editable = actions.editable && (actions.canEditNode?.(id) ?? true);
   const frame = getBoardFrame(data);
   const presentation = actions.presentation === true;
@@ -469,6 +478,11 @@ function ArtifactNode({
         {
           "--board-resize-unit": `${1 / zoom}px`,
           ...workStyle(work),
+          ...(noteFill && {
+            backgroundColor: noteFill,
+            "--note-ink": noteText,
+            "--note-border": `color-mix(in srgb, ${noteText} 20%, ${noteFill})`,
+          }),
           ...(markdownCard && {
             backgroundColor: markdownFill,
             "--markdown-font": fontStack(markdownStyle?.fontFamily ?? "sans"),
@@ -551,7 +565,7 @@ function ArtifactNode({
         (shapeType === "line" ? (
           <LineTransformControls
             key={`${actions.boardId}:${id}`}
-            shape={data.shape!}
+            shape={source.shape!}
             zoom={zoom}
             rectangle={rectangle}
             onStart={() => actions.shapeTransformStart!(id)}
@@ -824,7 +838,7 @@ function ArtifactNode({
               <Chart
                 result={null}
                 visualTable={data.visualTable}
-                table={data.table}
+                table={source.table}
                 visibleColumns={data.visibleColumns}
                 spec={data.chart}
                 gradientEnd={actions.frameSurfaces?.has(id) ? undefined : actions.slideGradientEnd}
@@ -849,7 +863,7 @@ function ArtifactNode({
               <BoardVisualTable
                 key={`${actions.boardId}:${id}`}
                 spec={data.visualTable}
-                table={data.table}
+                table={source.table}
                 visibleColumns={data.visibleColumns}
                 onInspectSettings={
                   inlineEditable && actions.inspectTableSettings
@@ -905,7 +919,7 @@ function ArtifactNode({
             <ArtifactResult
               key={`${actions.boardId}:${id}`}
               id={id}
-              data={data}
+              data={source}
               inlineEditable={inlineEditable}
             />
           </BoardChartOverviewContext.Provider>
@@ -920,7 +934,8 @@ function ArtifactNode({
         {data.kind === "note" && (
           <StickyNoteEditor
             value={data.text ?? ""}
-            textRuns={data.textRuns}
+            textRuns={source.textRuns}
+            ink={data.textStyle?.textColor ?? noteText}
             presentation={presentation}
             measureOnMount={cardViewport.mount}
             readOnly={!textEditingActive}
@@ -946,7 +961,7 @@ function ArtifactNode({
             key={`${actions.boardId}:${id}`}
             text={data.text ?? ""}
             textStyle={data.textStyle}
-            textRuns={data.textRuns}
+            textRuns={source.textRuns}
             editable={canEditText}
             active={textEditingActive}
             onChange={(patch) => actions.update(id, patch)}
@@ -983,7 +998,7 @@ function ArtifactNode({
     <BoardChartFillContext.Provider value={canvasChart ? setAutoFill : null}>
       <BoardCardMenu
         id={id}
-        data={data}
+        data={source}
         actions={actions}
         slideText={canEditSlideText}
       >
@@ -1003,7 +1018,7 @@ function ArtifactNode({
   if (!tableStyle) return card;
   return (
     <SlideTableFrame
-      data={data}
+      data={source}
       zoom={zoom}
       height={rectangle.height}
       top={rectangle.y}

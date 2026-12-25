@@ -269,7 +269,7 @@ export default function Explorer({
       }}
     >
       <div className="explorer-toolbar">
-        <div className="explorer-search">
+        <div className="explorer-search search-field">
           <MagnifyingGlass size={14} aria-hidden="true" />
           <input
             ref={searchInput}

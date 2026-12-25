@@ -1,14 +1,13 @@
 import FrameSettings from "./FrameSettings";
 import LinkedChartSettings from "./LinkedChartSettings";
-import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import type { BoardNode, ChartSpec, ResultSet } from "../../shared/types";
 import { ArrowsOut, Code, X } from "@phosphor-icons/react";
 import { linkedGridLayout } from "../../shared/linked-charts";
 import ExpandedChartEditor from "./ExpandedChartEditor";
 import { ChartSettings } from "./ResultView";
 import { defaultChart } from "./model";
-import { defaultTableHeight } from "./canvas-tools";
-import { TABLE_RESIZE_MAXIMUM } from "./resize-snapping";
+import { withCardHeading } from "./selection-style";
 import { gridForBoardView, withBoardResultView } from "./board-result-view";
 import {
   BOARD_CARD_HEADING_SIZES,
@@ -30,10 +29,11 @@ import type { SlideTableSpec, TableSpec } from "../../shared/tableTypes";
 import { createTableSpec, snapshotTableSpec } from "./tableModel";
 import CustomChartDetails from "./CustomChartDetails";
 import MarkdownBlockSettings from "./MarkdownBlockSettings";
-import ShapeSettings, { NumberField } from "./ShapeSettings";
+import ShapeSettings, { ColorField, NumberField } from "./ShapeSettings";
 import ColorPicker from "../colors/ColorPicker";
 import { Select } from "../components/Select";
-import { useAppearance } from "../appearance";
+import { useRoleColors } from "../colors/role-colors";
+import { resolveRoleColor } from "../../shared/color-roles";
 import { chartSurfaceColors } from "./chart-surface";
 import { presentationColors } from "./presentation-colors";
 import TextBlockSettings from "./TextBlockSettings";
@@ -106,21 +106,13 @@ export default function Inspector({
   const firstField = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
   const showCardHeadings = !presentation && hasBoardCardHeading(node.data);
-  const theme = useAppearance();
-  const defaultInk = presentationBackground ? chartSurfaceColors(presentationBackground).text : canvasInk;
+  const roles = useRoleColors();
+  const defaultInk = presentationBackground ? chartSurfaceColors(presentationBackground).text : roles.text;
   const surface = node.data.view === "chart" && node.data.chart?.surface;
-  const headingColors = useMemo(() => {
-    if (surface && surface.mode === "solid") {
-      const ink = chartSurfaceColors(surface.color ?? "#ffffff");
-      return { titleColor: ink.text, subtitleColor: ink.muted };
-    }
-    const styles = showCardHeadings && typeof document !== "undefined"
-      ? getComputedStyle(document.documentElement) : undefined;
-    return {
-      titleColor: styles?.getPropertyValue("--text").trim() || "#eeeff0",
-      subtitleColor: styles?.getPropertyValue("--muted").trim() || "#a9adb1",
-    };
-  }, [theme, showCardHeadings, surface]);
+  const ink = surface && surface.mode === "solid"
+    ? chartSurfaceColors(resolveRoleColor(surface.color ?? "#ffffff", roles))
+    : roles;
+  const headingColors = { titleColor: ink.text, subtitleColor: ink.muted };
   const markdownBlock = !presentation && node.data.kind === "markdown";
   const [editingTitle, setEditingTitle] = useState<string>();
   const showNameField =
@@ -129,20 +121,7 @@ export default function Inspector({
     node.data.kind !== "text";
   const tableView = isBoardTableCard(node.data);
   const changeHeading = (data: BoardNode["data"]) => {
-    if (!editable) return;
-    // Let a new table grow with its caption, preserving custom viewport sizes.
-    const autoHeight =
-      tableView &&
-      node.data.kind === "table" &&
-      !node.data.tableFillHeight &&
-      node.height === defaultTableHeight(node.data);
-    change({
-      ...node,
-      ...(autoHeight && {
-        height: Math.min(TABLE_RESIZE_MAXIMUM, defaultTableHeight(data)),
-      }),
-      data,
-    });
+    if (editable) change(withCardHeading(node, data));
   };
   const source = node.data.kind === "result" ? result : undefined;
   const savedGrid = gridForBoardView(node, source, presentation);
@@ -331,10 +310,10 @@ export default function Inspector({
                 />
                 <ColorPicker
                   label={field.colorLabel}
-                  compact
                   disabled={!editable}
                   value={node.data[field.color] ?? headingColors[field.color]}
                   defaultOption={{
+                    color: headingColors[field.color],
                     label: "Авто",
                     selected: !node.data[field.color],
                     onSelect: () => changeHeading({ ...node.data, [field.color]: undefined }),
@@ -369,6 +348,20 @@ export default function Inspector({
               }}
             />
           </label>
+        )}
+        {node.data.kind === "note" && (
+          <ColorField
+            label="Фон стикера"
+            value={node.data.color ?? "#f4df88"}
+            disabled={!editable}
+            defaultOption={{
+              label: "Авто",
+              selected: !node.data.color,
+              color: "#f4df88",
+              onSelect: () => change({ ...node, data: { ...node.data, color: undefined } }),
+            }}
+            onChange={(color) => change({ ...node, data: { ...node.data, color } })}
+          />
         )}
         {markdownBlock && (
           <MarkdownBlockSettings

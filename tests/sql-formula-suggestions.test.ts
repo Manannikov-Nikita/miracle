@@ -11,6 +11,7 @@ import {
   visualTableScalarFunctions,
 } from "../src/shared/visual-table-formula";
 import type { VisualTableColumn } from "../src/shared/visual-table";
+import { cursorIn } from "./helpers/cursor";
 
 const columns: VisualTableColumn[] = [
   { id: "revenue", name: "Выручка за день", type: "number" },
@@ -22,9 +23,6 @@ const columns: VisualTableColumn[] = [
     formula: "SUM([Выручка за день])",
   },
 ];
-
-const cursorIn = (formula: string) =>
-  [formula.replace("|", ""), formula.indexOf("|")] as const;
 
 function suggestions(formula: string) {
   return getSqlFormulaSuggestions(...cursorIn(formula), columns);

@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PresentationSlides from "../src/client/board/PresentationSlides";
+import { saveAnimations } from "../src/client/appearance";
 import type { BoardDocument } from "../src/shared/types";
 
 vi.mock("../src/client/board/PresentationThumbnail", () => ({
@@ -202,6 +203,26 @@ describe("live presentation slide reordering", () => {
     await dragEvent("drop", list(), 450);
     await dragEvent("dragend", source, 450);
     expect(onReorder).toHaveBeenCalledExactlyOnceWith("a", "d");
+  });
+
+  it("cancels moving thumbnails and keeps reordering when animations are turned off", async () => {
+    const cancel = vi.fn();
+    const animate = vi.fn(() => ({ cancel }));
+    for (const item of list().children) Object.defineProperty(item, "animate", { value: animate });
+    try {
+      await begin();
+      await hover(350);
+      expect(animate).toHaveBeenCalledTimes(2);
+      await act(async () => { saveAnimations(false); });
+      expect(cancel).toHaveBeenCalledTimes(2);
+      await hover(450);
+      expect(order()).toEqual(["B", "C", "D", "A"]);
+      expect(animate).toHaveBeenCalledTimes(2);
+      await dragEvent("drop", list(), 450);
+      expect(onReorder).toHaveBeenCalledExactlyOnceWith("a", "d");
+    } finally {
+      await act(async () => { saveAnimations(true); });
+    }
   });
 
   it("moves upward without oscillating when the pointer stays in place", async () => {

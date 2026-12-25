@@ -1,23 +1,56 @@
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
+import dns from "node:dns";
+import { BlockList, isIP, type LookupFunction } from "node:net";
 import { createGunzip, gzipSync } from "node:zlib";
 import type { Readable } from "node:stream";
 import type { EngineConnection } from "./connectors.js";
-import { sqlSocketOptions } from "./tlsTrust.js";
+import { parseSqlEndpoint, sqlSocketOptions } from "./tlsTrust.js";
 import {
   CONNECTION_ERROR_MAX_BYTES,
   CONNECTION_ERROR_TOO_LARGE,
+  ConnectionDiagnosticError,
   connectionHttpError,
   connectionTransportError,
 } from "./connectionErrors.js";
 
+// Enforce the link-local boundary on the socket's actual address, including
+// DNS answers and IPv4-mapped IPv6. Local and private SQL servers are supported.
+const blockList = new BlockList();
+blockList.addSubnet("169.254.0.0", 16);
+blockList.addSubnet("fe80::", 10, "ipv6");
+function blocked(address: string) {
+  return blockList.check(address, isIP(address) === 6 ? "ipv6" : "ipv4");
+}
+const invalidAddress = () => new ConnectionDiagnosticError(
+  "Выберите адрес ClickHouse вне локального диапазона link-local.",
+  "VALIDATION_ERROR",
+);
+
+// HTTPS sockets do not consistently inherit net.Socket's blockList. Return
+// the approved DNS answers directly to the socket, with no second resolution.
+const clickhouseLookup: LookupFunction = (host, options, done) => {
+  dns.lookup(host, { ...options, all: true }, (error, records) => {
+    if (error) return done(error, []);
+    const allowed = records.filter(({ address }) => !blocked(address));
+    if (!allowed.length) return done(invalidAddress(), []);
+    if (options.all) done(null, allowed);
+    else done(null, allowed[0].address, allowed[0].family);
+  });
+};
+
 /** A request-scoped TLS configuration: never changes process trust or pools credentials. */
 export async function clickhouseRequest(
   c: EngineConnection,
-  url: URL,
+  params: URLSearchParams | undefined,
   sql: string,
   signal: AbortSignal,
 ): Promise<{ response: IncomingMessage; body: Readable }> {
+  // Only the configured endpoint determines the destination. Per-query
+  // settings can supply encoded parameters, never an alternate URL.
+  const url = parseSqlEndpoint(c.url);
+  const hostname = url.hostname.startsWith("[") ? url.hostname.slice(1, -1) : url.hostname;
+  if (isIP(hostname) && blocked(hostname)) throw invalidAddress();
   const tls = c.clickhouse?.tls;
   const connect = sqlSocketOptions(url, tls?.caCert);
   const compression = c.clickhouse?.compression === true;
@@ -25,8 +58,12 @@ export async function clickhouseRequest(
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const req = request(
-      url,
       {
+        protocol: url.protocol,
+        hostname,
+        port: url.port || undefined,
+        path: url.pathname + (params?.size ? "?" + params.toString() : ""),
+        lookup: clickhouseLookup,
         method: "POST",
         agent: false,
         signal,
@@ -58,7 +95,8 @@ export async function clickhouseRequest(
       resolve,
     );
     req.on("error", (error) =>
-      reject(connectionTransportError("ClickHouse", error, signal)),
+      reject(error instanceof ConnectionDiagnosticError
+        ? error : connectionTransportError("ClickHouse", error, signal)),
     );
     req.end(body);
   });

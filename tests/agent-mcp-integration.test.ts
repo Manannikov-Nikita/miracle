@@ -16,6 +16,9 @@ import { join, resolve } from "node:path";
 import { parseEventFrames } from "../src/client/agents/events";
 import * as ssh from "../src/server/jupyter-ssh.js";
 import { buildApp } from "../src/server/app.js";
+import { miracleTools } from "../src/server/agents/tools.js";
+import type { ActiveAgent } from "../src/server/agents/manager.js";
+import { boardDocumentSchema } from "../src/shared/board-schema.js";
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb.js";
 import { formatSql } from "../src/shared/sql-format/index.js";
 import { createServer, type ServerResponse } from "node:http";
@@ -79,7 +82,11 @@ async function open() {
     expect(response.ok, JSON.stringify(data)).toBe(true);
     return data as any;
   };
-  const start = async (workflow = false, fixture = "miracle-mcp-agent.mjs") => {
+  const start = async (
+    workflow = false,
+    fixture = "miracle-mcp-agent.mjs",
+    colorContext?: ActiveAgent["colorContext"],
+  ) => {
     const command = `FIXTURE_CONTROL='${control}' FIXTURE_WORKFLOW=${workflow ? 1 : 0} '${process.execPath}' '${resolve("tests/fixtures/agents", fixture)}'`;
     const profile = await request("POST", "/api/agent-profiles", {
       name: "MCP integration",
@@ -90,6 +97,7 @@ async function open() {
     const turn = await request("POST", `/api/chats/${chat.id}/messages`, {
       content: "Use the project file, SQL and board",
       context: {},
+      colorContext,
       clientRequestId: randomUUID(),
     });
     const capabilityFile =
@@ -978,6 +986,102 @@ it("reads only requested board items and acknowledges patches without copying ot
   s.release();
 });
 
+it("isolates a notebook writer, reviewer and their permission callbacks over HTTP MCP", async () => {
+  const s = await open();
+  const path = "review.ipynb";
+  const model = {
+    type: "notebook", path, name: path, writable: true, last_modified: "t1",
+    content: {
+      nbformat: 4, nbformat_minor: 5, metadata: {},
+      cells: ["a", "b"].map(id => ({ id, source: id, cell_type: "markdown", metadata: {} })),
+    },
+  };
+  const tunnel = vi.spyOn(ssh, "openJupyterTunnel").mockResolvedValue({
+    serverKey: "notebook-worker", close: async () => {}, channels: vi.fn(), download: vi.fn(),
+    json: async (target, method, body) => {
+      if (target === "api/kernelspecs") return { kernelspecs: {} };
+      if (!target.startsWith("api/contents/" + path)) throw Error(target);
+      if (method === "PUT") {
+        model.content = (body as typeof model).content;
+        model.last_modified = "t2";
+      }
+      return structuredClone(model);
+    },
+  });
+  try {
+    const { id: connectionId } = await s.request("POST", "/api/jupyter/connections", {
+      sshHost: "test", baseUrl: "https://jupyter.example",
+    });
+    const book = { connectionId, path };
+    const agent = await s.start(false, "board-worker.mjs");
+    const review = await agent.mcp("call_tool", {
+      name: "delegate_review",
+      arguments: {
+        mutationId: randomUUID(), name: "reader", task: "Verify the saved cells.",
+        target: { kind: "notebook", ...book },
+      },
+    });
+    const write = await agent.mcp("call_tool", {
+      name: "delegate_notebook_task",
+      arguments: {
+        mutationId: randomUUID(), name: "writer", task: "Update the assigned title.",
+        ...book, cellIds: ["a"],
+      },
+    });
+    const worker = async (name: string) => {
+      const file = join(s.control, name + ".json");
+      await until(() => existsSync(file), Boolean);
+      const { token } = JSON.parse(readFileSync(file, "utf8"));
+      return async (gateway: string, input: object, isError = false) => {
+        const response = await agent.mcpResponse(gateway, input, { authorization: "Bearer " + token });
+        const { result } = await response.json();
+        expect(result.isError).toBe(isError);
+        return JSON.parse(result.content[0].text);
+      };
+    };
+    const reader = await worker("reader");
+    const writer = await worker("writer");
+    const read = { name: "jupyter_read_notebook", arguments: { ...book, cellId: "a" } };
+    const saved = await writer("read_tool", read);
+    expect(saved.cells).toMatchObject([{ source: "a" }]);
+    await writer("read_tool", { ...read, arguments: { ...book, cellId: "b" } }, true);
+    const edit = {
+      name: "jupyter_edit_cell",
+      arguments: {
+        ...book, cellId: "a", source: "New title", mutationId: randomUUID(),
+        expectedLastModified: saved.lastModified,
+      },
+    };
+    const permission = { tool_name: "mcp__miracle__call_tool", input: edit };
+    expect(await reader("permission_prompt", permission)).toMatchObject({ behavior: "deny" });
+    await reader("call_tool", edit, true);
+    const pending = writer("permission_prompt", permission);
+    const approval = await until(async () => {
+      const chat = await s.request("GET", "/api/chats/" + agent.chat.id);
+      return chat.messages.find((m: any) => m.role === "approval");
+    }, Boolean);
+    expect(approval.details).toMatchObject({ worker: { id: write.id }, tool: "mcp__miracle__jupyter_edit_cell" });
+    expect(JSON.stringify(approval)).not.toContain("New title");
+    await s.request("POST", "/api/agent-approvals/" + approval.details.approvalId, { decision: "allow" });
+    expect(await pending).toEqual({ behavior: "allow", updatedInput: edit });
+    expect(model.last_modified).toBe("t1");
+    expect(await writer("call_tool", edit)).toMatchObject({ lastModified: "t2" });
+    expect((await reader("read_tool", read)).cells).toMatchObject([{ source: "New title" }]);
+    expect(model.content.cells.map(cell => cell.source)).toEqual(["New title", "b"]);
+    for (const [name, task] of [["reader", review], ["writer", write]]) {
+      writeFileSync(join(s.control, name + ".finish"), "");
+      const status = await agent.mcp("read_tool", {
+        name: "board_task_status", arguments: { taskId: task.id, waitMs: 5000 },
+      });
+      expect(status.status).toBe("completed");
+      if (name === "writer") expect(status.confirmedEdits).toBe(1);
+    }
+  } finally {
+    for (const name of ["reader", "writer", "root"]) writeFileSync(join(s.control, name + ".finish"), "");
+    tunnel.mockRestore();
+  }
+});
+
 it("isolates two real board workers over HTTP, queues overlapping work and revokes cancelled access", async () => {
   const s = await open();
   const board = await s.request("POST", "/api/boards", {
@@ -1213,9 +1317,111 @@ it("pages parallel custom chart guide requests and correlates real failures with
   s.release();
 });
 
+it("reads named colors from the turn and .mir over MCP and uses the matching HEX while preserving existing references", async () => {
+  const s = await open();
+  const agent = await s.start(false, undefined, {
+    theme: "material-light",
+    boardBackground: "#123456",
+    palettes: {
+      colors: [{ id: "local", name: "Текст заголовков", color: "#AABBCC" }],
+      sets: [{ id: "personal", name: "Моя", colors: ["#abcdef"] }],
+    },
+  });
+  const name = "get_color_palette";
+  const read = (args = {}) => agent.mcp("read_tool", { name, arguments: args });
+  expect(await agent.mcp("search_tools", { query: name, schema: true })).toMatchObject({
+    via: "read_tool",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  });
+  const initial = await read();
+  expect(initial).toMatchObject({
+    theme: {
+      id: "material-light", name: "Material Light", source: "turn",
+      colors: { background: "#123456", accent: "#6750a4" },
+    },
+    baseColors: expect.arrayContaining([expect.objectContaining({ name: "Синий", color: "#185e85" })]),
+    builtInPalettes: expect.arrayContaining([expect.objectContaining({ id: "default", name: "Стандартная" })]),
+    paletteSource: "turn",
+    savedColors: [{ name: "Текст заголовков", color: "#AABBCC" }],
+    customPalettes: [{ id: "personal", name: "Моя", colors: ["#abcdef"] }],
+    nextOffset: null,
+  });
+  expect(initial).not.toHaveProperty("roles");
+  expect(initial.usage).toContain("savedColors");
+  expect(initial.usage).not.toContain("role:");
+  const config = join(s.project, ".mir");
+  const colorRoles = {
+    background: "#EEEEEE",
+    accent: "#880022",
+    themes: { "material-light": { accent: "#006644" }, blueprint: { text: "#FEDCBA" } },
+  };
+  writeFileSync(config, JSON.stringify({ version: 1, colorRoles }));
+  const shared = await read();
+  expect(shared).toMatchObject({
+    theme: { colors: { accent: "#006644", background: "#EEEEEE" } },
+    savedColors: initial.savedColors,
+    customPalettes: initial.customPalettes,
+  });
+  expect(JSON.stringify(shared)).not.toContain("#FEDCBA");
+  const headingColor = (palette: { savedColors: { name: string; color: string }[] }) =>
+    palette.savedColors.find(({ name }) => name === "Текст заголовков")!.color;
+  const textStyle = { textColor: headingColor(shared), background: "role:card" };
+  const board = await agent.mcp("create_board", {
+    name: "Сводка", mutationId: randomUUID(),
+    document: {
+      schemaVersion: 1,
+      nodes: [{
+        id: "heading", type: "artifact", position: { x: 8, y: 8 },
+        data: { kind: "text", title: "", text: "Продажи", textStyle },
+      }],
+      edges: [],
+    },
+  });
+  const readStyle = async () => {
+    const saved = await agent.mcp("read_board", { id: board.id, format: "document" });
+    return saved.document.nodes[0].data.textStyle;
+  };
+  expect(await readStyle()).toEqual({ textColor: "#AABBCC", background: "role:card" });
+  const colors = [{ id: "team", name: "Текст заголовков", color: "#220088" }];
+  const sets = Array.from({ length: 20 }, (_, i) => ({
+    id: "p" + i, name: "Набор " + i, colors: Array(64).fill("#123456"),
+  }));
+  writeFileSync(config, JSON.stringify({ version: 1, palettes: { colors, sets } }));
+  const first = await read({ limit: 1 });
+  expect(first).toMatchObject({
+    paletteSource: ".mir", savedColors: [{ name: "Текст заголовков", color: "#220088" }],
+    customPalettes: [], nextOffset: 1, total: 21, theme: initial.theme,
+  });
+  const restored = [];
+  let offset = first.nextOffset;
+  while (offset !== null) {
+    const page = await read({ offset });
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(8192);
+    expect(page.savedColors).toEqual([]);
+    restored.push(...page.customPalettes);
+    if (page.nextOffset !== null) expect(page.nextOffset).toBeGreaterThan(offset);
+    offset = page.nextOffset;
+  }
+  expect(restored).toEqual(sets);
+  const updated = { ...await readStyle(), textColor: headingColor(first) };
+  await agent.mcp("board_patch", {
+    id: board.id, baseRevision: board.revision, mutationId: randomUUID(),
+    operations: [{ type: "update_node", id: "heading", patch: { data: { textStyle: updated } } }],
+  });
+  expect(await readStyle()).toEqual({ textColor: "#220088", background: "role:card" });
+  writeFileSync(config, JSON.stringify({ version: 1, colorRoles: { accent: "private-invalid-data" } }));
+  const fallback = await read();
+  expect(fallback).toMatchObject({ warning: expect.any(String), theme: initial.theme, savedColors: initial.savedColors });
+  expect(JSON.stringify(fallback)).not.toContain("private-invalid-data");
+  s.release();
+});
+
 it("exposes chart appearance and geometry controls through the actual MCP discovery and guide", async () => {
   const s = await open();
   const agent = await s.start();
+  expect(await agent.mcp("read_tool", { name: "get_color_palette" })).toMatchObject({
+    theme: { id: "miracle", source: "fallback" }, paletteSource: "default",
+  });
   const response = await fetch(agent.capability.endpoint, {
     method: "POST",
     headers: {
@@ -1258,7 +1464,7 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
     patchTool.inputSchema.$defs.nodeData.properties;
   expect(textStyle.additionalProperties).toBe(false);
   expect(fieldSchema(textStyle.properties.fontSize)).toMatchObject({ type: "number", minimum: 8, maximum: 144 });
-  expect(fieldSchema(titleColor)).toMatchObject({ type: "string", pattern: "^#[0-9a-fA-F]{6}$" });
+  expect(fieldSchema(titleColor)).toMatchObject({ type: "string", pattern: expect.stringContaining("role:") });
   expect(fieldSchema(subtitleColor)).toEqual(fieldSchema(titleColor));
   const padding = fieldSchema(textStyle.properties.padding);
   expect(fieldSchema(tablePadding)).toEqual(padding);
@@ -1535,6 +1741,121 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
   expect(
     executedSql.filter((sql) => sql.includes("chart-controls")),
   ).toHaveLength(1);
+  s.release();
+});
+
+it("publishes the live schema and correct gateway for every full-access action", async () => {
+  const s = await open();
+  const agent = await s.start();
+  const actions = miracleTools.filter(tool => tool.name !== "permission_prompt");
+  const names: string[] = [];
+  let offset = 0;
+  for (;;) {
+    const page = await agent.mcp("search_tools", { query: "all", offset });
+    names.push(...page.items.map((entry: { name: string }) => entry.name));
+    if (page.nextOffset == null) break;
+    expect(page.nextOffset).toBeGreaterThan(offset);
+    offset = page.nextOffset;
+  }
+  expect(names).toEqual(actions.map(tool => tool.name));
+  for (const tool of actions) {
+    const details = await agent.mcp("search_tools", { query: tool.name, schema: true });
+    expect(details.name, tool.name).toBe(tool.name);
+    expect(details.via, tool.name).toBe(tool.annotations.readOnlyHint ? "read_tool" : "call_tool");
+    expect(details.description, tool.name).toBe(tool.description);
+    expect(details.inputSchema, tool.name).toEqual(tool.inputSchema);
+  }
+  s.release();
+});
+
+it.each(["Велопрокат", "Кофейня"])("opens the downloadable %s board and reads its annotations and chart data over MCP", async (name) => {
+  const s = await open();
+  const agent = await s.start();
+  const document = boardDocumentSchema.parse(JSON.parse(
+    readFileSync(resolve("examples/boards", name + ".board.json"), "utf8"),
+  ));
+  const board = await agent.mcp("call_tool", {
+    name: "create_board",
+    arguments: { name, document, mutationId: randomUUID() },
+  });
+  const notes = document.nodes.filter(node => node.data.text);
+  expect(notes.length).toBeGreaterThan(0);
+  expect(document.edges.length).toBeGreaterThan(0);
+  let annotations = "";
+  for (;;) {
+    const page = await agent.mcp("read_tool", {
+      name: "read_board_items",
+      arguments: {
+        id: board.id,
+        revision: board.revision,
+        nodeIds: notes.map(node => node.id),
+        edgeIds: document.edges.map(edge => edge.id),
+        offset: annotations.length,
+      },
+    });
+    expect(page.revision).toBe(board.revision);
+    annotations += page.jsonChunk;
+    if (page.nextOffset === null) break;
+    expect(page.nextOffset).toBe(annotations.length);
+  }
+  expect(JSON.parse(annotations)).toMatchObject({
+    nodes: notes,
+    edges: document.edges,
+  });
+  const charts = document.nodes.filter(node => node.data.view === "chart");
+  expect(charts.length).toBeGreaterThan(1);
+  if (name === "Велопрокат") {
+    const chart = (id: string) => charts.find(node => node.id === id)!.data;
+    const year = chart("year");
+    expect(year.chart).toMatchObject({
+      kind: "heatmap", heatmapLayout: "year", x: "date", y: ["trips"],
+      showDayNumbers: false, showLabels: false,
+    });
+    const days = year.visualTable!.rows!.map(row => row.values)
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    expect(days.map(day => day.date)).toEqual(
+      Array.from({ length: 365 }, (_, i) => new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10)),
+    );
+    const peak = Math.max(...days.map(day => Number(day.trips)));
+    expect(days.filter(day => day.trips === peak)).toEqual([{ date: "2026-08-22", trips: 749 }]);
+
+    // Both breakdowns cover the same twelve Monday–Sunday weeks.
+    const weeks = new Map<string, number>();
+    const june = days.findIndex(day => day.date === "2026-06-01");
+    for (let i = june; i < june + 12 * 7; i += 7) {
+      const [, month, day] = String(days[i].date).split("-");
+      weeks.set(day + "." + month, days.slice(i, i + 7).reduce((sum, d) => sum + Number(d.trips), 0));
+    }
+    for (const id of ["by-station", "tariffs"]) {
+      const totals = new Map<string, number>();
+      for (const { values } of chart(id).visualTable!.rows!) {
+        const week = String(values.c0);
+        totals.set(week, (totals.get(week) ?? 0) + Number(values.c1));
+      }
+      expect(totals, id).toEqual(weeks);
+    }
+  }
+  for (const { id, data } of charts) {
+    const { rows, columns } = data.visualTable!;
+    const limit = 32;
+    for (let offset = 0; offset < rows!.length; offset += limit) {
+      const preview = await agent.mcp("read_tool", {
+        name: "preview_board_table",
+        arguments: { id: board.id, nodeId: id, revision: board.revision, format: "rows", offset, limit },
+      });
+      // Decimal columns can return "9.0" for 9. Preserve text keys such as "08".
+      const actual = preview.rows.map((row: unknown[]) => row.map((value, i) =>
+        columns[i].type === "number" && typeof value === "string" && value.trim() ? Number(value) : value,
+      ));
+      expect(actual, id).toEqual(
+        rows!.slice(offset, offset + limit).map(row => columns.map(column => row.values[column.id])),
+      );
+      expect(preview.bindingWarnings ?? []).toEqual([]);
+    }
+    expect(columns.map(column => column.id)).toEqual(
+      expect.arrayContaining([data.chart!.x, ...data.chart!.y, data.chart!.series].filter(Boolean)),
+    );
+  }
   s.release();
 });
 

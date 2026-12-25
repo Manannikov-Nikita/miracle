@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { surfacePaddingSchema } from "./board-padding.js";
+import { roleColorSchema } from "./color-roles.js";
 
 export const textFontKeys = [
   "sans",
@@ -26,19 +27,17 @@ export function isLocalFont(value: unknown): value is `local:${string}` {
   return typeof value === "string" && localFontPattern.test(value);
 }
 
-const localFontSchema = z.string().regex(localFontPattern) as z.ZodType<
+export const localFontSchema = z.string().regex(localFontPattern) as z.ZodType<
   `local:${string}`,
   string
 >;
+export const textFontSchema = z.union([z.enum(textFontKeys), localFontSchema]);
 
 const typographySchema = z
   .object({
-    textColor: z
-      .string()
-      .regex(/^#[0-9a-fA-F]{6}$/)
-      .optional(),
+    textColor: roleColorSchema.optional(),
     fontSize: z.number().finite().min(8).max(144).optional(),
-    fontFamily: z.union([z.enum(textFontKeys), localFontSchema]).optional(),
+    fontFamily: textFontSchema.optional(),
     bold: z.boolean().optional(),
     italic: z.boolean().optional(),
     underline: z.boolean().optional(),
@@ -48,7 +47,7 @@ const typographySchema = z
   .strict();
 
 export const textStyleSchema = typographySchema.extend({
-  background: z.string().regex(/^(?:#[0-9a-fA-F]{6}|transparent)$/).optional(),
+  background: z.union([roleColorSchema, z.literal("transparent")]).optional(),
   padding: surfacePaddingSchema.optional(),
   sizing: z.enum(["auto", "height", "fixed"]).optional(),
 });

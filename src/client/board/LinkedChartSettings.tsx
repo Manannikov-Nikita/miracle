@@ -15,6 +15,7 @@ import type {
   ResultSet,
 } from "../../shared/types";
 import { detachChart, isChartSource } from "../../shared/linked-charts";
+import { isCalendarHeatmap } from "../../shared/chart-appearance";
 import { gridForBoardView } from "./board-result-view";
 import { visualTableLayout, visualTableResultColumns } from "./board-sql-table";
 import { chartBindingError } from "./chartTableModel";
@@ -51,6 +52,8 @@ export function AnalysisSettings({
     max: "Максимум",
   };
   const group = spec.kind !== "histogram";
+  const calendar = isCalendarHeatmap(spec);
+  const groupBy = calendar ? (month ? "месяцам" : "дням") : "оси X и серии";
   // Keep old charts truthful until the author explicitly clears their stored analysis.
   if (linked) {
     const active = [
@@ -104,9 +107,9 @@ export function AnalysisSettings({
       >
         {group && !spec.countRows && (
           <label>
-            По оси X и серии
+            По {groupBy}
             <Select
-              aria-label="Агрегация по оси X и серии"
+              aria-label={"Агрегация по " + groupBy}
               disabled={disabled}
               value={aggregate ?? ""}
               options={[
@@ -122,7 +125,7 @@ export function AnalysisSettings({
             />
           </label>
         )}
-        {group && spec.kind !== "scatter" && (
+        {group && spec.kind !== "scatter" && (!calendar || month) && (
           <label className="linked-chart-month">
             <input
               type="checkbox"
@@ -130,7 +133,7 @@ export function AnalysisSettings({
               checked={!!month}
               onChange={(e) => change({ month: e.target.checked || undefined })}
             />{" "}
-            По месяцам
+            {calendar ? "Сгруппировать даты по месяцам" : "По месяцам"}
           </label>
         )}
         <label>

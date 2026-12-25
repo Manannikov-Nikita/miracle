@@ -7,6 +7,9 @@ import { api } from "../src/client/api";
 import { ProjectSync, ProjectSyncContext } from "../src/client/agents/ProjectSync";
 import { useAgentChat, type AgentChatState } from "../src/client/agents/useAgentChat";
 import { sqlFormatStorageKey } from "../src/client/sql-format-preferences";
+import { SAVED_COLORS_STORAGE_KEY } from "../src/client/colors/saved-colors";
+import { SAVED_PALETTES_STORAGE_KEY } from "../src/client/colors/saved-palettes";
+import { setProjectSettings } from "../src/client/project-settings";
 
 vi.mock("../src/client/api", () => ({ api: vi.fn(), json: JSON.stringify }));
 
@@ -102,6 +105,90 @@ it("isolates pending interactions, messages, unread status and cancellation acro
   expect(draft.activeTurns).toEqual([turn("left")]);
 });
 
+it("reports live work and prompts only for the corresponding chat, even with its panel closed", async () => {
+  expect(left.tabStatus?.state).toBe("running");
+  expect(right.tabStatus).toEqual({ state: "waiting", label: "Ожидает разрешения" });
+  expect(draft.tabStatus).toBeUndefined();
+  await act(async () => project.emit({
+    id: 1, type: "agent.event", data: {
+      chatId: "right", id: "question", turnId: "turn-right", role: "question",
+      content: "Продолжить?", createdAt: "today",
+      details: { question: { id: "question", status: "pending", questions: [] } },
+    },
+  }));
+  expect(right.tabStatus).toEqual({ state: "waiting", label: "Ожидает ответа" });
+  await act(async () => right.stop());
+  expect(right.tabStatus?.state).toBe("cancelled");
+  expect(left.tabStatus?.state).toBe("running");
+  expect(draft.tabStatus).toBeUndefined();
+});
+
+it("retains a fast turn's result until that specific result is dismissed", async () => {
+  const first = turn("left");
+  const next = { ...first, id: "next" };
+  await act(async () => {
+    project.emit({ id: 1, type: "turn.updated", data: { ...first, status: "completed" } });
+  });
+  const dismiss = left.tabStatus?.dismiss;
+  expect(left.tabStatus?.state).toBe("success");
+  expect(dismiss).toBeTypeOf("function");
+  await act(async () => left.show());
+  expect(left.tabStatus?.dismiss).toBe(dismiss);
+  await act(async () => {
+    left.close();
+    project.emit({ id: 2, type: "turn.updated", data: next });
+    project.emit({ id: 3, type: "turn.updated", data: { ...next, status: "failed" } });
+    dismiss!();
+  });
+  expect(left.tabStatus?.state).toBe("error");
+  await act(async () => left.tabStatus!.dismiss!());
+  expect(left.tabStatus).toBeUndefined();
+  await act(async () => project.emit({ id: 3, type: "turn.updated", data: { ...next, status: "failed" } }));
+  expect(left.tabStatus).toBeUndefined();
+});
+
+it("never restores a completed status from chat history or after changing chats", async () => {
+  const ended = { ...turn("left"), status: "interrupted" as const };
+  await act(async () => project.emit({ id: 1, type: "turn.updated", data: ended }));
+  expect(left.tabStatus?.state).toBe("interrupted");
+  await act(async () => left.setSelected("right"));
+  expect(left.tabStatus?.state).toBe("waiting");
+  vi.mocked(api).mockResolvedValueOnce({ chat: chat("left"), turns: [ended], messages: [] });
+  await act(async () => left.setSelected("left"));
+  expect(left.conversation?.turns).toEqual([ended]);
+  expect(left.tabStatus).toBeUndefined();
+});
+
+it("keeps a live completion that arrives after its snapshot without announcing an old turn", async () => {
+  const original = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path !== "/api/agent-state") return original(path, options);
+    options?.onEventCursor?.(10);
+    return { activeTurns: [] } as never;
+  });
+  await act(async () => left.refresh());
+  expect(left.tabStatus).toBeUndefined();
+  const ended = { ...turn("left"), status: "completed" };
+  await act(async () => project.emit({ id: 7, type: "turn.updated", data: { ...ended, id: "older" } }));
+  expect(left.tabStatus).toBeUndefined();
+  await act(async () => project.emit({ id: 9, type: "turn.updated", data: ended }));
+  expect(left.tabStatus?.state).toBe("success");
+});
+
+it("tracks a submitted turn that finishes before its first transcript is rendered", async () => {
+  const original = vi.mocked(api).getMockImplementation()!;
+  const ended = { ...turn("created"), status: "completed" };
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path !== "/api/chats/created") return original(path, options);
+    options?.onEventCursor?.(5);
+    return { chat: chat("created"), turns: [ended], messages: [] } as never;
+  });
+  await act(async () => draft.send("Проверка", "profile", "new-request"));
+  expect(draft.active).toBeNull();
+  await act(async () => project.emit({ id: 4, type: "turn.updated", data: ended }));
+  expect(draft.tabStatus?.state).toBe("success");
+});
+
 it("passes only valid format overrides on a new turn and keeps them outside model context", async () => {
   localStorage.setItem(sqlFormatStorageKey(), JSON.stringify({ keywordCase: "lower", unknown: "secret" }));
   localStorage.setItem(sqlFormatStorageKey("trino"), JSON.stringify({ indent: 74, disabled: false, maxLineLength: 0 }));
@@ -114,6 +201,34 @@ it("passes only valid format overrides on a new turn and keeps them outside mode
   } finally {
     localStorage.removeItem(sqlFormatStorageKey());
     localStorage.removeItem(sqlFormatStorageKey("trino"));
+  }
+});
+
+it("sends named colors and the view theme only in transient MCP input, respecting the project lock", async () => {
+  const colors = [{ id: "c", name: "Основной текст на карточках", color: "#ABCDEF" }];
+  const sets = [{ id: "p", name: "Продукты", colors: ["#112233"] }];
+  localStorage.setItem("miracle.appearance", "blueprint");
+  localStorage.setItem("miracle.board.background", "#334455");
+  localStorage.setItem(SAVED_COLORS_STORAGE_KEY, JSON.stringify({ version: 1, colors }));
+  localStorage.setItem(SAVED_PALETTES_STORAGE_KEY, JSON.stringify({ version: 1, palettes: sets }));
+  try {
+    await act(async () => draft.send("Доска", "profile", "request"));
+    const input = (url: string) => JSON.parse(String(vi.mocked(api).mock.calls.find(([p]) => p === url)?.[1]?.body));
+    const initial = input("/api/chats/created/messages");
+    expect(initial.context).not.toHaveProperty("colorContext");
+    expect(initial.colorContext).toEqual({
+      theme: "blueprint", boardBackground: "#334455", palettes: { colors, sets },
+    });
+    setProjectSettings({ settings: { version: 1, palettes: { colors: [], sets: [] } } });
+    localStorage.setItem("miracle.appearance", "material-light");
+    await act(async () => left.send("Уточнение", "profile", "new-steer"));
+    expect(input("/api/agent-turns/turn-left/steer").colorContext).toEqual({
+      theme: "material-light", boardBackground: "#334455",
+    });
+  } finally {
+    setProjectSettings({});
+    for (const key of ["miracle.appearance", "miracle.board.background", SAVED_COLORS_STORAGE_KEY, SAVED_PALETTES_STORAGE_KEY])
+      localStorage.removeItem(key);
   }
 });
 

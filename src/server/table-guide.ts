@@ -11,6 +11,7 @@ import {
   visualTableScalarFunctions,
 } from "../shared/visual-formula-catalog.js";
 import { tableSourceSchema } from "../shared/tableModel.js";
+import { BOARD_CARD_HEADING_SIZES } from "../shared/board-card-heading.js";
 import { toolInputSchema } from "./agents/tool-schema.js";
 import { fontGuide } from "./font-guide.js";
 
@@ -62,7 +63,7 @@ const example = {
 export const tableGuide = {
   workflow: [
     "Locate a card with read_board_scene. Claim exact targets before editing. Prefer board_table_patch for focused table edits. It preserves rows and unrelated settings, validates formulas and requires no full table read. See section edit.",
-    "Use preview_board_table({id,nodeId}) for projected IDs, raw values, total, partial and chart binding warnings. Use format:'display' for formatted table text. For wide layouts concatenate sourceSchema fragments with format:'schema', revision and nextOffset. Use columnOffset separately. Preview rows are NOT the entire dataset. Check truncatedCells and truncatedColumns.",
+    "Use preview_board_table({id,nodeId}) for result.columns, rows, total, result.partial (SQL) and result.bindingWarnings (native charts). Use format:'display' for formatted text. Pass result.revision as revision when continuing with offset:nextOffset or columnOffset:nextColumnOffset. Check truncatedCells and truncatedColumns. If result.sourceSchema is absent, request format:'schema' at the same revision and concatenate the top-level sourceSchema fragments using offset:nextOffset.",
     "board_patch update_node.patch.data merges top-level data but REPLACES each supplied nested object. Copy existing table or visualTable first. Use baseRevision and a fresh UUID mutationId. Preserve source, resultSetId and unrelated settings. Read back the saved revision and preview it.",
   ],
   edit: {
@@ -73,7 +74,7 @@ export const tableGuide = {
     types:
       "Use newColumns:[{id,name,type}] for an empty column. Add formula for a computed column. Use columns:[{id,type,formula}] to change a manual or computed column. Omit unchanged fields. Set formula:null to remove it. type is text, number or boolean and must match stored values, overrides and formula results. Keep SQL source types intact. Add a computed column for conversions.",
     cells:
-      "Use appendRows for manual rows. cells uses original row IDs (result.rowIds from a narrow visual preview). For plain SQL use resultSetId:zeroBasedSnapshotIndex. Use value:true or false for checkboxes, null for a blank and reset:true to remove an override. Changing a manual column to boolean converts numeric and text 0/1 to false/true, preserving blanks. Dots mark SQL and formula overrides. Never replace a pinned snapshot to style a card.",
+      "Use appendRows for manual rows. For cells use original IDs from result.rowIds in a visual sheet preview. Reduce limit if the ID list is too large. Pivot and melt rows have no source row IDs. For plain SQL use resultSetId:zeroBasedSnapshotIndex. Use value:true or false for checkboxes, null for a blank and reset:true to remove an override. Changing a manual column to boolean converts numeric and text 0/1 to false/true, preserving blanks. Dots mark SQL and formula overrides. Never replace a pinned snapshot to style a card.",
     layout:
       "Set filters:[{column,op,value}], sort:{column,direction}, order:[ids], pivot, reshape or nesting directly. Lists and nesting replace the previous value. Use [] to clear filters, null to clear sort, pivot, reshape or nesting. See section nesting for row hierarchies. Existing formulas and cell overrides survive appearance edits.",
     slides:
@@ -95,7 +96,7 @@ export const tableGuide = {
   sources: {
     sql: "Use type:'artifact', data:{kind:'result',title:'',view:'table',resultSetId,source:{connectionId,sql}}. Use the actual completed result and exact query source. For new calculations on SQL, set visualTableEnabled:true and visualTable:{version:1,sourceResultSetId:resultSetId,sourceSchema,columns,edits:[]}. Copy all source columns with id, sourceColumnId (same ID), unique name and type number, boolean or text. Match native column types. New formula columns have no sourceColumnId. Do not copy SQL rows into visualTable.rows.",
     manual:
-      "Use kind:'table' and visualTable:{version:1,columns,rows,edits:[]}. Each row has a stable id and values keyed by column ID. Supports text, number, boolean and null. Use exact decimal strings for large numbers. Omit sourceResultSetId and sourceSchema inside a manual visualTable. An editable table pinned from a notebook uses the same fields.",
+      "Use kind:'table' and visualTable:{version:1,columns,rows,edits:[]}. Each row has a stable id and values keyed by column ID. Supports text, number, boolean and null. Use exact decimal strings for large numbers. In format:'rows', numeric cells can be decimal strings. Read the column type before calculating. Omit sourceResultSetId and sourceSchema inside a manual visualTable. An editable table pinned from a notebook uses the same fields.",
     schema:
       "data.table always needs version:1 and sourceSchema. Copy preview result.sourceSchema, or JSON.stringify the source columns as [[id,name,type],...] in original order before projection. For manual and computed columns the corresponding types are String, Decimal, Bool. SQL columns retain their native types. data.visualTable.sourceSchema covers only the original SQL columns. Do not substitute displayed aliases or pivot labels.",
     chart:
@@ -125,7 +126,7 @@ export const tableGuide = {
     board:
       "Use board_spatial resize to change card width. Spare room is distributed proportionally across visible columns, including fixed and frozen columns. Keep authored widths, rows and padding intact. The default card surface contrasts with the board in each theme. Preserve custom colors and avoid hardcoded backgrounds unless requested.",
     heading:
-      "Set title:'' by default. Optional data.subtitle, titleFontSize and subtitleFontSize (8–144 px), titleColor and subtitleColor (#RRGGBB). For board tables set data.tablePadding to 0–64 px or {top:8,right:12,bottom:8,left:16}. Slide tables support the same values in slideTable.surface.padding. Set tableFillHeight:true to distribute surplus height across rows.",
+      `Set title:'' by default. Optional data.subtitle, titleFontSize and subtitleFontSize (${BOARD_CARD_HEADING_SIZES.min}–${BOARD_CARD_HEADING_SIZES.max} px), titleColor and subtitleColor (#RRGGBB, match savedColors by name in get_color_palette). For board tables set data.tablePadding to 0–64 px or {top:8,right:12,bottom:8,left:16}. Slide tables support the same values in slideTable.surface.padding. Set tableFillHeight:true to distribute surplus height across rows.`,
     controls:
       "Set data.table.appearance. Use header and row prefixes independently for Background/Color (#RRGGBB), FontFamily (see fonts), FontSize (8–48 px), Align (left, center, right). Explicit column alignment overrides row alignment. To reset omit the field from the copied appearance. Prefer striped:true without a hardcoded alternateBackground for theme-aware banding. Auto ink follows custom fills. verticalLines and horizontalLines are independent. Compare totalColumns to the intended set. For visible tables check inspect_board_view for overflow before claiming visual success.",
     example: {

@@ -2,9 +2,9 @@ import { z } from "zod";
 import { problem } from "../project-store.js";
 
 const pageSize = 1024;
-const sectionUsage = "For one section omit offset and limit. Use section 'all' for paged JSON.";
-const pageUsage = `Pages contain up to ${pageSize} characters. Concatenate the json chunks and pass nextOffset as offset until nextOffset is null.`;
-const pageArgs = z.object({
+const sectionUsage = "For one section omit offset and limit. Large sections and section 'all' return paged JSON.";
+const pageUsage = `Pages contain up to ${pageSize} UTF-16 code units. Concatenate the json chunks and pass nextOffset as offset until nextOffset is null.`;
+const pageArgs = z.strictObject({
   section: z.string().min(1).max(64).optional(),
   offset: z.number().int().nonnegative().optional(),
   limit: z.number().int().min(1).optional(),

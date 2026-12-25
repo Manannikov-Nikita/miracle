@@ -16,6 +16,7 @@ import { ProjectStore } from "../src/server/project-store";
 import { WorkspaceOperations } from "../src/server/workspace-operations";
 import {
   AgentManager,
+  type ActiveAgent,
   type AgentToolServices,
 } from "../src/server/agents/manager";
 import { callMiracleTool } from "../src/server/agents/tools";
@@ -89,9 +90,10 @@ async function peer(name: string): Promise<Peer> {
   return result;
 }
 
-async function start() {
+async function start(colorContext?: ActiveAgent["colorContext"]) {
   manager.start(chatId, {
     content: "Root request",
+    colorContext,
     clientRequestId: randomUUID(),
   });
   return peer("root");
@@ -207,6 +209,7 @@ it("runs independent read-only reviews in parallel, limits their scope and advan
   });
   const forbidden = { code: "AGENT_WORK_SCOPE" };
   for (const [worker, name, input] of [
+    [critic, "get_color_palette", {}],
     [reader, "read_result", { id: randomUUID() }],
     [reader, "read_board_scene", { id: boardId }],
     [reader, "materialize_result", { id: resultId }],
@@ -376,7 +379,11 @@ it("keeps board proposals read-only until the parent can review and apply them",
 }, 15_000);
 
 it("isolates subprocess capabilities, queues expanded overlapping claims, and deduplicates assignments", async () => {
-  const parent = await start();
+  const saved = { name: "Основной текст на карточках", color: "#DDFFEE" };
+  const parent = await start({
+    theme: "blueprint",
+    palettes: { colors: [{ id: "mint", ...saved }], sets: [] },
+  });
   const active = manager.active!;
   const requestA = assignment("first", "a");
   store.work.runAs(manager.workActor(active), () => store.work.begin([target("a")]));
@@ -409,6 +416,13 @@ it("isolates subprocess capabilities, queues expanded overlapping claims, and de
     edgeIds: ["ab"],
   });
   expect(firstAgent.worker?.color).not.toBe(secondAgent.worker?.color);
+  expect(manager.availableTools(firstAgent).some((t) => t.name === "get_color_palette")).toBe(true);
+  await expect(
+    callMiracleTool(manager, firstAgent, "get_color_palette", {}),
+  ).resolves.toMatchObject({
+    theme: { id: "blueprint", source: "turn", colors: { text: "#f4f8ff" } },
+    savedColors: [saved],
+  });
   for (const name of ["chart_guide", "custom_chart_guide"]) {
     expect(
       manager.availableTools(firstAgent).some((tool) => tool.name === name),

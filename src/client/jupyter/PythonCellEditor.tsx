@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useCodeFont } from "../font-preferences";
+import { firstVisibleMatch } from "../components/document-find-matches";
 import {
   acceptCompletion,
   autocompletion,
@@ -32,9 +33,11 @@ import {
   Compartment,
   EditorState,
   Prec,
+  StateEffect,
+  StateField,
   Transaction,
 } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { Decoration, EditorView, keymap } from "@codemirror/view";
 import { classHighlighter } from "@lezer/highlight";
 import {
   commandKey,
@@ -55,6 +58,8 @@ import {
 
 export interface PythonCellProps {
   value: string;
+  findOffsets?: number[];
+  activeOffset?: number;
   sqlSource?: NotebookSqlSource;
   sqlFormat?: SqlFormatPreferences;
   onSqlCommandChange?: (command: { run(): void } | null) => void;
@@ -76,6 +81,30 @@ export interface PythonCellProps {
 
 const external = Annotation.define<boolean>();
 const access = new Compartment();
+type CellMatches = { offsets: number[]; active?: number } | undefined;
+const setMatches = StateEffect.define<CellMatches>();
+const found = Decoration.mark({ class: "document-find-match" });
+const current = Decoration.mark({ class: "document-find-match document-find-current" });
+const cellMatches = StateField.define<CellMatches>({
+  create: () => undefined,
+  update(value, transaction) {
+    for (const effect of transaction.effects) if (effect.is(setMatches)) return effect.value;
+    return transaction.docChanged ? undefined : value;
+  },
+  provide: (field) => EditorView.decorations.of((view) => {
+    const matches = view.state.field(field);
+    if (!matches) return Decoration.none;
+    const { offsets, active } = matches;
+    const marks = [];
+    for (const { from, to } of view.visibleRanges) {
+      const start = firstVisibleMatch(offsets, from) * 2;
+      for (let i = start; i < offsets.length && offsets[i] < to; i += 2) {
+        marks.push((i === active ? current : found).range(offsets[i], offsets[i + 1]));
+      }
+    }
+    return Decoration.set(marks);
+  }),
+});
 
 function cellOptions({ readOnly, label, sqlSource }: PythonCellProps) {
   return [
@@ -87,7 +116,7 @@ function cellOptions({ readOnly, label, sqlSource }: PythonCellProps) {
       "aria-multiline": "true",
       "aria-readonly": String(readOnly),
       "aria-keyshortcuts":
-        "Control+Space Shift+Tab Control+Alt+L Meta+Alt+L Control+Enter Meta+Enter Shift+Enter Alt+Enter Escape",
+        "Control+F Meta+F Control+Space Shift+Tab Control+Alt+L Meta+Alt+L Control+Enter Meta+Enter Shift+Enter Alt+Enter Escape",
       spellcheck: "false",
       autocapitalize: "off",
       autocorrect: "off",
@@ -145,6 +174,7 @@ export function PythonCellEditor(props: PythonCellProps) {
       parent: host.current,
       doc: latest.current.value,
       extensions: [
+        Prec.highest(cellMatches),
         python(),
         syntaxHighlighting(classHighlighter),
         // CodeMirror's syntax highlighter already uses Prec.high. SQL marks
@@ -313,6 +343,14 @@ export function PythonCellEditor(props: PythonCellProps) {
       if (readOnly) closeCompletion(view);
     }
   }, [props.value, props.readOnly, props.label, props.sqlSource]);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || (!props.findOffsets && !view.state.field(cellMatches))) return;
+    view.dispatch({
+      effects: setMatches.of(props.findOffsets && { offsets: props.findOffsets, active: props.activeOffset }),
+    });
+  }, [props.findOffsets, props.activeOffset]);
 
   return (
     <>

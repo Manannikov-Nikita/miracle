@@ -20,6 +20,16 @@ afterEach(async () => {
     roots.splice(0).map((path) => rm(path, { recursive: true, force: true })),
   );
 });
+
+function releaseEndpoint(input: string) {
+  const url = new URL(input);
+  if (url.protocol === "https:" && !url.username && !url.password) {
+    if (url.host === "api.github.com") return "metadata";
+    if (url.host === "github.com") return "installer";
+  }
+  throw new Error("Unexpected release URL");
+}
+
 async function fixture(current = "0.3.0") {
   const root = await mkdtemp(join(tmpdir(), "miracle update Проверка "));
   roots.push(root);
@@ -36,7 +46,7 @@ async function fixture(current = "0.3.0") {
   );
   const log = vi.fn();
   const fetchRelease = vi.fn(async (input: string) => {
-    if (input.includes("api.github.com"))
+    if (releaseEndpoint(input) === "metadata")
       return new Response(
         JSON.stringify({ tag_name: "v0.4.0", draft: false, prerelease: false }),
       );
@@ -92,6 +102,19 @@ async function installerFixture() {
   return { ...f, payload, probe, registry, install };
 }
 describe("release updater", () => {
+  it("only serves fixture responses for the official release origins", async () => {
+    const f = await fixture();
+    for (const url of [
+      "https://api.github.com.example.org/releases",
+      "https://example.org/api.github.com",
+      "https://api.github.com@example.org/releases",
+      "https://example.org@api.github.com/releases",
+      "http://api.github.com/releases",
+      "https://api.github.com:444/releases",
+    ]) {
+      await expect(f.fetchRelease(url)).rejects.toThrow(/unexpected release URL/i);
+    }
+  });
   it("reports the GitHub rate-limit reset and the official release page before any activation", async () => {
     const f = await fixture();
     f.fetchRelease.mockResolvedValue(
@@ -122,7 +145,7 @@ describe("release updater", () => {
     const f = await fixture();
     const original = f.fetchRelease.getMockImplementation()!;
     f.fetchRelease.mockImplementation(async (url) =>
-      url.includes("api.github.com")
+      releaseEndpoint(url) === "metadata"
         ? original(url)
         : new Response(null, { status: 403 }),
     );
@@ -428,7 +451,7 @@ describe("release updater", () => {
       const f = await fixture("0.4.0-beta.1");
       const defaultFetch = f.fetchRelease.getMockImplementation()!;
       f.fetchRelease.mockImplementation(async (url) =>
-        url.includes("?per_page=")
+        releaseEndpoint(url) === "metadata" && new URL(url).searchParams.has("per_page")
           ? Response.json([
               { tag_name: "v0.4.0-beta.99", draft: false, prerelease: true },
               { tag_name: "v0.4.0", draft: false, prerelease: false },
@@ -498,7 +521,7 @@ describe("release updater", () => {
   it("refuses a mismatched downloaded installer", async () => {
     const f = await fixture();
     f.fetchRelease.mockImplementation(async (url) =>
-      url.includes("api.github.com")
+      releaseEndpoint(url) === "metadata"
         ? new Response(
             JSON.stringify({
               tag_name: "v0.4.0",
@@ -541,7 +564,7 @@ describe("release updater", () => {
     const f = await installerFixture();
     const originalFetch = f.fetchRelease.getMockImplementation()!;
     f.fetchRelease.mockImplementation(async (url) => {
-      if (url.includes("api.github.com"))
+      if (releaseEndpoint(url) === "metadata")
         await writeFile(join(f.root, "current-version"), "0.5.0\n");
       return originalFetch(url);
     });

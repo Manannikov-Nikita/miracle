@@ -450,7 +450,10 @@ it("validates the typed background color before saving slide settings", async ()
   expect(input!.value).toBe("#08bbaa");
 
   await write(input!, "#90B4AE");
-  expect(picker.textContent?.toLowerCase()).toContain("90b4ae");
+  expect(picker.matches(".is-compact")).toBe(true);
+  expect(picker.getAttribute("aria-description")).toBe("#90B4AE");
+  expect(picker.querySelector<HTMLElement>(".miracle-color-chip")?.style.backgroundColor)
+    .toBe("rgb(144, 180, 174)");
   expect(save.disabled).toBe(false);
   await act(async () => save.click());
   expect(onUpdate).toHaveBeenCalledWith("first", {

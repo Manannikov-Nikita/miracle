@@ -194,6 +194,15 @@ describe("visual table document", () => {
       ).toBe(false);
     }
   });
+  it("compares snapshot IDs literally, even before validating an imported table", () => {
+    const table = createResultVisualTable(result);
+    for (const id of ["report.1", "data[", "v2+"]) {
+      table.sourceResultSetId = id;
+      expect(isVisualTableSourceCell(table, id + ":0", "quantity")).toBe(true);
+      expect(canEditVisualTableCell(table, id + ":01", "quantity")).toBe(false);
+      expect(isVisualTableSourceCell(table, "reportA1:0", "quantity")).toBe(false);
+    }
+  });
   it("allows local overrides for valid cells and retains snapshot provenance", () => {
     const table = createResultVisualTable(result);
     table.rows = [{ id: "manual", values: {} }];

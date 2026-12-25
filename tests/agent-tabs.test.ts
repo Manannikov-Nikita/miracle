@@ -6,6 +6,7 @@ import { readAgentTabs, useAgentTabs } from "../src/client/agents/useAgentTabs";
 import AgentHistoryPanel from "../src/client/agents/AgentHistoryPanel";
 import {
   orderedPanes,
+  paneColumns,
   panesInTabGroup,
   setPaneVisible,
   type PaneView,
@@ -96,6 +97,78 @@ it("opens a new tab beside the focused conversation and leaves the other tab ava
   await act(async () => agents.open({ chatId: right.chatId }));
   expect(view.focusedPane).toBe("chat2");
   expect(agents.tabs).toHaveLength(2);
+});
+
+it("splits chats above and below, restores the grid, and merges or moves one tab at a time", async () => {
+  await restore(pair, { tabs: [left, right] });
+  await act(async () => agents.open({ target: "chat", edge: "bottom", chatId: "third" }));
+  const third = agents.current;
+  await act(async () => agents.open({ target: "chat2", edge: "top", chatId: "fourth" }));
+  const fourth = agents.current;
+  const columns = [["chat", "chat3"], ["chat4", "chat2"]];
+  const selected = { chat: left.key, chat2: right.key, chat3: third.key, chat4: fourth.key };
+  expect(paneColumns(view)).toEqual(columns);
+  expect(agents.tabs.filter(agents.visible)).toHaveLength(4);
+  expect(agents.selected).toEqual(selected);
+  const restored = readAgentTabs(JSON.parse(JSON.stringify(agents.layout)), view);
+  expect(restored.selected).toEqual(selected);
+  expect(restored.tabs.map(tab => tab.key)).toEqual(agents.tabs.map(tab => tab.key));
+
+  await act(async () => agents.open({ key: left.key, target: "chat4", edge: "bottom" }));
+  expect(paneColumns(view)).toEqual(columns);
+  expect(agents.selected).toEqual(selected);
+  expect(agents.current.key).toBe(fourth.key);
+
+  await act(async () => agents.open({ target: "chat2", beside: true }));
+  const fresh = agents.current;
+  expect(fresh.slot).toBe("chat3");
+  expect(agents.selected).toEqual({ ...selected, chat3: fresh.key });
+  await act(async () => agents.remove(fresh));
+  expect(agents.selected).toEqual(selected);
+
+  await act(async () => agents.open({ key: third.key, target: "chat4" }));
+  expect(agents.current.slot).toBe("chat4");
+  expect(paneColumns(view)).toEqual([["chat"], ["chat4", "chat2"]]);
+  await act(async () => agents.open({ key: third.key, target: "chat", edge: "bottom" }));
+  expect(paneColumns(view)).toEqual(columns);
+  expect(agents.selected).toEqual(selected);
+  expect(agents.tabs).toHaveLength(4);
+  expect(agents.current.key).toBe(third.key);
+});
+
+it("opens beside in the same row of a mixed grid, then reveals the previous document", async () => {
+  const grid: PaneView = {
+    mode: "grid", columns: [["chat", "chat3"], ["sql", "board"]],
+    focusedPane: "chat3", tabGroups: [["sql", "chat2"]],
+  };
+  await restore(grid, { tabs: [left, right] });
+  expect(agents.current.slot).toBe("chat3");
+  const previous = agents.current.key;
+  await act(async () => agents.open({ beside: true }));
+  expect(agents.current.slot).toBe("chat4");
+  expect(paneColumns(view)).toEqual([["chat", "chat3"], ["sql", "chat4"]]);
+  expect(panesInTabGroup(view, "chat4")).toEqual(["board", "chat4"]);
+  expect(agents.selected.chat2).toBe(right.key);
+  expect(agents.selected.chat3).toBe(previous);
+  await act(async () => agents.remove(agents.current));
+  expect(paneColumns(view)).toEqual(grid.columns);
+  await act(async () => agents.open({ target: "chat", beside: true }));
+  expect(agents.current.slot).toBe("chat2");
+  expect(paneColumns(view)).toEqual([["chat", "chat3"], ["chat2", "board"]]);
+  await act(async () => agents.remove(agents.current));
+  expect(agents.current.key).toBe(right.key);
+  expect(panesInTabGroup(view, "chat2")).toEqual(["sql", "chat2"]);
+});
+
+it("keeps a lone chat's identity when splitting it to the right of a hidden document", async () => {
+  await restore(
+    { mode: "chat3", focusedPane: "chat3", tabGroups: [["sql", "chat3"]] },
+    { tabs: [{ ...left, slot: "chat3" }] },
+  );
+  await act(async () => agents.open({ key: left.key, target: "chat3", edge: "right" }));
+  expect(paneColumns(view)).toEqual([["sql"], ["chat3"]]);
+  expect(agents.current).toMatchObject({ key: left.key, slot: "chat3" });
+  expect(agents.tabs).toHaveLength(1);
 });
 
 it("collapses the last chat to its original launcher and restores the same conversation after reload", async () => {

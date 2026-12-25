@@ -1,9 +1,5 @@
-import {
-  ArrowCounterClockwise,
-  MagnifyingGlass,
-  X,
-} from "@phosphor-icons/react";
-import { useId, useMemo, useRef, useState } from "react";
+import { ArrowCounterClockwise } from "@phosphor-icons/react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { Engine } from "../../shared/types";
 import AgentSqlPreview from "../agents/AgentSqlPreview";
 import { formatSql } from "../sql-files";
@@ -17,6 +13,9 @@ import {
   type SqlFormatPreferences,
 } from "../sql-format-preferences";
 import { Select } from "./Select";
+import { ProjectSettingsNotice } from "./SharedSettingsPanel";
+import { settingsTerms } from "./settings-search-text";
+import { searchSqlFormatGroups, sqlFormatScopes } from "./sql-format-search";
 import "./sql-format-settings.css";
 
 import {
@@ -25,40 +24,11 @@ import {
   type FormatSection,
 } from "./sql-format-fields";
 
-const scopes = [
-  { engine: undefined, label: "Общие" },
-  { engine: "clickhouse", label: "ClickHouse" },
-  { engine: "trino", label: "Trino" },
-  { engine: "duckdb", label: "DuckDB" },
-  { engine: "jdbc", label: "JDBC" },
-] as const;
-
 const fixedCase = new Set<FormatKey>([
   "functionCase",
   "identifierCase",
   "dataTypeCase",
 ]);
-
-function searchGroups(text: string) {
-  const terms = text.trim().toLowerCase().split(/\s+/);
-  const seen = new Set<FormatKey>();
-  return formatSections.flatMap((section) =>
-    section.groups.flatMap(([title, keys]) => {
-      const matches = keys.filter((key) => {
-        if (seen.has(key)) return false;
-        const label = [title, section.label, formatFields[key][0]]
-          .join(" ")
-          .toLowerCase();
-        if (!terms.every((term) => label.includes(term))) return false;
-        seen.add(key);
-        return true;
-      });
-      return matches.length
-        ? [{ title: title || section.label, keys: matches, section }]
-        : [];
-    }),
-  );
-}
 
 function LineWidth({
   disabled,
@@ -100,25 +70,41 @@ function LineWidth({
   );
 }
 
-export default function SqlFormatSettings() {
+export default function SqlFormatSettings({
+  search,
+  searchEngine,
+  onClearSearch,
+}: {
+  search: string;
+  searchEngine?: Engine | null;
+  onClearSearch: () => void;
+}) {
   const id = useId();
-  const [engine, setEngine] = useState<Engine>();
-  const { settings, overrides } = useSqlFormatPreferences(engine);
+  const [engine, setEngine] = useState<Engine | undefined>(searchEngine ?? undefined);
+  const { settings, overrides, locked } = useSqlFormatPreferences(engine);
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (searchEngine !== undefined) {
+      setEngine(searchEngine ?? undefined);
+      setFailed(false);
+    }
+  }, [searchEngine]);
   const [sectionLabel, setSectionLabel] = useState(formatSections[0].label);
   const section =
     formatSections.find((item) => item.label === sectionLabel) ??
     formatSections[0];
-  const [search, setSearch] = useState("");
-  const searchInput = useRef<HTMLInputElement>(null);
-  const [activeField, setActiveField] = useState<FormatKey>();
-  const filtering = search.trim().length > 0;
+  const [activeField, setActiveField] = useState<{
+    search: string;
+    key: FormatKey;
+  }>();
+  const terms = settingsTerms(search);
+  const filtering = terms.length > 0;
   const groups = filtering
-    ? searchGroups(search)
+    ? searchSqlFormatGroups(terms)
     : section.groups.map(([title, keys]) => ({ title, keys, section }));
   const current =
-    (activeField &&
-      groups.find((g) => g.keys.includes(activeField))?.section) ||
+    (activeField?.search === search &&
+      groups.find((g) => g.keys.includes(activeField.key))?.section) ||
     groups[0]?.section ||
     section;
   const preview = useMemo(() => {
@@ -130,7 +116,7 @@ export default function SqlFormatSettings() {
   }, [engine, settings, current]);
   function showSection(next: FormatSection) {
     setSectionLabel(next.label);
-    setSearch("");
+    onClearSearch();
     setActiveField(undefined);
   }
   const save = (changes: Partial<SqlFormatPreferences> | null) =>
@@ -142,7 +128,7 @@ export default function SqlFormatSettings() {
       );
 
   function resetField(key: FormatKey) {
-    if (!(key in overrides)) return null;
+    if (locked || !(key in overrides)) return null;
     return (
       <button
         type="button"
@@ -162,6 +148,7 @@ export default function SqlFormatSettings() {
     const value = settings[key];
     const fixed = engine === "clickhouse" && fixedCase.has(key);
     const disabled =
+      locked ||
       fixed ||
       (settings.disabled && key !== "disabled") ||
       (key === "caseIndentWhen" && !settings.caseWrapWhen) ||
@@ -171,7 +158,7 @@ export default function SqlFormatSettings() {
         !settings.caseAlignThen &&
         !settings.caseWrapThen);
     const onFocus = () => {
-      if (filtering) setActiveField(key);
+      if (filtering) setActiveField({ search, key });
     };
     if (typeof value === "boolean")
       return (
@@ -196,7 +183,7 @@ export default function SqlFormatSettings() {
         </div>
         {key === "maxLineLength" ? (
           <LineWidth
-            key={engine ?? "general"}
+            key={`${engine ?? "general"}-${locked}`}
             id={id + key}
             disabled={disabled}
             value={settings.maxLineLength}
@@ -227,6 +214,7 @@ export default function SqlFormatSettings() {
     <div className="sql-format-settings">
       <div className="color-settings-heading sql-format-heading">
         <div>
+          <ProjectSettingsNotice section="sqlFormat" />
           <p>
             {engine
               ? "Неизменённые параметры берутся из общих настроек."
@@ -236,7 +224,7 @@ export default function SqlFormatSettings() {
         <button
           type="button"
           className="button small"
-          disabled={isDefault}
+          disabled={locked || isDefault}
           title={
             engine
               ? "Вернуть общие значения для этого диалекта"
@@ -249,7 +237,7 @@ export default function SqlFormatSettings() {
         </button>
       </div>
       <div className="sql-format-scopes" role="group" aria-label="Диалект SQL">
-        {scopes.map((item) => (
+        {sqlFormatScopes.map((item) => (
           <button
             type="button"
             key={item.label}
@@ -263,7 +251,7 @@ export default function SqlFormatSettings() {
           </button>
         ))}
       </div>
-      {failed && (
+      {failed && !locked && (
         <p className="color-settings-error" role="alert">
           Не удалось сохранить настройки форматирования в браузере.
         </p>
@@ -285,56 +273,21 @@ export default function SqlFormatSettings() {
         ))}
       </div>
       <div className="sql-format-layout">
-        <div className="sql-format-sidebar">
-          <div className="sql-format-filter">
-            <MagnifyingGlass size={15} aria-hidden />
-            <input
-              ref={searchInput}
-              data-escape-scope={search ? true : undefined}
-              aria-label="Поиск правил форматирования"
-              placeholder="Найти настройку"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setActiveField(undefined);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && search) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setSearch("");
-                }
-              }}
-            />
-            {search && (
-              <button
-                type="button"
-                aria-label="Очистить поиск настроек"
-                onClick={() => {
-                  setSearch("");
-                  searchInput.current?.focus();
-                }}
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-          <div
-            className="sql-format-controls"
-            key={filtering ? search : section.label}
-          >
-            {groups.map(({ title, keys }) => (
-              <div key={keys[0]} className="sql-format-group">
-                {title && <h4>{title}</h4>}
-                {keys.map(field)}
-              </div>
-            ))}
-            {!groups.length && (
-              <p className="color-settings-note" role="status">
-                Таких настроек нет
-              </p>
-            )}
-          </div>
+        <div
+          className="sql-format-controls"
+          key={filtering ? search : section.label}
+        >
+          {groups.map(({ title, keys }) => (
+            <div key={keys[0]} className="sql-format-group">
+              {title && <h4>{title}</h4>}
+              {keys.map(field)}
+            </div>
+          ))}
+          {!groups.length && (
+            <p className="color-settings-note" role="status">
+              Таких настроек нет
+            </p>
+          )}
         </div>
         <section
           className="sql-format-preview"

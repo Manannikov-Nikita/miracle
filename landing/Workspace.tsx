@@ -75,12 +75,14 @@ const Toolbar = memo(function Toolbar() {
 
 function Column({
   kind,
+  name,
   working,
   children,
   pipeline,
 }: {
   pipeline?: boolean;
   kind: number;
+  name?: string;
   working?: boolean;
   children: ReactNode;
 }) {
@@ -99,7 +101,7 @@ function Column({
         "Рынок квартир",
         "Анализ цен",
       ];
-  const file = files[kind];
+  const file = name ?? files[kind];
   const canvasKind =
     kind === 2 ? "board" : kind === 3 ? "presentation" : undefined;
   const tabs =
@@ -125,7 +127,11 @@ function Column({
         canvasKind={canvasKind}
         notebook={kind === 1}
         chat={kind === 4}
-        chatStatus={kind === 4 && working ? "running" : undefined}
+        chatStatus={
+          kind === 4 && working
+            ? { state: "running", label: "Работает" }
+            : undefined
+        }
         onSelect={noop}
         onClose={noop}
         onDragStart={noop}
@@ -342,6 +348,14 @@ const steps = [
 ];
 const replyStart = 0.62;
 const replyEnd = 0.86;
+export interface BoardScene {
+  name: string;
+  chat: string;
+  prompt: string;
+  actions: { start: number; action: string; result: string }[];
+  reply: string;
+  content: ReactNode;
+}
 const meta = {
   provider: "codex" as const,
   usedTokens: 28310,
@@ -359,28 +373,38 @@ function Agent({
   time,
   pipeline,
   running,
+  scene,
 }: {
   step: number;
   time: number;
   pipeline: boolean;
   running: boolean;
+  scene?: BoardScene;
 }) {
   const done = time >= replyStart;
-  const reply = pipeline
-    ? "На Севере доля двушек на 2,4 п. п. выше, чем по городу."
-    : tasks[step][3];
+  const reply =
+    scene?.reply ??
+    (pipeline
+      ? "На Севере доля двушек на 2,4 п. п. выше, чем по городу."
+      : tasks[step][3]);
   const answer = reply.slice(
     0,
     Math.floor(
       unit((time - replyStart) / (replyEnd - replyStart)) * reply.length,
     ),
   );
-  const prompt = pipeline
-    ? "Где самая высокая доля двушек? Сравни районы на доске и подготовь слайд для встречи."
-    : tasks[step][0];
-  const actions = pipeline
-    ? steps.slice(0, step + 1)
-    : [tasks[step].slice(1, 3)];
+  const prompt =
+    scene?.prompt ??
+    (pipeline
+      ? "Где самая высокая доля двушек? Сравни районы на доске и подготовь слайд для встречи."
+      : tasks[step][0]);
+  const actions = scene
+    ? scene.actions
+        .filter(({ start }) => time >= start)
+        .map(({ action, result }) => [action, result])
+    : pipeline
+      ? steps.slice(0, step + 1)
+      : [tasks[step].slice(1, 3)];
   return (
     <div className="agent-panel-mount">
       <aside className="agent-panel agent-panel-docked">
@@ -473,10 +497,12 @@ export function Workspace({
   step,
   time,
   pipeline = false,
+  scene,
 }: {
   step: number;
   time: number;
   pipeline?: boolean;
+  scene?: BoardScene;
 }) {
   const split = step === 0 && !pipeline;
   const working = time < replyStart;
@@ -488,7 +514,12 @@ export function Workspace({
       aria-hidden="true"
     >
       <Toolbar />
-      <Column kind={step} pipeline={pipeline} working={working}>
+      <Column
+        kind={step}
+        name={scene?.name}
+        pipeline={pipeline}
+        working={working}
+      >
         {step === 0 ? (
           <Sql time={time} pipeline={pipeline} working={working} />
         ) : step === 1 ? (
@@ -510,7 +541,7 @@ export function Workspace({
           pipeline ? (
             <RoomsBoard time={time} />
           ) : (
-            <Market time={time} />
+            (scene?.content ?? <Market time={time} />)
           )
         ) : (
           <Deck
@@ -526,12 +557,18 @@ export function Workspace({
           <Market time={time} compact />
         </Column>
       ) : (
-        <Column kind={4} pipeline={pipeline} working={chatRunning}>
+        <Column
+          kind={4}
+          name={scene?.chat}
+          pipeline={pipeline}
+          working={chatRunning}
+        >
           <Agent
             step={step}
             time={time}
             pipeline={pipeline}
             running={chatRunning}
+            scene={scene}
           />
         </Column>
       )}

@@ -1,10 +1,7 @@
-import { useMemo, type CSSProperties } from "react";
+import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import {
-  createToolNode,
-  type CanvasPoint,
-  type CanvasTool,
-} from "./canvas-tools";
+import type { BoardNode } from "../../shared/types";
+import type { CanvasPoint } from "./canvas-tools";
 import ShapeContent from "./ShapeContent";
 import TextBlockContent from "./TextBlockContent";
 import StickyNoteEditor from "./StickyNoteEditor";
@@ -16,32 +13,20 @@ import "./canvas-tool-preview.css";
 const ignoreChange = () => {};
 
 export default function CanvasToolPreview({
-  tool,
+  node,
   point,
   zoom,
   presentation = false,
   background,
 }: {
-  tool: CanvasTool;
+  node: BoardNode;
   point: CanvasPoint;
   zoom: number;
   presentation?: boolean;
   background?: string;
 }) {
   const colors = background || presentation ? chartSurfaceColors(background ?? "#ffffff") : undefined;
-  const node = useMemo(
-    () =>
-      createToolNode(
-        tool,
-        { x: 0, y: 0 },
-        {
-          id: "canvas-tool-preview",
-          slideId: presentation ? "preview" : undefined,
-          textColor: colors?.text,
-        },
-      ),
-    [tool, colors?.text, presentation],
-  );
+  const tool = node.data;
   const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const style = {
     left: point.x,
@@ -105,8 +90,8 @@ export default function CanvasToolPreview({
           )}
           {node.data.kind === "shape" && (
             <ShapeContent
-              width={node.width}
-              height={node.height}
+              width={node.width!}
+              height={node.height!}
               shape={node.data.shape}
               ink={colors?.text}
               text={node.data.text ?? ""}

@@ -10,7 +10,7 @@ import {
 } from "react";
 import { ColorFields, ColorSurface } from "./ColorControls";
 import { useColorEdit } from "./color-edit";
-import { ColorSwatches } from "./ColorSwatches";
+import { ColorSwatches, type DefaultColor } from "./ColorSwatches";
 import {
   clamp,
   hexToRgb,
@@ -21,6 +21,8 @@ import {
   type HSV,
 } from "./color-values";
 import { MAX_SAVED_COLORS, useSavedColors } from "./saved-colors";
+import { colorRoleNames, resolveRoleColor, type ColorRole } from "../../shared/color-roles";
+import { useRoleColors } from "./role-colors";
 import "./color-picker.css";
 
 type EyeDropperConstructor = new () => {
@@ -37,16 +39,11 @@ export type ColorPickerProps = {
   disabled?: boolean;
   allowTransparent?: boolean;
   transparentLabel?: string;
-  compact?: boolean;
   compactLabel?: string;
   mixed?: boolean;
   className?: string;
   addTrigger?: boolean;
-  defaultOption?: {
-    label: string;
-    selected: boolean;
-    onSelect: () => void;
-  };
+  defaultOption?: DefaultColor;
   paletteId?: string;
   paletteEditor?: {
     onOpen?: () => void;
@@ -64,7 +61,6 @@ export default function ColorPicker({
   disabled = false,
   allowTransparent = false,
   transparentLabel = "Без заливки",
-  compact = false,
   compactLabel,
   mixed = false,
   className = "",
@@ -74,6 +70,9 @@ export default function ColorPicker({
   paletteEditor,
   beside,
 }: ColorPickerProps) {
+  const roles = useRoleColors();
+  const resolved = resolveRoleColor(value, roles);
+  const role = resolved === value ? undefined : value.slice(5) as ColorRole;
   const [open, setOpen] = useState(false);
   const edit = useColorEdit();
   function changeOpen(next: boolean) {
@@ -81,7 +80,7 @@ export default function ColorPicker({
     setOpen(next);
   }
   const [hsv, setHsv] = useState(() =>
-    rgbToHsv(hexToRgb(value) ?? { r: 255, g: 255, b: 255 }),
+    rgbToHsv(hexToRgb(resolved) ?? { r: 255, g: 255, b: 255 }),
   );
   const [transparent, setTransparent] = useState(
     value === "transparent" && allowTransparent,
@@ -97,21 +96,24 @@ export default function ColorPicker({
   const id = useId();
   const palette = useSavedColors();
   const color = rgbToHex(hsvToRgb(hsv));
-  const triggerDescription = compact && !addTrigger
-    ? mixed ? "Разные цвета" : defaultOption?.selected ? defaultOption.label
-      : transparent ? transparentLabel : (normalizeHex(value) ?? color).toUpperCase()
-    : undefined;
+  const triggerDescription = addTrigger
+    ? undefined
+    : mixed ? "Разные цвета"
+    : defaultOption?.selected ? defaultOption.label
+    : transparent ? transparentLabel
+    : role ? `${colorRoleNames[role]} · ${resolved.toUpperCase()}`
+    : (normalizeHex(resolved) ?? color).toUpperCase();
   const isSaved = palette.colors.some(
     (saved) => normalizeHex(saved.color) === color,
   );
 
   useEffect(() => {
-    const next = normalizeHex(value);
+    const next = normalizeHex(resolved);
     setTransparent(value === "transparent" && allowTransparent);
     if (next && next !== lastEmitted.current)
       setHsv((previous) => rgbToHsv(hexToRgb(next)!, previous));
     lastEmitted.current = null;
-  }, [value, allowTransparent]);
+  }, [value, resolved, allowTransparent]);
   useEffect(() => {
     const closeOther = (event: Event) => {
       if ((event as CustomEvent<string>).detail !== id) changeOpen(false);
@@ -263,10 +265,10 @@ export default function ColorPicker({
         <button
           type="button"
           ref={trigger}
-          className={`miracle-color-trigger nokey nodrag ${compact ? "is-compact" : ""} ${addTrigger ? "is-add" : ""} ${className}`}
+          className={`miracle-color-trigger is-compact nokey nodrag ${addTrigger ? "is-add" : ""} ${className}`}
           aria-label={label}
           aria-description={triggerDescription}
-          title={compact && defaultOption?.selected ? `${label} · ${defaultOption.label}` : label}
+          title={triggerDescription ? `${label} · ${triggerDescription}` : label}
           disabled={disabled}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
@@ -276,11 +278,6 @@ export default function ColorPicker({
         >
           {addTrigger ? (
             <Plus size={16} aria-hidden="true" />
-          ) : defaultOption?.selected && !compact ? (
-            <>
-              {defaultOption.label}
-              <CaretDown size={14} aria-hidden="true" />
-            </>
           ) : (
             <>
               <span
@@ -288,17 +285,10 @@ export default function ColorPicker({
                 style={
                   transparent
                     ? undefined
-                    : { backgroundColor: normalizeHex(value) ?? color }
+                    : { backgroundColor: normalizeHex(resolved) ?? color }
                 }
               />
-              {compact && compactLabel && <span>{compactLabel}</span>}
-              {!compact && (
-                <span className="miracle-color-trigger-value">
-                  {transparent
-                    ? transparentLabel
-                    : (normalizeHex(value) ?? color).toUpperCase()}
-                </span>
-              )}
+              {compactLabel && <span>{compactLabel}</span>}
             </>
           )}
         </button>
@@ -337,19 +327,6 @@ export default function ColorPicker({
               </button>
             </Dialog.Close>
           </div>
-          {defaultOption && (
-            <button
-              type="button"
-              className="miracle-color-no-fill"
-              aria-pressed={defaultSelected}
-              onClick={() => {
-                if (!defaultOption.selected) edit.apply(defaultOption.onSelect);
-              }}
-            >
-              {defaultOption.label}
-              {defaultSelected && <Check size={14} aria-hidden="true" />}
-            </button>
-          )}
           {chartSwatch && (
             <div className="miracle-color-editor-row">
               {fields}
@@ -384,10 +361,16 @@ export default function ColorPicker({
           )}
           {!paletteEditor && (
             <ColorSwatches
-              current={transparent ? "transparent" : mixed || defaultSelected ? null : color}
+              current={transparent ? "transparent" : mixed || defaultSelected ? null : role ? value : color}
               select={choose}
               saved={palette.colors}
               paletteId={paletteId}
+              defaultOption={defaultOption && {
+                ...defaultOption,
+                onSelect: () => {
+                  if (!defaultOption.selected) edit.apply(defaultOption.onSelect);
+                },
+              }}
               transparentLabel={allowTransparent ? transparentLabel : undefined}
             />
           )}
@@ -420,7 +403,7 @@ export default function ColorPicker({
                 </span>
                 <CaretDown size={14} aria-hidden="true" />
               </button>
-              <button
+              {!palette.locked && <button
                 type="button"
                 className="miracle-color-icon"
                 aria-label="Сохранить текущий цвет"
@@ -443,7 +426,7 @@ export default function ColorPicker({
                 ) : (
                   <Plus size={15} />
                 )}
-              </button>
+              </button>}
             </div>}
             <div
               className="miracle-color-more"

@@ -34,6 +34,7 @@ export interface CanvasHandle {
   save?(): Promise<void>;
   flush?(): Promise<void>;
   acceptsToolPoint?(point: Point): boolean;
+  previewTool?(drag: { tool: CanvasTool; point: Point; snap: boolean } | null): void;
   toolAppearance?(): {
     zoom: number;
     presentation: boolean;
@@ -43,6 +44,7 @@ export interface CanvasHandle {
     tool: CanvasTool,
     destination: CanvasDestination,
     point: Point,
+    snap?: boolean,
   ): void;
   openSearchResult?(
     target: CanvasSearchTarget,
@@ -206,7 +208,7 @@ export class CanvasWorkspace {
           handle.acceptsToolPoint?.(point) !== false,
       );
   }
-  createToolAt(tool: CanvasTool, point: Point): boolean {
+  createToolAt(tool: CanvasTool, point: Point, snap = true): boolean {
     const handle = this.toolTarget(point);
     const destination = handle?.destination();
     if (!handle || !destination) return false;
@@ -215,6 +217,7 @@ export class CanvasWorkspace {
       tool,
       structuredClone(destination),
       handle.screenToCanvas(point),
+      snap,
     );
     return true;
   }

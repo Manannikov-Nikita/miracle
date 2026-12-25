@@ -84,6 +84,18 @@
   color: var(--board-text);
   background: var(--board-border);
 }
+.board-workspace .shape-settings-segments button[aria-pressed="mixed"] {
+  color: var(--board-text);
+  background: linear-gradient(120deg, var(--board-border) 50%, transparent 50%);
+}
+.shape-inspector .shape-color-row button.miracle-color-trigger.is-compact {
+  padding: 0;
+  justify-content: center;
+  height: 28px;
+}
+.shape-color-mixed .miracle-color-chip {
+  background: linear-gradient(135deg, #f8fafc 48%, #64748b 52%);
+}
 .shape-settings-alignment button {
   display: grid;
   place-items: center;

@@ -1,6 +1,7 @@
 import { reconcileFrameNodes } from "../../shared/board-frames";
 import { isDateColumn, isNumericColumn } from "../../shared/column-types";
 import { compareDateValues } from "../../shared/date-values";
+import { calendarDayReader } from "../../shared/chart-calendar";
 import { applyChartMarkRules, type ChartSourceRows } from "./chart-mark-rules";
 import { DEFAULT_RESULT_SIZE } from "../../shared/chart-size";
 import { decimal } from "../../shared/tableModel";
@@ -24,6 +25,7 @@ import type {
 } from "../../shared/types";
 import {
   chartSeriesColorKey,
+  isCalendarHeatmap,
   HISTOGRAM_BIN_LIMIT,
   CHART_POINT_LIMIT,
   supportsChartStacking,
@@ -290,7 +292,16 @@ export function chartSeries(
   rows: Cell[][],
   spec: ChartSpec,
   formatCell?: ChartCellFormatter,
+  groupCounts?: readonly number[],
 ): ChartSeriesItem[] {
+  const calendarDay = isCalendarHeatmap(spec) ? calendarDayReader() : undefined;
+  if (calendarDay) {
+    if (spec.series || (!spec.countRows && spec.y.length !== 1))
+      throw new Error(
+        "Для календаря выберите одну метрику или подсчёт строк и отключите разбивку.",
+      );
+    spec = { ...spec, sort: "asc" };
+  }
   if (spec.countRows && spec.kind !== "histogram" && spec.kind !== "scatter") {
     const dimensions = columns.filter(
       (c) => c.id === spec.x || c.id === spec.series,
@@ -299,17 +310,20 @@ export function chartSeries(
     const grouped = new Map<string, { values: Cell[]; count: number }>();
     let metricId = "chart:count";
     while (columns.some((c) => c.id === metricId)) metricId += ":";
-    for (const row of rows) {
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index];
       const values = indexes.map((i) => {
         const value = row[i] ?? null;
+        if (calendarDay) return calendarDay(value);
         return value !== null && typeof value === "object"
           ? JSON.stringify(value)
           : value;
       });
       const key = JSON.stringify(values);
       const previous = grouped.get(key);
-      if (previous) previous.count++;
-      else grouped.set(key, { values, count: 1 });
+      const count = groupCounts?.[index] ?? 1;
+      if (previous) previous.count += count;
+      else grouped.set(key, { values, count });
     }
     return chartSeries(
       [
@@ -376,6 +390,7 @@ export function chartSeries(
     a: string | number | null,
     b: string | number | null,
   ) => {
+    if (calendarDay) return String(a).localeCompare(String(b));
     const left = categoryAliases?.get(String(a)) ?? a;
     const right = categoryAliases?.get(String(b)) ?? b;
     return dateCategory
@@ -396,9 +411,10 @@ export function chartSeries(
   const captions = formatCell && needsSharedCategories ? new Map<Cell, string>() : undefined;
   for (const row of rows) {
     const rawX = row[xi];
+    const day = calendarDay?.(rawX);
     if (rawX !== null && !["string", "number", "boolean"].includes(typeof rawX))
       throw new Error(`Ось ${categoryAxis} не поддерживает массивы и объекты.`);
-    const rawLabel = String(rawX ?? "NULL");
+    const rawLabel = day ?? String(rawX ?? "NULL");
     const x =
       spec.kind === "scatter"
         ? chartNumber(rawX, columns[xi])
@@ -429,12 +445,17 @@ export function chartSeries(
       const key = `${columns[yi].id}\u0000${JSON.stringify(rawGroup)}`;
       if ((stacked && !stackedBar) || heatmap) {
         const categories = seenCategories.get(key) ?? new Set();
-        if (categories.has(x))
+        if (categories.has(x)) {
+          if (calendarDay)
+            throw new Error(
+              `За ${rawLabel} есть несколько значений. Сгруппируйте данные по дням UTC перед построением календаря.`,
+            );
           throw new Error(
             heatmap
               ? "Ячейке тепловой карты соответствует несколько значений. Добавьте разбивку или сгруппируйте значения в SQL (GROUP BY)."
               : `Для накопления нужна одна строка на сочетание ${categoryAxis} и разбивки. Сгруппируйте значения в SQL (GROUP BY).`,
           );
+        }
         categories.add(x);
         seenCategories.set(key, categories);
       }

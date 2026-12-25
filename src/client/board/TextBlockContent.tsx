@@ -1,5 +1,6 @@
 import {
   Fragment,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -23,6 +24,8 @@ import {
 } from "../../shared/text-runs";
 import type { BoardArtifactEdit } from "../../shared/types";
 import { rgbToHex } from "../colors/color-values";
+import { resolveRoleColor } from "../../shared/color-roles";
+import { BoardActions } from "./board-actions";
 import {
   blockFont,
   renderTextSegments,
@@ -93,10 +96,17 @@ export default function TextBlockContent({
     () => textSegments(text, textRuns),
     [text, textRuns],
   );
-  const layout = useMemo(
-    () => textLineLayout(segments, spec.fontSize),
-    [segments, spec.fontSize],
-  );
+  const { roleColors } = useContext(BoardActions);
+  const layout = useMemo(() => {
+    // Both the contenteditable DOM and preview use this layout. Selection
+    // changes and edits still operate on the original role-valued segments.
+    const painted = roleColors && segments.some(s => s.textColor?.startsWith("role:"))
+      ? segments.map(s => s.textColor
+          ? { ...s, textColor: resolveRoleColor(s.textColor, roleColors) }
+          : s)
+      : segments;
+    return textLineLayout(painted, spec.fontSize);
+  }, [segments, spec.fontSize, roleColors]);
   const contentStyle = {
     ...textInsets(textStyle?.padding),
     fontSize: layout.fontSize,
@@ -483,8 +493,11 @@ export default function TextBlockContent({
             editor={editor.current}
             toolbar={toolbar}
             selection={selection}
-            color={selectedSegments[0].textColor ?? baseColor}
-            mixedColor={common("textColor", baseColor) === undefined}
+            baseColor={baseColor}
+            color={selectedSegments[0].textColor}
+            mixedColor={selectedSegments.some(
+              (run) => run.textColor !== selectedSegments[0].textColor,
+            )}
             fontSize={common("fontSize", spec.fontSize)}
             fontFamily={common("fontFamily", spec.fontFamily)}
             marks={marks}

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { getProjectSettings, useProjectSettings } from "../project-settings";
 
 export interface SavedColor {
   id: string;
@@ -34,7 +35,7 @@ function normalizeColor(value: string): string | null {
   return null;
 }
 
-function parseColors(raw: string | null): Snapshot {
+export function parseSavedColors(raw: string | null): Snapshot {
   if (raw === null) return emptySnapshot;
   let payload: unknown;
   try {
@@ -97,9 +98,10 @@ function createStore(browser: Window) {
   function refresh(): boolean {
     try {
       publish(
-        parseColors(browser.localStorage.getItem(SAVED_COLORS_STORAGE_KEY)),
+        parseSavedColors(browser.localStorage.getItem(SAVED_COLORS_STORAGE_KEY)),
       );
-      return true;
+      // Check the current lock even for edits started in a previous project.
+      return !getProjectSettings().settings?.palettes;
     } catch {
       publish({ colors: snapshot.colors, error: STORAGE_ERROR });
       return false;
@@ -229,6 +231,7 @@ const serverStore = {
 };
 
 export function useSavedColors() {
+  const project = useProjectSettings().settings?.palettes;
   let store = typeof window === "undefined" ? serverStore : stores.get(window);
   if (!store) {
     store = createStore(window);
@@ -240,7 +243,9 @@ export function useSavedColors() {
     serverStore.getSnapshot,
   );
   return {
-    ...snapshot,
+    colors: project?.colors ?? snapshot.colors,
+    error: project ? null : snapshot.error,
+    locked: Boolean(project),
     add: store.add,
     update: store.update,
     remove: store.remove,

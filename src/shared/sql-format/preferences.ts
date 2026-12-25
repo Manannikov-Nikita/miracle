@@ -165,11 +165,24 @@ export function validSqlFormatOverrides(data: unknown): Partial<SqlFormatPrefere
 }
 
 export const sqlFormatEngines = ["clickhouse", "duckdb", "trino", "jdbc"] as const;
+const layerNames = ["general", ...sqlFormatEngines] as const;
 export const sqlFormatLayersSchema = z.partialRecord(
-  z.enum(["general", ...sqlFormatEngines]),
+  z.enum(layerNames),
   z.record(z.string(), z.unknown()).transform(validSqlFormatOverrides),
 );
 export type SqlFormatLayers = z.output<typeof sqlFormatLayersSchema>;
+
+// Files shared across projects must reject unsupported overrides. Strip each
+// field's default before making it optional so omitted fields still inherit.
+const strictOverrides = z.strictObject(
+  Object.fromEntries(
+    fields.map((key) => [key, schema.shape[key].unwrap().optional()]),
+  ),
+);
+export const strictSqlFormatLayersSchema: z.ZodType<SqlFormatLayers> =
+  z.strictObject(
+    Object.fromEntries(layerNames.map((name) => [name, strictOverrides.optional()])),
+  );
 
 export function resolveSqlFormat(general?: Partial<SqlFormatPreferences>, dialect?: Partial<SqlFormatPreferences>) {
   return { ...defaultSqlFormat, ...general, ...dialect };

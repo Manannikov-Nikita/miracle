@@ -29,6 +29,7 @@ import {
   CrosshairSimple,
   ArrowsInLineVertical,
   DotsThree,
+  DownloadSimple,
   ClipboardText,
   Check,
   X,
@@ -63,7 +64,10 @@ import type { AgentEntityWork } from "../../shared/agent-work";
 import { AgentEmblem, AgentFileLock, workStyle, workTitle } from "../agents/AgentWorkIndicator";
 import { projectDocumentFileKind } from "../../shared/project-files";
 import { fileOpenEvents } from "../file-open-events";
-import { startCatalogDrag } from "../catalog-drag";
+import { readCatalogDrag, startCatalogDrag } from "../catalog-drag";
+import type { JupyterFileTarget } from "../../shared/jupyter";
+import { jupyterFileUrl } from "../jupyter/jupyter-files";
+import { connectionPath } from "../jupyter/useJupyterConnection";
 import { writeClipboardText } from "../clipboard-text";
 import SearchHighlight from "./SearchHighlight";
 import {
@@ -82,12 +86,24 @@ import {
 } from "./project-tree-actions";
 import "./project-files.css";
 
+const browserDownload = Symbol("browserDownload");
+
 const documentIcons = {
   query: Code,
   board: SquaresFour,
   presentation: PresentationChart,
   notebook: Notebook,
+  exports: Database,
 };
+
+function fileIconKind({ kind, document, name }: ProjectTreeEntry) {
+  if (kind === "directory") return;
+  if (document) return document.kind;
+  if (isSqlProjectFile(name)) return "query";
+  if (/\.ipynb$/i.test(name)) return "notebook";
+  if (/\.parquet$/i.test(name)) return "exports";
+  return projectDocumentFileKind(name);
+}
 
 // Keep collapsed folders useful without searching every lock for every row.
 function indexWork(locks: AgentEntityWork[]) {
@@ -404,7 +420,8 @@ export default function ProjectFileTree({
   const [draggedFile, setDraggedFile] = useState<string | null>(null);
   const draggedFileRef = useRef<string | null>(null);
   const dragEntries = useRef<ProjectTreeEntry[]>([]);
-  const [dropPath, setDropPath] = useState<string | null>(null);
+  const [remoteDrag, setRemoteDrag] = useState<JupyterFileTarget>();
+  const [dropPath, setDropPath] = useState<string | typeof browserDownload | null>(null);
   const [moving, setMoving] = useState<string | null>(null);
   const movingRef = useRef(false);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -1459,7 +1476,30 @@ export default function ProjectFileTree({
     draggedFileRef.current = null;
     dragEntries.current = [];
     setDraggedFile(null);
+    setRemoteDrag(undefined);
     setDropPath(null);
+  }
+
+  async function downloadToProject({ connectionId, path }: JupyterFileTarget, directory: string) {
+    const selectionAtStart = selectionRevision.current;
+    const progress = setTimeout(() => {
+      if (mounted.current) onNotify(`Скачивание «${path.split("/").at(-1)}» из Jupyter…`, "info");
+    }, 750);
+    try {
+      const file = await api<{ path: string; name: string }>(
+        connectionPath(connectionId) + "/files/download",
+        { method: "POST", body: JSON.stringify({ path, directory }) },
+      );
+      if (!mounted.current) return;
+      void load(directory);
+      if (selectionAtStart === selectionRevision.current && search === latestSearch.current)
+        revealLocal(file.path);
+      onNotify(`Скачано из Jupyter в «${file.path}»`, "success");
+    } catch (error) {
+      if (mounted.current) onNotify((error as Error).message, "error");
+    } finally {
+      clearTimeout(progress);
+    }
   }
 
   function refreshTree(nextExpanded: Set<string>) {
@@ -1679,40 +1719,32 @@ export default function ProjectFileTree({
     );
   }
 
-  function dropTarget(directory: string) {
+  function dropTarget(directory: string | typeof browserDownload) {
     const accepts = (event: DragEvent<HTMLElement>) => {
-      const path = draggedFileRef.current;
+      if (directory === browserDownload) return !!remoteDrag;
+      if (movingRef.current || creatingRef.current || renaming ||
+          (directory === "" && !isTreeBackground(event.target))) return false;
+      if (remoteDrag) return !isJupyterOnlyDirectory(directory);
       return (
-        !!path &&
-        !movingRef.current &&
-        !renaming &&
+        !!draggedFileRef.current &&
         (!isJupyterOnlyDirectory(directory) ||
           dragEntries.current.every((entry) => !!entry.document)) &&
-        (directory !== "" || isTreeBackground(event.target)) &&
         canPaste({ action: "cut", entries: dragEntries.current }, directory)
       );
     };
+    const preview = (event: DragEvent<HTMLElement>) => {
+      event.stopPropagation();
+      if (!accepts(event)) {
+        setDropPath(null);
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = remoteDrag ? "copy" : "move";
+      setDropPath(directory);
+    };
     return {
-      onDragEnter: (event: DragEvent<HTMLElement>) => {
-        event.stopPropagation();
-        if (!accepts(event)) {
-          if (draggedFileRef.current) setDropPath(null);
-          return;
-        }
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-        setDropPath(directory);
-      },
-      onDragOver: (event: DragEvent<HTMLElement>) => {
-        event.stopPropagation();
-        if (!accepts(event)) {
-          if (draggedFileRef.current) setDropPath(null);
-          return;
-        }
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-        setDropPath(directory);
-      },
+      onDragEnter: preview,
+      onDragOver: preview,
       onDragLeave: (event: DragEvent<HTMLElement>) => {
         event.stopPropagation();
         if (!event.currentTarget.contains(event.relatedTarget as Node | null))
@@ -1722,6 +1754,16 @@ export default function ProjectFileTree({
         event.stopPropagation();
         if (!accepts(event)) return;
         event.preventDefault();
+        if (remoteDrag) {
+          const file = readCatalogDrag(event.dataTransfer, workspaceId);
+          clearDrag();
+          if (!file || file.kind === "project" || file.connectionId !== remoteDrag.connectionId ||
+              file.path !== remoteDrag.path) return;
+          if (directory === browserDownload) event.currentTarget.click();
+          else void downloadToProject(file, directory);
+          return;
+        }
+        if (directory === browserDownload) return;
         const entries = dragEntries.current;
         clearDrag();
         void transfer({ action: "cut", entries }, directory);
@@ -1766,21 +1808,21 @@ export default function ProjectFileTree({
     const { path, name, document } = entry;
     const folder = entry.kind === "directory";
     if (renaming?.path === path) return renameRow(renaming, level, fullPath);
+    const displayName = !folder && projectDocumentFileKind(name)
+      ? name.slice(0, nameEnd(entry))
+      : name;
+    const iconKind = fileIconKind(entry);
     const Icon = folder
       ? Folder
-      : document
-        ? documentIcons[document.kind]
-        : /\.sql$/i.test(name)
-          ? Code
-          : /\.(md|markdown)$/i.test(name)
-            ? FileMd
-            : /\.(csv|tsv)$/i.test(name)
-              ? FileCsv
-              : /\.(json|py|js|ts|sh|yaml|yml|toml)$/i.test(name)
-                ? FileCode
-                : /\.parquet$/i.test(name)
-                  ? Database
-                  : FileText;
+      : iconKind
+        ? documentIcons[iconKind]
+        : /\.(md|markdown)$/i.test(name)
+          ? FileMd
+          : /\.(csv|tsv)$/i.test(name)
+            ? FileCsv
+            : /\.(json|py|js|ts|sh|yaml|yml|toml)$/i.test(name)
+              ? FileCode
+              : FileText;
     const work = fileWork.file(path, document);
     return (
       <div key={path} role="none" className="project-entry">
@@ -1788,7 +1830,7 @@ export default function ProjectFileTree({
           type="button"
           role="treeitem"
           aria-level={level}
-          {...(showModified && !fullPath && fileRowLabel(name, entry.updatedAt))}
+          {...(showModified && !fullPath && fileRowLabel(displayName, entry.updatedAt))}
           aria-expanded={folder ? false : undefined}
           {...(folder ? dropTarget(path) : {})}
           {...rowProps(path)}
@@ -1822,7 +1864,6 @@ export default function ProjectFileTree({
               path,
             });
           }}
-          onDragEnd={clearDrag}
           title={work ? path + "\n" + workTitle(work) : path}
           className={`project-file-row ${selected === path || multiple.has(path) ? "selected" : ""}${work ? " agent-work-active" : ""}${dropPath === path ? " project-drop-active" : ""}`}
           style={{ ...workStyle(work), paddingLeft: 12 + (level - 1) * 14 + (fullPath ? 0 : 18) }}
@@ -1833,28 +1874,17 @@ export default function ProjectFileTree({
                 (append) => void open(path, append ? "append" : "replace"),
               ))}
         >
-          <Icon
-            size={15}
-            data-document-kind={
-              document?.kind ??
-              (/\.sql$/i.test(name)
-                ? "query"
-                : /\.parquet$/i.test(name)
-                  ? "exports"
-                  : undefined)
-            }
-            aria-hidden="true"
-          />
+          <Icon size={15} data-document-kind={iconKind} aria-hidden="true" />
           <span className="project-file-name">
             {fullPath ? (
               <SearchHighlight
-                text={name}
+                text={displayName}
                 query={search}
                 searchText={path}
                 textOffset={path.length - name.length}
               />
             ) : (
-              name
+              displayName
             )}
             {fullPath && path.includes("/") && (
               <small>
@@ -1879,7 +1909,7 @@ export default function ProjectFileTree({
             </span>
           )}
         </button>
-        {moreButton(name)}
+        {moreButton(displayName)}
       </div>
     );
   }
@@ -1987,7 +2017,6 @@ export default function ProjectFileTree({
                       entry.path,
                     );
                   }}
-                  onDragEnd={clearDrag}
                   onContextMenu={(event) =>
                     contextTarget(entry, event.currentTarget)
                   }
@@ -2247,6 +2276,12 @@ export default function ProjectFileTree({
           aria-busy={!!search && !!searchResult.loading}
           tabIndex={0}
           {...dropTarget("")}
+          onDragStart={(event) => {
+            // Drag data is readable at dragstart and drop, but protected during dragover.
+            const file = readCatalogDrag(event.dataTransfer, workspaceId);
+            if (file && file.kind !== "project") setRemoteDrag(file);
+          }}
+          onDragEnd={clearDrag}
           onCut={clipboardEvent}
           onCopy={clipboardEvent}
           onPaste={clipboardEvent}
@@ -2354,13 +2389,26 @@ export default function ProjectFileTree({
               {directory("", 1)}
             </ProjectSortContext.Provider>
           )}
-          {draggedFile?.includes("/") && (
+          {(remoteDrag || draggedFile?.includes("/")) && (
             <p className="project-root-drop-hint">
-              Переместить в корень проекта
+              {remoteDrag ? "Скачать в корень проекта" : "Переместить в корень проекта"}
             </p>
           )}
         </div>
       </ProjectFileContextMenu>
+      {remoteDrag && (
+        <a
+          href={jupyterFileUrl(remoteDrag, "/download")}
+          download
+          draggable={false}
+          className="project-download-target"
+          data-active={dropPath === browserDownload || undefined}
+          {...dropTarget(browserDownload)}
+        >
+          <DownloadSimple size={16} aria-hidden="true" />
+          Скачать на компьютер
+        </a>
+      )}
       {operation && (
         <ProjectFileActionDialog
           key={`${operation.action}:${operation.entry.path}`}

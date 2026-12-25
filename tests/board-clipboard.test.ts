@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps } from "@xyflow/react";
 import type { Board, ResultSet } from "../src/shared/types";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
+import { saveAnimations } from "../src/client/appearance";
 import { BoardActions } from "../src/client/board/ArtifactNode";
 import { cardPlacementTrigger } from "../src/client/board/board-actions";
 import ResultCanvasActions from "../src/client/components/ResultCanvasActions";
@@ -325,6 +326,17 @@ describe("board clipboard", () => {
       }
     }
 
+    if (kind === "chart") it("keeps a static drag preview without the moving mask", async () => {
+      try {
+        saveAnimations(false);
+        await startPlacement();
+        expect(preview()?.querySelectorAll('[data-skeleton-mark="bar"] rect')).toHaveLength(8);
+        expect(preview()?.querySelector("mask")).toBeNull();
+      } finally {
+        await act(async () => { saveAnimations(true); });
+      }
+    });
+
     it("places a card using the keyboard from the center of the active canvas", async () => {
       const { button } = await startPlacement({ keyboard: true });
       for (const key of ["ArrowRight", "ArrowUp", "Enter"]) {
@@ -467,6 +479,23 @@ describe("board clipboard", () => {
         expect(flow.setCenter).not.toHaveBeenCalled();
         expect(writes).toBe(0);
       },
+    );
+  });
+
+  it("centers a linked chart immediately with animations off and resumes smooth navigation", async () => {
+    await openChartSource();
+    try {
+      await act(async () => { saveAnimations(false); });
+      await act(async () => flow.actions!.createLinkedChart!("a"));
+      expect(flow.setCenter).toHaveBeenLastCalledWith(
+        expect.any(Number), expect.any(Number), expect.objectContaining({ duration: 0 }),
+      );
+    } finally {
+      await act(async () => { saveAnimations(true); });
+    }
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Перейти к таблице «Result»"]')!.click());
+    expect(flow.setCenter).toHaveBeenLastCalledWith(
+      expect.any(Number), expect.any(Number), expect.objectContaining({ duration: 220 }),
     );
   });
 

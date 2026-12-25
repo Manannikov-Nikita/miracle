@@ -18,6 +18,7 @@ import {
   resolveSearchMatch,
   type NotebookSearchNavigation,
 } from "../../shared/workspace-search";
+import { useTabCompletion } from "../components/TabStatus";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { isLongNotebookOutput, NotebookOutputs, useStreamPreview } from "./NotebookOutputs";
 import { confirmKernelRestart, NotebookKernelToolbar, NotebookSaveStatus } from "./NotebookKernelToolbar";
@@ -25,6 +26,7 @@ import { NotebookScrollAnchor } from "./NotebookScrollAnchor";
 import { AgentWorkIndicator, workStyle } from "../agents/AgentWorkIndicator";
 import { NotebookMarkdown, type NotebookMarkdownLocation } from "./NotebookMarkdown";
 import { NotebookTextarea } from "./NotebookTextarea";
+import { NotebookSourceMatches, useNotebookFind } from "./NotebookFind";
 import { PythonCellEditor } from "./PythonCellEditor";
 import { useSqlFormatPreferences, type SqlFormatPreferences } from "../sql-format-preferences";
 import type { NotebookSqlSource } from "./notebook-sql";
@@ -69,6 +71,7 @@ export function NotebookPane({
   onSearchHandled?: (requestId: string, missing: boolean) => void;
 }) {
   const [help, setHelp] = useState(false);
+  const section = useRef<HTMLElement>(null);
   const helpTrigger = useRef<HTMLElement | null>(null);
   const openHelp = () => {
     helpTrigger.current = window.document.activeElement as HTMLElement | null;
@@ -76,35 +79,15 @@ export function NotebookPane({
   };
   const { document, connection, busy, error } = workspace;
   const readOnly = document?.writable === false;
-  const completion = workspace.runCompletion;
-  const wasVisible = useRef(false);
-  useEffect(() => {
-    const alreadyVisible = wasVisible.current;
-    wasVisible.current = active && visible;
-    if (!active || !visible || !completion) return;
-    // Opening a background result acknowledges it. A result that arrives
-    // in the visible pane gets a brief highlight, even in a split layout.
-    if (!alreadyVisible && !window.document.hidden) {
-      completion.dismiss();
-      return;
-    }
-    let timer: number | undefined;
-    const update = () => {
-      window.clearTimeout(timer);
-      timer = window.document.hidden ? undefined : window.setTimeout(completion.dismiss, 3000);
-    };
-    update();
-    window.document.addEventListener("visibilitychange", update);
-    return () => {
-      window.clearTimeout(timer);
-      window.document.removeEventListener("visibilitychange", update);
-      if (timer !== undefined) completion.dismiss();
-    };
-  }, [active, visible, completion]);
+  useTabCompletion(
+    active && visible ? documentKey ?? document?.path : undefined,
+    workspace.runCompletion?.dismiss,
+  );
   return (
     <div className="jupyter-editor-stack">
       {document && active && connection && (
         <section
+          ref={section}
           className={`jupyter-notebook${workspace.agentWork ? " agent-work-active" : ""}`}
           style={workStyle(workspace.agentWork)}
           aria-label={document.path}
@@ -165,6 +148,7 @@ export function NotebookPane({
             )}
           <NotebookCells
             key={connection.id + ":" + (documentKey ?? document.path)}
+            section={section}
             workspace={workspace}
             sqlSource={sqlSource}
             visible={visible}
@@ -202,6 +186,7 @@ export function NotebookPane({
 }
 
 interface NotebookCellsProps {
+  section: RefObject<HTMLElement | null>;
   visible: boolean;
   workspace: NotebookWorkspace;
   sqlSource?: NotebookSqlSource;
@@ -224,6 +209,8 @@ interface CellActions {
 }
 
 interface CellRowProps {
+  findOffsets?: number[];
+  activeOffset?: number;
   near: boolean;
   visible: boolean;
   cell: JupyterCell;
@@ -251,7 +238,7 @@ interface CellRowProps {
 }
 
 const NotebookCellRow = memo(function NotebookCellRow({
-  near, visible,
+  near, visible, findOffsets, activeOffset,
   cell, index, cellId, isSelected, editing, showMarkdown, cellWork, pending, running, agentRun,
   sourceWritable, writable, runDisabled, markdownDisabled, kernelGeneration,
   notebookName, markdownLocation, saveFromOutput, toggleOutput, actions, sqlSource, sqlFormat,
@@ -307,9 +294,9 @@ const NotebookCellRow = memo(function NotebookCellRow({
       }}
       onDoubleClick={(event) => {
         if (
-          showMarkdown &&
           event.target instanceof Element &&
-          event.target.closest(".jupyter-markdown") &&
+          (event.target.closest(".jupyter-find-source") ||
+            (showMarkdown && event.target.closest(".jupyter-markdown"))) &&
           !event.target.closest("a,button")
         )
           actions.current.focus(index, true);
@@ -394,6 +381,8 @@ const NotebookCellRow = memo(function NotebookCellRow({
       {code && !rich && !preserveEditor ? null : code ? (
         <PythonCellEditor
           value={source}
+          findOffsets={findOffsets}
+          activeOffset={activeOffset}
           sqlSource={sqlSource}
           sqlFormat={sqlFormat}
           onSqlCommandChange={setSqlCommand}
@@ -410,6 +399,8 @@ const NotebookCellRow = memo(function NotebookCellRow({
           onComplete={(...args) => actions.current.workspace.complete(...args)}
           onInspect={(...args) => actions.current.workspace.inspect(...args)}
         />
+      ) : findOffsets && rich ? (
+        <NotebookSourceMatches text={source} offsets={findOffsets} active={activeOffset} />
       ) : showMarkdown && !rich ? null : showMarkdown ? (
         <NotebookMarkdown
           source={source}
@@ -461,6 +452,7 @@ function visibleCellOutput(group: HTMLDivElement | null, index: number) {
 }
 
 function NotebookCells({
+  section,
   workspace,
   visible,
   sqlSource,
@@ -494,6 +486,7 @@ function NotebookCells({
     preserveOutputFrom?: number;
   } | null>(visible && focusOnOpen ? { index: selected, edit: false } : null);
   const group = useRef<HTMLDivElement>(null);
+  const find = useNotebookFind(section, visible, cells, selected, requestFocus);
   const toggleOutput = useRef<(() => void) | null>(null);
   const [runView, setRunView] = useState<{ key: string; outputs: JupyterCell["outputs"] } | null>(null);
   const advancingRunFocus = useRef(false);
@@ -953,10 +946,10 @@ function NotebookCells({
     });
   }, [cells, workspace.runningCell, agentRuns, preview]);
   const runDisabled = (!!workspace.busy && !executing) || !workspace.kernelName;
-  const editingMarkdown = focusRequest
+  const editingSource = focusRequest
     ? focusRequest.edit ? Math.min(focusRequest.index, keys.length - 1) : -1
     : editing ? selected : -1;
-  return (
+  const viewport = (
     <div
       ref={group}
       className="jupyter-cells"
@@ -1001,7 +994,10 @@ function NotebookCells({
             key={keys[index]}
             visible={visible}
             near={!windowed || (near ? near.has(index) : index < (pressure ? 3 : 12)) || (isSelected && editing) ||
-              index === focusRequest?.index || index === runViewIndex || running}
+              index === find.cellIndex || index === focusRequest?.index || index === runViewIndex || running}
+            findOffsets={cell.cell_type === "code" || index !== editingSource
+              ? find.matches.get(index)?.offsets : undefined}
+            activeOffset={index === find.cellIndex ? find.offset : undefined}
             cell={cell}
             sqlSource={sqlSource}
             sqlFormat={sqlFormat}
@@ -1009,7 +1005,7 @@ function NotebookCells({
             cellId={cellIds[index]}
             isSelected={isSelected}
             editing={isSelected && editing}
-            showMarkdown={cell.cell_type === "markdown" && index !== editingMarkdown}
+            showMarkdown={cell.cell_type === "markdown" && index !== editingSource}
             cellWork={cellWork}
             agentRun={agentRun}
             pending={workspace.preparingCell === index ? "preparing" : queuedCells.has(index) ? "queued" : undefined}
@@ -1045,4 +1041,5 @@ function NotebookCells({
       />
     </div>
   );
+  return <>{find.bar}{viewport}</>;
 }

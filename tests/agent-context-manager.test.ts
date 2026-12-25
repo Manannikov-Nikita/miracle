@@ -184,6 +184,25 @@ it("supplies the current cell-claim contract when a notebook is attached to a re
   expect(options.prompt).toContain(book.path);
 });
 
+it("keeps economical notebook prompts and direct calls within the same non-delegating scope", async () => {
+  const first = chat();
+  store.updateChat(first.id, { modelSettings: { economical: true } });
+  const { options } = await begin(first.id, "Check this notebook", {
+    jupyterNotebook: { connectionId: randomUUID(), path: "analysis.ipynb" },
+  });
+  expect(options.prompt).toContain("notebook-cell");
+  expect(options.prompt).not.toMatch(/delegate_|board_task_status|cancel_board_task/);
+  const active = manager.active!;
+  const names = manager.availableTools(active).map(t => t.name);
+  for (const name of [
+    "delegate_board_task", "delegate_notebook_task", "delegate_review",
+    "board_task_status", "cancel_board_task",
+  ]) {
+    expect(names).not.toContain(name);
+    expect(() => manager.authorizeTool(active, name, {})).toThrow(/экономном режиме/);
+  }
+});
+
 it("recovers Claude's measured capacity for a resumed process after turns with missing counters", async () => {
   const first = chat("existing", "claude");
   const saved = { ...oldSnapshot, model: "root", provider: "claude" as const };

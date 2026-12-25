@@ -62,7 +62,7 @@ export const chartInputSchema = {
       ...propertySchema("seriesColors"),
       maxProperties: CHART_SERIES_COLOR_LIMIT,
       description:
-        "Active palette HEX by JSON.stringify([metricColumnId, breakdownColumnId ?? null, rawGroupValue ?? null]). Preserve raw types. See chart_guide seriesColors for histograms and countRows.",
+        "Active palette HEX. See chart_guide seriesColors for keys.",
     },
     seriesStyles: {
       ...propertySchema("seriesStyles"),
@@ -113,6 +113,27 @@ export const chartGuide = {
   version: 1,
   contract:
     "Use type:'artifact', data.view:'chart' and data.chart. On boards, share an existing table or result via data.kind:'table', linkedTableId:ownerNodeId and chart.analysis:{} without copying source, resultSetId, visualTable or table. Never chain links. Switch data.view between 'table' and 'chart'. Use board_table_patch on the link for local filters or pivot and on the owner for cells or formulas. For standalone SQL keep data.kind:'result', a completed resultSetId and the exact source. For manual or notebook tables keep data.kind:'table' and visualTable. Use preview_board_table({id,nodeId}) to verify projected column IDs and values after filters, formulas or pivot. Preserve the sheet and data.table. Do not rerun SQL for styling or resizing. For programmable view:'custom', edit customChart source using custom_chart_guide.",
+  linked: {
+    usage:
+      "Add this node on the same board as the conversion card from table_guide section example. Replace the owner and column IDs for other data. Omit visibleColumns and slideTable as well as source data. Use copy_board_items to transfer a standalone copy to a slide.",
+    projection:
+      "preview_board_table returns the transformed table before chart.analysis. Read result.columns and result.bindingWarnings. The chart applies analysis.filter by exact string value, then optionally groups dates by month on X and aggregates each metric by X and series. Use aggregate avg, sum, min, max or median. Without aggregate or countRows, month changes X but keeps individual observations. Histogram ignores month and aggregate. Scatter ignores month.",
+    operation: {
+      type: "add_node",
+      node: {
+        id: "orders-by-region",
+        type: "artifact",
+        position: { x: 80, y: 340 },
+        data: {
+          kind: "table",
+          title: "Orders by region",
+          view: "chart",
+          linkedTableId: "conversion",
+          chart: { kind: "bar", x: "region", y: ["orders"], legend: false, analysis: { aggregate: "sum" } },
+        },
+      },
+    },
+  },
   research: {
     selection:
       "One question per panel. Use a sorted bar for comparisons, line for change, histogram for distributions, scatter for relationships. Compare rates with their denominators. Give periods, units and exclusions in the subtitle or a nearby methodology note. Treat partial snapshots as provisional. Preserve source evidence when reusing the panel.",
@@ -165,13 +186,19 @@ export const chartGuide = {
   schema: chartInputSchema,
   cardHeading: {
     fields:
-      "Board cards for tables, standard charts and custom charts show data.title and an optional data.subtitle. For new tables use an empty string for data.title unless a title was requested. Set either field to an empty string to clear it. A table with both fields empty starts at its column headings. Set data.titleFontSize and data.subtitleFontSize independently in board pixels. Use titleColor and subtitleColor (#RRGGBB) for explicit colors. Send heading fields directly in update_node.patch.data.",
+      "Board cards for tables, standard charts and custom charts show data.title and an optional data.subtitle. For new tables use an empty string for data.title unless a title was requested. Set either field to an empty string to clear it. A table with both fields empty starts at its column headings. Set data.titleFontSize and data.subtitleFontSize independently in board pixels. Use #RRGGBB for titleColor and subtitleColor. Match savedColors by name in get_color_palette. Send heading fields directly in update_node.patch.data.",
     fontSizes: BOARD_CARD_HEADING_SIZES,
   },
   workflow:
     "Read the target with read_board_items using the selected nodeIds and dataFields:['chart'] for a style edit. Include resultSetId when you need to verify bindings. Pin the revision and follow nextOffset to reconstruct the selected content. Read saved columns or rows only when the change depends on their IDs or values. board_patch update_node.patch merges node fields and data only one level deep: data.chart is REPLACED, not recursively merged. Spread all current chart fields, then apply requested changes; send a complete chart with kind,x,y,legend. Preserve unrelated settings/source/snapshot. Use current baseRevision and a fresh UUID mutationId for each intended mutation. Reuse mutationId only for an identical retry; reread after REVISION_CONFLICT. The compact receipt confirms the resulting revision. Read the item back when verifying specific saved fields. Successful persistence is not browser visual verification.",
   controls: {
-    kind: "bar, line, area, scatter, composed, sparkline, heatmap or histogram. orientation vertical/horizontal applies only to bar. Sparkline displays compact trends without axes. Heatmap places categories on X and each metric/breakdown on Y; cell intensity follows its numeric value. Supply one row per category and breakdown.",
+    kind: "bar, line, area, scatter, composed, sparkline, heatmap or histogram. orientation vertical/horizontal applies only to bar. Sparkline displays compact trends without axes. Heatmap encodes values by color intensity.",
+    heatmapLayout:
+      "matrix (default) uses one row per category X and group, with metrics or groups on Y. For week, month or year use dates on X, one metric or countRows:true, no series. See heatmap.",
+    showDayNumbers:
+      "Calendar day numbers (default true), independent of showLabels.",
+    calendarMonths:
+      "Month view only. Show 1 (default), 2 or 3 months side by side.",
     binCount:
       "For a histogram, bind x to the numeric observation column and send y: []. Frequencies count non-null observations after table transformations. A series breakdown uses common bin edges for all groups. Groups overlap by default; set stacked:true to accumulate counts. Omit binCount for automatic binning or set an integer from 1 to 100. sort does not affect interval order.",
     metricStyles:
@@ -221,13 +248,13 @@ export const chartGuide = {
     axisSettings:
       "Use left for metrics even on horizontal bars, right for a second composed scale, x for scatter coordinates or histogram observations and frequency for histogram counts. Set numberFormat, decimals (0–8), unit (suffix) and scale (none, thousand, million, billion). Percent formats ignore scale. For numeric axes min, max and positive step use source units. Set min below max. Bounds clip the view. A step producing over 100 intervals falls back to automatic. Use nonnegative integer frequency bounds, a positive maximum and integer steps. Sparkline and heatmap use left formatting only. See research for examples.",
     surface:
-      "New charts use a transparent background and contrasting outline. Preserve existing explicit fills. Omission or mode:'transparent' inherits the background. Auto can apply a light or dark fill on gradients or low contrast without changing series colors. Use mode:'solid' with color:'#RRGGBB' for a fixed fill. padding and radius are 0–64 pixels. For independent insets use padding:{top:8,right:12,bottom:8,left:16}. Check contrast after conditional styling.",
+      "Default or mode:'transparent' inherits the background. Preserve explicit fills. Auto may add contrast on gradients or low contrast. For mode:'solid' use color:'#RRGGBB'. padding and radius are 0–64 px. For independent insets use padding:{top:8,right:12,bottom:8,left:16}. Check contrast after styling.",
     kpi: "For sparkline set enabled:true to show the latest value and optional change. comparison is previous (default), first or none. delta is relative (default), absolute or both. Absolute changes of percentages use percentage points. direction is up (default), down or neutral for favorable movement. Supply one value per category and group. Missing or duplicate observations cannot be used for comparison. A zero baseline has no relative change.",
     sort: "none(default: SQL row order), asc or desc by category/X.",
     palette:
       "Built-ins are default, cool, warm and vivid. Base series colors come only from the active palette and repeat in order. When switching palettes, clear seriesColors and remove only color from each seriesStyles entry. Keep other styles, markRules and surface.",
     customPalette:
-      "For user colors, explicitly select a custom palette by saving its id, name and ordered HEX colors in customPalette. This snapshot replaces the built-in colors. Omit customPalette to select a built-in palette.",
+      "Call get_color_palette. Copy one nonempty customPalettes entry (id, name, ordered HEX) into customPalette. Series use HEX only. Omit customPalette to use built-ins.",
     seriesColors:
       "Optional map from stable series keys to active palette colors. Remove a key to reset its assignment or send {} to clear the map. Preserve existing assignments on unrelated edits.",
     seriesStyles:
@@ -273,6 +300,49 @@ export const chartGuide = {
       },
     },
     maxRules: CHART_MARK_RULE_LIMIT,
+  },
+  heatmap: {
+    layout:
+      "Use heatmapLayout:'week' for one column per week, Monday through Sunday down the rows. Month and year grids have seven weekdays across. All calendars preserve gaps and distinguish missing days from zero.",
+    months:
+      "Only 'month' uses calendarMonths (1 by default, 2 or 3). Show up to that many consecutive months side by side within the data range on a shared color scale. Each arrow moves one month.",
+    years:
+      "Use 'year' for January through December in 3 columns and 4 rows on one shared color scale. Arrow buttons and Page Up / Page Down switch between years in the data range.",
+    labels:
+      "In all calendars showDayNumbers (default true) and showLabels (metric values, default false) work independently where space permits. Set both false for color-only cells. Every day still has a tooltip.",
+    dates:
+      "Bind x to full dates (YYYY-MM-DD, DD.MM.YYYY) or timestamps. Days follow UTC. Keep the span within 5,000 days, including gaps. Omit series and analysis.month to preserve daily granularity.",
+    values:
+      "For a metric, aggregate repeated dates to one row per UTC day first. For event counts, use y:[] and countRows:true with one row per event. Miracle counts events by day.",
+    week: {
+      kind: "heatmap",
+      heatmapLayout: "week",
+      x: "created_at",
+      y: [],
+      countRows: true,
+      legend: true,
+      showDayNumbers: false,
+      showLabels: false,
+    },
+    month: {
+      kind: "heatmap",
+      heatmapLayout: "month",
+      calendarMonths: 3,
+      x: "day",
+      y: ["revenue"],
+      legend: true,
+      showDayNumbers: false,
+      showLabels: true,
+    },
+    year: {
+      kind: "heatmap",
+      heatmapLayout: "year",
+      x: "day",
+      y: ["orders"],
+      legend: true,
+      showDayNumbers: true,
+      showLabels: false,
+    },
   },
   histogram: {
     defaultColors: {
@@ -320,7 +390,7 @@ export const chartGuide = {
   resize: {
     defaultNewChartSize: DEFAULT_CHART_SIZE,
     contract:
-      "Use the top-level node.width and node.height in board coordinates. Fall back to 480 × 300 only when omitted. To preserve aspect ratio, multiply both by the same positive scale s in one update_node patch. The editor's minimum is 40 × 40 on boards and 280 × 180 on slides. Clamp s to [max(minWidth/w,minHeight/h), min(10000/w,10000/h)]. If the interval is empty, keep existing dimensions and explain. Clamp floating-point overshoots at bounds. Shift preserves proportions during a gesture only.",
+      "New native chart nodes use defaultNewChartSize for omitted dimensions. For existing nodes read node.width and node.height in board coordinates, falling back to 480 × 300 for missing values. To preserve aspect ratio, multiply both by the same positive scale s in one update_node patch. The editor's minimum is 40 × 40 on boards and 280 × 180 on slides. Clamp s to [max(minWidth/w,minHeight/h), min(10000/w,10000/h)]. If the interval is empty, keep existing dimensions and explain. Clamp floating-point overshoots at bounds. Shift preserves proportions during a gesture only.",
     anchor:
       "For bottom-right keep position unchanged. For a left corner use x'=x+w-w'; for a top corner y'=y+h-h'. Leave the other coordinate unchanged. Coordinates must remain within ±1000000. Keep data/chart/source untouched when resizing.",
     example: {

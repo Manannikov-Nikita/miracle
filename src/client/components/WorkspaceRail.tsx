@@ -2,6 +2,8 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import type { ReactNode } from "react";
 import {
   ArrowsLeftRight,
+  SquaresFour,
+  Layout,
   ChatCircle,
   Check,
   ClockCounterClockwise,
@@ -25,6 +27,7 @@ export default function WorkspaceRail({
   connectionCount,
   gitControl,
   onSelectMode,
+  onGrid,
   onToggleExplorer,
   onResetLayout,
   onSwapColumns,
@@ -40,6 +43,7 @@ export default function WorkspaceRail({
   connectionCount: number;
   gitControl?: ReactNode;
   onSelectMode: (mode: PaneMode) => void;
+  onGrid?: (count: 3 | 4) => void;
   onToggleExplorer: (kind: RailSection) => void;
   onResetLayout: () => void;
   onSwapColumns?: () => void;
@@ -99,10 +103,21 @@ export default function WorkspaceRail({
                 </DropdownMenu.RadioItem>
               ))}
             </DropdownMenu.RadioGroup>
+            {onGrid && (
+              <>
+                <DropdownMenu.Separator />
+                <DropdownMenu.Item onSelect={() => onGrid(3)}>
+                  <Layout size={16} /> Три окна
+                </DropdownMenu.Item>
+                <DropdownMenu.Item onSelect={() => onGrid(4)}>
+                  <SquaresFour size={16} /> Четыре окна
+                </DropdownMenu.Item>
+              </>
+            )}
             <DropdownMenu.Separator />
             {onSwapColumns && (
               <DropdownMenu.Item
-                disabled={PANES_BY_MODE[mode].length < 2}
+                disabled={mode !== "grid" && PANES_BY_MODE[mode].length < 2}
                 onSelect={onSwapColumns}
               >
                 <ArrowsLeftRight size={16} />

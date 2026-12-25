@@ -14,8 +14,9 @@ import { BoardDocumentDialog } from "./board/BoardDocumentDialog";
 import { createCanvasDocument } from "./board/create-canvas-document";
 import {
   canvasSlots,
+  freeCanvasSlot,
+  isCanvasKind,
   isCanvasSlot,
-  otherCanvasSlot,
   placeCanvasDocument,
   putCanvasTab,
   readCanvasTabs,
@@ -28,22 +29,37 @@ import {
   type CanvasTabs,
 } from "./canvas-tabs";
 import {
+  canSplitPane,
+  isEditorPane,
   orderedPanes,
+  paneColumns,
   PANES_BY_MODE,
   selectPaneMode,
   type PaneMode,
   panesInTabGroup,
   placePaneTab,
   setPaneVisible,
+  viewWithColumns,
+  type EditorPane,
   type Pane,
+  type PaneEdge,
   type PaneView,
 } from "./workspace-panes";
+
+type Column = 0 | 1 | 2 | 3;
+
+// A pane may move to another index while a dialog or document request is open.
+function columnTarget(view: PaneView, anchor: Pane | undefined, index: number) {
+  const panes = orderedPanes(view);
+  return (anchor && panes.find(pane => panesInTabGroup(view, pane).includes(anchor)))
+    ?? panes[index] ?? panes[0];
+}
 
 export function useCanvasTabs(
   workspaceId: string,
   view: PaneView,
   setView: Dispatch<SetStateAction<PaneView>>,
-  selectCreatedInColumn: (column: 0 | 1, select: () => void) => void | Promise<void>,
+  selectCreatedInColumn: (column: Column, select: () => void) => void | Promise<void>,
 ) {
   const scope = useMemo(
     () => ({
@@ -128,6 +144,7 @@ export function useCanvasTabs(
     kind: BoardKind,
     target?: Pane,
     replaceId?: string,
+    edge?: PaneEdge,
   ) {
     const next = placeCanvasDocument(
       latestView.current,
@@ -136,6 +153,7 @@ export function useCanvasTabs(
       kind,
       target,
       replaceId,
+      edge,
     );
     persist(next.layout);
     latestView.current = next.view;
@@ -156,14 +174,11 @@ export function useCanvasTabs(
   ) {
     if (latestScope.current !== scope) return;
     const view = latestView.current;
-    const panes = orderedPanes(view);
-    const target = panes.find((active) => panesInTabGroup(view, active).includes(pane))
-      ?? panes[originalColumn] ?? panes[0];
-    const column = target && panes.indexOf(target) === 1 ? 1 : 0;
+    const target = columnTarget(view, pane, originalColumn);
+    const column = (target ? orderedPanes(view).indexOf(target) : 0) as Column;
     return selectCreatedInColumn(column, () => {
       if (latestScope.current !== scope) return;
-      const current = orderedPanes(latestView.current);
-      placeDocument(doc, kind, current[column] ?? current[0]);
+      placeDocument(doc, kind, columnTarget(latestView.current, target, column));
     });
   }
   const createDialog =
@@ -211,8 +226,7 @@ export function useCanvasTabs(
       );
     }
   }
-  function requestLibrary(kind: BoardKind, slot: CanvasSlot) {
-    const layout = scope.layout;
+  function requestLibrary(kind: BoardKind, slot: CanvasSlot, layout = scope.layout) {
     const library = { ...layout.library };
     for (const previous of canvasSlots)
       if (library[previous] === kind) delete library[previous];
@@ -247,7 +261,7 @@ export function useCanvasTabs(
   async function openInColumn(
     kind: BoardKind,
     id: string,
-    column: 0 | 1,
+    column: Column,
     signal?: AbortSignal,
     prepareCanvas?: (
       kind: BoardKind,
@@ -258,6 +272,7 @@ export function useCanvasTabs(
     onReveal?: () => void,
   ) {
     assertCurrent(signal);
+    const anchor = orderedPanes(latestView.current)[column];
     const tab = scope.layout.tabs.find(
       (item) => item.id === id && item.kind === kind,
     );
@@ -280,11 +295,10 @@ export function useCanvasTabs(
           replaceId = undefined;
         assertCurrent(signal);
       }
-      const panes = orderedPanes(latestView.current);
       placeDocument(
         pending ?? doc,
         kind,
-        panes[column] ?? panes[0],
+        columnTarget(latestView.current, anchor, column),
         replaceId,
       );
       onReveal?.();
@@ -299,7 +313,7 @@ export function useCanvasTabs(
     kind: BoardKind,
     id?: string,
     signal?: AbortSignal,
-    placement?: { pane: Pane; edge?: "left" | "right" },
+    placement?: { pane: Pane; edge?: PaneEdge },
   ) {
     signal?.throwIfAborted();
     const slot = defaultSlot(kind);
@@ -335,77 +349,76 @@ export function useCanvasTabs(
   function drop(
     kind: BoardKind,
     target: Pane,
-    edge?: "left" | "right",
+    edge?: PaneEdge,
     explicit?: CanvasTab,
   ) {
+    const current = latestView.current;
+    if (!orderedPanes(current).includes(target) || (edge && !canSplitPane(current, target, edge))) return;
     const doc = explicit ?? preferred(kind);
-    const source = doc?.slot ?? defaultSlot(kind);
-    const slot = targetCanvasSlot(view, target, source, edge);
-    if (doc) persist(putCanvasTab(scope.layout, doc, kind, slot));
-    else requestLibrary(kind, slot);
-    setView((current) => {
-      const next = placePaneTab(current, slot, target, edge);
-      return slot === source
-        ? next
-        : removeEmptyCanvasSlots(next, scope.layout);
-    });
+    if (edge && doc?.slot === target && panesInTabGroup(current, target).length === 1 &&
+        !scope.layout.tabs.some(tab => tab.slot === target && tab.id !== doc.id)) return;
+    if (doc) return placeDocument(doc, kind, target, undefined, edge);
+    const slot = targetCanvasSlot(current, target, defaultSlot(kind), edge);
+    requestLibrary(kind, slot, freeCanvasSlot(current, scope.layout, slot, target, edge));
+    setView(removeEmptyCanvasSlots(placePaneTab(current, slot, target, edge), scope.layout));
+  }
+  function dropSlot(source: CanvasSlot, target: Pane, edge?: PaneEdge) {
+    const tab = scope.layout.tabs.find(item => item.id === scope.layout.selected[source]);
+    const kind = tab?.kind ?? scope.layout.library[source] ?? (isCanvasKind(source) ? source : undefined);
+    if (kind) drop(kind, target, edge, tab);
   }
   function showPair() {
     const board = preferred("board"),
       deck = preferred("presentation");
-    const boardSlot =
-      board?.slot ?? otherCanvasSlot(deck?.slot ?? "presentation");
-    const deckSlot = otherCanvasSlot(boardSlot);
+    const boardSlot = board?.slot ?? (deck?.slot === "board" ? "presentation" : "board");
+    const deckSlot = deck && deck.slot !== boardSlot ? deck.slot
+      : boardSlot === "presentation" ? "board" : "presentation";
     if (board) persist(putCanvasTab(scope.layout, board, "board", boardSlot));
     else requestLibrary("board", boardSlot);
     if (deck)
       persist(putCanvasTab(scope.layout, deck, "presentation", deckSlot));
     else requestLibrary("presentation", deckSlot);
-    setView((current) => ({
-      ...current,
-      mode: "board-presentation",
-      reversed: boardSlot === "presentation",
-      focusedPane: boardSlot,
-      tabGroups: current.tabGroups?.filter(
-        (tabs) => !(tabs.includes("board") && tabs.includes("presentation")),
-      ),
-    }));
+    setView((current) => viewWithColumns([[boardSlot], [deckSlot]], boardSlot, current.tabGroups));
   }
   function modeFor(panes: readonly (Pane | undefined)[]) {
     if (new Set(panes).size !== panes.length) return;
     return (Object.keys(PANES_BY_MODE) as PaneMode[]).find(
       (mode) =>
+        mode !== "grid" &&
         PANES_BY_MODE[mode].length === panes.length &&
         PANES_BY_MODE[mode].every((p) => panes.includes(p)),
     );
   }
-  function preset(mode: PaneMode, reset = false, editorPane: "sql" | "secondary" = "sql") {
+  function preset(mode: PaneMode, reset = false, editorPane: EditorPane = "sql") {
+    if (mode === "grid") return;
     if (mode === "board-presentation") {
       showPair();
       return;
     }
-    const panes = PANES_BY_MODE[mode].map((pane) =>
+    let panes = PANES_BY_MODE[mode].map((pane) =>
       pane === "sql" && mode !== "editors" ? editorPane : pane,
     );
-    const kind = panes.find(isCanvasSlot);
-    let nextMode: PaneMode = modeFor(panes) ?? mode;
+    const kind = panes.find(isCanvasKind);
     if (kind) {
       const doc = preferred(kind);
       const slot = doc?.slot ?? defaultSlot(kind);
       if (doc) persist(putCanvasTab(scope.layout, doc, kind, slot));
       else requestLibrary(kind, slot);
-      nextMode = modeFor(panes.map((p) => (p === kind ? slot : p))) ?? mode;
+      panes = panes.map((p) => (p === kind ? slot : p));
     }
-    setView((current) =>
-      reset
-        ? { mode: nextMode, focusedPane: PANES_BY_MODE[nextMode][0] ?? null }
-        : selectPaneMode(current, nextMode),
-    );
+    const nextMode = modeFor(panes);
+    setView((current) => {
+      if (nextMode && !reset) return selectPaneMode(current, nextMode);
+      const focus = !reset && current.focusedPane && panes.includes(current.focusedPane)
+        ? current.focusedPane : panes[0] ?? null;
+      return viewWithColumns(panes.map(pane => [pane]), focus, reset ? undefined : current.tabGroups);
+    });
   }
-  const visibleMode = modeFor(
+  const editors = visible.filter(isEditorPane);
+  const visibleMode = paneColumns(view).some(column => column.length > 1) ? undefined : modeFor(
     visible.map((pane) => {
       if (isCanvasSlot(pane)) return activeKind(pane);
-      if (pane === "secondary" && !visible.includes("sql")) return "sql";
+      if (isEditorPane(pane)) return pane === editors[0] ? "sql" : "secondary";
       return pane;
     }),
   );
@@ -422,6 +435,7 @@ export function useCanvasTabs(
     showPair,
     preset,
     visibleMode,
+    activeKind,
     preferred,
     open,
     openInColumn,
@@ -430,6 +444,7 @@ export function useCanvasTabs(
     changed,
     close,
     drop,
+    dropSlot,
     setCatalog(kind: BoardKind, entries: BoardSummary[], librarySlot?: CanvasSlot) {
       if (latestScope.current !== scope) return;
       scope.catalog.set(kind, entries);

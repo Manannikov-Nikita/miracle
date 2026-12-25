@@ -207,10 +207,11 @@ function boardIssueDescription(issue: z.core.$ZodIssue) {
         (issue.inclusive === false ? " (строго меньше)" : "");
       break;
     case "invalid_format":
-      reason =
-        issue.format === "regex" && issue.pattern?.startsWith("/^#")
-          ? "ожидается цвет в формате #RRGGBB"
-          : `проверьте формат (${issue.format})`;
+      if (issue.format === "regex" && issue.pattern?.includes("role:"))
+        reason = "ожидается #RRGGBB, например HEX сохранённого цвета из get_color_palette";
+      else if (issue.format === "regex" && issue.pattern?.startsWith("/^#"))
+        reason = "ожидается цвет в формате #RRGGBB";
+      else reason = `проверьте формат (${issue.format})`;
       break;
     case "unrecognized_keys": {
       // Only list known schema fields. Unknown keys can contain user data.

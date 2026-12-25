@@ -210,6 +210,12 @@ export interface ChartSpec {
     direction?: "up" | "down" | "neutral";
   };
   kind: ChartKind;
+  /** Calendar layouts place one daily value on the UTC calendar. */
+  heatmapLayout?: "matrix" | "week" | "month" | "year";
+  /** Show the day of the month independently of metric labels. Defaults to true. */
+  showDayNumbers?: boolean;
+  /** Months per row in the monthly heatmap. Defaults to one. */
+  calendarMonths?: 1 | 2 | 3;
   axisSettings?: Partial<Record<ChartNumericAxis, ChartAxisSettings>>;
   /** Count rows for each category and optional breakdown instead of binding a numeric metric. */
   countRows?: boolean;

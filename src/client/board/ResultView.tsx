@@ -20,6 +20,7 @@ import type {
   TableSpec,
 } from "../../shared/types";
 import {
+  isCalendarHeatmap,
   metricAxis,
   supportsChartStacking,
 } from "../../shared/chart-appearance";
@@ -30,7 +31,7 @@ import { ErrorBox } from "../components/UI";
 import { chartDuplicateWarning, isNumericColumn } from "./model";
 import { chartPercentWarning } from "./chart-number";
 import ChartAxisControls, { ChartTickControls } from "./ChartAxisControls";
-import { KpiFields, MetricRows } from "./ChartInspectorFields";
+import { CalendarFields, KpiFields, MetricRows } from "./ChartInspectorFields";
 import "./chart-inspector.css";
 import BoardChartPlot from "./BoardChartPlot";
 import ChartDataWarning from "./ChartDataWarning";
@@ -453,7 +454,7 @@ function ChartAxisSection({
   );
 }
 
-function ChartDataHint({ histogram }: { histogram: boolean }) {
+function ChartDataHint({ spec }: { spec: ChartSpec }) {
   const [open, setOpen] = useState(false);
   return (
     <Tooltip.Provider delayDuration={100}>
@@ -478,9 +479,11 @@ function ChartDataHint({ histogram }: { histogram: boolean }) {
             collisionPadding={8}
             onEscapeKeyDown={(event) => event.stopPropagation()}
           >
-            {histogram
+            {spec.kind === "histogram"
               ? "До 50 000 исходных строк. Высота столбца показывает число значений в интервале."
-              : "До 5 000 точек. Данные учитывают преобразования таблицы."}
+              : isCalendarHeatmap(spec)
+                ? "До 5 000 календарных дней, включая пропуски. Даты со временем учитываются по UTC."
+                : "До 5 000 точек. Данные учитывают преобразования таблицы."}
           </Tooltip.Content>
         </Tooltip.Portal>
       </Tooltip.Root>
@@ -527,10 +530,11 @@ function ChartSettingsFields({
   const horizontal = spec.kind === "bar" && spec.orientation === "horizontal";
   const sparkline = spec.kind === "sparkline";
   const heatmap = spec.kind === "heatmap";
+  const calendar = isCalendarHeatmap(spec);
   const histogram = spec.kind === "histogram";
   const scatter = spec.kind === "scatter";
   const hasSeriesLegend =
-    Boolean(spec.series) || (!histogram && spec.y.length > 1);
+    !calendar && (Boolean(spec.series) || (!histogram && spec.y.length > 1));
   const categoryAxis = histogram
     ? "Числовой столбец"
     : sparkline
@@ -723,7 +727,7 @@ function ChartSettingsFields({
         <ChartTypePicker
           spec={spec}
           columns={result.columns}
-          hint={<ChartDataHint histogram={histogram} />}
+          hint={<ChartDataHint spec={spec} />}
           disabled={disabled}
           onChange={onChange}
         />
@@ -736,7 +740,7 @@ function ChartSettingsFields({
         {["Данные", "Оси", "Оформление"].map((item) => (
           <button
             type="button"
-            aria-label={item}
+            aria-label={calendar && item === "Оси" ? "Числа" : item}
             key={item}
             aria-pressed={section === item}
             onClick={() => {
@@ -745,44 +749,94 @@ function ChartSettingsFields({
                 setVisited((previous) => new Set(previous).add(item));
             }}
           >
-            {item}
+            {calendar && item === "Оси" ? "Числа" : item}
           </button>
         ))}
       </div>
       <ChartSection active={section === "Данные"}>
-        <div className="board-inspector-sections">
-          <ChartAxisSection
-            axis="X"
-            value={horizontal ? metricValue : categoryValue}
-            title={(horizontal && metricTitle) || undefined}
-          >
-            {horizontal ? valueFields : bindingFields}
-          </ChartAxisSection>
-          {!histogram && (
-            <ChartAxisSection
-              axis="Y"
-              value={horizontal ? categoryValue : metricValue}
-              title={(!horizontal && metricTitle) || undefined}
-            >
-              {horizontal ? bindingFields : valueFields}
-            </ChartAxisSection>
-          )}
-        </div>
-        <label className="board-chart-field">
-          Разбивка
-          <Select
-            aria-label="Разбивка"
+        {heatmap && (
+          <label className="board-chart-field">
+            Раскладка
+            <Select
+              aria-label="Раскладка тепловой карты"
+              disabled={disabled}
+              value={spec.heatmapLayout ?? "matrix"}
+              options={[
+                { value: "matrix", label: "Матрица" },
+                { value: "week", label: "По неделям" },
+                { value: "month", label: "По месяцам" },
+                { value: "year", label: "Весь год" },
+              ]}
+              onValueChange={(value) =>
+                set({ heatmapLayout: value as ChartSpec["heatmapLayout"] })
+              }
+            />
+          </label>
+        )}
+        {calendar && spec.heatmapLayout === "month" && (
+          <label className="board-chart-field">
+            Месяцев в ряду
+            <Select
+              aria-label="Месяцев в ряду"
+              disabled={disabled}
+              value={String(spec.calendarMonths ?? 1)}
+              options={["1", "2", "3"].map((value) => ({
+                value,
+                label: value,
+              }))}
+              onValueChange={(value) =>
+                set({
+                  calendarMonths: Number(value) as ChartSpec["calendarMonths"],
+                })
+              }
+            />
+          </label>
+        )}
+        {calendar ? (
+          <CalendarFields
+            spec={spec}
+            columns={result.columns}
+            metrics={metricColumns}
             disabled={disabled}
-            value={spec.series ?? ""}
-            onValueChange={(value) =>
-              set({
-                series: value || undefined,
-                ...(histogram && value && !spec.series && { legend: true }),
-              })
-            }
-            options={[{ value: "", label: "Нет" }, ...columnOptions]}
+            onChange={set}
           />
-        </label>
+        ) : (
+          <>
+            <div className="board-inspector-sections">
+              <ChartAxisSection
+                axis="X"
+                value={horizontal ? metricValue : categoryValue}
+                title={(horizontal && metricTitle) || undefined}
+              >
+                {horizontal ? valueFields : bindingFields}
+              </ChartAxisSection>
+              {!histogram && (
+                <ChartAxisSection
+                  axis="Y"
+                  value={horizontal ? categoryValue : metricValue}
+                  title={(!horizontal && metricTitle) || undefined}
+                >
+                  {horizontal ? bindingFields : valueFields}
+                </ChartAxisSection>
+              )}
+            </div>
+            <label className="board-chart-field">
+              Разбивка
+              <Select
+                aria-label="Разбивка"
+                disabled={disabled}
+                value={spec.series ?? ""}
+                onValueChange={(value) =>
+                  set({
+                    series: value || undefined,
+                    ...(histogram && value && !spec.series && { legend: true }),
+                  })
+                }
+                options={[{ value: "", label: "Нет" }, ...columnOptions]}
+              />
+            </label>
+          </>
+        )}
         {(histogram || supportsChartStacking(spec.kind)) && spec.series && (
           <label>
             <input
@@ -826,7 +880,7 @@ function ChartSettingsFields({
       </ChartSection>
       <ChartSection active={section === "Оси"} mounted={!linked || visited.has("Оси")}>
         <div className="board-inspector-sections">
-          {!sparkline && (
+          {!sparkline && !calendar && (
             <ChartAxisSection
               axis="X"
               name="Шкала X"
@@ -837,7 +891,7 @@ function ChartSettingsFields({
               {horizontal && scale("left")}
             </ChartAxisSection>
           )}
-          {spec.kind !== "composed" && !sparkline && (
+          {spec.kind !== "composed" && !sparkline && !calendar && (
             <ChartAxisSection
               axis="Y"
               name="Шкала Y"
@@ -849,7 +903,7 @@ function ChartSettingsFields({
               {!horizontal && scale(histogram ? "frequency" : "left")}
             </ChartAxisSection>
           )}
-          {sparkline && scale("left")}
+          {(sparkline || calendar) && scale("left")}
           {spec.kind === "composed" &&
             (["left", "right"] as const).map((side) => {
               const names = selectedMetrics
@@ -974,6 +1028,18 @@ function ChartSettingsFields({
                     }
                   />
                   {sparkline ? "Последнее значение" : "Значения"}
+                </label>
+              )}
+              {calendar && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={spec.showDayNumbers ?? true}
+                    onChange={(event) =>
+                      set({ showDayNumbers: event.target.checked })
+                    }
+                  />
+                  Номера дней
                 </label>
               )}
               {spec.kind === "bar" &&

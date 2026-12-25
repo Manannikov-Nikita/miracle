@@ -3,6 +3,7 @@ import "./helpers/preload-monaco";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chooseSelectOption } from "./helpers/select";
 import { setImmediate as yieldIO } from "node:timers/promises";
+import { readFileSync } from "node:fs";
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { EditorView } from "@codemirror/view";
@@ -1168,15 +1169,15 @@ describe("chart source SQL tabs", () => {
     expect(button, label).not.toBeNull();
     await act(async () => button!.click());
   }
-  async function withMeasuredPanels(check: () => Promise<void>) {
+  async function withMeasuredPanels(check: () => Promise<void>, groupHeight?: () => number) {
     // jsdom has no layout. Give the real resizable panels a non-zero canvas so
     // their public resize actions are not deferred as if the group were hidden.
     const height = vi
       .spyOn(HTMLElement.prototype, "offsetHeight", "get")
       .mockImplementation(function (this: HTMLElement) {
-        return this.hasAttribute("data-panel")
-          ? Number(this.style.flexGrow || 50) * 8
-          : 0;
+        if (!this.hasAttribute("data-panel")) return 0;
+        const content = groupHeight ? groupHeight() - 5 : 800; // horizontal separator
+        return Math.round(Number(this.style.flexGrow || 50) * content / 100);
       });
     try {
       await check();
@@ -1184,6 +1185,35 @@ describe("chart source SQL tabs", () => {
       height.mockRestore();
     }
   }
+  it("keeps the query and results visible when switching tabs briefly squeezes the SQL group", async () => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync("src/client/styles.css", "utf8");
+    document.head.append(style);
+    let available = 805;
+    let resize: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (target.matches(".editor-results-group"))
+          resize = () => this.callback([{ target } as ResizeObserverEntry], this);
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    try {
+      await withMeasuredPanels(async () => {
+        await render();
+        await act(async () => { available = 40; resize(); });
+        await act(async () => { available = 805; resize(); });
+        expect(panelLayout()).toEqual({ editor: 55, results: 45 });
+      }, () => {
+        const group = container.querySelector(".editor-results-group")!;
+        return Math.max(available, parseFloat(getComputedStyle(group).minHeight) || 0);
+      });
+    } finally {
+      style.remove();
+    }
+  });
   it("expands the result and restores the query and result on the second click", async () => {
     await withMeasuredPanels(async () => {
       await render();
@@ -1321,6 +1351,76 @@ describe("chart source SQL tabs", () => {
     };
     return { right, active, move };
   }
+  it("keeps all four SQL and file hosts independent through moves, replacement and recovery", async () => {
+    const hosts = [container, ...Array.from({ length: 3 }, () => document.createElement("div"))];
+    const headers = hosts.map(() => document.createElement("div"));
+    container.after(...hosts.slice(1), ...headers);
+    const counts = new Map<number, number>();
+    localStorage.setItem("miracle:editor-layout:source-tab-test:tertiary", JSON.stringify({ editor: 65, results: 35 }));
+    localStorage.setItem("miracle:editor-layout:source-tab-test:quaternary", JSON.stringify({ editor: 45, results: 55 }));
+    let explorer!: SqlExplorerEditor;
+    let drop!: SqlDocumentDrop;
+    props.onExplorerEditorChange = value => { if (value) explorer = value; };
+    props.columns = {
+      hosts: [null, hosts[1], hosts[2], hosts[3]], tabHosts: headers,
+      focused: 3, visible: [true, true, true, true],
+      onRegisterDocumentDrop: value => { if (value) drop = value; },
+      onDocumentCountChange: (group, count) => counts.set(group, count),
+      onFocus: vi.fn(), onOpenBeside: vi.fn(),
+    };
+    const selected = () => headers.map(header => header.querySelector('[role="tab"][aria-selected="true"]')?.textContent);
+    const open = async (path: string, group: SqlColumnId, replaceId?: string, signal?: AbortSignal) => {
+      let id: string | undefined;
+      await act(async () => {
+        id = await explorer.open({ file: projectFile(path, "select " + group) }, group, signal, replaceId);
+      });
+      return id;
+    };
+    try {
+      await renderPane();
+      const names = ["left.sql", "right.sql", "lower.sql", "last.sql"];
+      for (const group of [0, 1, 2, 3] as const) await open(names[group], group);
+      await readyEditor();
+      expect(selected()).toEqual(names);
+      expect(hosts.map(host => host.querySelector("textarea")?.value)).toEqual([
+        "select 0", "select 1", "select 2", "select 3",
+      ]);
+      const panes = [...document.querySelectorAll("[data-panel]")];
+      expect(new Set(panes.map(el => el.id)).size).toBe(8);
+      expect(hosts.map(host => host.querySelector<HTMLElement>("[data-panel]")?.style.flexGrow))
+        .toEqual(["55", "55", "65", "45"]);
+      const notes = (await open("notes.md", 2))!;
+      expect(explorer.active(2)).toBe(notes);
+      await act(async () => expect(drop(notes, 3)).toBe(true));
+      expect(explorer.select(notes, 2)).toBe(false);
+      expect(explorer.active(3)).toBe(notes);
+      expect(selected()).toEqual(["left.sql", "right.sql", "lower.sql", "notes.md"]);
+      expect([0, 1, 2, 3].map(group => counts.get(group))).toEqual([1, 1, 1, 2]);
+      expect(explorer.windows().find(file => file.id === notes)?.column).toBe(3);
+      const abort = new AbortController();
+      abort.abort();
+      expect(await open("stale.md", 3, notes, abort.signal)).toBeUndefined();
+      expect(await explorer.close(notes, 2)).toBe(false);
+      expect(explorer.active(3)).toBe(notes);
+      await open("draft.txt", 3, notes);
+      expect(explorer.windows().some(file => file.id === notes)).toBe(false);
+      const expected = ["left.sql", "right.sql", "lower.sql", "draft.txt"];
+      expect(selected()).toEqual(expected);
+      props.columns = { ...props.columns, notebookActive: [false, false, true, false] };
+      await renderPane();
+      expect(explorer.active(2)).toBeUndefined();
+      expect(selected()).toEqual(["left.sql", "right.sql", undefined, "draft.txt"]);
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      props.columns = { ...props.columns, notebookActive: undefined };
+      await renderPane();
+      await readyEditor();
+      expect(selected()).toEqual(expected);
+    } finally {
+      for (const el of [...hosts.slice(1), ...headers]) el.remove();
+    }
+  });
+
   it("binds a fresh browser to the existing shared SQL document without duplicating its unsaved text", async () => {
     const id = crypto.randomUUID();
     vi.mocked(fetch).mockImplementationOnce(

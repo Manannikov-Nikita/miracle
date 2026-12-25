@@ -166,10 +166,9 @@ function accepts(column: VisualTableColumn, value: VisualTableScalar) {
   );
 }
 function isSnapshotRow(table: VisualTableSpec, rowId: string): boolean {
-  return Boolean(
-    table.sourceResultSetId &&
-    new RegExp(`^${table.sourceResultSetId}:(0|[1-9]\\d*)$`).test(rowId),
-  );
+  if (!table.sourceResultSetId) return false;
+  const prefix = table.sourceResultSetId + ":";
+  return rowId.startsWith(prefix) && /^(?:0|[1-9]\d*)$/.test(rowId.slice(prefix.length));
 }
 export function isVisualTableSourceCell(
   table: VisualTableSpec,

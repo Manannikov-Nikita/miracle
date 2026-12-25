@@ -390,6 +390,26 @@ describe("shape persistence and copy", () => {
     });
   });
 
+  it("persists role references from agent patches and rejects an unknown role without partial changes", () => {
+    const board = operations.createBoard({ name: "Фигуры", document: shapeDocument() });
+    const shape = { type: "rectangle", fill: "role:card", stroke: "role:border", textColor: "role:text" };
+    const saved = operations.patchBoard(board.id, {
+      baseRevision: board.revision,
+      mutationId: randomUUID(),
+      operations: [{ type: "update_node", id: "shape", patch: { data: { shape } } }],
+    });
+    expect(operations.board(board.id).document.nodes[0].data.shape).toEqual(shape);
+    expect(() => operations.patchBoard(board.id, {
+      baseRevision: saved.revision,
+      mutationId: randomUUID(),
+      operations: [
+        { type: "update_node", id: "shape", patch: { width: 400 } },
+        { type: "update_node", id: "shape", patch: { data: { shape: { ...shape, fill: "role:typo" } } } },
+      ],
+    })).toThrow();
+    expect(operations.board(board.id)).toEqual(saved);
+  });
+
   it("rejects an invalid agent update atomically", () => {
     const created = operations.createBoard({
       name: "Фигуры",

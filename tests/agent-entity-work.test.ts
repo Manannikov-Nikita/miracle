@@ -1076,6 +1076,79 @@ const notebookTarget = (id?: string, connection = connectionId) => id === undefi
   : { kind: "notebook-cell" as const, connectionId: connection, path: notebookPath, id };
 const tickAdmission = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+it("protects Jupyter directories containing agent files, notebooks and individual cells across aliases", async () => {
+  const work = store.work, peer = randomUUID(), other = randomUUID(), actor = notebookActor("editor");
+  work.registerNotebookConnection(connectionId, "remote");
+  work.registerNotebookConnection(peer, "remote");
+  work.registerNotebookConnection(other, "another");
+  const remove = vi.fn(async () => {});
+  for (const target of [
+    { kind: "notebook" as const, connectionId, id: "reports/nested/file.txt" },
+    notebookTarget(),
+    notebookTarget("a"),
+  ]) {
+    work.runAs(actor, () => work.write([target]));
+    await expect(work.duringNotebookDirectoryChange(peer, ["reports"], remove))
+      .rejects.toMatchObject({ code: "ENTITY_AGENT_LOCKED" });
+    await expect(work.duringNotebookDirectoryChange(peer, ["archive", "reports"], remove))
+      .rejects.toMatchObject({ code: "ENTITY_AGENT_LOCKED" });
+    expect(remove).not.toHaveBeenCalled();
+    await work.duringNotebookDirectoryChange(other, ["reports"], async () => {});
+    await work.duringNotebookDirectoryChange(peer, ["report"], async () => {});
+    work.releaseTurn(actor.turnId);
+  }
+});
+
+it("blocks deleting a directory for both running and queued notebooks or a pending remote write", async () => {
+  const work = store.work, peer = randomUUID(), done = Promise.withResolvers<void>();
+  work.registerNotebookConnection(connectionId, "remote");
+  work.registerNotebookConnection(peer, "remote");
+  const remove = vi.fn(async () => {});
+  const first = work.duringNotebookExecution(connectionId, notebookPath, "a", "kernel", undefined, () => done.promise);
+  const next = work.duringNotebookExecution(connectionId, "queue/other.ipynb", "b", "kernel", undefined, async () => {});
+  const write = work.duringNotebookWrite(connectionId, ["data/nested/test.txt"], () => done.promise);
+  try {
+    // Completing a shorter overlapping write must not release the first one.
+    await work.duringNotebookWrite(peer, ["data/nested/test.txt"], async () => {});
+    for (const directory of ["reports", "queue", "data"])
+      await expect(work.duringNotebookDirectoryChange(peer, [directory], remove))
+        .rejects.toMatchObject({ code: "NOTEBOOK_DIRECTORY_BUSY" });
+    expect(remove).not.toHaveBeenCalled();
+  } finally {
+    done.resolve();
+    await Promise.all([first, next, write]);
+  }
+  await work.duringNotebookDirectoryChange(peer, ["queue"], remove);
+  await work.duringNotebookWrite(connectionId, ["queue/new.txt"], async () => {});
+  expect(remove).toHaveBeenCalledOnce();
+});
+
+it("blocks new work in both subtrees until the server responds, including a failed rename", async () => {
+  const work = store.work, peer = randomUUID(), done = Promise.withResolvers<void>();
+  work.registerNotebookConnection(connectionId, "remote");
+  work.registerNotebookConnection(peer, "remote");
+  const run = vi.fn(async () => {});
+  const busy = { code: "NOTEBOOK_DIRECTORY_BUSY" };
+  const renaming = work.duringNotebookDirectoryChange(connectionId, ["reports", "archive"], () => done.promise);
+  try {
+    const target = notebookTarget("a", peer);
+    expect(() => work.runAs(notebookActor("agent"), () => work.begin([target]))).toThrow(expect.objectContaining(busy));
+    await expect(work.runAs(notebookActor("agent"), () => work.claimNotebookMutation(target))).rejects.toMatchObject(busy);
+    await expect(async () => work.duringNotebookExecution(peer, notebookPath, "a", "kernel", undefined, run))
+      .rejects.toMatchObject(busy);
+    await expect(work.duringNotebookWrite(peer, ["reports/file.txt"], run)).rejects.toMatchObject(busy);
+    await expect(work.duringNotebookWrite(peer, ["archive/file.txt"], run)).rejects.toMatchObject(busy);
+    await expect(work.duringNotebookDirectoryChange(peer, ["reports/nested"], run)).rejects.toMatchObject(busy);
+    expect(run).not.toHaveBeenCalled();
+    await work.duringNotebookWrite(peer, ["reports-old/file.txt"], async () => {});
+  } finally {
+    done.reject(new Error("conflict"));
+    await expect(renaming).rejects.toThrow("conflict");
+  }
+  await work.duringNotebookWrite(peer, ["reports/file.txt"], run);
+  expect(run).toHaveBeenCalledOnce();
+});
+
 it("reports only a real wait and lets another notebook bypass a busy kernel and its queue", async () => {
   const work = store.work;
   work.registerNotebookConnection(connectionId, "remote");

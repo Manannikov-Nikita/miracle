@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
 import Ajv2020 from "ajv/dist/2020";
+import { z } from "zod";
+import { boardFrameSchema } from "../src/shared/board-frames";
+import { shapeSpecSchema } from "../src/shared/shapes";
+import { boardDocumentSchema } from "../src/shared/board-schema";
 import { miracleTools } from "../src/server/agents/tools";
 import { chartGuide } from "../src/server/chart-guide";
 import { sourceSchema } from "../src/server/validation";
@@ -9,6 +13,52 @@ import { tableGuide } from "../src/server/table-guide";
 import { createGuideReader } from "../src/server/agents/guide-pages";
 
 const reader = createGuideReader(chartGuide);
+
+it("preserves mixed-case HEX colors in the published frame and shape schemas", () => {
+  const ajv = new Ajv2020({ strict: false });
+  const frame = ajv.compile(z.toJSONSchema(boardFrameSchema));
+  const shape = ajv.compile(z.toJSONSchema(shapeSpecSchema));
+  for (const color of ["#AaBb01", "#ABCDEF", "#abcdef", "#GGff00", "#123", "role:card", "role:accent", "role:invalid"]) {
+    const surface = { ...presentationGuide.surfaces.example, background: color };
+    const rectangle = { type: "rectangle", fill: color, stroke: color, textColor: color };
+    expect(frame(surface)).toBe(boardFrameSchema.safeParse(surface).success);
+    expect(shape(rectangle)).toBe(shapeSpecSchema.safeParse(rectangle).success);
+  }
+});
+
+it("advertises only usable item selections, alignment and resize inputs", () => {
+  const ajv = new Ajv2020({ strict: false, validateFormats: false });
+  const schema = (name: string) => ajv.compile(miracleTools.find(tool => tool.name === name)!.inputSchema);
+  const items = schema("read_board_items");
+  const spatial = schema("board_spatial");
+  const id = "00000000-0000-4000-8000-000000000001";
+  const check = (operation: object) =>
+    spatial({ id, mutationId: id, baseRevision: 0, operations: [operation] });
+  expect(items({ id })).toBe(false);
+  expect(items({ id, slideIds: ["intro"] })).toBe(true);
+  expect(items({ id, nodeIds: ["a"], edgeIds: ["b"] })).toBe(true);
+  expect(check(presentationGuide.grid.operation)).toBe(true);
+  const resize = { type: "resize", id: "card" };
+  expect(check(resize)).toBe(false);
+  expect(check({ ...resize, width: 400 })).toBe(true);
+  expect(check({ ...resize, height: 200 })).toBe(true);
+  expect(check({ ...resize, width: 400, height: 200 })).toBe(true);
+  const align = { type: "align", action: "left", nodeIds: ["a"] };
+  expect(check(align)).toBe(false);
+  expect(check({ ...align, anchorId: "b" })).toBe(true);
+  expect(check({ ...align, nodeIds: ["a", "a"] })).toBe(false);
+  expect(check({ ...align, nodeIds: ["a", "b"] })).toBe(true);
+});
+
+it("links the chart recipe to the manual sheet without duplicating its data", () => {
+  const owner = tableGuide.example.node;
+  const link = chartGuide.linked.operation.node;
+  const document = { schemaVersion: 1, nodes: [owner, link], edges: [] };
+  expect(boardDocumentSchema.parse(document)).toEqual(document);
+  expect(link.data.linkedTableId).toBe(owner.id);
+  const ids = owner.data.visualTable.columns.map(column => column.id);
+  expect(ids).toEqual(expect.arrayContaining([link.data.chart.x, ...link.data.chart.y]));
+});
 
 it("documents the font choices and validates table fonts in the agent schema", () => {
   for (const guide of [presentationGuide.typography.fonts, tableGuide.appearance.fonts]) {
@@ -110,15 +160,24 @@ it("accepts oversized positive guide page requests in both the schema and reader
     expect(validate(args)).toBe(false);
     expect(() => custom.read(args)).toThrow();
   }
+  const unknown = { section: "example", page: 2 };
+  expect(validate(unknown)).toBe(false);
+  expect(() => custom.read(unknown)).toThrow();
 });
 
 it("publishes the live guide topics so callers can skip the index request", () => {
-  for (const [name, guide] of [["chart_guide", chartGuide], ["custom_chart_guide", customChartGuide]] as const) {
+  for (const [name, guide] of [
+    ["chart_guide", chartGuide],
+    ["custom_chart_guide", customChartGuide],
+    ["table_guide", tableGuide],
+    ["presentation_guide", { ...presentationGuide, shapes: {}, text: {}, frame: {} }],
+  ] as const) {
     const tool = miracleTools.find(tool => tool.name === name)!;
     expect(tool.inputSchema.properties!.section).toMatchObject({ enum: [...Object.keys(guide), "all"] });
   }
   const toJSON = vi.fn(() => "x".repeat(12_000));
   const large = createGuideReader({ contract: { toJSON } });
+  expect(large.read({ section: "contract" })).toMatchObject({ offset: 0, nextOffset: 1024 });
   for (let offset = 0; offset < 12_000; offset += 1024) large.read({ section: "contract", offset });
   expect(toJSON).toHaveBeenCalledTimes(1);
 });
@@ -255,6 +314,11 @@ it("advertises only the fields accepted by each board operation", () => {
     type: "update_node", id: "table",
     patch: { data: { titleColor: "#ABCDEF", tablePadding: { top: 4, bottom: 6, left: 8, right: 0 } } },
   })).toBe(true);
+  for (const titleColor of ["role:text", "role:accent", "role:unknown", "#fff"]) {
+    expect(check({
+      type: "update_node", id: "table", patch: { data: { titleColor } },
+    })).toBe(["role:text", "role:accent"].includes(titleColor));
+  }
   expect(check({
     type: "update_node", id: "table",
     patch: { data: { tablePadding: { top: 1, left: 2 } } },

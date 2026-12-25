@@ -1,4 +1,8 @@
-import { colorScheme, useAppearance, useBoardBackground } from "../appearance";
+import { colorScheme, useAnimationsEnabled, useAppearance, useBoardBackground } from "../appearance";
+import { useRoleColors } from "../colors/role-colors";
+import { useProjectSettings } from "../project-settings";
+import { resolveBoardDocumentColors } from "../../shared/board-role-colors";
+import { projectRoles } from "../../shared/color-roles";
 import { ColorEditContext, colorHistoryShortcut } from "../colors/color-edit";
 import { boardSurface, chartSurfaceColors } from "./chart-surface";
 import { unavailableBoardFonts } from "../local-fonts";
@@ -133,6 +137,8 @@ import type { ShapeTransformPatch } from "./ShapeTransformControls";
 import ArtifactNode, { type ArtifactFlowNode } from "./ArtifactNode";
 import { BoardActions } from "./board-actions";
 import Inspector from "./Inspector";
+import SelectionInspector from "./SelectionInspector";
+import { applySelectionStyle, hasSelectionStyle, type SelectionStyle } from "./selection-style";
 import ShapePicker from "./ShapePicker";
 import { presentationColors } from "./presentation-colors";
 import { splitSlideTable } from "./split-slide-table";
@@ -282,6 +288,7 @@ function Workspace({
   onDiscussSelection,
 }: BoardWorkspaceProps) {
   const theme = useAppearance();
+  const animations = useAnimationsEnabled();
   const scheme = colorScheme(theme);
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
@@ -347,10 +354,23 @@ function Workspace({
   const agentLocks = useAgentWorkLocks();
   const workIndex = store.getWorkIndex(board);
   const presentation = kind === "presentation";
-  const boardBackground = useBoardBackground();
+  const personalBackground = useBoardBackground();
+  const roleColors = useRoleColors();
+  const overrides = useProjectSettings().settings?.colorRoles;
+  const customRoles = projectRoles(theme, overrides);
+  const boardBackground = customRoles.background ?? personalBackground;
   const canvasBackground = presentation ? undefined : boardBackground;
-  const canvasColors = canvasBackground ? chartSurfaceColors(canvasBackground) : undefined;
-  const canvasInk = canvasColors?.text ?? (scheme === "light" ? "#20252b" : "#eeeff0");
+  const customInk = canvasBackground && chartSurfaceColors(canvasBackground);
+  const canvasColors = !presentation && (customInk || customRoles.text || customRoles.muted ||
+    customRoles.border || customRoles.accent)
+    ? {
+        text: roleColors.text,
+        muted: roleColors.muted,
+        grid: customRoles.border ?? (customInk ? customInk.grid : roleColors.border),
+        accent: customRoles.accent ?? (customInk ? customInk.accent : roleColors.accent),
+      }
+    : undefined;
+  const canvasInk = roleColors.text;
   const [slideSelections, setSlideSelections] = useState<
     Record<string, string>
   >({});
@@ -1454,7 +1474,7 @@ function Workspace({
       const { exportRenderedPresentation } =
         await import("./presentation-export");
       await exportRenderedPresentation(
-        current,
+        { ...current, document: resolveBoardDocumentColors(current.document, roleColors) },
         id,
         format,
         printWindow ?? undefined,
@@ -1907,8 +1927,9 @@ function Workspace({
       presentation,
       background: slide?.background ?? canvasBackground ?? boardSurface(theme),
     }),
-    createTool: (tool, destination, point) =>
-      insertTool(tool, destination, point),
+    previewTool: (drag) => previewTool(drag),
+    createTool: (tool, destination, point, snap) =>
+      insertTool(tool, destination, point, snap),
     destination: () => {
       const current = store.current.current;
       return current && !store.isMissing()
@@ -1956,6 +1977,7 @@ function Workspace({
           acceptsToolPoint: (point) =>
             registryHandle.current!.acceptsToolPoint!(point),
           toolAppearance: () => registryHandle.current!.toolAppearance!(),
+          previewTool: (drag) => registryHandle.current!.previewTool!(drag),
           createTool: (...args) => registryHandle.current!.createTool!(...args),
           destination: () => registryHandle.current!.destination(),
           ready: () => registryHandle.current!.ready!(),
@@ -2187,7 +2209,64 @@ function Workspace({
       notify((error as Error).message, "error");
     }
   };
-  const addShape = (type: ShapeTool, point?: CanvasPoint) => {
+  const toolTemplate = useRef<{ tool: CanvasTool; node: BoardNode } | null>(null);
+  const [toolPreview, setToolPreview] = useState<{
+    point: CanvasPoint;
+    node: BoardNode;
+    guides: AlignmentGuide[];
+  } | null>(null);
+  // Both the preview and pointer-up run in the receiving pane. Measure auto-sized
+  // text once, and keep the same node geometry until this drag leaves the pane.
+  const placeTool = (tool: CanvasTool, center: CanvasPoint, snap: boolean) => {
+    let template = toolTemplate.current;
+    if (template?.tool !== tool || template.node.slideId !== slideId) {
+      const origin = { x: 0, y: 0 };
+      const node = createToolNode(tool, origin, {
+        id: crypto.randomUUID(),
+        slideId,
+        textColor: slide && presentationColors(slide.background).text,
+      });
+      template = toolTemplate.current = { tool, node: fitTextBlock(node, origin) };
+    }
+    const node = {
+      ...template.node,
+      position: {
+        x: center.x + template.node.position.x,
+        y: center.y + template.node.position.y,
+      },
+    };
+    // Fit a slide's content area before using the same snap radius and
+    // competing object, spacing and grid guides as a regular move.
+    const grid = slide?.grid;
+    const [sized] = placePresentationNodes([node], grid && { ...grid, snap: false });
+    if (!snap) return { node: sized, guides: [] };
+    const result = snapBoardNodes(
+      [...(visibleContent?.nodes ?? []), sized],
+      new Set([node.id]),
+      flow.getZoom(),
+      presentation ? slideSnapFrame : undefined,
+      grid,
+    );
+    return { node: result.nodes.at(-1)!, guides: result.guides };
+  };
+  const previewTool: NonNullable<CanvasHandle["previewTool"]> = (drag) => {
+    if (!drag) {
+      toolTemplate.current = null;
+      setToolPreview(null);
+      return;
+    }
+    const center = flow.screenToFlowPosition(drag.point);
+    const { node, guides } = placeTool(drag.tool, center, drag.snap);
+    const zoom = flow.getZoom();
+    setToolPreview({
+      node, guides,
+      point: {
+        x: drag.point.x + (node.position.x + node.width! / 2 - center.x) * zoom,
+        y: drag.point.y + (node.position.y + node.height! / 2 - center.y) * zoom,
+      },
+    });
+  };
+  const addShape = (type: ShapeTool, placedNode?: BoardNode) => {
     const current = store.current.current;
     if (
       !current ||
@@ -2196,21 +2275,18 @@ function Workspace({
       conflictRef.current
     )
       return;
-    const center =
-      point ??
-      (slideId
-        ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 }
-        : canvasCenter());
-    const node = createToolNode({ kind: "shape", shape: type }, center, {
-      id: crypto.randomUUID(),
-      slideId,
-    });
-    const [placed] = placePresentationNodes([node], slide?.grid);
+    const placed = placedNode ?? placePresentationNodes([
+      createToolNode(
+        { kind: "shape", shape: type },
+        slideId ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 } : canvasCenter(),
+        { id: crypto.randomUUID(), slideId },
+      ),
+    ], slide?.grid)[0];
     try {
       const document = type === "connector"
         ? {
             ...current.document,
-            edges: [...current.document.edges, shapeConnector(placed, node.id, "insert")],
+            edges: [...current.document.edges, shapeConnector(placed, placed.id, "insert")],
           }
         : { ...current.document, nodes: [...current.document.nodes, placed] };
       validateCanvasInsertion(document);
@@ -2220,11 +2296,11 @@ function Workspace({
       return;
     }
     if (type === "connector") {
-      selectEdge(node.id);
+      selectEdge(placed.id);
       return;
     }
-    setSelected(node.id);
-    selectNodes(new Set([node.id]));
+    setSelected(placed.id);
+    selectNodes(new Set([placed.id]));
     setSelectedEdge(null);
     if (!presentation) setInspecting(true);
   };
@@ -2307,7 +2383,7 @@ function Workspace({
   };
   const addText = (
     kind: "note" | "markdown" | "text" | "table" | "frame",
-    point?: CanvasPoint,
+    placedNode?: BoardNode,
   ) => {
     const current = store.current.current;
     if (
@@ -2319,9 +2395,9 @@ function Workspace({
       return;
     const plainText = kind === "text";
     const placeFromCorner =
-      !point && !slideId && (kind === "note" || kind === "markdown");
+      !placedNode && !slideId && (kind === "note" || kind === "markdown");
     const anchor =
-      point ??
+      placedNode?.position ??
       (slideId
         ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 }
         : placeFromCorner
@@ -2330,7 +2406,7 @@ function Workspace({
               y: window.innerHeight * 0.35,
             })
           : canvasCenter());
-    const node = fitTextBlock(
+    const node = placedNode ?? fitTextBlock(
       createToolNode({ kind }, anchor, {
         id: crypto.randomUUID(),
         slideId,
@@ -2340,11 +2416,11 @@ function Workspace({
     );
     if (placeFromCorner) node.position = anchor;
     const nodes =
-      kind === "frame" && !point && selectionRef.current.size
+      kind === "frame" && !placedNode && selectionRef.current.size
         ? wrapInFrame(current.document.nodes, node, selectionRef.current, tableHeights)
         : [
             ...current.document.nodes,
-            ...placePresentationNodes([node], slide?.grid),
+            ...(placedNode ? [placedNode] : placePresentationNodes([node], slide?.grid)),
           ];
     const document = { ...current.document, nodes };
     try {
@@ -2359,7 +2435,7 @@ function Workspace({
     if (plainText || kind === "frame") {
       setSelectedEdge(null);
       if (!presentation) setInspecting(kind === "frame");
-      if (kind === "frame" && !point)
+      if (kind === "frame" && !placedNode)
         workspaceRef.current?.focus({ preventScroll: true });
     }
   };
@@ -2367,6 +2443,7 @@ function Workspace({
     tool: CanvasTool,
     destination: CanvasDestination,
     point: CanvasPoint,
+    snap = true,
   ) => {
     const current = store.current.current;
     if (
@@ -2378,8 +2455,10 @@ function Workspace({
       conflictRef.current
     )
       return;
-    if (tool.kind === "shape") addShape(tool.shape, point);
-    else addText(tool.kind, point);
+    const { node } = placeTool(tool, point, snap);
+    toolTemplate.current = null;
+    if (tool.kind === "shape") addShape(tool.shape, node);
+    else addText(tool.kind, node);
     if (
       store.current.current?.document.nodes.length !== current.document.nodes.length ||
       store.current.current?.document.edges.length !== current.document.edges.length
@@ -2388,12 +2467,26 @@ function Workspace({
       workspaceRef.current?.focus({ preventScroll: true });
     }
   };
+  const previewTarget = useRef<CanvasHandle | undefined>(undefined);
   const toolDrag = useToolDrag<CanvasTool>({
     disabled: !editable || !!store.conflict,
     resetKey: `${board?.id}:${slideId}`,
     onStart: () => setShapePickerOpen(false),
+    onMove: (tool, point) => {
+      const local = registryHandle.current!;
+      const target = registry ? registry.toolTarget(point) :
+        local.containsPoint(point) && local.acceptsToolPoint?.(point) !== false ? local : undefined;
+      if (registry && target !== previewTarget.current)
+        (previewTarget.current ?? local).previewTool?.(null);
+      previewTarget.current = target;
+      (target ?? local).previewTool?.({ tool, point, snap: !!target && !point.altKey });
+    },
+    onEnd: () => {
+      (previewTarget.current ?? registryHandle.current)?.previewTool?.(null);
+      previewTarget.current = undefined;
+    },
     onDrop: (tool, point) => {
-      if (registry) registry.createToolAt(tool, point);
+      if (registry) registry.createToolAt(tool, point, !point.altKey);
       else {
         const handle = registryHandle.current;
         const destination = handle?.destination();
@@ -2402,16 +2495,10 @@ function Workspace({
           handle?.containsPoint(point) &&
           handle.acceptsToolPoint?.(point) !== false
         )
-          handle.createTool?.(tool, destination, handle.screenToCanvas(point));
+          handle.createTool?.(tool, destination, handle.screenToCanvas(point), !point.altKey);
       }
     },
   });
-  const toolPreviewAppearance = toolDrag.preview
-    ? (registry
-        ?.toolTarget(toolDrag.preview.point)
-        ?.toolAppearance?.() ??
-      registryHandle.current.toolAppearance!())
-    : null;
   const onNodesChange = (incoming: NodeChange<BoardCanvasNode>[]) => {
     const current = store.current.current;
     if (!current || current.id !== board?.id) return;
@@ -2901,8 +2988,9 @@ function Workspace({
   const selectedNode = rawSelection?.data.linkedTableId
     ? resolveChart(rawSelection, displayedDocument?.nodes.find(n => n.id === rawSelection.data.linkedTableId))
     : rawSelection;
-  const canInspectSelected =
-    !!selectedNode && (presentation || selectedNode.data.kind !== "note");
+  const canInspectSelected = multipleSelection
+    ? selection.length > 1 && selection.some(hasSelectionStyle)
+    : !!selectedNode && (presentation || selectedNode.data.kind !== "note");
   const updateEdge = (
     boardId: string,
     id: string,
@@ -3075,10 +3163,10 @@ function Workspace({
       void flow.setCenter(
         node.position.x + (node.width ?? 480) / 2 + sidebar / (2 * zoom),
         node.position.y + (node.height ?? 300) / 2,
-        { zoom, duration: 220 },
+        { zoom, duration: animations ? 220 : 0 },
       );
     },
-    [store.current, store.canEditNode, flow, change, inspectNode],
+    [store.current, store.canEditNode, flow, change, inspectNode, animations],
   );
   const placementRef = useRef<StartCardPlacement>(null);
   const startCardPlacement = useCallback<StartCardPlacement>(
@@ -3237,10 +3325,30 @@ function Workspace({
   const frameSurfaces = useMemo(
     () =>
       presentation
-        ? frameChildSurfaces(visibleContent?.nodes ?? [])
+        ? frameChildSurfaces(visibleContent?.nodes ?? [], roleColors)
         : undefined,
-    [presentation, visibleContent?.nodes],
+    [presentation, visibleContent?.nodes, roleColors],
   );
+  const selectionInk = (node: BoardNode) => {
+    const surface = frameSurfaces?.get(node.id) ?? slide?.background;
+    return surface ? presentationColors(surface).text : canvasInk;
+  };
+  const changeSelectionStyle = (edit: SelectionStyle) => {
+    const current = store.current.current;
+    if (!current || current.id !== board?.id || !editableRef.current || conflictRef.current ||
+        selectionLocked || selection.length < 2 || selectionRef.current !== selectedIds ||
+        slideRef.current !== slideId || groupPreview || gesture.current ||
+        selection.some(node => !store.canEditNode(node.id))) return;
+    const editedTextIds = new Set<string>();
+    const nodes = current.document.nodes.map(node => {
+      if (!selectedIds.has(node.id) || node.slideId !== slideId || node.data.sourceOnly) return node;
+      const next = applySelectionStyle(node, edit, selectionInk(node));
+      if (next !== node && node.data.kind === "text" && edit.kind === "text" && edit.patch.fontFamily)
+        editedTextIds.add(node.id);
+      return next;
+    });
+    change({ ...current.document, nodes }, true, { editedTextIds });
+  };
   const actionContext = useMemo(
     () => ({
       visible,
@@ -3250,6 +3358,7 @@ function Workspace({
       presentation,
       canvasBackground,
       canvasInk,
+      roleColors,
       slideBackground: slide?.background,
       slideGradientEnd: slide?.backgroundGradient?.endColor,
       frameSurfaces,
@@ -3298,6 +3407,7 @@ function Workspace({
       presentation,
       canvasBackground,
       canvasInk,
+      roleColors,
       slide?.background,
       slide?.backgroundGradient?.endColor,
       frameSurfaces,
@@ -3763,8 +3873,8 @@ function Workspace({
           </button>
         </div>
       )}
-      {toolDrag.preview && toolPreviewAppearance && (
-        <CanvasToolPreview {...toolDrag.preview} {...toolPreviewAppearance} />
+      {toolPreview && (
+        <CanvasToolPreview {...toolPreview} {...registryHandle.current.toolAppearance!()} />
       )}
       {previewNodes &&
         transferDrag.current &&
@@ -3861,7 +3971,7 @@ function Workspace({
         <div
           ref={canvasRef}
           className="board-canvas"
-          data-custom-background={canvasBackground || undefined}
+          data-custom-background={canvasColors ? roleColors.background : undefined}
           style={canvasColors ? {
             "--xy-background-color": canvasBackground,
             "--canvas-text": canvasColors.text,
@@ -4252,6 +4362,7 @@ function Workspace({
                   </ViewportPortal>
                 )}
                 {guides.length > 0 && <AlignmentGuides guides={guides} />}
+                {toolPreview && <AlignmentGuides guides={toolPreview.guides} />}
                 {!presentation && visible && editable && !store.conflict && !dialog && (
                   <CardPlacement
                     key={board.id}
@@ -4511,7 +4622,7 @@ function Workspace({
                   className="board-tools-icon"
                   aria-label="Свойства"
                   aria-pressed={inspecting && canInspectSelected}
-                  title="Свойства выбранного блока"
+                  title={multipleSelection ? "Общие свойства" : "Свойства выбранного блока"}
                 >
                   <SlidersHorizontal size={16} aria-hidden="true" />
                 </button>
@@ -4521,6 +4632,8 @@ function Workspace({
           {editable && selectedIds.size >= 2 && (
             <AlignmentToolbar
               count={selectedIds.size}
+              onInspect={canInspectSelected ? () => setInspecting(value => !value) : undefined}
+              inspecting={inspecting}
               onAlign={alignSelection}
               onGroup={setGrouped}
               onTransfer={!presentation && registry ? () => {
@@ -4534,7 +4647,17 @@ function Workspace({
               locked={selectionLocked}
             />
           )}
-          {selectedNode && canInspectSelected && inspecting && board && (
+          {multipleSelection && canInspectSelected && inspecting && board && (
+            <SelectionInspector
+              key={JSON.stringify([board.id, slideId, ...selectedIds])}
+              nodes={selection}
+              ink={selectionInk}
+              disabled={!editable || selectionLocked}
+              change={changeSelectionStyle}
+              close={() => setInspecting(false)}
+            />
+          )}
+          {!multipleSelection && selectedNode && canInspectSelected && inspecting && board && (
             <Inspector
               boardId={board.id}
               canvasInk={canvasInk}

@@ -419,6 +419,7 @@ it("shows numbered tab selection and closing in workspace shortcut help", async 
   expect(section.open).toBe(true);
   for (const [action, keys] of [
     ["Открыть меню «+» в активной колонке", "⌘ / Ctrl + T"],
+    ["Предыдущее / следующее окно", "⌘⇧[ / ⌘⇧]"],
     ["Выбрать вкладку по номеру в активной колонке", "⌘ / Ctrl + 1–9"],
     ["Закрыть активную вкладку", "⌘ / Ctrl + W"],
   ]) {
@@ -536,6 +537,46 @@ it.each(emptyActions)(
     expect(created).toEqual([kind]);
   },
 );
+
+it("counts single tabs independently in each pane, including SQL portals", async () => {
+  const singleTabs = () => columns().map(column =>
+    column.querySelector(".column-heading")!.hasAttribute("data-single-tab"),
+  );
+  expect(singleTabs()).toEqual([true, true]);
+  await choose(1, "Новый чат с агентом");
+  expect(singleTabs()).toEqual([true, false]);
+  await choose(0, "SQL-файл");
+  expect(singleTabs()).toEqual([false, false]);
+  await pressTabShortcut(sqlInputIn(0), "w", "KeyW", "metaKey");
+  expect(singleTabs()).toEqual([true, false]);
+  await click(named(columns()[1], "button", "Закрыть вкладку Чат с агентом"));
+  expect(singleTabs()).toEqual([true, true]);
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+  expect(tabNames(1)).toEqual([initialBoard.name]);
+});
+
+it("auto-hides single tabs only in stacked columns, following swaps and close", async () => {
+  const autoHide = () => columns().map(column =>
+    !!column.querySelector(".workspace-cell[data-stacked] .column-heading[data-single-tab]"),
+  );
+  async function layout(name: string) {
+    await key(named(host, "button", "Вид и раскладка"), "Enter");
+    await click(named(document, '[role="menuitem"]', name));
+  }
+  expect(autoHide()).toEqual([false, false]);
+  await layout("Три окна");
+  expect(autoHide()).toEqual([false, true, false]);
+  await choose(2, "Открыть терминал");
+  expect(autoHide()).toEqual([false, true, true]);
+  await choose(1, "Новый чат с агентом");
+  expect(autoHide()).toEqual([false, false, true]);
+  await layout("Поменять колонки местами");
+  expect(autoHide()).toEqual([false, true, false]);
+  await click(named(columns()[0], "button", "Закрыть вкладку Чат с агентом"));
+  expect(autoHide()).toEqual([true, true, false]);
+  await click(named(columns()[1], "button", "Закрыть вкладку Терминал"));
+  expect(autoHide()).toEqual([false, false]);
+});
 
 it("closes a chat from its tab and leaves the other documents open", async () => {
   await choose(1, "Новый чат с агентом");
@@ -964,6 +1005,46 @@ it.each(["keyboard", "mouse"])("creates a named file in the launcher's column by
   expect(create).toHaveBeenCalledExactlyOnceWith({ directory: "reports", name: "daily.md", createParents: true });
   await vi.waitFor(() => expect(selectedTabName(1)).toBe("daily.md"));
   expect(tabNames(0)).toEqual(["исходный.sql"]);
+});
+
+async function switchPane(keys: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent("keydown", {
+    key: "}", code: "BracketRight", metaKey: true, shiftKey: true,
+    cancelable: true, bubbles: true, ...keys,
+  });
+  await act(async () => { document.activeElement!.dispatchEvent(event); });
+  return event;
+}
+
+it("cycles actual focus between SQL and a terminal without changing selected tabs", async () => {
+  await choose(1, "Открыть терминал");
+  const sql = sqlInputIn(0);
+  const terminal = named(columns()[1], "textarea", "Ввод в терминал");
+  await act(async () => sql.focus());
+  expect((await switchPane({ key: "Ъ" })).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(terminal);
+  expectColumnDestination(1);
+  expect((await switchPane({ key: "Х", code: "BracketLeft" })).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(sql);
+  expectColumnDestination(0);
+  expect(selectedTabName(1)).toBe("Терминал");
+  expect(selectedTabName(0)).toBe("исходный.sql");
+});
+
+it("leaves other bracket shortcuts and modal focus alone", async () => {
+  const sql = sqlInputIn(0);
+  await act(async () => sql.focus());
+  for (const keys of [
+    { metaKey: false, ctrlKey: true }, { shiftKey: false }, { altKey: true },
+    { isComposing: true }, { code: "KeyJ", key: "J" },
+  ]) expect((await switchPane(keys)).defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(sql);
+  const menu = await openMenu(0);
+  const input = menu.querySelector("input")!;
+  await act(async () => input.focus());
+  await switchPane();
+  expect(document.activeElement).toBe(input);
+  expectColumnDestination(0);
 });
 
 it("selects the exact numbered tab in the last active column with Cmd or Ctrl, including the ninth of ten tabs", async () => {

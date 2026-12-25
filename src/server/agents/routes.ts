@@ -82,7 +82,10 @@ export function registerAgentRoutes(
         .decision,
     );
   });
-  app.post("/agent/mcp", async (req, reply) => {
+  // Allow bursts from parallel local tools. Never key the limit by a bearer
+  // token supplied by an unauthenticated caller.
+  const mcpRoute = { config: { rateLimit: { max: 240 } } };
+  app.post("/agent/mcp", mcpRoute, async (req, reply) => {
     const active = manager.authenticate(req.headers.authorization);
     const body = z
       .object({
@@ -171,12 +174,12 @@ export function registerAgentRoutes(
         };
     }
   });
-  app.get("/agent/mcp", async (req, reply) => {
+  app.get("/agent/mcp", mcpRoute, async (req, reply) => {
     manager.authenticate(req.headers.authorization);
     reply.header("Allow", "POST, DELETE").code(405);
     return { error: "Use stateless POST requests" };
   });
-  app.delete("/agent/mcp", async (req, reply) => {
+  app.delete("/agent/mcp", mcpRoute, async (req, reply) => {
     manager.authenticate(req.headers.authorization);
     reply.code(204);
     return reply.send();

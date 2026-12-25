@@ -5,7 +5,10 @@ import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 const style = document.createElement("style");
 beforeAll(() => {
   style.textContent = [
+    "components/document-find.css",
     "components/workspace-search.css",
+    "components/settings-layout.css",
+    "components/project-files.css",
     "styles.css",
     "agents/agents.css",
     "board/text-block.css",
@@ -20,12 +23,28 @@ beforeAll(() => {
 afterEach(() => document.body.replaceChildren());
 afterAll(() => style.remove());
 
+it.each([
+  "settings-search",
+  "document-find",
+  "workspace-search-input-row",
+  "explorer-search",
+  "agent-history-search",
+])("keeps the %s input transparent when focused", (wrapper) => {
+  document.body.innerHTML = `<div class="${wrapper} search-field"><input></div>`;
+  const input = document.querySelector("input")!;
+  input.focus();
+  const field = getComputedStyle(input);
+  expect(field.boxShadow).toBe("none");
+  expect(field.borderRadius).toMatch(/^0(px)?$/);
+  expect(field.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+});
+
 it.each(["", "workspace-launcher"])(
   "uses a single search surface without stacking focus fills (%s)",
   (variant) => {
     document.body.innerHTML = `
     <div class="workspace-search-dialog ${variant}">
-      <div class="workspace-search-input-row"><input role="combobox"></div>
+      <div class="workspace-search-input-row search-field"><input role="combobox"></div>
       <div class="workspace-search-tabs" hidden></div>
     </div>`;
     const input = document.querySelector("input")!;

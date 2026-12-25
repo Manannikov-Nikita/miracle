@@ -18,19 +18,19 @@ const entries = [
   [
     "jupyter_list_connections",
     "connections",
-    "List active Jupyter connections (direct or SSH) and their available kernel specifications. Use an attached path or jupyter_list_files to locate notebooks.",
+    "List active Jupyter sessions (direct or SSH). Use connections[].id as connectionId and kernels[].name as kernelName. Locate notebooks with jupyter_list_files.",
     "read",
   ],
   [
     "jupyter_list_files",
     "list",
-    "List a remote Jupyter directory at a connection-relative path. Response includes entries and total; continue at offset + entries.length.",
+    "List one remote Jupyter directory, starting at path '' for the root. Use entries[].path relative to this connection. Advance offset by entries.length until total. Only .ipynb files can be read with jupyter_read_notebook.",
     "read",
   ],
   [
     "jupyter_read_notebook",
     "read",
-    "Read the saved revision and cells with their cellIds. Pass cellId for the exact cell's source and output preview; paged source uses UTF-16 offsets. Legacy cellIds expire when the file revision changes.",
+    "Read a saved .ipynb. Follow nextOffset for cell summaries (default 20, max 40). Pass cellId or zero-based cellIndex for one cell, up to 8 output previews and paged source. Pass nextSourceOffset as sourceOffset (UTF-16), checking lastModified across pages. Legacy cellIds expire on revision changes.",
     "read",
   ],
   [
@@ -48,7 +48,7 @@ const entries = [
   [
     "jupyter_edit_cell",
     "edit",
-    "Edit a saved cell's source by cellId without executing it, preserving outputs. Read current lastModified after claiming the cell. Alternatively pass a zero-based cellIndex, including cell count to append.",
+    "Edit saved source by cellId or zero-based cellIndex. Claim the cell first, then read lastModified for expectedLastModified. Existing outputs remain stale until rerun. To append a code cell claim the notebook and use cellIndex equal to cellCount.",
     "destructive",
   ],
   [
@@ -78,13 +78,13 @@ const entries = [
   [
     "jupyter_run_cell",
     "run",
-    "Run one saved Python cell on the chat kernel and save its outputs. If queued or running after five seconds, continue with jupyter_execution_status until the terminal receipt. Only the requested cell is reserved. Other cells remain editable. Pass the lastModified from your latest read or write receipt as expectedLastModified. For research that depends on outputs across steps, claim the whole notebook before starting. On a stale revision read the cell again. Reuse mutationId only for identical retries.",
+    "Run a saved Python cell by cellId or zero-based cellIndex on this chat's kernel and save its outputs. Pass latest lastModified as expectedLastModified. If queued or running, poll jupyter_execution_status with the original mutationId. Only this cell is reserved. For dependent steps claim the entire notebook first. On a stale revision read again. Reuse mutationId only for identical retries.",
     "destructive",
   ],
   [
     "jupyter_execution_status",
     "execution_status",
-    "Inspect this chat's existing run by connectionId, path and original mutationId. Pass waitMs up to 10000. Pending receipts report phase, elapsedMs, silentMs and lastKernelMessage. Silent executing code may be healthy. Terminal ok/error includes saved outputs, transport errors identify failures. Inspect status before deciding to interrupt.",
+    "Poll this chat's run by connectionId, path and original mutationId. Pass waitMs up to 10000. Check phase and silentMs before interrupting. Silence alone does not mean failure. Terminal ok/error returns saved output previews in cell for a single run or cells for a notebook. Transport failures are tool errors.",
     "read",
   ],
   [
@@ -157,7 +157,7 @@ export const jupyterTools = [
   ),
   tool(
     "jupyter_pin_output",
-    "Pin saved outputs at (x,y) with current notebook lastModified and board revision. Run edited code first. Tables become native board tables, includeSource adds a source subtitle. Returns sourceLink for Markdown and node IDs in display order. mutationId is the first card ID.",
+    "Pin saved outputs by cellId or zero-based cellIndex at (x,y). Pass notebook lastModified as expectedLastModified and board revision as baseRevision. Run edited code first. Tables become board tables. includeSource adds a subtitle. Returns sourceLink, nodeId (mutationId) and, for multiple cards, nodeIds in display order.",
     pin,
     "write",
   ),

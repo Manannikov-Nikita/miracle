@@ -3,7 +3,7 @@ import { createReadStream, lstatSync } from "node:fs";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { JDBC_MAX_JAR_BYTES } from "../../shared/jdbc.js";
+import { JDBC_MAX_JAR_BYTES, JDBC_MAX_JARS } from "../../shared/jdbc.js";
 import type { JdbcOptions } from "../../shared/types.js";
 import { installRoot } from "../config.js";
 import { ConnectionDiagnosticError } from "../connectionErrors.js";
@@ -29,7 +29,7 @@ export function registerJdbcDrivers(
     );
     scope.post(
       "/api/jdbc/drivers",
-      { bodyLimit: JDBC_MAX_JAR_BYTES },
+      { bodyLimit: JDBC_MAX_JAR_BYTES, config: { rateLimit: { max: 2 * JDBC_MAX_JARS } } },
       async (req) => {
         need(req);
         const jar = req.body;

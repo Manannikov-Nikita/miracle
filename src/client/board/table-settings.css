@@ -326,15 +326,6 @@
   flex-wrap: wrap;
   gap: 6px 12px;
 }
-.table-surface-control {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.table-surface-control > .select-trigger {
-  flex: 1;
-}
 .table-lines .table-setting-check {
   font-size: 12px;
 }
@@ -353,11 +344,13 @@
   grid-template-columns: auto minmax(0, 1fr);
 }
 .table-appearance-color {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  display: flex;
   align-items: center;
   column-gap: 8px;
   font-size: 13px;
+}
+.table-appearance-color > span:first-child {
+  margin-right: auto;
 }
 .table-appearance-value {
   color: var(--board-muted);

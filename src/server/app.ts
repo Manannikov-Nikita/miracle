@@ -24,7 +24,9 @@ import {
 } from "../shared/visual-table.js";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
+import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
+import { sendSettingsJson } from "./json-response.js";
 import {
   randomBytes,
   randomUUID,
@@ -33,6 +35,7 @@ import {
 } from "node:crypto";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -48,6 +51,7 @@ import {
 } from "./db.js";
 import { loadKey, SecretBox, verifyEncryptionKey } from "./secrets.js";
 import { resolveDataDir, resolvePort } from "./config.js";
+import { readProjectSettings, watchProjectSettings } from "./shared-settings.js";
 import { instanceProof } from "./runtime-instances.js";
 import { ProjectStore } from "./project-store.js";
 import { registerQueryExportSettings } from "./query-export-settings.js";
@@ -80,7 +84,7 @@ import { compactRunRow, hydrateDateRun } from "./date-batch-progress.js";
 import { exportQueryFile } from "./query-export.js";
 import { getQueryExportSettings } from "./query-export-settings.js";
 import { assertReadOnly } from "./sql.js";
-import { TrinoAuthManager } from "./trinoAuth.js";
+import { TrinoAuthManager, type TrinoAuthContext } from "./trinoAuth.js";
 import { registerMetadataRoutes, readPage } from "./metadata.js";
 import { clickHouseSettingNameError } from "../shared/clickhouse-setting-validation.js";
 import { createMetadataCache } from "./metadata-cache.js";
@@ -367,6 +371,14 @@ export async function buildApp(
     interruptQueryRuns(db);
     retention(db);
     await app.register(cookie);
+    // Files, query results and workspace polling share a loopback address.
+    // Only the expensive endpoints below opt in, with independent budgets.
+    await app.register(rateLimit, {
+      global: false,
+      timeWindow: 10_000,
+      errorResponseBuilder: () =>
+        err(429, "Слишком много запросов. Повторите попытку позже.", "RATE_LIMITED"),
+    });
     app.decorateRequest("sessionId", null);
     app.decorateRequest("csrfToken", null);
     // Tabs share a host-only cookie. Bootstrap must return one matching pair,
@@ -536,9 +548,9 @@ export async function buildApp(
       need(req);
       return getDefaultPresentationGrid(db);
     });
-    app.put("/api/settings/presentation-grid", async (req) => {
+    app.put("/api/settings/presentation-grid", async (req, reply) => {
       need(req);
-      return saveDefaultPresentationGrid(db, req.body);
+      return sendSettingsJson(reply, saveDefaultPresentationGrid(db, req.body));
     });
     registerBoardImageRoutes(app, projectStore, need);
     const jupyterRuntime = new JupyterService(projectStore);
@@ -591,6 +603,7 @@ export async function buildApp(
         workspaceBinding,
         instanceId,
         projectRoot,
+        sharedSettings: readProjectSettings(projectStore.context),
         visualTableApi: 2,
         queryRunSummary: true,
         csrfToken: browserSession.csrf,
@@ -665,7 +678,7 @@ export async function buildApp(
         createdAt: new Date(r.created_at).toISOString(),
       };
     }
-    async function connection(id: string): Promise<EngineConnection> {
+    function readConnection(id: string): EngineConnection {
       if (id === localDuckDBConnection.id)
         return {
           ...localDuckDBConnection,
@@ -677,13 +690,36 @@ export async function buildApp(
         };
       const r = db.query("SELECT * FROM connections WHERE id=?1", [id]).rows[0];
       if (!r) throw err(404, "Подключение не найдено");
-      const c: EngineConnection = {
+      return {
         ...connectionDto(r),
         password: r.password_encrypted ? box.decrypt(r.password_encrypted) : "",
         clickhouse: savedClickHouseOptions(r),
         trino: savedTrinoOptions(r),
       };
-      if (c.engine !== "jdbc") c.trinoAuth = trinoAuth.context(c, `saved:${id}`);
+    }
+    // A login may yield during credential derivation. Never commit a stale
+    // merge over a concurrent update or deletion of the saved profile.
+    function assertUnchanged(id: string, before: EngineConnection) {
+      if (!isDeepStrictEqual(readConnection(id), before))
+        throw err(409, "Подключение изменилось. Повторите попытку.", "CONFLICT");
+    }
+    // Share only the token lookup, never the cleartext connection or a token.
+    // Invalidate it on every write to the corresponding saved connection.
+    const authContexts = new Map<string, Promise<TrinoAuthContext>>();
+    async function connection(id: string): Promise<EngineConnection> {
+      const c = readConnection(id);
+      if (c.trino?.externalAuthentication) {
+        let context = authContexts.get(id);
+        if (!context) {
+          context = trinoAuth.context(c, `saved:${id}`);
+          authContexts.set(id, context);
+          context.catch(() => {
+            if (authContexts.get(id) === context) authContexts.delete(id);
+          });
+        }
+        c.trinoAuth = await context;
+        if (authContexts.get(id) !== context) throw err(409, "Подключение изменилось.", "CONFLICT");
+      }
       return c;
     }
     app.get("/api/connections", async (req) => {
@@ -761,31 +797,31 @@ export async function buildApp(
       id: z.uuid().optional(),
       authSessionId: z.uuid().optional(),
     });
-    function attachAuthentication(
+    async function attachAuthentication(
       c: EngineConnection,
       id?: string,
       authSessionId?: string,
     ) {
       if (authSessionId)
-        c.trinoAuth = trinoAuth.sessionContext(
+        c.trinoAuth = await trinoAuth.sessionContext(
           c,
           authSessionId,
           id ? `saved:${id}` : undefined,
         );
-      else if (id && c.engine !== "jdbc") c.trinoAuth = trinoAuth.context(c, `saved:${id}`);
+      else if (id && c.trino?.externalAuthentication) c.trinoAuth = await trinoAuth.context(c, `saved:${id}`);
       return c;
     }
-    app.post("/api/connections/auth/start", async (req) => {
+    const connectionProbe = { config: { rateLimit: { max: 30 } } };
+    app.post("/api/connections/auth/start", connectionProbe, async (req) => {
       need(req);
       const {
         id,
         authSessionId: _,
         ...input
       } = authInputSchema.parse(req.body);
-      const c = id
-        ? mergedConnection(await connection(id), input)
-        : validateConnection(input);
-      return trinoAuth.start(c, id ? `saved:${id}` : undefined);
+      if (!id) return trinoAuth.start(validateConnection(input));
+      const old = readConnection(id);
+      return trinoAuth.start(mergedConnection(old, input), `saved:${id}`, () => assertUnchanged(id, old));
     });
     app.post("/api/connections/auth/:id/poll", async (req) => {
       need(req);
@@ -801,7 +837,8 @@ export async function buildApp(
       const { authSessionId, ...input } = connectionWriteSchema.parse(req.body);
       const b = validateConnection(input);
       if (b.engine === "jdbc") jdbcFiles(b.jdbc);
-      if (authSessionId) trinoAuth.sessionContext(b, authSessionId);
+      const login = authSessionId ? await trinoAuth.sessionContext(b, authSessionId) : undefined;
+      login?.assertCurrent();
       const r = db.query(
         "INSERT INTO connections(id,name,engine,url,username,password_encrypted,database_name,catalog,schema_name,clickhouse_options_encrypted,trino_options_encrypted,jdbc_options_encrypted) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) RETURNING *",
         [
@@ -819,7 +856,7 @@ export async function buildApp(
           encryptedJdbcOptions(b),
         ],
       ).rows[0];
-      if (authSessionId) trinoAuth.promote(b, authSessionId, `saved:${r.id}`);
+      login?.promote(`saved:${r.id}`);
       reply.code(201);
       return connectionDto(r);
     });
@@ -831,11 +868,16 @@ export async function buildApp(
       const { authSessionId, ...patch } = connectionWriteSchema
         .partial()
         .parse(req.body);
-      const old = await connection(id);
+      const old = readConnection(id);
       const b = mergedConnection(old, patch);
       if (b.engine === "jdbc") jdbcFiles(b.jdbc);
-      if (authSessionId)
-        trinoAuth.sessionContext(b, authSessionId, `saved:${id}`);
+      const login = authSessionId
+        ? await trinoAuth.sessionContext(b, authSessionId, `saved:${id}`)
+        : undefined;
+      if (login) {
+        assertUnchanged(id, old);
+        login.assertCurrent();
+      }
       const r = db.query(
         "UPDATE connections SET name=?2,engine=?3,url=?4,username=?5,password_encrypted=?6,database_name=?7,catalog=?8,schema_name=?9,clickhouse_options_encrypted=?10,trino_options_encrypted=?11,jdbc_options_encrypted=?12 WHERE id=?1 RETURNING *",
         [
@@ -853,18 +895,19 @@ export async function buildApp(
           encryptedJdbcOptions(b),
         ],
       ).rows[0];
+      authContexts.delete(id);
       metadataCache.connectionChanged(id);
       if (trinoAuth.changed(old, b))
         trinoAuth.invalidate(`saved:${id}`, authSessionId);
-      if (authSessionId) trinoAuth.promote(b, authSessionId, `saved:${id}`);
+      login?.promote(`saved:${id}`);
       return connectionDto(r);
     });
-    app.post("/api/connections/test", async (req) => {
+    app.post("/api/connections/test", connectionProbe, async (req) => {
       need(req);
       const { id, authSessionId, ...input } = authInputSchema.parse(req.body);
-      const c = attachAuthentication(
+      const c = await attachAuthentication(
         id
-          ? mergedConnection(await connection(id), input)
+          ? mergedConnection(readConnection(id), input)
           : validateConnection(input),
         id,
         authSessionId,
@@ -884,11 +927,12 @@ export async function buildApp(
       const id = uuid(req);
       if (!db.query("DELETE FROM connections WHERE id=?1", [id]).rowCount)
         throw err(404, "Подключение не найдено");
+      authContexts.delete(id);
       metadataCache.connectionChanged(id);
       trinoAuth.invalidate(`saved:${id}`);
       return { ok: true };
     });
-    app.post("/api/connections/:id/test", async (req) => {
+    app.post("/api/connections/:id/test", connectionProbe, async (req) => {
       need(req);
       const c = await connection(uuid(req));
       try {
@@ -1932,7 +1976,15 @@ export async function buildApp(
       }
     }, 3600000);
     cleaner.unref();
+    const stopSettingsWatch = watchProjectSettings(projectStore.context, () => {
+      try {
+        projectStore.publish("settings.shared.changed", undefined, {});
+      } catch (error) {
+        app.log.warn({ err: error }, "Could not notify clients of changed project settings");
+      }
+    });
     app.addHook("onClose", async () => {
+      stopSettingsWatch();
       trinoAuth.close();
       clearInterval(cleaner);
       tableResponses.clear();

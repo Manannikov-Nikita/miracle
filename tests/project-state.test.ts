@@ -51,6 +51,43 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+it("keeps punctuation in Jupyter profile names inside JSON for creation and updates", async () => {
+  const s = await open();
+  const url = "/api/jupyter/profiles";
+  const profile = { transport: "direct", baseUrl: "https://example.test/", name: "Lab <A> & B" };
+  const created = await s.request("POST", url, profile);
+  expect(created.statusCode).toBe(200);
+  const updated = await s.request("PUT", url + "/" + created.json().id, { ...profile, name: "Test <C>" });
+  for (const [response, name] of [[created, profile.name], [updated, "Test <C>"]] as const) {
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-type"]).toMatch(/^application\/json/);
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.body).not.toContain("<");
+    expect(response.json().name).toBe(name);
+  }
+});
+
+it("bounds expensive requests independently without throttling the active workspace", async () => {
+  const s = await open();
+  for (const url of ["/api/connections/test", "/api/jdbc/drivers", "/agent/mcp"]) {
+    const send = () => s.request("POST", url, {});
+    const first = await send();
+    expect(first.statusCode).toBeLessThan(429);
+    const max = Number(first.headers["x-ratelimit-limit"]);
+    expect(max).toBeGreaterThan(0);
+    expect(max).toBeLessThanOrEqual(600);
+    for (let i = 1; i < max; i++) expect((await send()).statusCode).toBe(first.statusCode);
+    const over = await send();
+    expect(over.statusCode).toBe(429);
+    expect(Number(over.headers["retry-after"])).toBeGreaterThan(0);
+    expect((await s.request("GET", "/api/session")).statusCode).toBe(200);
+  }
+  for (const method of ["GET", "DELETE"]) {
+    const response = await s.request(method, "/agent/mcp");
+    expect(Number(response.headers["x-ratelimit-limit"])).toBeGreaterThan(0);
+  }
+});
+
 it("persists revisioned editor documents, rejects stale writes, and deduplicates a retried edit", async () => {
   const s = await open();
   const created = await s.request("POST", "/api/editor-documents", {

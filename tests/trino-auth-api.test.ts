@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/server/app.js";
+import { TrinoAuthManager } from "../src/server/trinoAuth.js";
 import { engineMetadata } from "../src/server/connectors.js";
 import { certificates, tlsServer, closeTls } from "./clickhouse-fixture.js";
 
@@ -221,6 +222,62 @@ it("authenticates a draft through browser polling, tests it and promotes only it
     requests.every((r) => !r.authorization?.startsWith("Basic ") && !r.user),
   ).toBe(true);
 });
+// Hold the request at the async boundary, without relying on network timing.
+function holdNextSave() {
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = TrinoAuthManager.prototype.sessionContext;
+  const spy = vi.spyOn(TrinoAuthManager.prototype, "sessionContext")
+    .mockImplementationOnce(async function (this: TrinoAuthManager, ...args) {
+      const login = await original.apply(this, args);
+      ready.resolve();
+      await release.promise;
+      return login;
+    });
+  return {
+    ready: ready.promise,
+    resume() {
+      release.resolve();
+      spy.mockRestore();
+    },
+  };
+}
+
+it("lets only one concurrent save use a draft login, before either inserts an extra record", async () => {
+  mode = "success";
+  const authSessionId = await login();
+  const payload = { ...input(), authSessionId, name: "One draft" };
+  const lock = holdNextSave();
+  const delayed = request("POST", "/api/connections", payload).then((response) => response);
+  try {
+    await lock.ready;
+    expect((await request("POST", "/api/connections", payload)).statusCode).toBe(201);
+  } finally {
+    lock.resume();
+  }
+  expect((await delayed).json().code).toBe("TRINO_AUTH_EXPIRED");
+  const list = (await request("GET", "/api/connections")).json();
+  expect(list.filter((c: { name: string }) => c.name === payload.name)).toHaveLength(1);
+});
+
+it("preserves newer connection edits while another tab verifies its login", async () => {
+  mode = "success";
+  const id = (await request("POST", "/api/connections", input())).json().id;
+  const authSessionId = await login(id);
+  const url = "/api/connections/" + id;
+  const lock = holdNextSave();
+  const delayed = request("PATCH", url, { authSessionId, name: "Stale" }).then((response) => response);
+  try {
+    await lock.ready;
+    expect((await request("PATCH", url, { name: "Newer" })).statusCode).toBe(200);
+  } finally {
+    lock.resume();
+  }
+  expect((await delayed).statusCode).toBe(409);
+  const list = (await request("GET", "/api/connections")).json();
+  expect(list.find((c: { id: string }) => c.id === id).name).toBe("Newer");
+});
+
 it("invalidates rejected tokens and changed settings while preserving other saved connections", async () => {
   mode = "success";
   const a = (await request("POST", "/api/connections", input())).json().id;

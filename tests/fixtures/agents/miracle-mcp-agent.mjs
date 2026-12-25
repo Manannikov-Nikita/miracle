@@ -1,5 +1,5 @@
 /** Deterministic Claude wire peer exercising Miracle's actual HTTP MCP tools. */
-import { readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
+import { writeFileSync, existsSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -52,7 +52,10 @@ async function call(name, input = {}, allowError = false) {
 const value = async (name, input = {}) => (await call(name, input)).value;
 async function workflow() {
   const context = await value("project_context");
-  const fileText = readFileSync("project-data.txt", "utf8");
+  const { entries } = await value("list_project_files");
+  const file = entries.find(entry => entry.path === "project-data.txt");
+  if (!file) throw new Error("Missing project file in MCP directory listing");
+  const { content: fileText } = await value("read_project_file", { path: file.path });
   const connections = await value("list_connections");
   const connectionId = connections[0].id;
   const schema = await value("read_schema", {

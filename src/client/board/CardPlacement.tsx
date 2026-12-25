@@ -55,6 +55,7 @@ const CardPreview = memo(function CardPreview({
         <>
           <div className="board-linked-chart-heading" />
           <ChartSkeleton
+            preview
             count={8}
             series={[{ color: "var(--board-accent)" }]}
           />

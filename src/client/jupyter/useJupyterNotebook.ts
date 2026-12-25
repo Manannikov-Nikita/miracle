@@ -12,6 +12,7 @@ import type {
   JupyterNotebookRename,
 } from "../../shared/jupyter";
 import { api } from "../api";
+import { projectPathContains } from "../project-file-drafts";
 import { notebookWriteBody, prepareCell, prepareNotebook, prepareOutputs } from "./notebook-output-memory";
 import { useAutosaveInterval } from "../autosave-preferences";
 import { useProjectSync } from "../agents/ProjectSync";
@@ -570,7 +571,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     if (!change || change.created || change.deleted)
       setRevision((current) => current + 1);
     const openPath = scope.openingPath ?? scope.document?.path;
-    if (change?.deleted && openPath === change.path) {
+    if (change?.deleted && openPath && projectPathContains(change.path, openPath)) {
       setCheckRemote(null);
       if (scope.document?.path === openPath)
         setDocument({ ...scope.document, writable: false });
@@ -597,17 +598,18 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     setCheckRemote({ id, path: openPath, revision: change?.lastModified });
   }
 
-  function followRename(change: JupyterNotebookRename) {
+  function followRename(change: JupyterNotebookRename | Pick<JupyterNotebookRename, "previousPath" | "path">) {
     const doc = scope.document;
     if (!doc || doc.path !== change.previousPath) return false;
-    // A native rename normally preserves the mtime. If it changed, another
-    // writer may have saved between the metadata check and the move.
-    scope.verifyRenamedContent ||=
-      doc.last_modified !== change.previousLastModified ||
-      doc.last_modified !== change.lastModified;
+    // A parent directory rename only changes this notebook's path. Only an
+    // individual file rename carries comparable timestamps for the notebook.
+    if ("lastModified" in change)
+      scope.verifyRenamedContent ||=
+        doc.last_modified !== change.previousLastModified ||
+        doc.last_modified !== change.lastModified;
     setDocument({
       ...doc,
-      name: change.name,
+      name: "name" in change ? change.name : doc.name,
       path: change.path,
     });
     if (scope.verifyRenamedContent || scope.checkingRemote)

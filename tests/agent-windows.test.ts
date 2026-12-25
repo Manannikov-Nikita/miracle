@@ -3,7 +3,7 @@ import {
   AgentWindows,
   requireAgentWindowTarget,
 } from "../src/server/agents/windows";
-import type { AgentWindow } from "../src/shared/agent-windows";
+import { agentWindowSchema, type AgentWindow } from "../src/shared/agent-windows";
 
 const board: AgentWindow = {
   windowId: "canvas:ab",
@@ -15,6 +15,14 @@ const board: AgentWindow = {
   focused: false,
   documentId: "ab",
 };
+
+it("accepts every fourth-pane window type and rejects a fifth position", () => {
+  for (const [pane, kind] of [["quaternary", "terminal"], ["canvas4", "board"], ["chat4", "chat"]]) {
+    const item = { ...board, kind, pane, column: 4 };
+    expect(agentWindowSchema.parse(item)).toEqual(item);
+    expect(agentWindowSchema.safeParse({ ...item, column: 5 }).success).toBe(false);
+  }
+});
 
 it("obtains a live inventory only from the originating browser and discards duplicate replies", async () => {
   const publish = vi.fn<(viewId: string, requestId: string) => void>();

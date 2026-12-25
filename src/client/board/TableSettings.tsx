@@ -391,7 +391,6 @@ function ColorScaleSettings({
           <ColorPicker
             label={end === "min" ? "Цвет минимума" : "Цвет максимума"}
             value={scale[end]}
-            compact
             disabled={disabled}
             onChange={(color) => change({ ...scale, [end]: color })}
           />

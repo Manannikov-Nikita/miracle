@@ -1,0 +1,4041 @@
+{
+  "schemaVersion": 1,
+  "kind": "board",
+  "nodes": [
+    {
+      "id": "by-station",
+      "type": "artifact",
+      "position": {
+        "x": 0,
+        "y": 42
+      },
+      "width": 526,
+      "height": 351,
+      "data": {
+        "title": "Поездки по станциям",
+        "subtitle": "Начало недели · июнь — август 2026",
+        "titleFontSize": 19,
+        "subtitleFontSize": 14,
+        "view": "chart",
+        "chart": {
+          "surface": {
+            "mode": "transparent",
+            "padding": 6,
+            "radius": 8
+          },
+          "axisSettings": {
+            "left": {
+              "min": 0,
+              "max": 1000,
+              "step": 200
+            }
+          },
+          "kind": "line",
+          "x": "c0",
+          "y": [
+            "c1"
+          ],
+          "series": "c2",
+          "legend": true,
+          "legendPosition": "bottom",
+          "xLabelStep": 2,
+          "showGrid": true,
+          "showLabels": false,
+          "customPalette": {
+            "id": "by-station",
+            "name": "Поездки по станциям",
+            "colors": [
+              "#5FE0BE",
+              "#67B2FB",
+              "#A58BF5",
+              "#EE97C2",
+              "#F5B464",
+              "#71D4EB"
+            ]
+          },
+          "markRules": [
+            {
+              "seriesKey": "[\"c1\",\"c2\",\"Парк\"]",
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "17.08"
+              },
+              "style": {
+                "showLabel": true
+              }
+            }
+          ],
+          "numberFormat": "integer"
+        },
+        "visualTable": {
+          "version": 1,
+          "columns": [
+            {
+              "id": "c0",
+              "name": "Неделя",
+              "type": "text"
+            },
+            {
+              "id": "c1",
+              "name": "Поездки",
+              "type": "number"
+            },
+            {
+              "id": "c2",
+              "name": "Станция",
+              "type": "text"
+            }
+          ],
+          "rows": [
+            {
+              "id": "r0",
+              "values": {
+                "c0": "01.06",
+                "c1": 370,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r1",
+              "values": {
+                "c0": "01.06",
+                "c1": 320,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r2",
+              "values": {
+                "c0": "01.06",
+                "c1": 250,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r3",
+              "values": {
+                "c0": "01.06",
+                "c1": 195,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r4",
+              "values": {
+                "c0": "01.06",
+                "c1": 160,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r5",
+              "values": {
+                "c0": "01.06",
+                "c1": 105,
+                "c2": "Площадь"
+              }
+            },
+            {
+              "id": "r6",
+              "values": {
+                "c0": "08.06",
+                "c1": 320,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r7",
+              "values": {
+                "c0": "08.06",
+                "c1": 360,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r8",
+              "values": {
+                "c0": "08.06",
+                "c1": 234,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r9",
+              "values": {
+                "c0": "08.06",
+                "c1": 208,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r10",
+              "values": {
+                "c0": "08.06",
+                "c1": 156,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r11",
+              "values": {
+                "c0": "08.06",
+                "c1": 112,
+                "c2": "Площадь"
+              }
+            },
+            {
+              "id": "r12",
+              "values": {
+                "c0": "15.06",
+                "c1": 410,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r13",
+              "values": {
+                "c0": "15.06",
+                "c1": 335,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r14",
+              "values": {
+                "c0": "15.06",
+                "c1": 342,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r15",
+              "values": {
+                "c0": "15.06",
+                "c1": 216,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r16",
+              "values": {
+                "c0": "15.06",
+                "c1": 179,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r17",
+              "values": {
+                "c0": "15.06",
+                "c1": 148,
+                "c2": "Площадь"
+              }
+            },
+            {
+              "id": "r18",
+              "values": {
+                "c0": "22.06",
+                "c1": 525,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r19",
+              "values": {
+                "c0": "22.06",
+                "c1": 429,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r20",
+              "values": {
+                "c0": "22.06",
+                "c1": 344,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r21",
+              "values": {
+                "c0": "22.06",
+                "c1": 249,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r22",
+              "values": {
+                "c0": "22.06",
+                "c1": 230,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r23",
+              "values": {
+                "c0": "22.06",
+                "c1": 143,
+                "c2": "Площадь"
+              }
+            },
+            {
+              "id": "r24",
+              "values": {
+                "c0": "29.06",
+                "c1": 466,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r25",
+              "values": {
+                "c0": "29.06",
+                "c1": 480,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r26",
+              "values": {
+                "c0": "29.06",
+                "c1": 335,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r27",
+              "values": {
+                "c0": "29.06",
+                "c1": 259,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r28",
+              "values": {
+                "c0": "29.06",
+                "c1": 178,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r29",
+              "values": {
+                "c0": "29.06",
+                "c1": 132,
+                "c2": "Площадь"
+              }
+            },
+            {
+              "id": "r30",
+              "values": {
+                "c0": "06.07",
+                "c1": 480,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r31",
+              "values": {
+                "c0": "06.07",
+                "c1": 455,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r32",
+              "values": {
+                "c0": "06.07",
+                "c1": 390,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r33",
+              "values": {
+                "c0": "06.07",
+                "c1": 263,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r34",
+              "values": {
+                "c0": "06.07",
+                "c1": 202,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r35",
+              "values": {
+                "c0": "06.07",
+                "c1": 140,
+                "c2": "Площадь"
+              }
+            },
+            {
+              "id": "r36",
+              "values": {
+                "c0": "13.07",
+                "c1": 566,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r37",
+              "values": {
+                "c0": "13.07",
+                "c1": 425,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r38",
+              "values": {
+                "c0": "13.07",
+                "c1": 390,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r39",
+              "values": {
+                "c0": "13.07",
+                "c1": 305,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r40",
+              "values": {
+                "c0": "13.07",
+                "c1": 192,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r41",
+              "values": {
+                "c0": "13.07",
+                "c1": 152,
+                "c2": "Площадь"
+              }
+            },
+            {
+              "id": "r42",
+              "values": {
+                "c0": "20.07",
+                "c1": 650,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r43",
+              "values": {
+                "c0": "20.07",
+                "c1": 550,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r44",
+              "values": {
+                "c0": "20.07",
+                "c1": 450,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r45",
+              "values": {
+                "c0": "20.07",
+                "c1": 339,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r46",
+              "values": {
+                "c0": "20.07",
+                "c1": 280,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r47",
+              "values": {
+                "c0": "20.07",
+                "c1": 201,
+                "c2": "Площадь"
+              }
+            },
+            {
+              "id": "r48",
+              "values": {
+                "c0": "27.07",
+                "c1": 603,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r49",
+              "values": {
+                "c0": "27.07",
+                "c1": 544,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r50",
+              "values": {
+                "c0": "27.07",
+                "c1": 468,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r51",
+              "values": {
+                "c0": "27.07",
+                "c1": 314,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r52",
+              "values": {
+                "c0": "27.07",
+                "c1": 230,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r53",
+              "values": {
+                "c0": "27.07",
+                "c1": 181,
+                "c2": "Площадь"
+              }
+            },
+            {
+              "id": "r54",
+              "values": {
+                "c0": "03.08",
+                "c1": 716,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r55",
+              "values": {
+                "c0": "03.08",
+                "c1": 590,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r56",
+              "values": {
+                "c0": "03.08",
+                "c1": 500,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r57",
+              "values": {
+                "c0": "03.08",
+                "c1": 329,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r58",
+              "values": {
+                "c0": "03.08",
+                "c1": 301,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r59",
+              "values": {
+                "c0": "03.08",
+                "c1": 164,
+                "c2": "Площадь"
+              }
+            },
+            {
+              "id": "r60",
+              "values": {
+                "c0": "10.08",
+                "c1": 530,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r61",
+              "values": {
+                "c0": "10.08",
+                "c1": 600,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r62",
+              "values": {
+                "c0": "10.08",
+                "c1": 530,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r63",
+              "values": {
+                "c0": "10.08",
+                "c1": 400,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r64",
+              "values": {
+                "c0": "10.08",
+                "c1": 300,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r65",
+              "values": {
+                "c0": "10.08",
+                "c1": 240,
+                "c2": "Площадь"
+              }
+            },
+            {
+              "id": "r66",
+              "values": {
+                "c0": "17.08",
+                "c1": 880,
+                "c2": "Парк"
+              }
+            },
+            {
+              "id": "r67",
+              "values": {
+                "c0": "17.08",
+                "c1": 740,
+                "c2": "Набережная"
+              }
+            },
+            {
+              "id": "r68",
+              "values": {
+                "c0": "17.08",
+                "c1": 580,
+                "c2": "Вокзал"
+              }
+            },
+            {
+              "id": "r69",
+              "values": {
+                "c0": "17.08",
+                "c1": 430,
+                "c2": "Университет"
+              }
+            },
+            {
+              "id": "r70",
+              "values": {
+                "c0": "17.08",
+                "c1": 290,
+                "c2": "Рынок"
+              }
+            },
+            {
+              "id": "r71",
+              "values": {
+                "c0": "17.08",
+                "c1": 200,
+                "c2": "Площадь"
+              }
+            }
+          ],
+          "edits": []
+        },
+        "kind": "table"
+      }
+    },
+    {
+      "id": "stations",
+      "type": "artifact",
+      "position": {
+        "x": 541,
+        "y": 138
+      },
+      "width": 362,
+      "height": 265,
+      "data": {
+        "title": "Станции старта",
+        "subtitle": "17–23 августа · 3 120 поездок",
+        "titleFontSize": 19,
+        "subtitleFontSize": 14,
+        "view": "chart",
+        "chart": {
+          "surface": {
+            "mode": "solid",
+            "color": "#26292D",
+            "padding": 6,
+            "radius": 8
+          },
+          "kind": "bar",
+          "orientation": "horizontal",
+          "x": "c0",
+          "y": [
+            "c1"
+          ],
+          "legend": false,
+          "legendPosition": "bottom",
+          "showXAxis": false,
+          "showGrid": false,
+          "showLabels": true,
+          "customPalette": {
+            "id": "stations",
+            "name": "Станции старта",
+            "colors": [
+              "#5FE0BE",
+              "#67B2FB",
+              "#A58BF5",
+              "#EE97C2",
+              "#F5B464",
+              "#71D4EB"
+            ]
+          },
+          "markRules": [
+            {
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "Парк"
+              },
+              "style": {
+                "color": "#5FE0BE"
+              }
+            },
+            {
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "Набережная"
+              },
+              "style": {
+                "color": "#67B2FB"
+              }
+            },
+            {
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "Вокзал"
+              },
+              "style": {
+                "color": "#A58BF5"
+              }
+            },
+            {
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "Университет"
+              },
+              "style": {
+                "color": "#EE97C2"
+              }
+            },
+            {
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "Рынок"
+              },
+              "style": {
+                "color": "#F5B464"
+              }
+            },
+            {
+              "when": {
+                "field": "x",
+                "op": "eq",
+                "value": "Площадь"
+              },
+              "style": {
+                "color": "#71D4EB"
+              }
+            }
+          ],
+          "numberFormat": "integer"
+        },
+        "visualTable": {
+          "version": 1,
+          "columns": [
+            {
+              "id": "c0",
+              "name": "Станция",
+              "type": "text"
+            },
+            {
+              "id": "c1",
+              "name": "Поездки",
+              "type": "number"
+            }
+          ],
+          "rows": [
+            {
+              "id": "r0",
+              "values": {
+                "c0": "Парк",
+                "c1": 880
+              }
+            },
+            {
+              "id": "r1",
+              "values": {
+                "c0": "Набережная",
+                "c1": 740
+              }
+            },
+            {
+              "id": "r2",
+              "values": {
+                "c0": "Вокзал",
+                "c1": 580
+              }
+            },
+            {
+              "id": "r3",
+              "values": {
+                "c0": "Университет",
+                "c1": 430
+              }
+            },
+            {
+              "id": "r4",
+              "values": {
+                "c0": "Рынок",
+                "c1": 290
+              }
+            },
+            {
+              "id": "r5",
+              "values": {
+                "c0": "Площадь",
+                "c1": 200
+              }
+            }
+          ],
+          "edits": []
+        },
+        "kind": "table"
+      }
+    },
+    {
+      "id": "tariffs",
+      "type": "artifact",
+      "position": {
+        "x": 0,
+        "y": 413
+      },
+      "width": 415,
+      "height": 218,
+      "data": {
+        "title": "Поездки по тарифам",
+        "titleFontSize": 19,
+        "view": "chart",
+        "chart": {
+          "surface": {
+            "mode": "solid",
+            "color": "#26292D",
+            "padding": 6,
+            "radius": 8
+          },
+          "kind": "area",
+          "x": "c0",
+          "y": [
+            "c1"
+          ],
+          "series": "c2",
+          "legend": true,
+          "legendPosition": "bottom",
+          "xLabelStep": 2,
+          "showGrid": true,
+          "showLabels": false,
+          "customPalette": {
+            "id": "tariffs",
+            "name": "Поездки по тарифам",
+            "colors": [
+              "#67B2FB",
+              "#5FE0BE"
+            ]
+          },
+          "numberFormat": "integer"
+        },
+        "visualTable": {
+          "version": 1,
+          "columns": [
+            {
+              "id": "c0",
+              "name": "Неделя",
+              "type": "text"
+            },
+            {
+              "id": "c1",
+              "name": "Поездки",
+              "type": "number"
+            },
+            {
+              "id": "c2",
+              "name": "Тариф",
+              "type": "text"
+            }
+          ],
+          "rows": [
+            {
+              "id": "r0",
+              "values": {
+                "c0": "01.06",
+                "c1": 920,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r1",
+              "values": {
+                "c0": "01.06",
+                "c1": 480,
+                "c2": "Абонемент"
+              }
+            },
+            {
+              "id": "r2",
+              "values": {
+                "c0": "08.06",
+                "c1": 860,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r3",
+              "values": {
+                "c0": "08.06",
+                "c1": 530,
+                "c2": "Абонемент"
+              }
+            },
+            {
+              "id": "r4",
+              "values": {
+                "c0": "15.06",
+                "c1": 970,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r5",
+              "values": {
+                "c0": "15.06",
+                "c1": 660,
+                "c2": "Абонемент"
+              }
+            },
+            {
+              "id": "r6",
+              "values": {
+                "c0": "22.06",
+                "c1": 1280,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r7",
+              "values": {
+                "c0": "22.06",
+                "c1": 640,
+                "c2": "Абонемент"
+              }
+            },
+            {
+              "id": "r8",
+              "values": {
+                "c0": "29.06",
+                "c1": 1140,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r9",
+              "values": {
+                "c0": "29.06",
+                "c1": 710,
+                "c2": "Абонемент"
+              }
+            },
+            {
+              "id": "r10",
+              "values": {
+                "c0": "06.07",
+                "c1": 1010,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r11",
+              "values": {
+                "c0": "06.07",
+                "c1": 920,
+                "c2": "Абонемент"
+              }
+            },
+            {
+              "id": "r12",
+              "values": {
+                "c0": "13.07",
+                "c1": 1180,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r13",
+              "values": {
+                "c0": "13.07",
+                "c1": 850,
+                "c2": "Абонемент"
+              }
+            },
+            {
+              "id": "r14",
+              "values": {
+                "c0": "20.07",
+                "c1": 1450,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r15",
+              "values": {
+                "c0": "20.07",
+                "c1": 1020,
+                "c2": "Абонемент"
+              }
+            },
+            {
+              "id": "r16",
+              "values": {
+                "c0": "27.07",
+                "c1": 1370,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r17",
+              "values": {
+                "c0": "27.07",
+                "c1": 970,
+                "c2": "Абонемент"
+              }
+            },
+            {
+              "id": "r18",
+              "values": {
+                "c0": "03.08",
+                "c1": 1520,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r19",
+              "values": {
+                "c0": "03.08",
+                "c1": 1080,
+                "c2": "Абонемент"
+              }
+            },
+            {
+              "id": "r20",
+              "values": {
+                "c0": "10.08",
+                "c1": 1400,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r21",
+              "values": {
+                "c0": "10.08",
+                "c1": 1200,
+                "c2": "Абонемент"
+              }
+            },
+            {
+              "id": "r22",
+              "values": {
+                "c0": "17.08",
+                "c1": 1680,
+                "c2": "Разовая оплата"
+              }
+            },
+            {
+              "id": "r23",
+              "values": {
+                "c0": "17.08",
+                "c1": 1440,
+                "c2": "Абонемент"
+              }
+            }
+          ],
+          "edits": []
+        },
+        "kind": "table"
+      }
+    },
+    {
+      "id": "headline",
+      "groupId": "takeaway",
+      "type": "artifact",
+      "position": {
+        "x": 446,
+        "y": 434
+      },
+      "width": 285,
+      "height": 33,
+      "data": {
+        "title": "Вклад парка в прирост",
+        "text": "Вклад парка в прирост",
+        "textStyle": {
+          "fontSize": 20,
+          "fontFamily": "onest",
+          "bold": true,
+          "padding": 0,
+          "sizing": "fixed"
+        },
+        "kind": "text"
+      }
+    },
+    {
+      "id": "share",
+      "groupId": "takeaway",
+      "type": "artifact",
+      "position": {
+        "x": 442,
+        "y": 470
+      },
+      "width": 152,
+      "height": 78,
+      "data": {
+        "title": "67%",
+        "text": "67%",
+        "textStyle": {
+          "fontSize": 60,
+          "fontFamily": "onest",
+          "bold": true,
+          "padding": 0,
+          "sizing": "fixed"
+        },
+        "kind": "text"
+      }
+    },
+    {
+      "id": "change",
+      "groupId": "takeaway",
+      "type": "artifact",
+      "position": {
+        "x": 596,
+        "y": 490
+      },
+      "width": 115,
+      "height": 47,
+      "data": {
+        "title": "+350",
+        "text": "+350",
+        "textStyle": {
+          "textColor": "#5FE0BE",
+          "fontSize": 26,
+          "fontFamily": "onest",
+          "bold": true,
+          "padding": 0,
+          "sizing": "fixed"
+        },
+        "kind": "text"
+      }
+    },
+    {
+      "id": "detail",
+      "groupId": "takeaway",
+      "type": "artifact",
+      "position": {
+        "x": 446,
+        "y": 552
+      },
+      "width": 257,
+      "height": 66,
+      "data": {
+        "title": "Всего за неделю\n2 600 → 3 120 поездок",
+        "text": "Всего за неделю\n2 600 → 3 120 поездок",
+        "textStyle": {
+          "fontSize": 16,
+          "fontFamily": "onest",
+          "bold": false,
+          "padding": 0,
+          "sizing": "fixed"
+        },
+        "kind": "text"
+      }
+    },
+    {
+      "id": "park-question",
+      "type": "artifact",
+      "position": {
+        "x": 579,
+        "y": 16
+      },
+      "width": 191,
+      "height": 95,
+      "data": {
+        "title": "Почему такой скачок у парка?",
+        "text": "Почему такой\nскачок у парка?",
+        "shape": {
+          "type": "rectangle",
+          "rotation": 6,
+          "fill": "#F8E18B",
+          "stroke": "transparent",
+          "strokeWidth": 0,
+          "cornerRadius": 2,
+          "textColor": "#352d2b",
+          "fontSize": 19,
+          "fontFamily": "onest",
+          "textAlign": "center",
+          "verticalAlign": "middle"
+        },
+        "kind": "shape"
+      }
+    },
+    {
+      "id": "park-check",
+      "type": "artifact",
+      "position": {
+        "x": 715,
+        "y": 501
+      },
+      "width": 169,
+      "height": 109,
+      "data": {
+        "title": "Проверить афишу парка за 17–23.08",
+        "text": "Проверить\nафишу парка\nза 17–23.08",
+        "shape": {
+          "type": "rectangle",
+          "rotation": 354,
+          "fill": "#BDB3E9",
+          "stroke": "transparent",
+          "strokeWidth": 0,
+          "cornerRadius": 2,
+          "textColor": "#352d2b",
+          "fontSize": 17,
+          "fontFamily": "onest",
+          "textAlign": "center",
+          "verticalAlign": "middle"
+        },
+        "kind": "shape"
+      }
+    },
+    {
+      "id": "year",
+      "type": "artifact",
+      "position": {
+        "x": 0,
+        "y": 716
+      },
+      "width": 680,
+      "height": 636,
+      "data": {
+        "title": "Поездки за день",
+        "titleFontSize": 19,
+        "view": "chart",
+        "chart": {
+          "surface": {
+            "mode": "solid",
+            "color": "#26292D",
+            "padding": 8,
+            "radius": 8
+          },
+          "kind": "heatmap",
+          "heatmapLayout": "year",
+          "showDayNumbers": false,
+          "x": "date",
+          "y": [
+            "trips"
+          ],
+          "legend": true,
+          "showLabels": false,
+          "customPalette": {
+            "id": "mint",
+            "name": "Мята",
+            "colors": [
+              "#57D9BC"
+            ]
+          },
+          "markRules": [
+            {
+              "when": {
+                "field": "date",
+                "op": "eq",
+                "value": "2026-08-22"
+              },
+              "style": {
+                "borderColor": "#FFE488",
+                "borderWidth": 2
+              }
+            }
+          ],
+          "numberFormat": "integer"
+        },
+        "visualTable": {
+          "version": 1,
+          "columns": [
+            {
+              "id": "date",
+              "name": "Дата",
+              "type": "text"
+            },
+            {
+              "id": "trips",
+              "name": "Поездки",
+              "type": "number"
+            }
+          ],
+          "rows": [
+            {
+              "id": "d365",
+              "values": {
+                "date": "2026-01-01",
+                "trips": 67
+              }
+            },
+            {
+              "id": "d366",
+              "values": {
+                "date": "2026-01-02",
+                "trips": 65
+              }
+            },
+            {
+              "id": "d367",
+              "values": {
+                "date": "2026-01-03",
+                "trips": 109
+              }
+            },
+            {
+              "id": "d368",
+              "values": {
+                "date": "2026-01-04",
+                "trips": 103
+              }
+            },
+            {
+              "id": "d369",
+              "values": {
+                "date": "2026-01-05",
+                "trips": 54
+              }
+            },
+            {
+              "id": "d370",
+              "values": {
+                "date": "2026-01-06",
+                "trips": 52
+              }
+            },
+            {
+              "id": "d371",
+              "values": {
+                "date": "2026-01-07",
+                "trips": 66
+              }
+            },
+            {
+              "id": "d372",
+              "values": {
+                "date": "2026-01-08",
+                "trips": 53
+              }
+            },
+            {
+              "id": "d373",
+              "values": {
+                "date": "2026-01-09",
+                "trips": 77
+              }
+            },
+            {
+              "id": "d374",
+              "values": {
+                "date": "2026-01-10",
+                "trips": 83
+              }
+            },
+            {
+              "id": "d375",
+              "values": {
+                "date": "2026-01-11",
+                "trips": 68
+              }
+            },
+            {
+              "id": "d376",
+              "values": {
+                "date": "2026-01-12",
+                "trips": 50
+              }
+            },
+            {
+              "id": "d377",
+              "values": {
+                "date": "2026-01-13",
+                "trips": 56
+              }
+            },
+            {
+              "id": "d378",
+              "values": {
+                "date": "2026-01-14",
+                "trips": 52
+              }
+            },
+            {
+              "id": "d379",
+              "values": {
+                "date": "2026-01-15",
+                "trips": 48
+              }
+            },
+            {
+              "id": "d380",
+              "values": {
+                "date": "2026-01-16",
+                "trips": 49
+              }
+            },
+            {
+              "id": "d381",
+              "values": {
+                "date": "2026-01-17",
+                "trips": 107
+              }
+            },
+            {
+              "id": "d382",
+              "values": {
+                "date": "2026-01-18",
+                "trips": 69
+              }
+            },
+            {
+              "id": "d383",
+              "values": {
+                "date": "2026-01-19",
+                "trips": 39
+              }
+            },
+            {
+              "id": "d384",
+              "values": {
+                "date": "2026-01-20",
+                "trips": 42
+              }
+            },
+            {
+              "id": "d385",
+              "values": {
+                "date": "2026-01-21",
+                "trips": 20
+              }
+            },
+            {
+              "id": "d386",
+              "values": {
+                "date": "2026-01-22",
+                "trips": 52
+              }
+            },
+            {
+              "id": "d387",
+              "values": {
+                "date": "2026-01-23",
+                "trips": 65
+              }
+            },
+            {
+              "id": "d388",
+              "values": {
+                "date": "2026-01-24",
+                "trips": 86
+              }
+            },
+            {
+              "id": "d389",
+              "values": {
+                "date": "2026-01-25",
+                "trips": 31
+              }
+            },
+            {
+              "id": "d390",
+              "values": {
+                "date": "2026-01-26",
+                "trips": 41
+              }
+            },
+            {
+              "id": "d391",
+              "values": {
+                "date": "2026-01-27",
+                "trips": 35
+              }
+            },
+            {
+              "id": "d392",
+              "values": {
+                "date": "2026-01-28",
+                "trips": 22
+              }
+            },
+            {
+              "id": "d393",
+              "values": {
+                "date": "2026-01-29",
+                "trips": 53
+              }
+            },
+            {
+              "id": "d394",
+              "values": {
+                "date": "2026-01-30",
+                "trips": 65
+              }
+            },
+            {
+              "id": "d395",
+              "values": {
+                "date": "2026-01-31",
+                "trips": 83
+              }
+            },
+            {
+              "id": "d396",
+              "values": {
+                "date": "2026-02-01",
+                "trips": 74
+              }
+            },
+            {
+              "id": "d397",
+              "values": {
+                "date": "2026-02-02",
+                "trips": 32
+              }
+            },
+            {
+              "id": "d398",
+              "values": {
+                "date": "2026-02-03",
+                "trips": 48
+              }
+            },
+            {
+              "id": "d399",
+              "values": {
+                "date": "2026-02-04",
+                "trips": 59
+              }
+            },
+            {
+              "id": "d400",
+              "values": {
+                "date": "2026-02-05",
+                "trips": 41
+              }
+            },
+            {
+              "id": "d401",
+              "values": {
+                "date": "2026-02-06",
+                "trips": 49
+              }
+            },
+            {
+              "id": "d402",
+              "values": {
+                "date": "2026-02-07",
+                "trips": 81
+              }
+            },
+            {
+              "id": "d403",
+              "values": {
+                "date": "2026-02-08",
+                "trips": 68
+              }
+            },
+            {
+              "id": "d404",
+              "values": {
+                "date": "2026-02-09",
+                "trips": 45
+              }
+            },
+            {
+              "id": "d405",
+              "values": {
+                "date": "2026-02-10",
+                "trips": 56
+              }
+            },
+            {
+              "id": "d406",
+              "values": {
+                "date": "2026-02-11",
+                "trips": 50
+              }
+            },
+            {
+              "id": "d407",
+              "values": {
+                "date": "2026-02-12",
+                "trips": 66
+              }
+            },
+            {
+              "id": "d408",
+              "values": {
+                "date": "2026-02-13",
+                "trips": 56
+              }
+            },
+            {
+              "id": "d409",
+              "values": {
+                "date": "2026-02-14",
+                "trips": 99
+              }
+            },
+            {
+              "id": "d410",
+              "values": {
+                "date": "2026-02-15",
+                "trips": 95
+              }
+            },
+            {
+              "id": "d411",
+              "values": {
+                "date": "2026-02-16",
+                "trips": 23
+              }
+            },
+            {
+              "id": "d412",
+              "values": {
+                "date": "2026-02-17",
+                "trips": 61
+              }
+            },
+            {
+              "id": "d413",
+              "values": {
+                "date": "2026-02-18",
+                "trips": 51
+              }
+            },
+            {
+              "id": "d414",
+              "values": {
+                "date": "2026-02-19",
+                "trips": 49
+              }
+            },
+            {
+              "id": "d415",
+              "values": {
+                "date": "2026-02-20",
+                "trips": 59
+              }
+            },
+            {
+              "id": "d416",
+              "values": {
+                "date": "2026-02-21",
+                "trips": 88
+              }
+            },
+            {
+              "id": "d417",
+              "values": {
+                "date": "2026-02-22",
+                "trips": 110
+              }
+            },
+            {
+              "id": "d418",
+              "values": {
+                "date": "2026-02-23",
+                "trips": 60
+              }
+            },
+            {
+              "id": "d419",
+              "values": {
+                "date": "2026-02-24",
+                "trips": 65
+              }
+            },
+            {
+              "id": "d420",
+              "values": {
+                "date": "2026-02-25",
+                "trips": 59
+              }
+            },
+            {
+              "id": "d421",
+              "values": {
+                "date": "2026-02-26",
+                "trips": 57
+              }
+            },
+            {
+              "id": "d422",
+              "values": {
+                "date": "2026-02-27",
+                "trips": 100
+              }
+            },
+            {
+              "id": "d423",
+              "values": {
+                "date": "2026-02-28",
+                "trips": 138
+              }
+            },
+            {
+              "id": "d424",
+              "values": {
+                "date": "2026-03-01",
+                "trips": 120
+              }
+            },
+            {
+              "id": "d425",
+              "values": {
+                "date": "2026-03-02",
+                "trips": 65
+              }
+            },
+            {
+              "id": "d426",
+              "values": {
+                "date": "2026-03-03",
+                "trips": 66
+              }
+            },
+            {
+              "id": "d427",
+              "values": {
+                "date": "2026-03-04",
+                "trips": 96
+              }
+            },
+            {
+              "id": "d428",
+              "values": {
+                "date": "2026-03-05",
+                "trips": 68
+              }
+            },
+            {
+              "id": "d429",
+              "values": {
+                "date": "2026-03-06",
+                "trips": 81
+              }
+            },
+            {
+              "id": "d430",
+              "values": {
+                "date": "2026-03-07",
+                "trips": 132
+              }
+            },
+            {
+              "id": "d431",
+              "values": {
+                "date": "2026-03-08",
+                "trips": 151
+              }
+            },
+            {
+              "id": "d432",
+              "values": {
+                "date": "2026-03-09",
+                "trips": 60
+              }
+            },
+            {
+              "id": "d433",
+              "values": {
+                "date": "2026-03-10",
+                "trips": 86
+              }
+            },
+            {
+              "id": "d434",
+              "values": {
+                "date": "2026-03-11",
+                "trips": 98
+              }
+            },
+            {
+              "id": "d435",
+              "values": {
+                "date": "2026-03-12",
+                "trips": 110
+              }
+            },
+            {
+              "id": "d436",
+              "values": {
+                "date": "2026-03-13",
+                "trips": 115
+              }
+            },
+            {
+              "id": "d437",
+              "values": {
+                "date": "2026-03-14",
+                "trips": 156
+              }
+            },
+            {
+              "id": "d438",
+              "values": {
+                "date": "2026-03-15",
+                "trips": 69
+              }
+            },
+            {
+              "id": "d439",
+              "values": {
+                "date": "2026-03-16",
+                "trips": 40
+              }
+            },
+            {
+              "id": "d440",
+              "values": {
+                "date": "2026-03-17",
+                "trips": 84
+              }
+            },
+            {
+              "id": "d441",
+              "values": {
+                "date": "2026-03-18",
+                "trips": 43
+              }
+            },
+            {
+              "id": "d442",
+              "values": {
+                "date": "2026-03-19",
+                "trips": 90
+              }
+            },
+            {
+              "id": "d443",
+              "values": {
+                "date": "2026-03-20",
+                "trips": 145
+              }
+            },
+            {
+              "id": "d444",
+              "values": {
+                "date": "2026-03-21",
+                "trips": 183
+              }
+            },
+            {
+              "id": "d445",
+              "values": {
+                "date": "2026-03-22",
+                "trips": 77
+              }
+            },
+            {
+              "id": "d446",
+              "values": {
+                "date": "2026-03-23",
+                "trips": 100
+              }
+            },
+            {
+              "id": "d447",
+              "values": {
+                "date": "2026-03-24",
+                "trips": 90
+              }
+            },
+            {
+              "id": "d448",
+              "values": {
+                "date": "2026-03-25",
+                "trips": 107
+              }
+            },
+            {
+              "id": "d449",
+              "values": {
+                "date": "2026-03-26",
+                "trips": 134
+              }
+            },
+            {
+              "id": "d450",
+              "values": {
+                "date": "2026-03-27",
+                "trips": 166
+              }
+            },
+            {
+              "id": "d451",
+              "values": {
+                "date": "2026-03-28",
+                "trips": 216
+              }
+            },
+            {
+              "id": "d452",
+              "values": {
+                "date": "2026-03-29",
+                "trips": 198
+              }
+            },
+            {
+              "id": "d453",
+              "values": {
+                "date": "2026-03-30",
+                "trips": 90
+              }
+            },
+            {
+              "id": "d454",
+              "values": {
+                "date": "2026-03-31",
+                "trips": 127
+              }
+            },
+            {
+              "id": "d455",
+              "values": {
+                "date": "2026-04-01",
+                "trips": 159
+              }
+            },
+            {
+              "id": "d456",
+              "values": {
+                "date": "2026-04-02",
+                "trips": 71
+              }
+            },
+            {
+              "id": "d457",
+              "values": {
+                "date": "2026-04-03",
+                "trips": 163
+              }
+            },
+            {
+              "id": "d458",
+              "values": {
+                "date": "2026-04-04",
+                "trips": 284
+              }
+            },
+            {
+              "id": "d459",
+              "values": {
+                "date": "2026-04-05",
+                "trips": 229
+              }
+            },
+            {
+              "id": "d460",
+              "values": {
+                "date": "2026-04-06",
+                "trips": 127
+              }
+            },
+            {
+              "id": "d461",
+              "values": {
+                "date": "2026-04-07",
+                "trips": 150
+              }
+            },
+            {
+              "id": "d462",
+              "values": {
+                "date": "2026-04-08",
+                "trips": 129
+              }
+            },
+            {
+              "id": "d463",
+              "values": {
+                "date": "2026-04-09",
+                "trips": 146
+              }
+            },
+            {
+              "id": "d464",
+              "values": {
+                "date": "2026-04-10",
+                "trips": 158
+              }
+            },
+            {
+              "id": "d465",
+              "values": {
+                "date": "2026-04-11",
+                "trips": 113
+              }
+            },
+            {
+              "id": "d466",
+              "values": {
+                "date": "2026-04-12",
+                "trips": 228
+              }
+            },
+            {
+              "id": "d467",
+              "values": {
+                "date": "2026-04-13",
+                "trips": 158
+              }
+            },
+            {
+              "id": "d468",
+              "values": {
+                "date": "2026-04-14",
+                "trips": 127
+              }
+            },
+            {
+              "id": "d469",
+              "values": {
+                "date": "2026-04-15",
+                "trips": 176
+              }
+            },
+            {
+              "id": "d470",
+              "values": {
+                "date": "2026-04-16",
+                "trips": 139
+              }
+            },
+            {
+              "id": "d471",
+              "values": {
+                "date": "2026-04-17",
+                "trips": 104
+              }
+            },
+            {
+              "id": "d472",
+              "values": {
+                "date": "2026-04-18",
+                "trips": 369
+              }
+            },
+            {
+              "id": "d473",
+              "values": {
+                "date": "2026-04-19",
+                "trips": 252
+              }
+            },
+            {
+              "id": "d474",
+              "values": {
+                "date": "2026-04-20",
+                "trips": 132
+              }
+            },
+            {
+              "id": "d475",
+              "values": {
+                "date": "2026-04-21",
+                "trips": 82
+              }
+            },
+            {
+              "id": "d476",
+              "values": {
+                "date": "2026-04-22",
+                "trips": 182
+              }
+            },
+            {
+              "id": "d477",
+              "values": {
+                "date": "2026-04-23",
+                "trips": 93
+              }
+            },
+            {
+              "id": "d478",
+              "values": {
+                "date": "2026-04-24",
+                "trips": 96
+              }
+            },
+            {
+              "id": "d479",
+              "values": {
+                "date": "2026-04-25",
+                "trips": 420
+              }
+            },
+            {
+              "id": "d480",
+              "values": {
+                "date": "2026-04-26",
+                "trips": 335
+              }
+            },
+            {
+              "id": "d481",
+              "values": {
+                "date": "2026-04-27",
+                "trips": 134
+              }
+            },
+            {
+              "id": "d482",
+              "values": {
+                "date": "2026-04-28",
+                "trips": 176
+              }
+            },
+            {
+              "id": "d483",
+              "values": {
+                "date": "2026-04-29",
+                "trips": 169
+              }
+            },
+            {
+              "id": "d484",
+              "values": {
+                "date": "2026-04-30",
+                "trips": 239
+              }
+            },
+            {
+              "id": "d485",
+              "values": {
+                "date": "2026-05-01",
+                "trips": 227
+              }
+            },
+            {
+              "id": "d486",
+              "values": {
+                "date": "2026-05-02",
+                "trips": 383
+              }
+            },
+            {
+              "id": "d487",
+              "values": {
+                "date": "2026-05-03",
+                "trips": 302
+              }
+            },
+            {
+              "id": "d488",
+              "values": {
+                "date": "2026-05-04",
+                "trips": 146
+              }
+            },
+            {
+              "id": "d489",
+              "values": {
+                "date": "2026-05-05",
+                "trips": 213
+              }
+            },
+            {
+              "id": "d490",
+              "values": {
+                "date": "2026-05-06",
+                "trips": 223
+              }
+            },
+            {
+              "id": "d491",
+              "values": {
+                "date": "2026-05-07",
+                "trips": 84
+              }
+            },
+            {
+              "id": "d492",
+              "values": {
+                "date": "2026-05-08",
+                "trips": 309
+              }
+            },
+            {
+              "id": "d493",
+              "values": {
+                "date": "2026-05-09",
+                "trips": 380
+              }
+            },
+            {
+              "id": "d494",
+              "values": {
+                "date": "2026-05-10",
+                "trips": 316
+              }
+            },
+            {
+              "id": "d495",
+              "values": {
+                "date": "2026-05-11",
+                "trips": 178
+              }
+            },
+            {
+              "id": "d496",
+              "values": {
+                "date": "2026-05-12",
+                "trips": 100
+              }
+            },
+            {
+              "id": "d497",
+              "values": {
+                "date": "2026-05-13",
+                "trips": 203
+              }
+            },
+            {
+              "id": "d498",
+              "values": {
+                "date": "2026-05-14",
+                "trips": 220
+              }
+            },
+            {
+              "id": "d499",
+              "values": {
+                "date": "2026-05-15",
+                "trips": 114
+              }
+            },
+            {
+              "id": "d500",
+              "values": {
+                "date": "2026-05-16",
+                "trips": 476
+              }
+            },
+            {
+              "id": "d501",
+              "values": {
+                "date": "2026-05-17",
+                "trips": 413
+              }
+            },
+            {
+              "id": "d502",
+              "values": {
+                "date": "2026-05-18",
+                "trips": 72
+              }
+            },
+            {
+              "id": "d503",
+              "values": {
+                "date": "2026-05-19",
+                "trips": 268
+              }
+            },
+            {
+              "id": "d504",
+              "values": {
+                "date": "2026-05-20",
+                "trips": 252
+              }
+            },
+            {
+              "id": "d505",
+              "values": {
+                "date": "2026-05-21",
+                "trips": 316
+              }
+            },
+            {
+              "id": "d506",
+              "values": {
+                "date": "2026-05-22",
+                "trips": 348
+              }
+            },
+            {
+              "id": "d507",
+              "values": {
+                "date": "2026-05-23",
+                "trips": 382
+              }
+            },
+            {
+              "id": "d508",
+              "values": {
+                "date": "2026-05-24",
+                "trips": 397
+              }
+            },
+            {
+              "id": "d509",
+              "values": {
+                "date": "2026-05-25",
+                "trips": 179
+              }
+            },
+            {
+              "id": "d510",
+              "values": {
+                "date": "2026-05-26",
+                "trips": 248
+              }
+            },
+            {
+              "id": "d511",
+              "values": {
+                "date": "2026-05-27",
+                "trips": 262
+              }
+            },
+            {
+              "id": "d512",
+              "values": {
+                "date": "2026-05-28",
+                "trips": 284
+              }
+            },
+            {
+              "id": "d513",
+              "values": {
+                "date": "2026-05-29",
+                "trips": 263
+              }
+            },
+            {
+              "id": "d514",
+              "values": {
+                "date": "2026-05-30",
+                "trips": 545
+              }
+            },
+            {
+              "id": "d515",
+              "values": {
+                "date": "2026-05-31",
+                "trips": 398
+              }
+            },
+            {
+              "id": "d516",
+              "values": {
+                "date": "2026-06-01",
+                "trips": 112
+              }
+            },
+            {
+              "id": "d517",
+              "values": {
+                "date": "2026-06-02",
+                "trips": 140
+              }
+            },
+            {
+              "id": "d518",
+              "values": {
+                "date": "2026-06-03",
+                "trips": 168
+              }
+            },
+            {
+              "id": "d519",
+              "values": {
+                "date": "2026-06-04",
+                "trips": 154
+              }
+            },
+            {
+              "id": "d520",
+              "values": {
+                "date": "2026-06-05",
+                "trips": 196
+              }
+            },
+            {
+              "id": "d521",
+              "values": {
+                "date": "2026-06-06",
+                "trips": 336
+              }
+            },
+            {
+              "id": "d522",
+              "values": {
+                "date": "2026-06-07",
+                "trips": 294
+              }
+            },
+            {
+              "id": "d523",
+              "values": {
+                "date": "2026-06-08",
+                "trips": 111
+              }
+            },
+            {
+              "id": "d524",
+              "values": {
+                "date": "2026-06-09",
+                "trips": 139
+              }
+            },
+            {
+              "id": "d525",
+              "values": {
+                "date": "2026-06-10",
+                "trips": 167
+              }
+            },
+            {
+              "id": "d526",
+              "values": {
+                "date": "2026-06-11",
+                "trips": 153
+              }
+            },
+            {
+              "id": "d527",
+              "values": {
+                "date": "2026-06-12",
+                "trips": 195
+              }
+            },
+            {
+              "id": "d528",
+              "values": {
+                "date": "2026-06-13",
+                "trips": 333
+              }
+            },
+            {
+              "id": "d529",
+              "values": {
+                "date": "2026-06-14",
+                "trips": 292
+              }
+            },
+            {
+              "id": "d530",
+              "values": {
+                "date": "2026-06-15",
+                "trips": 130
+              }
+            },
+            {
+              "id": "d531",
+              "values": {
+                "date": "2026-06-16",
+                "trips": 163
+              }
+            },
+            {
+              "id": "d532",
+              "values": {
+                "date": "2026-06-17",
+                "trips": 196
+              }
+            },
+            {
+              "id": "d533",
+              "values": {
+                "date": "2026-06-18",
+                "trips": 179
+              }
+            },
+            {
+              "id": "d534",
+              "values": {
+                "date": "2026-06-19",
+                "trips": 229
+              }
+            },
+            {
+              "id": "d535",
+              "values": {
+                "date": "2026-06-20",
+                "trips": 391
+              }
+            },
+            {
+              "id": "d536",
+              "values": {
+                "date": "2026-06-21",
+                "trips": 342
+              }
+            },
+            {
+              "id": "d537",
+              "values": {
+                "date": "2026-06-22",
+                "trips": 154
+              }
+            },
+            {
+              "id": "d538",
+              "values": {
+                "date": "2026-06-23",
+                "trips": 192
+              }
+            },
+            {
+              "id": "d539",
+              "values": {
+                "date": "2026-06-24",
+                "trips": 230
+              }
+            },
+            {
+              "id": "d540",
+              "values": {
+                "date": "2026-06-25",
+                "trips": 211
+              }
+            },
+            {
+              "id": "d541",
+              "values": {
+                "date": "2026-06-26",
+                "trips": 269
+              }
+            },
+            {
+              "id": "d542",
+              "values": {
+                "date": "2026-06-27",
+                "trips": 461
+              }
+            },
+            {
+              "id": "d543",
+              "values": {
+                "date": "2026-06-28",
+                "trips": 403
+              }
+            },
+            {
+              "id": "d544",
+              "values": {
+                "date": "2026-06-29",
+                "trips": 148
+              }
+            },
+            {
+              "id": "d545",
+              "values": {
+                "date": "2026-06-30",
+                "trips": 185
+              }
+            },
+            {
+              "id": "d546",
+              "values": {
+                "date": "2026-07-01",
+                "trips": 222
+              }
+            },
+            {
+              "id": "d547",
+              "values": {
+                "date": "2026-07-02",
+                "trips": 204
+              }
+            },
+            {
+              "id": "d548",
+              "values": {
+                "date": "2026-07-03",
+                "trips": 259
+              }
+            },
+            {
+              "id": "d549",
+              "values": {
+                "date": "2026-07-04",
+                "trips": 444
+              }
+            },
+            {
+              "id": "d550",
+              "values": {
+                "date": "2026-07-05",
+                "trips": 388
+              }
+            },
+            {
+              "id": "d551",
+              "values": {
+                "date": "2026-07-06",
+                "trips": 154
+              }
+            },
+            {
+              "id": "d552",
+              "values": {
+                "date": "2026-07-07",
+                "trips": 193
+              }
+            },
+            {
+              "id": "d553",
+              "values": {
+                "date": "2026-07-08",
+                "trips": 232
+              }
+            },
+            {
+              "id": "d554",
+              "values": {
+                "date": "2026-07-09",
+                "trips": 212
+              }
+            },
+            {
+              "id": "d555",
+              "values": {
+                "date": "2026-07-10",
+                "trips": 271
+              }
+            },
+            {
+              "id": "d556",
+              "values": {
+                "date": "2026-07-11",
+                "trips": 463
+              }
+            },
+            {
+              "id": "d557",
+              "values": {
+                "date": "2026-07-12",
+                "trips": 405
+              }
+            },
+            {
+              "id": "d558",
+              "values": {
+                "date": "2026-07-13",
+                "trips": 162
+              }
+            },
+            {
+              "id": "d559",
+              "values": {
+                "date": "2026-07-14",
+                "trips": 203
+              }
+            },
+            {
+              "id": "d560",
+              "values": {
+                "date": "2026-07-15",
+                "trips": 244
+              }
+            },
+            {
+              "id": "d561",
+              "values": {
+                "date": "2026-07-16",
+                "trips": 223
+              }
+            },
+            {
+              "id": "d562",
+              "values": {
+                "date": "2026-07-17",
+                "trips": 285
+              }
+            },
+            {
+              "id": "d563",
+              "values": {
+                "date": "2026-07-18",
+                "trips": 487
+              }
+            },
+            {
+              "id": "d564",
+              "values": {
+                "date": "2026-07-19",
+                "trips": 426
+              }
+            },
+            {
+              "id": "d565",
+              "values": {
+                "date": "2026-07-20",
+                "trips": 198
+              }
+            },
+            {
+              "id": "d566",
+              "values": {
+                "date": "2026-07-21",
+                "trips": 247
+              }
+            },
+            {
+              "id": "d567",
+              "values": {
+                "date": "2026-07-22",
+                "trips": 296
+              }
+            },
+            {
+              "id": "d568",
+              "values": {
+                "date": "2026-07-23",
+                "trips": 272
+              }
+            },
+            {
+              "id": "d569",
+              "values": {
+                "date": "2026-07-24",
+                "trips": 346
+              }
+            },
+            {
+              "id": "d570",
+              "values": {
+                "date": "2026-07-25",
+                "trips": 592
+              }
+            },
+            {
+              "id": "d571",
+              "values": {
+                "date": "2026-07-26",
+                "trips": 519
+              }
+            },
+            {
+              "id": "d572",
+              "values": {
+                "date": "2026-07-27",
+                "trips": 187
+              }
+            },
+            {
+              "id": "d573",
+              "values": {
+                "date": "2026-07-28",
+                "trips": 234
+              }
+            },
+            {
+              "id": "d574",
+              "values": {
+                "date": "2026-07-29",
+                "trips": 281
+              }
+            },
+            {
+              "id": "d575",
+              "values": {
+                "date": "2026-07-30",
+                "trips": 257
+              }
+            },
+            {
+              "id": "d576",
+              "values": {
+                "date": "2026-07-31",
+                "trips": 328
+              }
+            },
+            {
+              "id": "d577",
+              "values": {
+                "date": "2026-08-01",
+                "trips": 562
+              }
+            },
+            {
+              "id": "d578",
+              "values": {
+                "date": "2026-08-02",
+                "trips": 491
+              }
+            },
+            {
+              "id": "d579",
+              "values": {
+                "date": "2026-08-03",
+                "trips": 208
+              }
+            },
+            {
+              "id": "d580",
+              "values": {
+                "date": "2026-08-04",
+                "trips": 260
+              }
+            },
+            {
+              "id": "d581",
+              "values": {
+                "date": "2026-08-05",
+                "trips": 312
+              }
+            },
+            {
+              "id": "d582",
+              "values": {
+                "date": "2026-08-06",
+                "trips": 286
+              }
+            },
+            {
+              "id": "d583",
+              "values": {
+                "date": "2026-08-07",
+                "trips": 364
+              }
+            },
+            {
+              "id": "d584",
+              "values": {
+                "date": "2026-08-08",
+                "trips": 624
+              }
+            },
+            {
+              "id": "d585",
+              "values": {
+                "date": "2026-08-09",
+                "trips": 546
+              }
+            },
+            {
+              "id": "d586",
+              "values": {
+                "date": "2026-08-10",
+                "trips": 208
+              }
+            },
+            {
+              "id": "d587",
+              "values": {
+                "date": "2026-08-11",
+                "trips": 260
+              }
+            },
+            {
+              "id": "d588",
+              "values": {
+                "date": "2026-08-12",
+                "trips": 312
+              }
+            },
+            {
+              "id": "d589",
+              "values": {
+                "date": "2026-08-13",
+                "trips": 286
+              }
+            },
+            {
+              "id": "d590",
+              "values": {
+                "date": "2026-08-14",
+                "trips": 364
+              }
+            },
+            {
+              "id": "d591",
+              "values": {
+                "date": "2026-08-15",
+                "trips": 624
+              }
+            },
+            {
+              "id": "d592",
+              "values": {
+                "date": "2026-08-16",
+                "trips": 546
+              }
+            },
+            {
+              "id": "d593",
+              "values": {
+                "date": "2026-08-17",
+                "trips": 250
+              }
+            },
+            {
+              "id": "d594",
+              "values": {
+                "date": "2026-08-18",
+                "trips": 312
+              }
+            },
+            {
+              "id": "d595",
+              "values": {
+                "date": "2026-08-19",
+                "trips": 374
+              }
+            },
+            {
+              "id": "d596",
+              "values": {
+                "date": "2026-08-20",
+                "trips": 343
+              }
+            },
+            {
+              "id": "d597",
+              "values": {
+                "date": "2026-08-21",
+                "trips": 437
+              }
+            },
+            {
+              "id": "d598",
+              "values": {
+                "date": "2026-08-22",
+                "trips": 749
+              }
+            },
+            {
+              "id": "d599",
+              "values": {
+                "date": "2026-08-23",
+                "trips": 655
+              }
+            },
+            {
+              "id": "d600",
+              "values": {
+                "date": "2026-08-24",
+                "trips": 128
+              }
+            },
+            {
+              "id": "d601",
+              "values": {
+                "date": "2026-08-25",
+                "trips": 390
+              }
+            },
+            {
+              "id": "d602",
+              "values": {
+                "date": "2026-08-26",
+                "trips": 397
+              }
+            },
+            {
+              "id": "d603",
+              "values": {
+                "date": "2026-08-27",
+                "trips": 343
+              }
+            },
+            {
+              "id": "d604",
+              "values": {
+                "date": "2026-08-28",
+                "trips": 351
+              }
+            },
+            {
+              "id": "d605",
+              "values": {
+                "date": "2026-08-29",
+                "trips": 714
+              }
+            },
+            {
+              "id": "d606",
+              "values": {
+                "date": "2026-08-30",
+                "trips": 522
+              }
+            },
+            {
+              "id": "d607",
+              "values": {
+                "date": "2026-08-31",
+                "trips": 250
+              }
+            },
+            {
+              "id": "d608",
+              "values": {
+                "date": "2026-09-01",
+                "trips": 115
+              }
+            },
+            {
+              "id": "d609",
+              "values": {
+                "date": "2026-09-02",
+                "trips": 404
+              }
+            },
+            {
+              "id": "d610",
+              "values": {
+                "date": "2026-09-03",
+                "trips": 264
+              }
+            },
+            {
+              "id": "d611",
+              "values": {
+                "date": "2026-09-04",
+                "trips": 184
+              }
+            },
+            {
+              "id": "d612",
+              "values": {
+                "date": "2026-09-05",
+                "trips": 538
+              }
+            },
+            {
+              "id": "d613",
+              "values": {
+                "date": "2026-09-06",
+                "trips": 600
+              }
+            },
+            {
+              "id": "d614",
+              "values": {
+                "date": "2026-09-07",
+                "trips": 102
+              }
+            },
+            {
+              "id": "d615",
+              "values": {
+                "date": "2026-09-08",
+                "trips": 302
+              }
+            },
+            {
+              "id": "d616",
+              "values": {
+                "date": "2026-09-09",
+                "trips": 107
+              }
+            },
+            {
+              "id": "d617",
+              "values": {
+                "date": "2026-09-10",
+                "trips": 254
+              }
+            },
+            {
+              "id": "d618",
+              "values": {
+                "date": "2026-09-11",
+                "trips": 392
+              }
+            },
+            {
+              "id": "d619",
+              "values": {
+                "date": "2026-09-12",
+                "trips": 490
+              }
+            },
+            {
+              "id": "d620",
+              "values": {
+                "date": "2026-09-13",
+                "trips": 159
+              }
+            },
+            {
+              "id": "d621",
+              "values": {
+                "date": "2026-09-14",
+                "trips": 200
+              }
+            },
+            {
+              "id": "d622",
+              "values": {
+                "date": "2026-09-15",
+                "trips": 345
+              }
+            },
+            {
+              "id": "d623",
+              "values": {
+                "date": "2026-09-16",
+                "trips": 294
+              }
+            },
+            {
+              "id": "d624",
+              "values": {
+                "date": "2026-09-17",
+                "trips": 284
+              }
+            },
+            {
+              "id": "d625",
+              "values": {
+                "date": "2026-09-18",
+                "trips": 281
+              }
+            },
+            {
+              "id": "d626",
+              "values": {
+                "date": "2026-09-19",
+                "trips": 425
+              }
+            },
+            {
+              "id": "d627",
+              "values": {
+                "date": "2026-09-20",
+                "trips": 507
+              }
+            },
+            {
+              "id": "d628",
+              "values": {
+                "date": "2026-09-21",
+                "trips": 226
+              }
+            },
+            {
+              "id": "d629",
+              "values": {
+                "date": "2026-09-22",
+                "trips": 323
+              }
+            },
+            {
+              "id": "d630",
+              "values": {
+                "date": "2026-09-23",
+                "trips": 236
+              }
+            },
+            {
+              "id": "d631",
+              "values": {
+                "date": "2026-09-24",
+                "trips": 244
+              }
+            },
+            {
+              "id": "d632",
+              "values": {
+                "date": "2026-09-25",
+                "trips": 336
+              }
+            },
+            {
+              "id": "d633",
+              "values": {
+                "date": "2026-09-26",
+                "trips": 560
+              }
+            },
+            {
+              "id": "d634",
+              "values": {
+                "date": "2026-09-27",
+                "trips": 351
+              }
+            },
+            {
+              "id": "d635",
+              "values": {
+                "date": "2026-09-28",
+                "trips": 256
+              }
+            },
+            {
+              "id": "d636",
+              "values": {
+                "date": "2026-09-29",
+                "trips": 241
+              }
+            },
+            {
+              "id": "d637",
+              "values": {
+                "date": "2026-09-30",
+                "trips": 275
+              }
+            },
+            {
+              "id": "d638",
+              "values": {
+                "date": "2026-10-01",
+                "trips": 244
+              }
+            },
+            {
+              "id": "d639",
+              "values": {
+                "date": "2026-10-02",
+                "trips": 340
+              }
+            },
+            {
+              "id": "d640",
+              "values": {
+                "date": "2026-10-03",
+                "trips": 405
+              }
+            },
+            {
+              "id": "d641",
+              "values": {
+                "date": "2026-10-04",
+                "trips": 200
+              }
+            },
+            {
+              "id": "d642",
+              "values": {
+                "date": "2026-10-05",
+                "trips": 169
+              }
+            },
+            {
+              "id": "d643",
+              "values": {
+                "date": "2026-10-06",
+                "trips": 295
+              }
+            },
+            {
+              "id": "d644",
+              "values": {
+                "date": "2026-10-07",
+                "trips": 222
+              }
+            },
+            {
+              "id": "d645",
+              "values": {
+                "date": "2026-10-08",
+                "trips": 292
+              }
+            },
+            {
+              "id": "d646",
+              "values": {
+                "date": "2026-10-09",
+                "trips": 338
+              }
+            },
+            {
+              "id": "d647",
+              "values": {
+                "date": "2026-10-10",
+                "trips": 171
+              }
+            },
+            {
+              "id": "d648",
+              "values": {
+                "date": "2026-10-11",
+                "trips": 404
+              }
+            },
+            {
+              "id": "d649",
+              "values": {
+                "date": "2026-10-12",
+                "trips": 216
+              }
+            },
+            {
+              "id": "d650",
+              "values": {
+                "date": "2026-10-13",
+                "trips": 203
+              }
+            },
+            {
+              "id": "d651",
+              "values": {
+                "date": "2026-10-14",
+                "trips": 202
+              }
+            },
+            {
+              "id": "d652",
+              "values": {
+                "date": "2026-10-15",
+                "trips": 263
+              }
+            },
+            {
+              "id": "d653",
+              "values": {
+                "date": "2026-10-16",
+                "trips": 258
+              }
+            },
+            {
+              "id": "d654",
+              "values": {
+                "date": "2026-10-17",
+                "trips": 477
+              }
+            },
+            {
+              "id": "d655",
+              "values": {
+                "date": "2026-10-18",
+                "trips": 381
+              }
+            },
+            {
+              "id": "d656",
+              "values": {
+                "date": "2026-10-19",
+                "trips": 152
+              }
+            },
+            {
+              "id": "d657",
+              "values": {
+                "date": "2026-10-20",
+                "trips": 237
+              }
+            },
+            {
+              "id": "d658",
+              "values": {
+                "date": "2026-10-21",
+                "trips": 204
+              }
+            },
+            {
+              "id": "d659",
+              "values": {
+                "date": "2026-10-22",
+                "trips": 173
+              }
+            },
+            {
+              "id": "d660",
+              "values": {
+                "date": "2026-10-23",
+                "trips": 242
+              }
+            },
+            {
+              "id": "d661",
+              "values": {
+                "date": "2026-10-24",
+                "trips": 171
+              }
+            },
+            {
+              "id": "d662",
+              "values": {
+                "date": "2026-10-25",
+                "trips": 354
+              }
+            },
+            {
+              "id": "d663",
+              "values": {
+                "date": "2026-10-26",
+                "trips": 160
+              }
+            },
+            {
+              "id": "d664",
+              "values": {
+                "date": "2026-10-27",
+                "trips": 232
+              }
+            },
+            {
+              "id": "d665",
+              "values": {
+                "date": "2026-10-28",
+                "trips": 176
+              }
+            },
+            {
+              "id": "d666",
+              "values": {
+                "date": "2026-10-29",
+                "trips": 84
+              }
+            },
+            {
+              "id": "d667",
+              "values": {
+                "date": "2026-10-30",
+                "trips": 263
+              }
+            },
+            {
+              "id": "d668",
+              "values": {
+                "date": "2026-10-31",
+                "trips": 296
+              }
+            },
+            {
+              "id": "d669",
+              "values": {
+                "date": "2026-11-01",
+                "trips": 111
+              }
+            },
+            {
+              "id": "d670",
+              "values": {
+                "date": "2026-11-02",
+                "trips": 126
+              }
+            },
+            {
+              "id": "d671",
+              "values": {
+                "date": "2026-11-03",
+                "trips": 199
+              }
+            },
+            {
+              "id": "d672",
+              "values": {
+                "date": "2026-11-04",
+                "trips": 68
+              }
+            },
+            {
+              "id": "d673",
+              "values": {
+                "date": "2026-11-05",
+                "trips": 222
+              }
+            },
+            {
+              "id": "d674",
+              "values": {
+                "date": "2026-11-06",
+                "trips": 219
+              }
+            },
+            {
+              "id": "d675",
+              "values": {
+                "date": "2026-11-07",
+                "trips": 142
+              }
+            },
+            {
+              "id": "d676",
+              "values": {
+                "date": "2026-11-08",
+                "trips": 217
+              }
+            },
+            {
+              "id": "d677",
+              "values": {
+                "date": "2026-11-09",
+                "trips": 125
+              }
+            },
+            {
+              "id": "d678",
+              "values": {
+                "date": "2026-11-10",
+                "trips": 159
+              }
+            },
+            {
+              "id": "d679",
+              "values": {
+                "date": "2026-11-11",
+                "trips": 144
+              }
+            },
+            {
+              "id": "d680",
+              "values": {
+                "date": "2026-11-12",
+                "trips": 191
+              }
+            },
+            {
+              "id": "d681",
+              "values": {
+                "date": "2026-11-13",
+                "trips": 221
+              }
+            },
+            {
+              "id": "d682",
+              "values": {
+                "date": "2026-11-14",
+                "trips": 241
+              }
+            },
+            {
+              "id": "d683",
+              "values": {
+                "date": "2026-11-15",
+                "trips": 107
+              }
+            },
+            {
+              "id": "d684",
+              "values": {
+                "date": "2026-11-16",
+                "trips": 114
+              }
+            },
+            {
+              "id": "d685",
+              "values": {
+                "date": "2026-11-17",
+                "trips": 134
+              }
+            },
+            {
+              "id": "d686",
+              "values": {
+                "date": "2026-11-18",
+                "trips": 159
+              }
+            },
+            {
+              "id": "d687",
+              "values": {
+                "date": "2026-11-19",
+                "trips": 129
+              }
+            },
+            {
+              "id": "d688",
+              "values": {
+                "date": "2026-11-20",
+                "trips": 186
+              }
+            },
+            {
+              "id": "d689",
+              "values": {
+                "date": "2026-11-21",
+                "trips": 280
+              }
+            },
+            {
+              "id": "d690",
+              "values": {
+                "date": "2026-11-22",
+                "trips": 238
+              }
+            },
+            {
+              "id": "d691",
+              "values": {
+                "date": "2026-11-23",
+                "trips": 103
+              }
+            },
+            {
+              "id": "d692",
+              "values": {
+                "date": "2026-11-24",
+                "trips": 57
+              }
+            },
+            {
+              "id": "d693",
+              "values": {
+                "date": "2026-11-25",
+                "trips": 59
+              }
+            },
+            {
+              "id": "d694",
+              "values": {
+                "date": "2026-11-26",
+                "trips": 140
+              }
+            },
+            {
+              "id": "d695",
+              "values": {
+                "date": "2026-11-27",
+                "trips": 67
+              }
+            },
+            {
+              "id": "d696",
+              "values": {
+                "date": "2026-11-28",
+                "trips": 237
+              }
+            },
+            {
+              "id": "d697",
+              "values": {
+                "date": "2026-11-29",
+                "trips": 189
+              }
+            },
+            {
+              "id": "d698",
+              "values": {
+                "date": "2026-11-30",
+                "trips": 86
+              }
+            },
+            {
+              "id": "d699",
+              "values": {
+                "date": "2026-12-01",
+                "trips": 124
+              }
+            },
+            {
+              "id": "d700",
+              "values": {
+                "date": "2026-12-02",
+                "trips": 137
+              }
+            },
+            {
+              "id": "d701",
+              "values": {
+                "date": "2026-12-03",
+                "trips": 109
+              }
+            },
+            {
+              "id": "d702",
+              "values": {
+                "date": "2026-12-04",
+                "trips": 114
+              }
+            },
+            {
+              "id": "d703",
+              "values": {
+                "date": "2026-12-05",
+                "trips": 222
+              }
+            },
+            {
+              "id": "d704",
+              "values": {
+                "date": "2026-12-06",
+                "trips": 186
+              }
+            },
+            {
+              "id": "d705",
+              "values": {
+                "date": "2026-12-07",
+                "trips": 95
+              }
+            },
+            {
+              "id": "d706",
+              "values": {
+                "date": "2026-12-08",
+                "trips": 115
+              }
+            },
+            {
+              "id": "d707",
+              "values": {
+                "date": "2026-12-09",
+                "trips": 40
+              }
+            },
+            {
+              "id": "d708",
+              "values": {
+                "date": "2026-12-10",
+                "trips": 82
+              }
+            },
+            {
+              "id": "d709",
+              "values": {
+                "date": "2026-12-11",
+                "trips": 121
+              }
+            },
+            {
+              "id": "d710",
+              "values": {
+                "date": "2026-12-12",
+                "trips": 155
+              }
+            },
+            {
+              "id": "d711",
+              "values": {
+                "date": "2026-12-13",
+                "trips": 145
+              }
+            },
+            {
+              "id": "d712",
+              "values": {
+                "date": "2026-12-14",
+                "trips": 87
+              }
+            },
+            {
+              "id": "d713",
+              "values": {
+                "date": "2026-12-15",
+                "trips": 94
+              }
+            },
+            {
+              "id": "d714",
+              "values": {
+                "date": "2026-12-16",
+                "trips": 83
+              }
+            },
+            {
+              "id": "d715",
+              "values": {
+                "date": "2026-12-17",
+                "trips": 91
+              }
+            },
+            {
+              "id": "d716",
+              "values": {
+                "date": "2026-12-18",
+                "trips": 98
+              }
+            },
+            {
+              "id": "d717",
+              "values": {
+                "date": "2026-12-19",
+                "trips": 153
+              }
+            },
+            {
+              "id": "d718",
+              "values": {
+                "date": "2026-12-20",
+                "trips": 42
+              }
+            },
+            {
+              "id": "d719",
+              "values": {
+                "date": "2026-12-21",
+                "trips": 29
+              }
+            },
+            {
+              "id": "d720",
+              "values": {
+                "date": "2026-12-22",
+                "trips": 73
+              }
+            },
+            {
+              "id": "d721",
+              "values": {
+                "date": "2026-12-23",
+                "trips": 71
+              }
+            },
+            {
+              "id": "d722",
+              "values": {
+                "date": "2026-12-24",
+                "trips": 69
+              }
+            },
+            {
+              "id": "d723",
+              "values": {
+                "date": "2026-12-25",
+                "trips": 93
+              }
+            },
+            {
+              "id": "d724",
+              "values": {
+                "date": "2026-12-26",
+                "trips": 135
+              }
+            },
+            {
+              "id": "d725",
+              "values": {
+                "date": "2026-12-27",
+                "trips": 115
+              }
+            },
+            {
+              "id": "d726",
+              "values": {
+                "date": "2026-12-28",
+                "trips": 55
+              }
+            },
+            {
+              "id": "d727",
+              "values": {
+                "date": "2026-12-29",
+                "trips": 58
+              }
+            },
+            {
+              "id": "d728",
+              "values": {
+                "date": "2026-12-30",
+                "trips": 71
+              }
+            },
+            {
+              "id": "d729",
+              "values": {
+                "date": "2026-12-31",
+                "trips": 66
+              }
+            }
+          ],
+          "edits": []
+        },
+        "kind": "table"
+      }
+    },
+    {
+      "id": "year-headline",
+      "groupId": "takeaway",
+      "type": "artifact",
+      "position": {
+        "x": 716,
+        "y": 802
+      },
+      "width": 180,
+      "height": 34,
+      "data": {
+        "title": "Пик года",
+        "text": "Пик года",
+        "textStyle": {
+          "fontSize": 21,
+          "fontFamily": "onest",
+          "bold": true,
+          "padding": 0,
+          "sizing": "fixed"
+        },
+        "kind": "text"
+      }
+    },
+    {
+      "id": "year-peak",
+      "groupId": "takeaway",
+      "type": "artifact",
+      "position": {
+        "x": 710,
+        "y": 837
+      },
+      "width": 185,
+      "height": 86,
+      "data": {
+        "title": "749",
+        "text": "749",
+        "textStyle": {
+          "textColor": "#5FE0BE",
+          "fontSize": 68,
+          "fontFamily": "onest",
+          "bold": true,
+          "padding": 0,
+          "sizing": "fixed"
+        },
+        "kind": "text"
+      }
+    },
+    {
+      "id": "year-date",
+      "groupId": "takeaway",
+      "type": "artifact",
+      "position": {
+        "x": 716,
+        "y": 926
+      },
+      "width": 187,
+      "height": 78,
+      "data": {
+        "title": "поездок за день Сб, 22 августа",
+        "text": "поездок за день\nСб, 22 августа",
+        "textStyle": {
+          "fontSize": 18,
+          "fontFamily": "onest",
+          "bold": false,
+          "padding": 0,
+          "sizing": "fixed"
+        },
+        "kind": "text"
+      }
+    },
+    {
+      "id": "year-weekend",
+      "type": "artifact",
+      "position": {
+        "x": 711,
+        "y": 1118
+      },
+      "width": 181,
+      "height": 114,
+      "data": {
+        "title": "На 22–23 августа пришлось 45% поездок недели",
+        "text": "На 22–23 августа\nпришлось 45%\nпоездок недели",
+        "shape": {
+          "type": "rectangle",
+          "rotation": 5,
+          "fill": "#F8E18B",
+          "stroke": "transparent",
+          "strokeWidth": 0,
+          "cornerRadius": 2,
+          "textColor": "#352d2b",
+          "fontSize": 17,
+          "fontFamily": "onest",
+          "textAlign": "center",
+          "verticalAlign": "middle"
+        },
+        "kind": "shape"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "spike",
+      "source": "park-question",
+      "targetPoint": {
+        "x": 491,
+        "y": 131
+      },
+      "bend": {
+        "x": -35,
+        "y": -60
+      },
+      "sourceHandle": "left",
+      "targetHandle": "top",
+      "appearance": {
+        "path": "bezier",
+        "color": "#FFD772",
+        "width": 3,
+        "endArrow": true
+      }
+    },
+    {
+      "id": "follow-up",
+      "source": "park-check",
+      "targetPoint": {
+        "x": 791,
+        "y": 403
+      },
+      "bend": {
+        "x": 42,
+        "y": 5
+      },
+      "sourceHandle": "top",
+      "targetHandle": "bottom",
+      "appearance": {
+        "path": "bezier",
+        "color": "#FFD772",
+        "width": 3,
+        "endArrow": true
+      }
+    },
+    {
+      "id": "year-peak-arrow",
+      "source": "year-weekend",
+      "targetPoint": {
+        "x": 397,
+        "y": 1145
+      },
+      "bend": {
+        "x": -59,
+        "y": 16
+      },
+      "sourceHandle": "left",
+      "targetHandle": "bottom",
+      "appearance": {
+        "path": "bezier",
+        "color": "#FFD772",
+        "width": 3,
+        "endArrow": true
+      }
+    }
+  ]
+}

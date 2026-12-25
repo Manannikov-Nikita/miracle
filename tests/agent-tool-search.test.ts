@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { AgentManager, type ActiveAgent } from "../src/server/agents/manager";
 import { boardToolDetails, miracleTools } from "../src/server/agents/tools";
 import {
   exposedTools,
@@ -28,6 +29,9 @@ it("keeps the bootstrap independent of the catalog, with bounded topical reads",
   expect(boardAgentInstructions).toContain(
     "OMIT textColor in both textStyle and textRuns",
   );
+  expect(boardAgentInstructions).toContain("get_color_palette");
+  expect(boardAgentInstructions).toContain("savedColors by name");
+  expect(boardAgentInstructions).not.toContain("role:");
   for (const name of ["board", "доски", "дашборд", "canvas"]) {
     const board = search(name);
     expect(tokens(board)).toBeLessThan(1100);
@@ -172,9 +176,7 @@ it("finds every task by topic and exact name, preserving the real schema and ann
     "parallel",
     "image",
   ]) {
-    const page = search(query);
-    if (!("items" in page)) throw Error(query);
-    for (const entry of page.items) names.add(entry.name);
+    for (const entry of catalog(miracleTools, query)) names.add(entry.name);
   }
   const ajv = new Ajv2020({ strict: false, validateFormats: false });
   for (const t of exposedTools(miracleTools, false)) {
@@ -194,6 +196,7 @@ it("finds every task by topic and exact name, preserving the real schema and ann
   }
   for (const t of miracleTools) {
     if (t.name === "permission_prompt") continue;
+    expect(() => ajv.compile(t.inputSchema), t.name).not.toThrow();
     expect(names.has(t.name), t.name).toBe(true);
     const exact = search(t.name, true);
     expect(exact).toMatchObject({
@@ -211,6 +214,84 @@ it("finds every task by topic and exact name, preserving the real schema and ann
       expect(() =>
         resolveMcpCall(miracleTools, "read_tool", { name: t.name }),
       ).toThrow();
+  }
+});
+
+function catalog(available: typeof miracleTools, query: string, worker = false) {
+  const entries = [];
+  for (;;) {
+    const page = searchTools(available, { query, offset: entries.length }, worker);
+    if (!("items" in page)) throw Error(query);
+    expect(page.items.length).toBeLessThanOrEqual(20);
+    entries.push(...page.items);
+    if (page.nextOffset == null) return entries;
+    expect(page.items.length).toBeGreaterThan(0);
+    expect(page.nextOffset).toBe(entries.length);
+  }
+}
+
+it("lists and resolves exactly the scoped actions and schemas in every assignment", () => {
+  const modes = [
+    {}, { economical: true },
+    ...[false, true].flatMap(proposalOnly => [
+      { worker: { proposalOnly } },
+      { worker: { notebook: {}, proposalOnly } },
+    ]),
+    ...["result", "notebook", "board"].map(kind => ({ worker: { review: { kind } } })),
+  ];
+  for (const mode of modes) {
+    const worker = "worker" in mode;
+    const scoped = AgentManager.prototype.availableTools(mode as ActiveAgent);
+    const actions = scoped.filter(({ name }) => name !== "permission_prompt");
+    const names = actions.map(({ name }) => name);
+    const entries = catalog(scoped, "all", worker);
+    expect(entries.map(({ name }) => name), JSON.stringify(mode)).toEqual(names);
+    expect(new Set(names).size).toBe(names.length);
+    const gateways = ["search_tools", "read_tool"];
+    if (actions.some(t => !t.annotations.readOnlyHint)) gateways.push("call_tool");
+    for (const claude of [false, true]) {
+      expect(exposedTools(scoped, claude).map(t => t.name)).toEqual(
+        claude ? [...gateways, "permission_prompt"] : gateways,
+      );
+    }
+    for (const { name, via, ...args } of entries) {
+      const tool = actions.find(t => t.name === name)!;
+      expect(gateways).toContain(via);
+      expect(searchTools(scoped, { query: name, schema: true }, worker)).toMatchObject({
+        ...args, ...tool, via,
+      });
+      expect(resolveMcpCall(scoped, via, { name })).toEqual({ name, input: {} });
+    }
+    for (const { name } of miracleTools) {
+      if (names.includes(name)) continue;
+      expect(searchTools(scoped, { query: name }, worker), name).toMatchObject({ items: [] });
+      expect(() => searchTools(scoped, { query: name, schema: true }, worker)).toThrow();
+      expect(() => resolveMcpCall(scoped, "read_tool", { name })).toThrow();
+      expect(() => resolveMcpCall(scoped, "call_tool", { name })).toThrow();
+    }
+  }
+});
+
+it("keeps unavailable helpers out of economical search guidance and workflows", () => {
+  const tools = AgentManager.prototype.availableTools({ economical: true } as ActiveAgent);
+  for (const query of ["board", "presentation", "jupyter", "research", "parallel"]) {
+    expect(serialized(searchTools(tools, { query })), query)
+      .not.toMatch(/delegate_|board_task_status|cancel_board_task|launch .*assignments/i);
+  }
+});
+
+it("finds guides, folders, window actions and helpers by user-facing terms", () => {
+  for (const [terms, expected] of [
+    [["guides", "справочники"], miracleTools.filter(t => t.name.endsWith("_guide")).map(t => t.name)],
+    [["folders", "directory", "папки"], ["list_project_files", "read_project_file", "write_project_file"]],
+    [["agent panel", "окно агента", "вкладки SQL", "чат", "профиль агента", "терминал"], ["list_open_windows", "focus_window", "show_panel"]],
+    [["показатели графика"], ["chart_guide"]],
+    [["palette", "theme", "colour", "название цвета", "сохранённые цвета", "палитра проекта", "доска", "chart", "презентация", "table"], ["get_color_palette"]],
+    [["workers", "помощники"], ["delegate_board_task", "delegate_notebook_task", "delegate_review", "board_task_status"]],
+  ]) {
+    for (const query of terms) {
+      expect(catalog(miracleTools, query).map(t => t.name), query).toEqual(expect.arrayContaining(expected));
+    }
   }
 });
 

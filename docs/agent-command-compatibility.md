@@ -49,7 +49,7 @@ Codex model, approval and sandbox arguments retain their existing configuration 
 
 The project server inherits its environment when it starts. On macOS, a server started from Finder or the Dock can have a different `PATH` from the terminal. Opening a second window can reuse the existing server.
 
-If a profile fails to launch, open its settings and click **Сохранить и проверить**. When the executable is missing, Miracle offers a full path field. For a bare command name on macOS, Miracle also looks for executable files with that name in common installation directories, including npm, Bun, pnpm and Homebrew. An explicit path or a leading `PATH=…` assignment disables these suggestions. The native Mac project window also offers **Выбрать файл…**.
+If a profile fails to launch, open its settings and click **Проверить**. When the executable is missing, Miracle offers a full path field. For a bare command name on macOS, Miracle also looks for executable files with that name in common installation directories, including npm, Bun, pnpm and Homebrew. An explicit path or a leading `PATH=…` assignment disables these suggestions. The native Mac project window also offers **Выбрать файл…**.
 
 Select a path or enter it without surrounding quotes and click **Подставить**. For example, selecting `/Users/demo/Agent Tools/launcher` changes the draft from `MODE=local launcher agent codex` to `MODE=local '/Users/demo/Agent Tools/launcher' agent codex`. Review the command and click **Сохранить и проверить** to save and launch it. Chat, model discovery and CLI-based MCP discovery all use that saved command. Miracle never changes `PATH` or runs a candidate during discovery.
 

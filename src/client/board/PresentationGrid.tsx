@@ -12,7 +12,7 @@ import type { PresentationGrid } from "../../shared/types";
 import { slideGridSettings } from "./presentation-grid";
 import "./presentation-grid.css";
 
-const fields = [
+export const presentationGridFields = [
   ["columns", "Колонки"],
   ["gutter", "Межколонник"],
   ["marginX", "Боковые поля"],
@@ -73,12 +73,14 @@ export function PresentationGridForm({
   onChange,
   onCancel,
   onDraftChange,
+  matches,
 }: {
   grid: PresentationGrid;
   disabled: boolean;
   onChange: (grid: PresentationGrid) => void;
   onCancel?: () => void;
   onDraftChange?: () => void;
+  matches?: (key: string) => boolean;
 }) {
   const [draft, setDraft] = useState(() => ({
     columns: String(grid.columns),
@@ -116,8 +118,8 @@ export function PresentationGridForm({
       }}
     >
       <div className="presentation-grid-fields">
-        {fields.map(([name, label]) => (
-          <label key={name}>
+        {presentationGridFields.map(([name, label]) => (
+          <label key={name} data-settings-match={matches?.(name)}>
             {label}
             <input
               type="number"
@@ -135,7 +137,7 @@ export function PresentationGridForm({
         ))}
       </div>
       <div className="presentation-grid-options">
-        <label>
+        <label data-settings-match={matches?.("visible")}>
           <input
             type="checkbox"
             checked={draft.visible}
@@ -146,7 +148,7 @@ export function PresentationGridForm({
           />
           Показывать направляющие
         </label>
-        <label>
+        <label data-settings-match={matches?.("snap")}>
           <input
             type="checkbox"
             checked={draft.snap}

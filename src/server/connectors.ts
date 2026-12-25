@@ -1,5 +1,5 @@
 import { normalizedSqlUrl } from "../shared/sql-password.js";
-import { requireSecureSqlTransport } from "./tlsTrust.js";
+import { parseSqlEndpoint } from "./tlsTrust.js";
 import type { SnapshotFile } from "./snapshot-tables.js";
 import { clickhouseRequest } from "./clickhouseTransport.js";
 import { createTrinoTransport, type TrinoResponse } from "./trinoTransport.js";
@@ -13,7 +13,11 @@ import {
   redactConnectionText,
   trinoQueryError,
 } from "./connectionErrors.js";
-import { CLICKHOUSE_REQUEST_TIMEOUT_DEFAULT } from "../shared/clickhouse-options.js";
+import {
+  CLICKHOUSE_REQUEST_TIMEOUT_DEFAULT,
+  CLICKHOUSE_REQUEST_TIMEOUT_MAX,
+  CLICKHOUSE_REQUEST_TIMEOUT_MIN,
+} from "../shared/clickhouse-options.js";
 import { clickHouseSettingError } from "../shared/clickhouse-setting-validation.js";
 import { normalizeTrinoSql } from "./sql.js";
 import { parse, isLosslessNumber } from "lossless-json";
@@ -79,30 +83,7 @@ export function validateNextUri(uri: string, base: string) {
   return u.href;
 }
 export function validateConnectionUrl(value: string, savedUrl?: string) {
-  let u: URL;
-  try {
-    u = new URL(value);
-  } catch {
-    throw new ConnectionDiagnosticError(
-      "Некорректный адрес сервера. Укажите полный URL с http:// или https://.",
-      "VALIDATION_ERROR",
-      "url: Invalid URL",
-    );
-  }
-  if (
-    !["http:", "https:"].includes(u.protocol) ||
-    u.username ||
-    u.password ||
-    u.search ||
-    u.hash
-  )
-    throw new ConnectionDiagnosticError(
-      "URL должен быть http(s), без пароля и параметров. Укажите логин и пароль в отдельных полях.",
-      "VALIDATION_ERROR",
-      "url: URL должен быть http(s), без пароля и параметров",
-    );
-  requireSecureSqlTransport(u);
-  return normalizedSqlUrl(u, savedUrl);
+  return normalizedSqlUrl(parseSqlEndpoint(value), savedUrl);
 }
 async function checked(res: TrinoResponse, connection: EngineConnection) {
   if (!res.ok) {
@@ -205,40 +186,43 @@ async function clickhouse(
   onCancel: (c: () => Promise<void>) => void,
   sink?: QueryRowSink,
 ): Promise<EngineResult> {
-  const url = new URL(c.url);
+  const params = new URLSearchParams();
   for (const [name, value] of Object.entries(c.clickhouse?.settings || {})) {
     const error = clickHouseSettingError(name, value);
     if (error) throw new Error(error);
-    url.searchParams.set(name, value);
+    params.set(name, value);
   }
-  const timeoutMs = Math.min(
-    l.timeoutMs,
-    c.clickhouse?.requestTimeoutMs ?? CLICKHOUSE_REQUEST_TIMEOUT_DEFAULT,
-  );
+  // Persisted connections don't necessarily pass through the request schema.
+  const configured = c.clickhouse?.requestTimeoutMs ?? CLICKHOUSE_REQUEST_TIMEOUT_DEFAULT;
+  if (!Number.isSafeInteger(configured) || configured < CLICKHOUSE_REQUEST_TIMEOUT_MIN ||
+      configured > CLICKHOUSE_REQUEST_TIMEOUT_MAX)
+    throw new ConnectionDiagnosticError("Проверьте тайм-аут ClickHouse.", "VALIDATION_ERROR");
+  const timeoutMs = Math.min(l.timeoutMs, configured);
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > CLICKHOUSE_REQUEST_TIMEOUT_MAX)
+    throw new ConnectionDiagnosticError("Проверьте лимит времени запроса.", "VALIDATION_ERROR");
   if (c.clickhouse?.compression)
-    url.searchParams.set("enable_http_compression", "1");
-  url.searchParams.set("query_id", id);
-  url.searchParams.set(
+    params.set("enable_http_compression", "1");
+  params.set("query_id", id);
+  params.set(
     "max_execution_time",
     String(Math.ceil(timeoutMs / 1000)),
   );
-  url.searchParams.set("max_result_rows", String(l.maxRows));
-  url.searchParams.set("max_result_bytes", String(l.maxBytes));
-  url.searchParams.set("result_overflow_mode", "throw");
-  url.searchParams.set("output_format_json_quote_64bit_integers", "1");
-  url.searchParams.set("output_format_json_quote_decimals", "1");
-  url.searchParams.set("default_format", "JSONCompactEachRowWithNamesAndTypes");
+  params.set("max_result_rows", String(l.maxRows));
+  params.set("max_result_bytes", String(l.maxBytes));
+  params.set("result_overflow_mode", "throw");
+  params.set("output_format_json_quote_64bit_integers", "1");
+  params.set("output_format_json_quote_decimals", "1");
+  params.set("default_format", "JSONCompactEachRowWithNamesAndTypes");
   if (s.database || c.database)
-    url.searchParams.set("database", s.database || c.database!);
+    params.set("database", s.database || c.database!);
   onCancel(async () => {
-    const kill = new URL(c.url);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     let response: Awaited<ReturnType<typeof clickhouseRequest>> | undefined;
     try {
       response = await clickhouseRequest(
         c,
-        kill,
+        undefined,
         `KILL QUERY WHERE query_id = ${quoteLiteral(id, "clickhouse")} SYNC`,
         controller.signal,
       );
@@ -283,7 +267,7 @@ async function clickhouse(
     result.add(columns, row);
   }
   try {
-    response = await clickhouseRequest(c, url, s.sql, requestSignal);
+    response = await clickhouseRequest(c, params, s.sql, requestSignal);
     let decodedBytes = 0;
     for await (const value of response.body) {
       decodedBytes += value.byteLength;

@@ -43,7 +43,7 @@ export { tablePatchInputSchema, patchBoardTable } from "./board-table-patch.js";
 const id = z.string().min(1).max(200);
 const revision = z.number().int().nonnegative();
 const maxSpatialNodes = 32;
-const ids = z.array(id).min(1).max(maxSpatialNodes);
+const ids = z.array(id).min(1).max(maxSpatialNodes).meta({ uniqueItems: true });
 const page = {
   id: z.uuid(),
   revision: revision
@@ -109,6 +109,8 @@ const itemsInput = z.strictObject({
     .describe(
       "Maximum UTF-8 bytes of the JSON fragment; wire encoding can require a smaller fragment.",
     ),
+}).meta({
+  anyOf: [{ required: ["nodeIds"] }, { required: ["edgeIds"] }, { required: ["slideIds"] }],
 });
 const coordinate = z.number().min(-1_000_000).max(1_000_000);
 const tablePreviewInput = z.strictObject({
@@ -221,6 +223,8 @@ const spatialOperation = z.discriminatedUnion("type", [
       .describe(
         "An unchanged reference node. Without it, align to the painted bounds of the group.",
       ),
+  }).meta({
+    anyOf: [{ required: ["anchorId"] }, { properties: { nodeIds: { minItems: 2 } } }],
   }),
   z
     .strictObject({
@@ -247,9 +251,10 @@ const spatialOperation = z.discriminatedUnion("type", [
         ])
         .default("top-left"),
     })
-    .describe(
-      "Set unrotated frame dimensions and preserve the chosen point of the painted bounds. Supplied dimensions of non-line shapes must be at least 40.",
-    ),
+    .meta({
+      description: "Set unrotated width, height or both. Preserve the chosen point of the painted bounds. Supplied dimensions of non-line shapes must be at least 40.",
+      anyOf: [{ required: ["width"] }, { required: ["height"] }],
+    }),
 ]);
 const spatialInput = z.strictObject({
   id: z.uuid(),
@@ -840,12 +845,9 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
     totalItems,
     items,
   };
-  for (
-    let cursor = args.offset;
-    cursor < Math.min(totalItems, args.offset + args.limit);
-    cursor++
-  ) {
-    items.push(candidateItems[cursor]());
+  for (const buildItem of candidateItems.slice(args.offset, args.offset + args.limit)) {
+    const cursor = args.offset + items.length;
+    items.push(buildItem());
     nextOffset = cursor + 1 === totalItems ? null : cursor + 1;
     if (wireBytes({ ...result, nextOffset }) > budget) {
       if (items.length === 1)

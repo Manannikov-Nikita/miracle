@@ -1,4 +1,4 @@
-import { monacoTheme, useAppearance } from "../appearance";
+import { monacoTheme, useAnimationsEnabled, useAppearance } from "../appearance";
 import { useCodeFont } from "../font-preferences";
 import type { ComponentProps, ReactNode } from "react";
 import Editor from "@monaco-editor/react";
@@ -33,11 +33,12 @@ export function MonacoHost({ children, fallback }: {
 
 export function DeferredEditor(props: ComponentProps<typeof Editor>) {
   const theme = monacoTheme(useAppearance());
+  const animations = useAnimationsEnabled();
   const fontFamily = useCodeFont();
   return <MonacoHost fallback={props.loading}>{monaco =>
     <Editor
       {...props}
-      options={{ fontFamily, ...props.options }}
+      options={{ fontFamily, cursorBlinking: animations ? "blink" : "solid", ...props.options }}
       theme={theme}
       onMount={(editor, api) => props.onMount?.(editor, api ?? monaco)}
     />

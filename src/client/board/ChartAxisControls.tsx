@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   CHART_LABEL_ANGLES,
   CHART_LABEL_STEPS,
+  isCalendarHeatmap,
 } from "../../shared/chart-appearance";
 import { CHART_DATE_FORMATS, formatChartDate } from "../../shared/chart-date";
 import type {
@@ -229,7 +230,9 @@ export default function ChartAxisControls({
       : "правая ось Y"
     : axis === "x" || (spec.kind === "bar" && spec.orientation === "horizontal")
       ? "ось X"
-      : "ось Y";
+      : isCalendarHeatmap(spec)
+        ? "значение календаря"
+        : "ось Y";
   const label = composed
     ? "Числа · " + name
     : axis === "x"

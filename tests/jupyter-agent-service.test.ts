@@ -1316,6 +1316,87 @@ it("never runs externally changed code after a batch has begun", async () => {
   }
 });
 
+async function setupDirectories() {
+  const dir = mkdtempSync(join(tmpdir(), "miracle-jupyter-folder-"));
+  const db = new Database(join(dir, ".miracle"));
+  migrate(db, () => {});
+  const store = new ProjectStore(db, new SecretBox(Buffer.alloc(32)), {
+    projectRoot: dir, dataDir: db.dataDir, workspaceId: crypto.randomUUID(), instanceId: crypto.randomUUID(),
+  });
+  const { runtime, connectionId, remote } = await setup(store);
+  onTestFinished(async () => {
+    await runtime.close();
+    store.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const connect = (token: string) => runtime.connect({
+    sshHost: "remote", token, baseUrl: "https://jupyter.example/user/alice",
+  });
+  const alias = await connect("secret"), other = await connect("different");
+  const path = "reports/sub/note.ipynb";
+  const kernel = await runtime.startKernel(connectionId, "ds", path);
+  const agent = await runtime.agentKernel(alias.id, "chat", "ds", path);
+  const unrelated = await runtime.agentKernel(other.id, "chat", "ds", path);
+  const directory = { type: "directory", writable: true, path: "reports", last_modified: "t1" };
+  const events = () => db.query("SELECT entity_id, payload FROM project_events WHERE type='jupyter.changed' ORDER BY id").rows;
+  return { runtime, store, connectionId, alias, other, remote, path, kernel, agent, unrelated, directory, events };
+}
+
+it("detaches descendant kernels and notifies only connections sharing the deleted Jupyter folder", async () => {
+  const { runtime, connectionId, alias, other, remote, path, kernel, agent, unrelated, directory, events } = await setupDirectories();
+  remote.mockResolvedValueOnce(directory).mockResolvedValueOnce(null);
+  await runtime.deleteDirectory(alias.id, "reports", "t1");
+  expect(() => runtime.duringNotebookExecution(connectionId, path, undefined, kernel.id, undefined, vi.fn()))
+    .toThrow(expect.objectContaining({ statusCode: 409 }));
+  expect(await runtime.agentKernel(alias.id, "chat", "ds", path)).not.toEqual(agent);
+  expect(await runtime.agentKernel(other.id, "chat", "ds", path)).toEqual(unrelated);
+  expect(events().map(row => row.entity_id).sort()).toEqual([connectionId, alias.id].sort());
+  for (const event of events())
+    expect(JSON.parse(event.payload)).toEqual({ path: "reports", deleted: true });
+});
+
+it("moves nested browser and agent kernels with the directory and publishes only to the same Jupyter scope", async () => {
+  const { runtime, connectionId, alias, other, remote, path, kernel, agent, unrelated, directory, events } = await setupDirectories();
+  const missing = Object.assign(Error("missing"), { statusCode: 404 });
+  const oldDestination = await runtime.agentKernel(connectionId, "stale", "ds", "archive/sub/note.ipynb");
+  const sibling = await runtime.agentKernel(connectionId, "chat", "ds", "reports-old/note.ipynb");
+  remote.mockRejectedValueOnce(missing).mockResolvedValueOnce({ ...directory, path: "reports/sub/new" })
+    .mockResolvedValueOnce(directory).mockRejectedValueOnce(missing)
+    .mockResolvedValueOnce({ ...directory, path: "archive", last_modified: "t2" });
+  await runtime.createDirectory(connectionId, "reports/sub/new");
+  const result = await runtime.renameDirectory(alias.id, "reports", "archive", "t1");
+  const moved = "archive/sub/note.ipynb";
+  expect(() => runtime.duringNotebookExecution(connectionId, path, undefined, kernel.id, undefined, vi.fn()))
+    .toThrow(expect.objectContaining({ statusCode: 409 }));
+  await expect(runtime.duringNotebookExecution(connectionId, moved, undefined, kernel.id, undefined, async () => "ok"))
+    .resolves.toBe("ok");
+  expect(await runtime.agentKernel(alias.id, "chat", "ds", moved, false)).toEqual(agent);
+  expect(await runtime.agentKernel(other.id, "chat", "ds", path, false)).toEqual(unrelated);
+  expect(await runtime.agentKernel(connectionId, "chat", "ds", "reports-old/note.ipynb", false)).toEqual(sibling);
+  expect(await runtime.agentKernel(connectionId, "stale", "ds", moved)).not.toEqual(oldDestination);
+  expect(events()).toHaveLength(4);
+  for (const id of [connectionId, alias.id])
+    expect(events().filter(row => row.entity_id === id).map(row => JSON.parse(row.payload))).toEqual([
+      { path: "reports/sub/new", created: true, directory: true, lastModified: "t1" },
+      result,
+    ]);
+});
+
+it("rejects a folder rename before remote access if the agent holds a cell at either path", async () => {
+  const { runtime, store, connectionId, alias, remote, events } = await setupDirectories();
+  const actor = { chatId: "chat", turnId: crypto.randomUUID(), isActive: () => true };
+  remote.mockClear();
+  for (const path of ["reports/sub/note.ipynb", "archive/sub/note.ipynb"]) {
+    await store.work.runAs(actor, () => runtime.claimNotebook(connectionId, path, "cell"));
+    await expect(runtime.renameDirectory(alias.id, "reports", "archive", "t1"))
+      .rejects.toMatchObject({ statusCode: 423, code: "ENTITY_AGENT_LOCKED" });
+    store.work.releaseTurn(actor.turnId);
+  }
+  expect(remote).not.toHaveBeenCalled();
+  expect(events()).toEqual([]);
+});
+
 it("protects only the exported Jupyter file across connection aliases until turn end", async () => {
   const dir = mkdtempSync(join(tmpdir(), "miracle-notebook-export-"));
   const db = new Database(join(dir, ".miracle"));

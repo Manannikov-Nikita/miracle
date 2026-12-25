@@ -7,6 +7,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { Board, PresentationSlide } from "../../shared/types";
+import { useAnimationsEnabled } from "../appearance";
 import PresentationThumbnail from "./PresentationThumbnail";
 
 export function openPresentationPresenter(): Window | null {
@@ -108,6 +109,11 @@ export default function PresentationPresenter({
   close(): void;
 }) {
   const [closed, setClosed] = useState(popup.closed);
+  const animations = useAnimationsEnabled();
+  useLayoutEffect(() => {
+    if (!closed && !popup.closed)
+      popup.document.documentElement.toggleAttribute("data-no-animations", !animations);
+  }, [popup, closed, animations]);
   const lifecycle = useRef(0);
   const controls = useRef<HTMLElement>(null);
   const [started] = useState(() => Date.now());

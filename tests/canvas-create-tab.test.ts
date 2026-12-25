@@ -7,8 +7,10 @@ import { readCanvasTabs, saveCanvasTabs } from "../src/client/canvas-tabs";
 import { useCanvasTabs } from "../src/client/useCanvasTabs";
 import {
   orderedPanes,
+  paneColumns,
   panesInTabGroup,
   placePaneTab,
+  viewWithColumns,
   type PaneView,
 } from "../src/client/workspace-panes";
 import { emptyPresentationDocument } from "../src/shared/presentation";
@@ -68,6 +70,85 @@ afterEach(async () => {
   host.remove();
   vi.unstubAllGlobals();
   vi.mocked(api).mockReset();
+});
+
+it("keeps the third and fourth canvas slots independent of the two document kinds", async () => {
+  await act(async () => navigate(viewWithColumns([["sql", "secondary"], ["tertiary", "quaternary"]], "sql")));
+  await act(async () => canvases.openCreated(oldTab, "board", "sql"));
+  await act(async () => canvases.openCreated({ id: "two", name: "Two" }, "board", "secondary"));
+  await act(async () => canvases.openCreated({ id: "three", name: "Three" }, "presentation", "tertiary"));
+  canvases.setCatalog("board", [{ id: "four", name: "Four", revision: 1, updatedAt: "" }]);
+  await act(async () => canvases.openInColumn("board", "four", 3));
+  expect(paneColumns(view)).toEqual([["board", "presentation"], ["canvas3", "canvas4"]]);
+  expect(panesInTabGroup(view, "canvas3")).toEqual(["tertiary", "canvas3"]);
+  expect(panesInTabGroup(view, "canvas4")).toEqual(["quaternary", "canvas4"]);
+  expect(canvases.layout.selected).toEqual({ board: oldTab.id, presentation: "two", canvas3: "three", canvas4: "four" });
+  expect(canvases.activeKind("presentation")).toBe("board");
+  expect(canvases.activeKind("canvas3")).toBe("presentation");
+  expect(readCanvasTabs("first")).toEqual(canvases.layout);
+  expect(view.focusedPane).toBe("canvas4");
+  await act(async () => canvases.close("three"));
+  expect(paneColumns(view)).toEqual([["board", "presentation"], ["tertiary", "canvas4"]]);
+  expect(view.focusedPane).toBe("canvas4");
+});
+
+it("splits a stack of boards vertically and horizontally without moving the other documents", async () => {
+  const docs = [oldTab, ...["two", "three", "four"].map(id => ({ ...oldTab, id }))];
+  saveCanvasTabs("stack", { tabs: docs, selected: { board: oldTab.id, presentation: null }, library: {} });
+  await render("stack");
+  await act(async () => navigate({ mode: "board", focusedPane: "board" }));
+  await act(async () => canvases.drop("board", "board", "bottom", docs[1]));
+  expect(paneColumns(view)).toEqual([["board", "presentation"]]);
+  await act(async () => canvases.drop("board", "presentation", "right", docs[2]));
+  expect(paneColumns(view)).toEqual([["board", "presentation"], ["canvas3"]]);
+  await act(async () => canvases.drop("board", "canvas3", "top", docs[3]));
+  expect(paneColumns(view)).toEqual([["board", "presentation"], ["canvas4", "canvas3"]]);
+  expect(canvases.layout.selected).toEqual({ board: oldTab.id, presentation: "two", canvas3: "three", canvas4: "four" });
+  const full = view;
+  await act(async () => canvases.drop("board", "canvas3", "bottom", oldTab));
+  expect(view).toEqual(full);
+  expect(readCanvasTabs("stack")).toEqual(canvases.layout);
+  await act(async () => canvases.dropSlot("canvas3", "canvas4"));
+  expect(paneColumns(view)).toEqual([["board", "presentation"], ["canvas4"]]);
+  expect(canvases.layout.tabs.filter(tab => tab.slot === "canvas4").map(tab => tab.id)).toEqual(["three", "four"]);
+  expect(canvases.layout.selected.canvas4).toBe("three");
+});
+
+it("keeps a pending open in the fourth pane when an earlier pane closes", async () => {
+  await act(async () => navigate(viewWithColumns([["sql", "secondary"], ["tertiary", "quaternary"]], "sql")));
+  const ready = Promise.withResolvers<void>();
+  const opening = canvases.openInColumn("board", oldTab.id, 3, undefined, () => ready.promise);
+  await act(async () => navigate(viewWithColumns([["secondary"], ["tertiary", "quaternary"]], "secondary")));
+  await act(async () => {
+    ready.resolve();
+    await opening;
+  });
+  expect(paneColumns(view)).toEqual([["secondary"], ["tertiary", "board"]]);
+  expect(panesInTabGroup(view, "board")).toEqual(["quaternary", "board"]);
+});
+
+it("applies legacy presets to canvases hosted in the additional slots", async () => {
+  const board = { ...oldTab, slot: "canvas3" } as const;
+  const deck = { ...oldTab, slot: "canvas4", kind: "presentation", id: "slides" } as const;
+  saveCanvasTabs("extra", {
+    tabs: [board, deck],
+    selected: { board: null, presentation: null, canvas3: board.id, canvas4: deck.id }, library: {},
+  });
+  await render("extra");
+  await act(async () => canvases.preset("board-presentation"));
+  expect(paneColumns(view)).toEqual([["canvas3"], ["canvas4"]]);
+  expect(canvases.visibleMode).toBe("board-presentation");
+  await act(async () => canvases.preset("split", true, "tertiary"));
+  expect(paneColumns(view)).toEqual([["tertiary"], ["canvas3"]]);
+  expect(canvases.visibleMode).toBe("split");
+  expect(canvases.layout.tabs).toEqual([board, deck]);
+});
+
+it("does not accept canvas slot names as persisted document kinds", () => {
+  localStorage.setItem("miracle:canvas-tabs:bad", JSON.stringify({
+    version: 1, tabs: [{ ...oldTab, kind: "canvas3", slot: "canvas4" }], library: { canvas3: "canvas4" },
+  }));
+  expect(readCanvasTabs("bad")).toEqual({ tabs: [], selected: { board: null, presentation: null }, library: {} });
 });
 
 it.each<BoardKind>(["board", "presentation"])(

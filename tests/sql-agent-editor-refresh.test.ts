@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "./helpers/preload-monaco";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -10,6 +11,7 @@ import {
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
 import type { EditorDocument } from "../src/shared/agents";
+import type { editor as Monaco } from "monaco-editor/editor/editor.api.js";
 
 const harness = vi.hoisted(() => ({
   value: "",
@@ -25,6 +27,7 @@ const harness = vi.hoisted(() => ({
   reveals: 0,
   focuses: 0,
   modelAvailable: true,
+  decorations: [] as Monaco.IModelDeltaDecoration[][],
   markers: [] as Array<{
     message: string;
     startLineNumber: number;
@@ -35,6 +38,7 @@ const harness = vi.hoisted(() => ({
   undo: () => {},
   type: (_value: string) => {},
   moveCursor: (_column: number) => {},
+  showLine: (_line: number) => {},
 }));
 
 // Model lifetime and readOnly match Monaco: defaultValue is initial-only, editor
@@ -67,6 +71,8 @@ vi.mock("@monaco-editor/react", async () => {
         const contentListeners = new Set<() => void>();
         const modelListeners = new Set<() => void>();
         const disposeListeners = new Set<() => void>();
+        const scrollListeners = new Set<() => void>();
+        let visibleLine = 1;
         let disposed = false;
         const listen = (listeners: Set<() => void>, callback: () => void) => {
           listeners.add(callback);
@@ -128,8 +134,21 @@ vi.mock("@monaco-editor/react", async () => {
           harness.value = value;
           changed();
         };
+        harness.showLine = (line) => {
+          visibleLine = line;
+          for (const listener of scrollListeners) listener();
+        };
         props.onMount({
-          createDecorationsCollection: () => ({ set: vi.fn(), clear: vi.fn() }),
+          createDecorationsCollection() {
+            const items: Monaco.IModelDeltaDecoration[] = [];
+            harness.decorations.push(items);
+            return {
+              set(next: Monaco.IModelDeltaDecoration[]) {
+                items.splice(0, items.length, ...next);
+              },
+              clear() { items.length = 0; },
+            };
+          },
           getModel: () => (harness.modelAvailable && !disposed ? model : null),
           getSelection: () => harness.selection,
           getSelections: () => [harness.selection],
@@ -170,7 +189,16 @@ vi.mock("@monaco-editor/react", async () => {
             listen(contentListeners, callback),
           onDidDispose: (callback: () => void) =>
             listen(disposeListeners, callback),
-          onDidScrollChange() {},
+          getVisibleRanges: () => [{
+            getStartPosition: () => ({ lineNumber: visibleLine, column: 1 }),
+            getEndPosition: () => ({
+              lineNumber: visibleLine,
+              column: harness.value.split("\n")[visibleLine - 1].length + 1,
+            }),
+          }],
+          onDidScrollChange: (callback: (event: { scrollTop: number }) => void) =>
+            listen(scrollListeners, () => callback({ scrollTop: harness.scroll })),
+          onDidLayoutChange: () => ({ dispose() {} }),
           pushUndoStop: () => !harness.readOnly,
           executeEdits: (_source: string, edits: Edit[]) => {
             if (harness.readOnly) {
@@ -186,6 +214,7 @@ vi.mock("@monaco-editor/react", async () => {
           disposed = true;
           contentListeners.clear();
           modelListeners.clear();
+          scrollListeners.clear();
           disposeListeners.clear();
         };
       }, []);
@@ -317,6 +346,7 @@ beforeEach(async () => {
   harness.reveals = 0;
   harness.focuses = 0;
   harness.modelAvailable = true;
+  harness.decorations = [];
   harness.markers = [];
   harness.selection = {
     startLineNumber: 2,
@@ -499,28 +529,65 @@ it.each(["clickhouse", "trino"] as const)(
       '[aria-label="Найти в SQL"]',
     )!;
     expect(window.document.activeElement).toBe(input);
-    await act(async () => {
+    // The search bar must not resize the split between code and results.
+    expect(container.querySelector(".editor-area")?.contains(input)).toBe(true);
+    const style = window.document.createElement("style");
+    style.textContent = readFileSync("src/client/components/document-find.css", "utf8");
+    container.append(style);
+    const bar = input.closest('[role="search"]')!;
+    const layout = getComputedStyle(bar);
+    expect(layout.position).toBe("absolute");
+    expect(layout.width).toBe("max-content");
+    expect(layout.minWidth).toContain("205px");
+    expect(layout.maxWidth).toBe("calc(100% - 8px)");
+    expect(getComputedStyle(input).getPropertyValue("field-sizing")).toBe("content");
+    expect(layout.right).toBe("4px");
+    expect(layout.top).toBe("4px");
+    expect(getComputedStyle(bar.parentElement!).height).toBe("0px");
+    await act(async () => container.querySelector("textarea")!.focus());
+    await key(container.querySelector("textarea")!, "а", { code: "KeyF", ctrlKey: true });
+    expect(window.document.activeElement).toBe(input);
+    const search = async (value: string) => act(async () => {
       Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
         "value",
-      )!.set!.call(input, "lec");
+      )!.set!.call(input, value);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    const highlights = () => harness.decorations.flat()
+      .filter(({ options }) => options.inlineClassName?.includes("document-find-match"))
+      .map(({ range, options }) => [
+        range.startLineNumber, range.startColumn, range.endColumn,
+        options.inlineClassName?.includes("document-find-current"),
+      ]);
     const count = () =>
       container.querySelector('[role="search"] [role="status"]')?.textContent;
-    expect(count()).toBe("1 из 2");
+    await search("lec");
+    expect(count()).toBe("1/2");
+    expect(bar.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe("1 из 2");
+    expect(highlights()).toEqual([[1, 3, 6, true], [2, 3, 6, false]]);
     expect(harness.selection).toMatchObject({
       startLineNumber: 1,
       startColumn: 3,
       endColumn: 6,
     });
     await key(input, "Enter", { shiftKey: true });
-    expect(count()).toBe("2 из 2");
+    expect(count()).toBe("2/2");
+    expect(highlights()).toEqual([[1, 3, 6, false], [2, 3, 6, true]]);
     expect(harness.selection.startLineNumber).toBe(2);
     await key(input, "Enter");
-    expect(count()).toBe("1 из 2");
+    expect(count()).toBe("1/2");
+    await search("select 9");
+    expect(highlights()).toEqual([[2, 1, 9, true]]);
+    await search("select 0");
+    expect(count()).toBe("0/0");
+    expect(bar.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe("Нет совпадений");
+    expect(highlights()).toEqual([]);
+    expect(visibleSql()).toBe(original);
+    await search("lec");
     await act(async () => harness.type("SELECT unique"));
-    expect(count()).toBe("1 из 1");
+    expect(count()).toBe("1/1");
+    expect(highlights()).toEqual([[1, 3, 6, true]]);
     await act(async () => {
       container.querySelector("textarea")!.focus();
       harness.selection = {
@@ -533,8 +600,24 @@ it.each(["clickhouse", "trino"] as const)(
     });
     expect(harness.selection.startColumn).toBe(14);
     await act(async () => input.focus());
+    await key(input, "Enter");
+    expect(harness.selection.startColumn).toBe(3);
+    if (engine === "clickhouse") {
+      await act(async () => harness.type("lec ".repeat(12_000)));
+      expect(count()).toBe("1/12000");
+      expect(highlights().length).toBeLessThan(12_000);
+      await key(input, "Enter", { shiftKey: true });
+      expect(highlights()).toContainEqual([1, 47997, 48000, true]);
+      await key(input, "Enter");
+      await act(async () => harness.type("SELECT 1;\n".repeat(12_000)));
+      expect(count()).toBe("1/12000");
+      expect(highlights()).toEqual([[1, 3, 6, true]]);
+      await act(async () => harness.showLine(11_500));
+      expect(highlights()).toEqual([[11_500, 3, 6, false]]);
+    }
     await key(input, "Escape");
     expect(container.querySelector('[role="search"]')).toBeNull();
+    expect(highlights()).toEqual([]);
     expect(harness.focuses).toBeGreaterThan(0);
   },
 );

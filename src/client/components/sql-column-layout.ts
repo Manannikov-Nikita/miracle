@@ -1,14 +1,22 @@
-export type SqlColumnId = 0 | 1;
+export const SQL_COLUMN_IDS = [0, 1, 2, 3] as const;
+export type SqlColumnId = (typeof SQL_COLUMN_IDS)[number];
+export type SqlColumnValues<T> = [T, T, T, T];
+export function sqlColumnValues<T>(
+  create: (column: SqlColumnId) => T,
+): SqlColumnValues<T> {
+  return SQL_COLUMN_IDS.map(create) as SqlColumnValues<T>;
+}
+
 export const SQL_TAB_DRAG_TYPE = "application/x-miracle-editor-tab";
 export type SqlDocumentDrop = (id: string, column: SqlColumnId) => boolean;
 export interface SqlWorkspaceColumns {
-  hosts: readonly [HTMLElement | null, HTMLElement | null];
-  tabHosts?: readonly [HTMLElement | null, HTMLElement | null];
+  hosts: readonly (HTMLElement | null)[];
+  tabHosts?: readonly (HTMLElement | null)[];
   hiddenTabHeaders?: readonly { group: SqlColumnId; id: string }[];
-  notebookActive?: readonly [boolean, boolean];
+  notebookActive?: readonly boolean[];
   onDocumentCountChange?: (column: SqlColumnId, count: number) => void;
   onSelectFile?: (column: SqlColumnId) => void;
-  visible: readonly [boolean, boolean];
+  visible: readonly boolean[];
   focused: SqlColumnId;
   onFocus: (column: SqlColumnId) => void;
   onOpenBeside: (column: SqlColumnId) => void;
@@ -16,31 +24,71 @@ export interface SqlWorkspaceColumns {
 }
 
 export interface SqlColumnLayout {
-  secondary: string[];
-  selected: [string, string];
+  // Only non-primary placements need storing. An unassigned document opens in 0.
+  owners: Record<string, SqlColumnId>;
+  selected: SqlColumnValues<string>;
+}
+
+export function sqlDocumentColumn(
+  layout: SqlColumnLayout,
+  id: string,
+): SqlColumnId {
+  return Object.hasOwn(layout.owners, id) ? layout.owners[id] : 0;
+}
+
+function stringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((id) => typeof id === "string");
 }
 
 export function readSqlColumnLayout(
   storageKey: string,
   legacyId: string,
+  columnCount: number = SQL_COLUMN_IDS.length,
 ): SqlColumnLayout {
   try {
-    const stored = JSON.parse(localStorage.getItem(storageKey) ?? "null");
-    if (
-      stored &&
-      Array.isArray(stored.secondary) &&
-      stored.secondary.every((id: unknown) => typeof id === "string") &&
-      Array.isArray(stored.selected) &&
-      stored.selected.length === 2 &&
-      stored.selected.every((id: unknown) => typeof id === "string")
-    ) {
-      return {
-        secondary: [...new Set<string>(stored.secondary)],
-        selected: stored.selected,
-      };
+    const stored: {
+      selected?: unknown;
+      secondary?: unknown;
+      owners?: unknown;
+    } | null = JSON.parse(localStorage.getItem(storageKey) ?? "null");
+    const selected = stored?.selected;
+    if (stored && stringList(selected)) {
+      let owners: SqlColumnLayout["owners"] | undefined;
+      if (selected.length === 2 && stringList(stored.secondary)) {
+        owners =
+          columnCount < 2
+            ? {}
+            : Object.fromEntries(
+                stored.secondary.map((id) => [id, 1 as const]),
+              );
+      } else if (
+        selected.length === SQL_COLUMN_IDS.length &&
+        stored.owners &&
+        typeof stored.owners === "object" &&
+        !Array.isArray(stored.owners)
+      ) {
+        owners = Object.fromEntries(
+          Object.entries(stored.owners).filter(
+            ([, column]) =>
+              SQL_COLUMN_IDS.includes(column) &&
+              column > 0 &&
+              column < columnCount,
+          ),
+        );
+      }
+      if (owners) {
+        const layout = {
+          owners,
+          selected: sqlColumnValues((column) => selected[column] ?? ""),
+        };
+        for (const column of SQL_COLUMN_IDS)
+          if (sqlDocumentColumn(layout, layout.selected[column]) !== column)
+            layout.selected[column] = "";
+        return layout;
+      }
     }
   } catch {}
-  return { secondary: [], selected: [legacyId, ""] };
+  return { owners: {}, selected: [legacyId, "", "", ""] };
 }
 
 export function placeSqlDocument(
@@ -48,20 +96,15 @@ export function placeSqlDocument(
   id: string,
   column: SqlColumnId,
 ): SqlColumnLayout {
-  const inSecond = layout.secondary.includes(id);
-  if (inSecond === (column === 1) && layout.selected[column] === id)
-    return layout;
-  const secondary =
-    column === 1 && !inSecond
-      ? [...layout.secondary, id]
-      : column === 0 && inSecond
-        ? layout.secondary.filter((other) => other !== id)
-        : layout.secondary;
-  const selected: [string, string] = [...layout.selected];
-  const other = column === 0 ? 1 : 0;
-  if (selected[other] === id) selected[other] = "";
+  const previous = sqlDocumentColumn(layout, id);
+  if (previous === column && layout.selected[column] === id) return layout;
+  const selected: SqlColumnValues<string> = [...layout.selected];
+  if (selected[previous] === id) selected[previous] = "";
   selected[column] = id;
-  return { secondary, selected };
+  if (previous === column) return { owners: layout.owners, selected };
+  const owners = { ...layout.owners, [id]: column };
+  if (column === 0) delete owners[id];
+  return { owners, selected };
 }
 
 export function remapSqlDocument(
@@ -69,15 +112,19 @@ export function remapSqlDocument(
   from: string,
   to: string,
 ): SqlColumnLayout {
-  if (!layout.secondary.includes(from) && !layout.selected.includes(from))
+  const column = sqlDocumentColumn(layout, from);
+  if (from === to || (!column && !layout.selected.includes(from)))
     return layout;
-  return {
-    secondary: layout.secondary.flatMap((id) =>
-      id !== from ? [id] : to ? [to] : [],
-    ),
-    selected: [
-      layout.selected[0] === from ? to : layout.selected[0],
-      layout.selected[1] === from ? to : layout.selected[1],
-    ],
-  };
+  const owners = { ...layout.owners };
+  delete owners[from];
+  if (to) {
+    if (column) owners[to] = column;
+    else delete owners[to];
+  }
+  const selected = sqlColumnValues((group) => {
+    const id = layout.selected[group];
+    if (id === from) return to;
+    return id === to && group !== column ? "" : id;
+  });
+  return { owners, selected };
 }

@@ -259,6 +259,96 @@ it("applies common filters first, exact local grouping next, and reports overflo
   expect(data.rows).toEqual(rows.slice(0, 4));
 });
 
+it("counts linked calendar events by UTC day before applying the point limit", async () => {
+  const rows = Array.from({ length: 6000 }, (_, i) => [
+    new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+    i,
+    "A",
+  ]);
+  rows[0][0] = "2026-01-02T00:05:00+02:00";
+  const app = Fastify();
+  registerChartDataRoutes(
+    app,
+    () => {},
+    async () => ({ ...result, rowCount: rows.length }),
+    async () => rows,
+  );
+  try {
+    for (const heatmapLayout of ["matrix", "week", "month", "year"] as const) {
+      const query: ChartSpec = {
+        ...spec,
+        kind: "heatmap",
+        heatmapLayout,
+        countRows: true,
+        y: [],
+        analysis: {},
+      };
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/chart-data",
+        payload: { query, resultSetId: result.id },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      const data = response.json();
+      if (heatmapLayout === "matrix") {
+        expect(data.message).toContain("5 000");
+      } else {
+        expect(data.groupCounts).toEqual([6000]);
+        expect(tableChartSeries(data, query)[0].data).toEqual([
+          ["2026-01-01", 6000],
+        ]);
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+it("aggregates a calendar metric across timestamps in the same UTC day", () => {
+  const query: ChartSpec = {
+    ...spec,
+    kind: "heatmap",
+    heatmapLayout: "month",
+    analysis: { aggregate: "sum" },
+  };
+  const data = prepareTableData(result.columns, [
+    ["2026-01-01T04:30:00Z", 5, "A"],
+    ["2026-01-02T00:05:00+02:00", 7, "B"],
+    ["2026-01-02T00:00:00Z", 4, "A"],
+  ]);
+  expect(tableChartSeries(projectChart(data, query), query)[0].data).toEqual([
+    ["2026-01-01", 12],
+    ["2026-01-02", 4],
+  ]);
+});
+
+it("reports invalid dates and excessive calendar spans after filtering", () => {
+  const query: ChartSpec = {
+    ...spec,
+    kind: "heatmap",
+    heatmapLayout: "week",
+    countRows: true,
+    y: [],
+    analysis: { filter: { column: "district", value: "A" } },
+  };
+  const data = prepareTableData(result.columns, [
+    ["2026-01-01", 1, "A"],
+    [null, 2, "B"],
+  ]);
+  expect(projectChart(data, query)).toMatchObject({ groupCounts: [1] });
+  for (const [value, message] of [
+    [null, "корректная дата"],
+    ["2026-02-29", "корректная дата"],
+    ["2000-01-01", "5 000 днями"],
+  ] as const) {
+    const rows = [...data.rows, [value, 3, "A"]];
+    expect(projectChart({ ...data, rows }, query)).toMatchObject({
+      rows: [],
+      message: expect.stringContaining(message),
+    });
+  }
+});
+
 it("plots an average with repeating decimals without mutating its precise value or accepting unsafe raw input", () => {
   const data = prepareTableData(result.columns, [
     ["2026-01-01", "324279.338177014531", "A"],

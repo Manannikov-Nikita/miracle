@@ -86,19 +86,13 @@
   min-width: 0;
   flex: 1;
   width: 100%;
-  border: 0;
   padding: 6px 2px;
-  border-radius: 0;
-  background: transparent;
   color: var(--text);
   font: inherit;
   font-size: 17px;
   line-height: 24px;
   caret-color: var(--accent);
   outline: none;
-}
-.workspace-search-input-row input[role="combobox"]:focus-visible {
-  box-shadow: none;
 }
 .workspace-search-input-row input::placeholder {
   color: var(--muted);

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import AgentSqlPreview from "../src/client/agents/AgentSqlPreview";
+import { saveAnimations } from "../src/client/appearance";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -38,6 +39,33 @@ it("highlights SQL with multiline lexer state and preserves every character as t
       .join(""),
   ).toBe("/* firstSELECT */");
   expect(openButton()).toBeNull();
+});
+
+it("cancels the SQL highlight and skips new animations until enabled again", async () => {
+  const cancel = vi.fn();
+  const animate = vi.fn(() => ({ cancel }));
+  const render = (sql: string) => act(async () => root.render(
+    createElement(AgentSqlPreview, { sql, highlightChanges: true }),
+  ));
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+  Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+  try {
+    await render("SELECT 1");
+    await render("SELECT 2");
+    expect(animate).toHaveBeenCalledOnce();
+    await act(async () => { saveAnimations(false); });
+    expect(cancel).toHaveBeenCalledOnce();
+    await render("SELECT 3");
+    expect(host.querySelector("code")?.textContent).toBe("SELECT 3");
+    await act(async () => { saveAnimations(true); });
+    expect(animate).toHaveBeenCalledOnce();
+    await render("SELECT 4");
+    expect(animate).toHaveBeenCalledTimes(2);
+  } finally {
+    if (original) Object.defineProperty(HTMLElement.prototype, "animate", original);
+    else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    await act(async () => { saveAnimations(true); });
+  }
 });
 
 it("opens once while pending and reports completion only after opening succeeds", async () => {

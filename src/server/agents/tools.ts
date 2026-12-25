@@ -17,6 +17,7 @@ import { readResultPage, resultReadInput } from "./result-preview.js";
 import { queryReceipt, readDiagnostic, workDetails } from "./tool-diagnostics.js";
 import { randomUUID } from "node:crypto";
 import { listPage, listProperties } from "./list-page.js";
+import { getColorPalette } from "./color-palette.js";
 import { createGuideReader } from "./guide-pages.js";
 import { presentationGuide } from "../presentation-guide.js";
 import { boardPatchInputSchema } from "../board-patch-schema.js";
@@ -53,7 +54,7 @@ const shapeGuide =
   "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill/stroke (#RRGGBB or transparent), textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (0-50 percent of the shorter side for rectangles), fontSize (8-144), fontFamily, bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For new shapes use fill:'transparent' and omit stroke for automatic contrast unless a color was requested. Use equal width and height for circles. Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum. " +
   fontGuide;
 const textGuide =
-  "Text blocks use {title,kind:'text',text,textStyle:{...}}. Only text is visible, title is metadata. Text is plain multiline text, up to 200000 characters. Optional textStyle: background (#RRGGBB or transparent), padding (integer 0-64 px), sizing (auto fits both dimensions on interactive edits, height preserves width, fixed preserves both), textColor (#RRGGBB), fontSize (8-144), fontFamily, bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For inline emphasis in text and note blocks add data.textRuns, a sorted array of non-overlapping {start,end,textColor?,fontSize?,fontFamily?,bold?,italic?,underline?,strikethrough?} ranges. Offsets count UTF-16 code units and exclude end. Each range needs a style override. Omit a field to inherit the block style, use false to disable a flag and [] to clear all ranges. Use strikethrough only in textRuns. Omit textColor on theme-dependent boards. On fixed slide backgrounds use high contrast. " +
+  "Text blocks use {title,kind:'text',text,textStyle:{...}}. Only text is visible, title is metadata. Text is plain multiline text, up to 200000 characters. Optional textStyle: background (#RRGGBB or transparent), padding (one integer or {top,right,bottom,left}, each 0-64 px), sizing (auto fits both dimensions on interactive edits, height preserves width, fixed preserves both), textColor (#RRGGBB), fontSize (8-144), fontFamily, bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For inline emphasis in text and note blocks add data.textRuns, a sorted array of non-overlapping {start,end,textColor?,fontSize?,fontFamily?,bold?,italic?,underline?,strikethrough?} ranges. Offsets count UTF-16 code units and exclude end. Each range needs a style override. Omit a field to inherit the block style, use false to disable a flag and [] to clear all ranges. Use strikethrough only in textRuns. Omit textColor on theme-dependent boards unless requested or matched by a saved color. On fixed slide backgrounds use high contrast. " +
   fontGuide;
 
 const boardAuthoringGuide = {
@@ -242,7 +243,7 @@ const objectLinkInput = z.strictObject({
 export const miracleTools = [
   tool(
     "list_project_files",
-    "List files and folders in one project directory. Default path is the project root.",
+    "List entries in one project directory (default root). Follow nextOffset as offset until null. Check truncated before assuming a complete listing.",
     { path: string, offset: integer },
   ),
   tool(
@@ -322,7 +323,7 @@ export const miracleTools = [
   },
   tool(
     "list_open_windows",
-    "List live document tabs in the browser page that sent this message, with pane, visible column and focus. Use returned windowId for focus_window or start_walkthrough. Page with offset/limit. On a steer use its messageId.",
+    "List tabs on the initiating page. Optional column is the 1-based pane position, top to bottom then left to right in a grid. visible means displayed, focused means active. Use windowId for focus_window or start_walkthrough. Pass offset:0 for {items,nextOffset,...}, otherwise small lists are arrays. For a steer pass its messageId.",
     { ...listProperties, messageId: id },
   ),
   {
@@ -364,26 +365,26 @@ export const miracleTools = [
   ),
   tool(
     "list_connections",
-    "List connection names, IDs and public SQL context. Credentials are never returned. Large lists return items and nextOffset.",
+    "List SQL sources including local DuckDB. Use id as connectionId. ClickHouse database maps to schema in read_schema. Trino uses catalog and schema. Returns an array, or {items,nextOffset,...} for paginated lists. Pass offset:0 to always get a page.",
     listProperties,
   ),
   tool(
     "read_schema",
-    "Read paginated schemas, tables or columns from a connection. Tables/columns require schema; continue with nextCursor.",
+    "List schemas by default. For kind tables or columns supply schema and optionally catalog and table (exact name). ClickHouse schema is the database. Returns items, default limit 20. Pass nextCursor as cursor with the same filters to continue.",
     {
       connectionId: id,
       kind: { type: "string", enum: ["schemas", "tables", "columns"] },
-      schema: string,
-      table: string,
-      catalog: string,
-      cursor: string,
+      schema: { type: "string", minLength: 1, maxLength: 200 },
+      table: { type: "string", minLength: 1, maxLength: 200 },
+      catalog: { type: "string", minLength: 1, maxLength: 200 },
+      cursor: { type: "string", minLength: 1, maxLength: 4096 },
       limit: { type: "integer", minimum: 1, maximum: 500 },
     },
     ["connectionId"],
   ),
   tool(
     "list_editors",
-    "List current server-persisted SQL documents and revisions. Large lists return items and nextOffset.",
+    "List server-persisted SQL editor IDs and revisions. Use read_editor for SQL. Returns an array or, when paginated, {items,nextOffset,...}.",
     listProperties,
   ),
   tool(
@@ -408,7 +409,7 @@ export const miracleTools = [
   ),
   tool(
     "list_queries",
-    "List saved query metadata and SQL lengths without full SQL; use read_query for content. Large lists return items and nextOffset.",
+    "List saved query IDs, revisions and SQL lengths. Use read_query for SQL. Returns an array or, when paginated, {items,nextOffset,...}.",
     listProperties,
   ),
   tool(
@@ -426,7 +427,7 @@ export const miracleTools = [
   ),
   tool(
     "run_query",
-    "Start one read-only SQL query or date batch. The receipt includes status and any resultSetId. For running or cancelling work wait via query_status({id,waitMs:10000}). Use the resultSetId directly for a chart or materialization; use read_result when you need rows. Reuse the mutationId for an identical retry.",
+    "Start read-only SQL on a connectionId from list_connections. For a dateRange batch use {{date}} or the configured alias in SQL. Poll running or cancelling with query_status({id,waitMs:10000}) using the run id. Use resultSetId for read_result, charts or materialize_result. Reuse mutationId only on identical retries.",
     { ...sourceProperties, mutationId: id },
     ["sql", "connectionId", "mutationId"],
     "write",
@@ -464,7 +465,7 @@ export const miracleTools = [
   {
     ...tool(
       "read_result",
-      "Pass the resultSetId as id. Preview defaults to 5 rows, 256 characters per cell and 8 KiB. To reconstruct a whole preview, read nextColumnOffset pages at the same row offset before advancing nextOffset. For a growing batch pass the first total as snapshotRowCount. mode detail raises the page budget to 64 KiB. truncatedCells lists absolute [row,column] coordinates, truncatedColumns absolute indices. For exact values use cell:{row,column,offset?,limit?} or column:{index,offset?,limit?}; concatenate json fragments by UTF-16 nextOffset and JSON.parse. Use materialize_result for aggregation over all rows.",
+      "Use resultSetId as id. Preview returns result.columns and rows (default 5, max 64 rows, 256 characters per cell, 8 KiB). Detail allows 500 rows, 2048 characters per cell and 64 KiB. Follow nextColumnOffset at the same row offset before advancing nextOffset. Pin a growing batch with snapshotRowCount set to the first total. truncatedCells and truncatedColumns use absolute zero-based indices. For one exact value use cell:{row,column}. For column metadata use column:{index}. Both accept offset and limit. Join json fragments by UTF-16 nextOffset and JSON.parse. Aggregate stored rows with materialize_result.",
     ),
     inputSchema: toolInputSchema(resultReadInput),
   },
@@ -487,7 +488,7 @@ export const miracleTools = [
   ),
   tool(
     "list_boards",
-    "List board and presentation IDs, names, kinds and revisions. Supply kind to filter; follow nextOffset on large lists.",
+    "List registered boards and presentations (IDs, names, kinds, revisions). A file copied into the project may need to be opened in Explorer first. Supply kind to filter. Pass offset:0 for {items,nextOffset,...}, otherwise small lists are arrays. Follow nextOffset until null.",
     { kind, ...listProperties },
   ),
   tool(
@@ -518,7 +519,7 @@ export const miracleTools = [
   {
     ...tool(
       "board_spatial",
-      "Atomically move, place, align, distribute or resize blocks using the same painted geometry as the UI. Requires current baseRevision; retry conflicts after reading a fresh scene. Reuse mutationId only for retrying the identical operation. Returns compact changed geometry, never full board content.",
+      "Atomically move, place, align, distribute, resize or snap blocks to a grid (snap_to_grid) using the same painted geometry as the UI. Requires current baseRevision; retry conflicts after reading a fresh scene. Reuse mutationId only for retrying the identical operation. Returns compact changed geometry, never full board content.",
       {},
       [],
       "destructive",
@@ -641,8 +642,13 @@ export const miracleTools = [
     slideGuide.properties,
   ),
   tool(
+    "get_color_palette",
+    "Read saved colors, theme and chart palettes. Match savedColors[].name (the user's description) to the intended use and apply its exact color HEX. Page savedColors and customPalettes together with nextOffset as offset until null.",
+    listProperties,
+  ),
+  tool(
     "chart_guide",
-    "Native charts. Read controls for axes, units, 100% stacks, legends, series colors and backgrounds. See research for sparkline KPI and composed examples, schema for exact fields.",
+    "Native charts. Read controls for axes, units, 100% stacks, legends, series colors and backgrounds. See linked for a chart sharing a table, research for sparkline KPI and composed examples, schema for exact fields.",
     standardCharts.properties,
   ),
   tool(
@@ -876,7 +882,7 @@ async function executeMiracleTool(
         !jupyterNotebook &&
         !jupyterNotebooks?.length &&
         !filePaths?.length;
-      const all = typeof args.query === "string" && /^all:/i.test(args.query);
+      const all = typeof args.query === "string" && /^all:/i.test(args.query.trim());
       result = searchTools(
         boardFocus && !all ? boardToolDetails(available) : available,
         args,
@@ -1270,6 +1276,9 @@ async function executeMiracleTool(
       break;
     case "custom_chart_guide":
       result = customCharts.read(args);
+      break;
+    case "get_color_palette":
+      result = getColorPalette(store.context, active.colorContext, args);
       break;
     case "chart_guide":
       result = standardCharts.read(args);

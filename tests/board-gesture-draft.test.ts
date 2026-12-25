@@ -190,7 +190,7 @@ describe("gesture draft persistence", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
-  it.each(["edit", "save", "pending save", "undo", "newer edit"] as const)(
+  it.each(["edit", "group edit", "save", "pending save", "undo", "newer edit"] as const)(
     "applies a delayed font measurement only to the same edit after %s",
     async (action) => {
       let loaded!: () => void;
@@ -211,7 +211,11 @@ describe("gesture draft persistence", () => {
           textStyle: { fontFamily: "display", sizing: "auto" },
         };
         next.nodes[0].width = 180;
-        await act(async () => store.change(next, true, { editedTextId: "note" }));
+        const group = action === "group edit";
+        if (group) next.nodes.push({ ...next.nodes[0], id: "second" }, { ...next.nodes[0], id: "untouched" });
+        await act(async () => store.change(next, true, group
+          ? { editedTextIds: new Set(["note", "second"]) }
+          : { editedTextId: "note" }));
         expect(store.board!.document.nodes[0].width).toBe(180);
         let saving: Promise<void> | undefined;
         if (action === "pending save") {
@@ -244,12 +248,14 @@ describe("gesture draft persistence", () => {
           expect(store.board!.document.nodes[0].width).toBe(420);
           return;
         }
-        expect(store.board!.document.nodes[0]).toMatchObject({ width: 220, height: 60 });
+        const fitted = { width: 220, height: 60 };
+        const expected = group ? [fitted, fitted, { width: 180 }] : [fitted];
+        expect(store.board!.document.nodes).toMatchObject(expected);
         await act(async () => store.undo());
         expect(store.board!.document.nodes).toEqual(initialDocument().nodes);
         expect(store.canUndo).toBe(false);
         await act(async () => store.redo());
-        expect(store.board!.document.nodes[0]).toMatchObject({ width: 220, height: 60 });
+        expect(store.board!.document.nodes).toMatchObject(expected);
       } finally {
         measure.mockRestore();
         if (original) Object.defineProperty(document, "fonts", original);

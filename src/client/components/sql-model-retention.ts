@@ -7,7 +7,7 @@ type Model = Pick<editor.ITextModel,
 
 export const SQL_IDLE_MS = 30_000;
 
-/** Both columns use the same URI even when a draft moves between tabs. Keep
+/** All columns use the same URI even when a draft moves between tabs. Keep
  * only the URI in the timer, not a model or a snapshot of the document. */
 export function createSqlModelRetention(
   lookup: (path: string) => Model | null | undefined,

@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ColorPicker from "../src/client/colors/ColorPicker";
+import { saveAppearance, useThemeInk } from "../src/client/appearance";
+import { setProjectSettings } from "../src/client/project-settings";
 import ChartColors from "../src/client/board/ChartColors";
 import { SAVED_PALETTES_STORAGE_KEY } from "../src/client/colors/saved-palettes";
 import { Modal } from "../src/client/components/UI";
@@ -91,10 +93,37 @@ describe("color picker", () => {
     await chooseSelectOption(element("Формат цвета"), value);
   }
 
+  it("shows a saved description once and applies its HEX over an existing theme reference", async () => {
+    try {
+      await render("role:accent");
+      await click("Цвет");
+      await act(async () => { saveAppearance("material-light"); });
+      expect(element("Цвет").title).toContain("Акцент · #6750A4");
+      await act(async () => setProjectSettings({ settings: {
+        version: 1,
+        colorRoles: { themes: { "material-light": { accent: "#2266DD" } } },
+        palettes: { colors: [{ id: "c", name: "Текст основной", color: "#2266DD" }], sets: [] },
+      } }));
+      expect(element("Цвет").title).toContain("Акцент · #2266DD");
+      expect(changes).toEqual([]);
+      expect(document.querySelector('[aria-label="Роли цветов"]')).toBeNull();
+      const saved = element("Сохранённые цвета");
+      expect(saved.querySelectorAll("button")).toHaveLength(1);
+      await click("Текст основной · #2266DD");
+      expect(current).toBe("#2266dd");
+      await act(async () => { saveAppearance("miracle"); });
+      expect(element("Цвет").title).toContain("#2266DD");
+      expect(changes).toEqual(["#2266dd"]);
+    } finally {
+      await act(async () => { setProjectSettings({}); saveAppearance("miracle"); });
+    }
+  });
+
   it("starts with palette and base swatches and reveals custom controls in the same dialog", async () => {
     await render("#aabbcc");
     await click("Цвет");
     const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('[aria-label="Роли цветов"]')).toBeNull();
     const disclosure = element("Свой цвет");
     const controls = document.getElementById(
       disclosure.getAttribute("aria-controls")!,
@@ -124,6 +153,54 @@ describe("color picker", () => {
     await click("Цвет");
     expect(element("Свой цвет").getAttribute("aria-expanded")).toBe("false");
     expect(current).toBe("#aa0022");
+  });
+
+  it("uses the first base swatch for automatic colors and keeps manual overrides across themes", async () => {
+    let override: string | undefined;
+    function Heading() {
+      const { text } = useThemeInk();
+      const [color, setColor] = useState<string>();
+      override = color;
+      return createElement(ColorPicker, {
+        label: "Заголовок",
+        value: color ?? text,
+        onChange: setColor,
+        defaultOption: {
+          color: text,
+          label: "Авто",
+          selected: color === undefined,
+          onSelect: () => setColor(undefined),
+        },
+      });
+    }
+    await act(async () => root.render(createElement(Heading)));
+    await click("Заголовок");
+    const base = element("Базовые цвета");
+    const auto = element("Авто");
+    expect(base.firstElementChild).toBe(auto);
+    expect(base.children).toHaveLength(14);
+    expect(auto.matches(".miracle-color-swatch")).toBe(true);
+    expect(auto.getAttribute("aria-pressed")).toBe("true");
+    expect(auto.title).toContain("#EEEFF0");
+    expect(document.querySelector(".miracle-color-no-fill")).toBeNull();
+    await click("Базовый цвет #3B82F6");
+    expect(auto.getAttribute("aria-pressed")).toBe("false");
+    const palettes = new Set<string>();
+    for (const theme of ["miracle", "blueprint", "material-dark", "material-light"] as const) {
+      await act(async () => { saveAppearance(theme); });
+      palettes.add([...base.children].slice(1).map(item => item.getAttribute("title")).join());
+      expect(override).toBe("#3b82f6");
+      expect(element("Палитра цветов").textContent).toBe("Стандартная");
+    }
+    expect(palettes.size).toBe(4);
+    expect(auto.title).toContain("#1D1B20");
+    await click("Авто");
+    expect(override).toBeUndefined();
+    expect(auto.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => { saveAppearance("miracle"); });
+    expect(auto.title).toContain("#EEEFF0");
+    expect(element("Свой цвет").textContent).toContain("#EEEFF0");
+    expect(override).toBeUndefined();
   });
 
   it("offers user palettes first, skips empty ones and switches palettes without committing a color", async () => {

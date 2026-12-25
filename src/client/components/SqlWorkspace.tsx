@@ -1,13 +1,18 @@
 import { useSqlDocuments } from "./useSqlDocuments";
 import { SQL_IDLE_MS } from "./sql-model-retention";
 import { useMemoryPressure } from "../memory-pressure";
+import { editorPanes } from "../workspace-panes";
 import type {
   SqlExplorerEditor,
   SqlWorkspaceProps as Props,
 } from "./sql-workspace-types";
 import { createPortal } from "react-dom";
-import { SQL_TAB_DRAG_TYPE, type SqlColumnId } from "./sql-column-layout";
 import {
+  SQL_COLUMN_IDS, SQL_TAB_DRAG_TYPE, sqlColumnValues, sqlDocumentColumn, type SqlColumnId,
+} from "./sql-column-layout";
+import {
+  Fragment,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -65,7 +70,8 @@ import {
 } from "../sql-format-preferences";
 import { DEFAULT_DATE_ALIAS, hasDatePlaceholder, resolveSqlDateAlias } from "../../shared/date-batch";
 import DateBatchDialog from "./DateBatchDialog";
-import SqlDocumentFind from "./SqlDocumentFind";
+import MonacoDocumentFind from "./MonacoDocumentFind";
+import { useDocumentFindShortcut } from "./DocumentFind";
 import SqlQueryExport from "./SqlQueryExport";
 import {
   completionFontSize,
@@ -74,6 +80,7 @@ import {
 import DateBatchProgress from "./DateBatchProgress";
 import { QueryDuration } from "./QueryTiming";
 import { EmptyState, ErrorBox, IconButton, Modal, Spinner } from "./UI";
+import { TabStatusIcon, useTabCompletion } from "./TabStatus";
 import ResultTable from "./ResultTable";
 import ResultCanvasActions from "./ResultCanvasActions";
 import { Select } from "./Select";
@@ -94,6 +101,7 @@ import {
 } from "../sql-highlighting";
 export type { SqlSourceRequest } from "./sql-workspace-types";
 export {
+  SQL_COLUMN_IDS,
   SQL_TAB_DRAG_TYPE,
   type SqlColumnId,
   type SqlDocumentDrop,
@@ -119,6 +127,14 @@ function isEditorLayout(
       0.01
   );
 }
+function renderSqlColumns(columns: Props["columns"], render: (column: SqlColumnId) => ReactNode) {
+  return SQL_COLUMN_IDS.map(column => {
+    const host = columns?.hosts[column];
+    if (host) return createPortal(render(column), host, String(column));
+    return column === 0 ? <Fragment key={column}>{render(column)}</Fragment> : null;
+  });
+}
+
 export default function SqlWorkspace(p: Props) {
   const [documents, setDocuments] = useState<EditorDocument[] | null>(null);
   const [error, setError] = useState("");
@@ -200,17 +216,7 @@ export default function SqlWorkspace(p: Props) {
       </section>
     );
     if (!p.columns) return p.visible === false ? null : status;
-    return (
-      <>
-        {p.columns.visible[0] &&
-          (p.columns.hosts[0]
-            ? createPortal(status, p.columns.hosts[0])
-            : status)}
-        {p.columns.visible[1] &&
-          p.columns.hosts[1] &&
-          createPortal(status, p.columns.hosts[1])}
-      </>
-    );
+    return renderSqlColumns(p.columns, column => p.columns?.visible[column] ? status : null);
   }
   return (
     <LoadedSqlWorkspace
@@ -229,28 +235,18 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     () => () => p.onExplorerEditorChange?.(null),
     [p.onExplorerEditorChange],
   );
-  const documentCount = shared.sqlTabs.length + shared.textFiles.length;
-  const secondary = new Set(shared.placement.secondary);
-  const secondaryCount = shared.sqlTabs.filter((tab) => secondary.has(tab.id)).length +
-    shared.textFiles.filter((file) => secondary.has(file.id)).length;
+  const counts = sqlColumnValues(() => 0);
+  for (const tab of shared.sqlTabs) counts[sqlDocumentColumn(shared.placement, tab.id)]++;
+  for (const file of shared.textFiles) counts[sqlDocumentColumn(shared.placement, file.id)]++;
+  const columnCount = p.columns?.hosts.length ?? 1;
   const reportCount = p.columns?.onDocumentCountChange;
   useLayoutEffect(() => {
-    reportCount?.(0, documentCount - secondaryCount);
-    reportCount?.(1, secondaryCount);
-  }, [reportCount, documentCount, secondaryCount]);
-  const primary = <SqlColumn column={0} options={p} shared={shared} />;
-  return (
-    <>
-      {p.columns?.hosts[0]
-        ? createPortal(primary, p.columns.hosts[0])
-        : primary}
-      {p.columns?.hosts[1] &&
-        createPortal(
-          <SqlColumn column={1} options={p} shared={shared} />,
-          p.columns.hosts[1],
-        )}
-    </>
-  );
+    for (const column of SQL_COLUMN_IDS)
+      if (column < columnCount) reportCount?.(column, counts[column]);
+  }, [reportCount, columnCount, ...counts]);
+  return renderSqlColumns(p.columns, column => (
+    <SqlColumn column={column} options={p} shared={shared} />
+  ));
 }
 
 function SqlColumn({
@@ -308,8 +304,7 @@ function SqlColumn({
 
   const visible = p.columns?.visible[column] ?? p.visible !== false;
   const focused = !p.columns || p.columns.focused === column;
-  const owns = (id: string) =>
-    !p.columns || placement.secondary.includes(id) === (column === 1);
+  const owns = (id: string) => !p.columns || sqlDocumentColumn(placement, id) === column;
   const textFiles = shared.textFiles.filter((f) => owns(f.id));
   const sqlTabs = shared.sqlTabs.filter((t) => owns(t.id));
   const documentCount = sqlTabs.length + textFiles.length;
@@ -338,6 +333,9 @@ function SqlColumn({
     : undefined);
   const finishTextReveal = linkReveal?.complete ?? finishSearchReveal;
   const activeWork = visibleId ? workForId(visibleId) : undefined;
+  const visibleQuery = visible && !activeTextFile && !p.columns?.notebookActive?.[column]
+    ? active.id : undefined;
+  useTabCompletion(visibleQuery, visibleQuery ? shared.tabStatus(visibleQuery)?.dismiss : undefined);
   const activeRef = useRef(active);
   activeRef.current = active;
   const activeTabRef = useRef<HTMLDivElement>(null);
@@ -403,9 +401,9 @@ function SqlColumn({
   const [findDocumentId, setFindDocumentId] = useState<string | null>(null);
   useEffect(() => {
     setFindDocumentId((id) =>
-      id === visibleId && p.visible !== false ? id : null,
+      id === visibleId && visible ? id : null,
     );
-  }, [visibleId, p.visible]);
+  }, [visibleId, visible]);
   const findField = useRef<HTMLInputElement | null>(null);
   const findFromMenu = useRef(false);
   const [saveName, setSaveName] = useState("");
@@ -534,9 +532,11 @@ function SqlColumn({
   const saveAction = useRef<() => void>(() => {});
   const importInput = useRef<HTMLInputElement>(null);
   const group = useGroupRef();
-  const editorPaneId = column === 0 ? "editor" : "secondary-editor";
-  const resultsPaneId = column === 0 ? "results" : "secondary-results";
-  const layoutStorageKey = `miracle:editor-layout:${p.workspaceId}${column === 1 ? ":secondary" : ""}`;
+  const pane = column === 0 ? "" : editorPanes[column];
+  const prefix = pane ? pane + "-" : "";
+  const editorPaneId = prefix + "editor";
+  const resultsPaneId = prefix + "results";
+  const layoutStorageKey = `miracle:editor-layout:${p.workspaceId}${pane ? ":" + pane : ""}`;
   const showSqlPanels = hasOpenDocuments && !activeTextFile;
   const defaultLayout = useMemo(() => {
     if (!showSqlPanels) return undefined;
@@ -562,6 +562,11 @@ function SqlColumn({
     findField.current?.focus();
     findField.current?.select();
   }
+  useDocumentFindShortcut(
+    section,
+    visible && !activeTextFile && !!active.id && !!mountedSqlEditor,
+    openDocumentFind,
+  );
   useEffect(() => {
     const reset = () => group.current?.setLayout(paneLayout(55, 45));
     window.addEventListener("miracle:reset-layout", reset);
@@ -631,17 +636,20 @@ function SqlColumn({
       });
   }, [visible, connection?.id, p.metadata]);
 
-  contexts.current[column] = () => {
-    if (!visible || !active.id || activeFile) return {};
-    const editor = editorRef.current,
-      selection = editor?.getSelection();
-    return {
-      editorDocumentId: active.id,
-      selection: selection
-        ? editor?.getModel()?.getValueInRange(selection) || undefined
-        : undefined,
+  useLayoutEffect(() => {
+    contexts.current[column] = () => {
+      if (!visible || !active.id || activeFile) return {};
+      const editor = editorRef.current,
+        selection = editor?.getSelection();
+      return {
+        editorDocumentId: active.id,
+        selection: selection
+          ? editor?.getModel()?.getValueInRange(selection) || undefined
+          : undefined,
+      };
     };
-  };
+    return () => { delete contexts.current[column]; };
+  }, [contexts, column, visible, active.id, activeFile]);
   useEffect(() => {
     if (focused) projectSync?.contextChanged();
   }, [visibleId, focused, visible, projectSync]);
@@ -1273,6 +1281,10 @@ function SqlColumn({
         const file = files.find((file) => file.id === t.id);
         const name = file?.name ?? t.name;
         const work = workForId(t.id);
+        const status = work ? undefined : shared.tabStatus(t.id);
+        const title = t.boardSource
+          ? `Источник «${name}». Выполнение всего SQL обновит данные.`
+          : file?.path ?? t.projectPath ?? name;
         const draftTitle = t.boardSource
           ? boardSourceChanged(t) && "Изменения SQL не применены к таблице"
           : file || isFileBackedQuery(t)
@@ -1284,22 +1296,22 @@ function SqlColumn({
             key={t.id}
             ref={t.id === selectedTabId ? activeTabRef : undefined}
             className={`query-tab ${t.id === selectedTabId ? "active" : ""}${work ? " agent-work-active" : ""}`}
+            data-tab-status={status?.state}
             style={workStyle(work)}
           >
             <button
               role="tab"
               aria-selected={t.id === selectedTabId}
-              title={t.boardSource
-                ? `Источник «${name}». Выполнение всего SQL обновит данные.`
-                : file?.path ?? t.projectPath ?? name}
+              aria-description={status?.label}
+              title={status ? title + "\n" + status.label : title}
               draggable={Boolean(p.columns)}
               onDragStart={(event) => dragTab(event, t.id)}
               onClick={() => activateTab(t.id)}
             >
-              {t.boardSource ? <Table size={13} /> : <Code size={13} />}
+              {status ? <TabStatusIcon state={status.state} />
+                : t.boardSource ? <Table size={13} /> : <Code size={13} />}
               <span>{file?.deleted ? `${name} (черновик)` : name}</span>
               <AgentWorkIndicator work={work} compact />
-              {runs[t.id]?.status === "running" && <Spinner />}
               {draftTitle && <i className="unsaved-dot" title={draftTitle} />}
             </button>
             <IconButton
@@ -1379,19 +1391,6 @@ function SqlColumn({
           if (monaco && !event.repeat && !activeWork && !readOnlyFiles.has(active.id))
             toggleSqlComment(mountedSqlEditor, monaco, style, formatEngine);
           return;
-        }
-        if (
-          !activeTextFile &&
-          mountedSqlEditor &&
-          (event.metaKey || event.ctrlKey) &&
-          !event.altKey &&
-          !event.shiftKey &&
-          (event.code === "KeyF" || event.key.toLowerCase() === "f") &&
-          event.currentTarget.contains(event.target as Node)
-        ) {
-          event.preventDefault();
-          event.stopPropagation();
-          openDocumentFind();
         }
       }}
       // Monaco's EditContext uses a div, which document-level canvas shortcuts
@@ -1723,16 +1722,6 @@ function SqlColumn({
               )}
             </div>
           </div>
-          {findDocumentId === active.id && mountedSqlEditor && (
-            <SqlDocumentFind
-              editor={mountedSqlEditor}
-              field={findField}
-              onClose={() => {
-                setFindDocumentId(null);
-                mountedSqlEditor.focus();
-              }}
-            />
-          )}
           <Group
             key={layoutStorageKey}
             orientation="vertical"
@@ -1762,6 +1751,17 @@ function SqlColumn({
                 className={`editor-area${activeWork ? " agent-work-active" : ""}`}
                 style={workStyle(activeWork)}
               >
+                {findDocumentId === active.id && mountedSqlEditor && (
+                  <MonacoDocumentFind
+                    scope="SQL"
+                    editor={mountedSqlEditor}
+                    field={findField}
+                    onClose={() => {
+                      setFindDocumentId(null);
+                      mountedSqlEditor.focus();
+                    }}
+                  />
+                )}
                 {renderEditor && editorOverlays && (
                   <Editor
                     path={modelPath(active.id)}

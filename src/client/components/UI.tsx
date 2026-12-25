@@ -35,6 +35,7 @@ export function Modal({
   onOpenChange,
   title,
   description,
+  headerContent,
   children,
   wide = false,
   dismissible = true,
@@ -46,6 +47,7 @@ export function Modal({
   onOpenChange: (open: boolean) => void;
   title: string;
   description?: string;
+  headerContent?: ReactNode;
   children: ReactNode;
   wide?: boolean;
   dismissible?: boolean;
@@ -89,6 +91,7 @@ export function Modal({
                 </Dialog.Description>
               )}
             </div>
+            {headerContent}
             <Dialog.Close asChild>
               <IconButton label="Закрыть" disabled={!dismissible}>
                 <X size={18} />

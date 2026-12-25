@@ -5,6 +5,7 @@ import type {
   SchemaTable,
   SqlFunctionCatalog,
 } from "../src/shared/types";
+import { cursorIn } from "./helpers/cursor";
 
 const tables: SchemaTable[] = [
   {
@@ -29,8 +30,7 @@ function complete(
   catalog?: SqlFunctionCatalog,
   limit = 200,
 ) {
-  const cursor = marked.indexOf("|");
-  const sql = marked.replace("|", "");
+  const [sql, cursor] = cursorIn(marked);
   const before = sql.slice(0, cursor);
   return sqlSuggestions(
     sql,

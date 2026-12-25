@@ -90,7 +90,6 @@ function PaletteColors({
           <ColorPicker
             key={index}
             value={color ?? "#3b82f6"}
-            compact
             addTrigger={adding}
             disabled={adding && full}
             label={

@@ -144,15 +144,14 @@ it("shows slide defaults without saving inferred settings and resets only appear
     host.querySelector<HTMLInputElement>('[aria-label="Размер текста строк"]')!
       .value;
   const surface = () =>
-    host.querySelector<HTMLButtonElement>('[aria-label="Подложка"]');
+    host.querySelector<HTMLButtonElement>('button[aria-label="Цвет подложки"]');
   const padding = () =>
     host.querySelector<HTMLInputElement>('[aria-label="Отступ, пикс."]');
-  const press = async (target: HTMLElement, key: string) => {
+  const edit = async (input: HTMLInputElement, value: string) => {
     await act(async () => {
-      target.focus();
-      target.dispatchEvent(
-        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
-      );
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+        .set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
     });
   };
   try {
@@ -160,15 +159,10 @@ it("shows slide defaults without saving inferred settings and resets only appear
       root.render(createElement(Wrapper, { presentation: true })),
     );
     await act(async () => button("Вид").click());
-    expect(surface()?.textContent).toBe("Авто");
+    expect(surface()?.classList.contains("is-compact")).toBe(true);
     expect(padding()?.value).toBe("0");
     expect(current.data.slideTable).toEqual({ offset: 4, limit: 6 });
-    await act(async () => {
-      const input = padding()!;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
-        .set!.call(input, "12");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await edit(padding()!, "12");
     expect(current.data.slideTable).toEqual({
       offset: 4,
       limit: 6,
@@ -177,27 +171,48 @@ it("shows slide defaults without saving inferred settings and resets only appear
     expect(size()).toBe("20");
     expect(checkbox("Вертикальные линии").checked).toBe(false);
     expect(checkbox("Чередовать фон строк").checked).toBe(true);
-    await press(surface()!, "ArrowDown");
-    const solid = [
-      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
-    ].find((item) => item.textContent?.trim() === "Свой цвет");
-    await press(solid!, "Enter");
+    await act(async () => surface()!.click());
+    const picker = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const pick = (label: string) =>
+      act(async () => {
+        const target = picker.querySelector<HTMLButtonElement>(
+          `button[aria-label="${label}"]`,
+        );
+        expect(target, label).not.toBeNull();
+        target!.click();
+      });
+    const auto = picker.querySelector('[aria-label="Базовые цвета"] button')!;
+    expect(auto.getAttribute("aria-label")).toBe("Авто");
+    expect(auto.getAttribute("aria-pressed")).toBe("true");
+    await pick("Базовый цвет #FFFFFF");
     expect(current.data.slideTable).toEqual({
       offset: 4,
       limit: 6,
-      surface: { mode: "solid", padding: 12 },
+      surface: { mode: "solid", color: "#ffffff", padding: 12 },
     });
+    expect(auto.getAttribute("aria-pressed")).toBe("false");
     expect(padding()?.value).toBe("12");
-    await press(surface()!, "ArrowDown");
-    const transparent = [
-      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
-    ].find((item) => item.textContent?.trim() === "Прозрачная");
-    await press(transparent!, "Enter");
+    await pick("Свой цвет");
+    await edit(
+      picker.querySelector<HTMLInputElement>('[aria-label="HEX"]')!,
+      "123ABC",
+    );
+    const custom = { color: "#123abc", padding: 12 };
+    expect(current.data.slideTable?.surface).toEqual({
+      mode: "solid",
+      ...custom,
+    });
+    await pick("Без подложки");
     expect(padding()).toBeNull();
     expect(current.data.slideTable?.surface).toEqual({
       mode: "transparent",
-      padding: 12,
+      ...custom,
     });
+    await pick("Авто");
+    expect(current.data.slideTable?.surface).toEqual({ mode: "auto", ...custom });
+    expect(padding()?.value).toBe("12");
+    expect(auto.getAttribute("aria-pressed")).toBe("true");
+    await pick("Закрыть выбор цвета");
     expect(current.data.table).toBeUndefined();
     await act(async () => checkbox("Чередовать фон строк").click());
     expect(current.data.table?.appearance).toEqual({ striped: false });

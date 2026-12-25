@@ -68,8 +68,8 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           version="$(node -p 'JSON.parse(require("fs").readFileSync("package.json")).version')"
-          previous="0.26.0"
-          if [[ "$version" == "$previous" ]]; then previous="0.25.3"; fi
+          previous="0.26.1"
+          if [[ "$version" == "$previous" ]]; then previous="0.26.0"; fi
           directory=".local/update-source/$previous"
           mkdir -p "$directory"
           base="https://github.com/Manannikov-Nikita/miracle/releases/download/v$previous"

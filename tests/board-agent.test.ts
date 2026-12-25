@@ -146,6 +146,10 @@ it("reads scene continuation from its pinned revision after a board update", () 
   expect(next.items.map(({ id }) => id)).toEqual(["b"]);
   expect(next.revision).toBe(first.revision);
   expect(next.nextOffset).toBeNull();
+  const pinned = { id: board.id, revision: first.revision };
+  expect(boardAgent.readBoardScene(ops, { ...pinned, offset: 2 }).items).toEqual([]);
+  for (const offset of [-1, 0.1, 3, "constructor", "0"])
+    expect(() => boardAgent.readBoardScene(ops, { ...pinned, offset })).toThrow();
 });
 
 it("keeps separate slide coordinate spaces and rejects ID mismatches", () => {

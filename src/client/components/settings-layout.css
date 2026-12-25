@@ -11,12 +11,71 @@
   overflow: hidden;
 }
 
-.settings-layout .modal-heading {
+.settings-layout > .modal-heading {
   grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: calc(var(--tabs-width) - 16px) minmax(0, 1fr) auto;
+  gap: 16px;
   align-items: center;
   margin: 0;
   border-bottom: 1px solid var(--border);
   padding: 12px 16px 12px var(--modal-padding);
+}
+
+.settings-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 6px 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  background: var(--control-bg);
+}
+
+.settings-search:focus-within {
+  border-color: var(--accent);
+}
+
+.settings-search input {
+  flex: 1;
+  height: 100%;
+  padding: 0;
+  font-size: 13px;
+}
+
+.settings-search .icon-button {
+  width: 24px;
+  height: 24px;
+}
+
+.settings-no-results {
+  grid-area: 2 / 2;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.settings-no-results strong {
+  margin-top: 6px;
+  color: var(--text);
+  font-size: 15px;
+}
+
+.settings-layout .color-settings-section > [hidden] {
+  display: none;
+}
+
+.settings-draft:not([hidden]) {
+  display: contents;
+}
+
+.settings-layout .color-settings-section [data-settings-match="true"] {
+  color: var(--accent);
 }
 
 .settings-layout .modal-title {
@@ -82,7 +141,7 @@
 }
 
 /* Keep the submit control inside its form, outside the panel's scroll area. */
-.settings-layout .color-settings-section:has(.settings-save) {
+.settings-layout .color-settings-section:has(.settings-draft:not([hidden]) .settings-save) {
   margin-bottom: var(--save-height);
 }
 

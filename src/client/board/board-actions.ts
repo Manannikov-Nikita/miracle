@@ -1,6 +1,7 @@
 import { createContext, type MouseEvent, type PointerEvent } from "react";
 import type { ResizeParams } from "@xyflow/react";
 import type { AgentEntityWork } from "../../shared/agent-work";
+import type { RoleColors } from "../../shared/color-roles";
 import type { BoardArtifactEdit, BoardNodeData, ResultSet } from "../../shared/types";
 import type { ResizeSides, ResizeSize } from "./resize-snapping";
 import type { SlideTablePage } from "./slide-table-layout";
@@ -47,6 +48,7 @@ export const BoardActions = createContext<{
   slideBackground?: string;
   canvasBackground?: string;
   canvasInk?: string;
+  roleColors?: RoleColors;
   slideGradientEnd?: string;
   frameSurfaces?: ReadonlyMap<string, string>;
   reportChartStatus?: boolean;

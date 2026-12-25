@@ -8,12 +8,14 @@ import {
   useState,
 } from "react";
 import type {
+  JupyterDirectoryRename,
   JupyterEntry,
   JupyterNotebookModel,
   JupyterNotebookRename,
   JupyterProfile,
 } from "../../shared/jupyter";
 import { api } from "../api";
+import type { SqlColumnId as Column, SqlColumnValues } from "../components/sql-column-layout";
 import { prepareNotebook } from "./notebook-output-memory";
 import {
   connectionPath,
@@ -27,8 +29,8 @@ import {
   withConnection,
 } from "./useJupyterNotebook";
 
-type Column = 0 | 1;
 type Editor = ReturnType<typeof useNotebookEditor>;
+type Selection = SqlColumnValues<string | null>;
 type Tab = {
   key: string;
   path: string;
@@ -42,6 +44,18 @@ type PendingRename = {
   version: string;
   confirmed?: JupyterNotebookRename;
 };
+
+function selectionAfterRemoval(
+  current: Selection,
+  remaining: Tab[],
+  { column, path }: Tab,
+): Selection {
+  const selected: Selection = [...current];
+  if (selected[column] === path)
+    selected[column] =
+      remaining.filter((tab) => tab.column === column).at(-1)?.path ?? null;
+  return selected;
+}
 
 // Keep the document and kernel mounted under the same key as the tab moves.
 const NotebookController = memo(function NotebookController({
@@ -78,12 +92,9 @@ export function useNotebookTabs(
     [scope, scope.connection, scope.busy, scope.failure],
   );
   const connection = scope.connection;
-  const emptyLayout = (): {
-    tabs: Tab[];
-    selected: [string | null, string | null];
-  } => ({
+  const emptyLayout = (): { tabs: Tab[]; selected: Selection } => ({
     tabs: [],
-    selected: [null, null],
+    selected: [null, null, null, null],
   });
   const [layout, setLayout] = useState(emptyLayout);
   const { tabs, selected } = layout;
@@ -146,17 +157,11 @@ export function useNotebookTabs(
             tab.path === path ? { ...tab, column: destination } : tab,
           )
         : current.tabs;
-    const nextSelected: [string | null, string | null] = [...current.selected];
+    const nextSelected: Selection =
+      existing && existing.column !== destination
+        ? selectionAfterRemoval(current.selected, nextTabs, existing)
+        : [...current.selected];
     nextSelected[destination] = path;
-    if (
-      existing &&
-      existing.column !== destination &&
-      nextSelected[existing.column] === path
-    ) {
-      nextSelected[existing.column] =
-        nextTabs.filter((tab) => tab.column === existing.column).at(-1)?.path ??
-        null;
-    }
     updateLayout({ tabs: nextTabs, selected: nextSelected });
     return destination;
   }
@@ -212,9 +217,19 @@ export function useNotebookTabs(
       )
         request.confirmed = change;
     }
+    moveTabs(id, change, false);
+  }
+  function applyDirectoryRename(id: string, change: JupyterDirectoryRename) {
+    if (!scope.active || scope.connection?.id !== id || !change.previousPath ||
+        !change.path || change.previousPath === change.path) return;
+    moveTabs(id, change, true);
+  }
+  function moveTabs(id: string, change: JupyterNotebookRename, directory: boolean) {
+    const { previousPath, path } = change;
     // Both the mutation response and the project event carry the same rename.
     const signature = JSON.stringify([
       id,
+      directory,
       previousPath,
       path,
       change.previousLastModified,
@@ -222,42 +237,45 @@ export function useNotebookTabs(
     ]);
     if (lastRename.current === signature) return;
     lastRename.current = signature;
-    renameListener.current?.(id, change);
-    for (const request of opening.current) {
-      if (request.path === previousPath) request.moved = true;
-    }
+    if (!directory) renameListener.current?.(id, change);
+    const affected = (file: string) =>
+      directory ? file.startsWith(previousPath + "/") : file === previousPath;
+    for (const request of opening.current)
+      if (affected(request.path)) request.moved = true;
+
     const current = latestLayout.current;
-    const sourceTab = current.tabs.find((tab) => tab.path === previousPath);
-    const source = sourceTab && latestControllers.current.get(sourceTab.key);
-    if (current.tabs.some((tab) => tab.path === path)) {
-      // Another client can move a file onto the path of a deleted local draft.
-      // Keep both drafts available and recheck the file now at the destination.
-      source?.onRemoteChange(id, { path: previousPath, deleted: true });
-      editorAt(path)?.onRemoteChange(id, change);
-      return;
-    }
-    if (!sourceTab) return;
-    const loaded = source?.followRename(change);
+    const occupied = new Set(current.tabs.map(tab => tab.path));
+    if (!directory && occupied.has(path)) editorAt(path)?.onRemoteChange(id, change);
+    const selected: typeof current.selected = [...current.selected];
+    const replaced: string[] = [];
+    let moved = false;
     const renamed = current.tabs.map((tab) => {
-      if (tab !== sourceTab) return tab;
+      if (!affected(tab.path)) return tab;
+      const destination = path + tab.path.slice(previousPath.length);
+      const source = latestControllers.current.get(tab.key);
+      if (occupied.has(destination)) {
+        // A deleted local draft may still occupy the destination. Keep both
+        // editors and check the new file without overwriting either draft.
+        source?.onRemoteChange(id, { path: tab.path, deleted: true });
+        if (directory) editorAt(destination)?.onRemoteChange(id, { path: destination });
+        return tab;
+      }
+      moved = true;
+      if (selected[tab.column] === tab.path) selected[tab.column] = destination;
+      const loaded = source?.followRename(
+        directory ? { previousPath: tab.path, path: destination } : change,
+      );
+      if (loaded) return { ...tab, path: destination };
       // An empty controller may still be fetching the old path. Start it
       // afresh at the new path, preserving every already loaded editor.
-      return loaded
-        ? { ...tab, path }
-        : { key: crypto.randomUUID(), column: tab.column, path };
+      replaced.push(tab.key);
+      return { key: crypto.randomUUID(), column: tab.column, path: destination };
     });
-    const selectedPath = (column: Column) =>
-      current.selected[column] === previousPath
-        ? path
-        : current.selected[column];
-    updateLayout({
-      tabs: renamed,
-      selected: [selectedPath(0), selectedPath(1)],
-    });
-    if (!loaded)
+    if (moved) updateLayout({ tabs: renamed, selected });
+    if (replaced.length)
       setControllersByKey((current) => {
         const next = new Map(current);
-        next.delete(sourceTab.key);
+        for (const key of replaced) next.delete(key);
         return next;
       });
   }
@@ -354,12 +372,10 @@ export function useNotebookTabs(
     const closing = current.tabs.find((tab) => tab.key === key);
     if (!closing) return true;
     const remaining = current.tabs.filter((tab) => tab !== closing);
-    const afterClose = (column: Column) =>
-      current.selected[column] === closing.path
-        ? (remaining.filter((tab) => tab.column === column).at(-1)?.path ??
-          null)
-        : current.selected[column];
-    updateLayout({ tabs: remaining, selected: [afterClose(0), afterClose(1)] });
+    updateLayout({
+      tabs: remaining,
+      selected: selectionAfterRemoval(current.selected, remaining, closing),
+    });
     setControllersByKey((current) => {
       const next = new Map(current);
       if (key) next.delete(key);
@@ -391,6 +407,7 @@ export function useNotebookTabs(
     openFromExplorer,
     rename,
     applyRename,
+    applyDirectoryRename,
     create,
     close,
     tabs,

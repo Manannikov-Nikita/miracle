@@ -1,0 +1,98 @@
+.settings-transfer {
+  display: grid;
+  min-width: 0;
+  gap: 20px;
+  overflow-wrap: anywhere;
+}
+
+.settings-transfer-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 16px 0;
+  border-block-start: 1px solid var(--border);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.settings-transfer-row:has(:disabled) {
+  cursor: default;
+}
+
+.settings-transfer-row:last-child {
+  border-block-end: 1px solid var(--border);
+}
+
+.settings-transfer-row input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.settings-transfer-row small {
+  display: block;
+  margin-top: 5px;
+  line-height: 1.5;
+  font-size: 12px;
+  color: var(--text-quiet);
+}
+
+.settings-transfer-actions,
+.settings-project-lock,
+.settings-project-color,
+.settings-project-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.settings-transfer-help {
+  flex-direction: column;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-transfer [role="status"],
+.settings-project-lock {
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.settings-project-lock {
+  gap: 6px;
+}
+
+.settings-transfer [role="status"] {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.settings-project-notice + p {
+  margin-top: 4px;
+}
+
+.settings-project-color,
+.settings-project-palette {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.settings-project-color code {
+  color: var(--muted);
+}
+
+.settings-project-swatches {
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.settings-project-swatches span[style],
+.settings-project-color span {
+  width: 28px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}

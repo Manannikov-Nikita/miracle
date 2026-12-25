@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
-export type ToolDragPoint = { x: number; y: number };
+export type ToolDragPoint = { x: number; y: number; altKey?: boolean };
 
 type ToolDragOptions<T> = {
   onDrop: (tool: T, point: ToolDragPoint) => void;
@@ -91,10 +91,19 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
         started: false,
         cleanup: () => {},
       };
+      let pointer = current.origin;
+      const previewAt = (point: ToolDragPoint) => {
+        pointer = point;
+        setPreview({ tool, point });
+        callbacks.current.onMove?.(tool, point);
+      };
+      const position = (event: PointerEvent) => ({
+        x: event.clientX, y: event.clientY, ...(event.altKey && { altKey: true }),
+      });
       const move = (next: PointerEvent) => {
         if (gesture.current !== current || next.pointerId !== current.pointerId)
           return;
-        const point = { x: next.clientX, y: next.clientY };
+        const point = position(next);
         if (!current.started) {
           if (
             Math.hypot(point.x - current.origin.x, point.y - current.origin.y) <
@@ -107,8 +116,7 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
           if (gesture.current !== current) return;
         }
         next.preventDefault();
-        setPreview({ tool, point });
-        callbacks.current.onMove?.(tool, point);
+        previewAt(point);
       };
       const up = (next: PointerEvent) => {
         if (
@@ -118,13 +126,16 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
         )
           return;
         if (current.started) next.preventDefault();
-        finish({ x: next.clientX, y: next.clientY });
+        finish(position(next));
       };
       const cancel = (next: PointerEvent) => {
         if (next.pointerId === current.pointerId) finish();
       };
-      const escape = (next: KeyboardEvent) => {
-        if (next.key !== "Escape" || gesture.current !== current) return;
+      const key = (next: KeyboardEvent) => {
+        if (gesture.current !== current) return;
+        if (current.started && next.key === "Alt" && !!pointer.altKey !== next.altKey)
+          previewAt({ x: pointer.x, y: pointer.y, altKey: next.altKey });
+        if (next.key !== "Escape" || next.type !== "keydown") return;
         next.preventDefault();
         next.stopPropagation();
         finish();
@@ -136,14 +147,16 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
         window.removeEventListener("pointermove", move, true);
         window.removeEventListener("pointerup", up, true);
         window.removeEventListener("pointercancel", cancel, true);
-        window.removeEventListener("keydown", escape, true);
+        window.removeEventListener("keydown", key, true);
+        window.removeEventListener("keyup", key, true);
         window.removeEventListener("blur", blur, true);
       };
       gesture.current = current;
       window.addEventListener("pointermove", move, true);
       window.addEventListener("pointerup", up, true);
       window.addEventListener("pointercancel", cancel, true);
-      window.addEventListener("keydown", escape, true);
+      window.addEventListener("keydown", key, true);
+      window.addEventListener("keyup", key, true);
       window.addEventListener("blur", blur, true);
     },
     [clearSuppressionTimer, finish],

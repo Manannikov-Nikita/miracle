@@ -60,12 +60,66 @@
     opacity: 1;
   }
 }
-.matrix-tick,
-.matrix-value {
+.matrix-plot {
+  font-family: var(--font-sans, "Inter Variable", Inter, system-ui, sans-serif);
+  font-variant-numeric: tabular-nums;
+}
+.matrix-plot text {
   pointer-events: none;
-  fill: currentColor;
   font-family: inherit;
+}
+.matrix-tick {
+  fill: var(--bk-muted, currentColor);
   font-size: 11px;
+  font-weight: 450;
+}
+.matrix-value {
+  font-weight: 550;
+  letter-spacing: -0.02em;
+}
+.matrix-day {
+  font-weight: 500;
+}
+.matrix-month {
+  fill: currentColor;
+  font-weight: 550;
+}
+.matrix-periods {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  position: absolute;
+  inset: 0 2px auto;
+  height: 26px;
+}
+.matrix-period {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 13px;
+}
+.matrix-period strong {
+  font-weight: 550;
+  margin-right: auto;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.matrix-period button {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 6px;
+  border: 1px solid var(--bk-grid);
+  color: inherit;
+}
+.matrix-period button:enabled:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.matrix-period button:disabled {
+  opacity: 0.4;
 }
 .matrix-scale {
   display: flex;

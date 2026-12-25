@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { AgentFileChanges } from "./file-changes.js";
 import { z } from "zod";
 import { notebookCellLockId } from "../../shared/notebook-cells.js";
-import { NotebookExecution, type NotebookResource } from "./notebook-execution.js";
+import { inNotebookDirectories, NotebookExecution, type NotebookResource } from "./notebook-execution.js";
 import type { ProjectStore } from "../project-store.js";
 import {
   projectEntryWorkMatcher,
@@ -174,7 +174,8 @@ export class EntityWork {
   // The same Jupyter Contents API can be open in several browser windows.
   private readonly notebookServers = new Map<string, string>();
   private readonly detached = new Map<string, HeldWork[]>();
-  private readonly pendingNotebookWrites = new Set<string>();
+  private readonly pendingNotebookWrites = new Map<string, number>();
+  private readonly changingDirectories = new Map<string, (key: string) => boolean>();
   private cachedNotebookClaims?: { revision: number; claims: (NotebookResource & { owner: string })[] };
   private readonly executions = new NotebookExecution(
     () => this.notebookClaims(),
@@ -182,6 +183,11 @@ export class EntityWork {
   );
   private notebookWriteKey(id: string, path: string) {
     return JSON.stringify([this.notebookServers.get(id), path]);
+  }
+  private checkDirectoryChange(key: string) {
+    for (const contains of this.changingDirectories.values())
+      if (contains(key))
+        throw failure(409, "Дождитесь завершения изменений в папке Jupyter.", "NOTEBOOK_DIRECTORY_BUSY");
   }
   private notebookResource(target: Extract<AgentWorkTarget, { connectionId: string }>) {
     return {
@@ -216,8 +222,10 @@ export class EntityWork {
       if (!this.notebookServers.has(target.connectionId))
         throw failure(404, "Подключитесь к Jupyter заново.", "ENTITY_NOT_FOUND");
     this.ensureScope(targets, actor);
+    const resources = targets.map((target) => this.notebookResource(target));
+    for (const { notebook } of resources) this.checkDirectoryChange(notebook);
     return this.executions.during({
-      targets: targets.map((target) => this.notebookResource(target)),
+      targets: resources,
       connections: targets.map((target) => target.connectionId),
       kernel: kernelKey && JSON.stringify([this.notebookServers.get(targets[0].connectionId), kernelKey]),
       owner: actor && owner(actor),
@@ -247,11 +255,36 @@ export class EntityWork {
   // Prevent a new claim between issuing the remote PUT/PATCH and receiving its reply.
   async duringNotebookWrite<T>(connectionId: string, paths: string[], write: () => Promise<T>) {
     const keys = paths.map((path) => this.notebookWriteKey(connectionId, path));
-    for (const key of keys) this.pendingNotebookWrites.add(key);
+    for (const key of keys) this.checkDirectoryChange(key);
+    for (const key of keys) this.pendingNotebookWrites.set(key, (this.pendingNotebookWrites.get(key) ?? 0) + 1);
     try { return await write(); }
     finally {
-      for (const key of keys) this.pendingNotebookWrites.delete(key);
+      for (const key of keys) {
+        const remaining = this.pendingNotebookWrites.get(key)! - 1;
+        if (remaining) this.pendingNotebookWrites.set(key, remaining);
+        else this.pendingNotebookWrites.delete(key);
+      }
       this.executions.changed();
+      this.notebookActivityEnded();
+    }
+  }
+  // Reserve the entire subtree and, for a rename, its destination in the same admission.
+  async duringNotebookDirectoryChange<T>(connectionId: string, paths: string[], change: () => Promise<T>): Promise<T> {
+    const scope = this.notebookServers.get(connectionId);
+    if (scope === undefined) throw failure(404, "Подключитесь к Jupyter заново.", "ENTITY_NOT_FOUND");
+    this.ensureScope(paths.map(id => ({ kind: "notebook", connectionId, id })), this.assertActor());
+    const keys = paths.map(path => this.notebookWriteKey(connectionId, path));
+    for (const key of keys) this.checkDirectoryChange(key);
+    const contains = inNotebookDirectories(scope, paths);
+    const lock = this.held().find(({ target }) =>
+      isNotebookTarget(target) && contains(this.notebookResource(target).notebook));
+    if (lock) throw new EntityLockedError(lock);
+    if (this.executions.hasJobs(contains) || [...this.pendingNotebookWrites.keys(), ...this.changingDirectories.keys()].some(contains))
+      throw failure(409, "В папке Jupyter идёт работа. Дождитесь её завершения.", "NOTEBOOK_DIRECTORY_BUSY");
+    for (const key of keys) this.changingDirectories.set(key, contains);
+    try { return await change(); }
+    finally {
+      for (const key of keys) this.changingDirectories.delete(key);
       this.notebookActivityEnded();
     }
   }
@@ -599,6 +632,7 @@ export class EntityWork {
   private checkNotebookJobs(targets: AgentWorkTarget[]) {
     for (const target of targets.filter(isNotebookTarget)) {
       const resource = this.notebookResource(target);
+      this.checkDirectoryChange(resource.notebook);
       if (this.executions.activeTargets(resource.notebook).some((other) =>
         !resource.cell || !other.cell || resource.cell === other.cell))
         locked(target, "В ноутбуке идёт работа. Дождитесь её завершения.");

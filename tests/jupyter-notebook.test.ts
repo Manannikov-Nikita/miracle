@@ -1342,6 +1342,25 @@ describe("remote notebook lifecycle", () => {
     });
     expect(state.revision).toBe(version + 1);
   });
+  it("keeps a notebook draft read-only when its parent directory is deleted on the same connection", async () => {
+    await open();
+    await act(async () => state.editCell(0, "my draft"));
+    const remove = (id: number, entityId: string, path: string) =>
+      act(async () => project.emit({
+        id, type: "jupyter.changed", entityId, data: { path, deleted: true },
+      }));
+    await remove(1, "other", "data");
+    await remove(2, "c1", "dat");
+    expect(state.canSave).toBe(true);
+    expect(state.remoteNotice).toBe("");
+    await remove(3, "c1", "data");
+    expect(state.canSave).toBe(false);
+    expect(state.dirty).toBe(true);
+    expect(state.document?.writable).toBe(false);
+    expect(state.document?.content.cells[0].source).toBe("my draft");
+    expect(state.remoteNotice).toContain("удалён");
+    expect(await state.save()).toBe(false);
+  });
   it("blocks notebook commands at claim time, preserves a pending draft, and enables editing after release", async () => {
     await open();
     await act(async () => state.editCell(0, "my draft"));

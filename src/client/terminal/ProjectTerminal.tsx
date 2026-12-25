@@ -6,7 +6,7 @@ import {
   terminalPasteLimit,
 } from "../../shared/project-terminal";
 import { api } from "../api";
-import { useAppearance } from "../appearance";
+import { useAnimationsEnabled, useAppearance } from "../appearance";
 import { useCodeFont } from "../font-preferences";
 import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
@@ -47,6 +47,7 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal>(null);
   const appearance = useAppearance();
+  const animations = useAnimationsEnabled();
   const fontFamily = useCodeFont();
   const refit = useRef<() => void>(null);
   const [generation, setGeneration] = useState(0);
@@ -57,7 +58,7 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
     const element = host.current!;
     const abort = new AbortController();
     const term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: animations,
       fontFamily,
       fontSize: 13,
       lineHeight: 1.2,
@@ -227,6 +228,9 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
   useEffect(() => {
     if (terminal.current) terminal.current.options.theme = terminalTheme();
   }, [appearance]);
+  useEffect(() => {
+    if (terminal.current) terminal.current.options.cursorBlink = animations;
+  }, [animations]);
   useEffect(() => {
     if (!active) return;
     terminal.current?.focus();

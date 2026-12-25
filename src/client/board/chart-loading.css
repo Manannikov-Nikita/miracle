@@ -198,6 +198,21 @@
   }
 }
 
+/* Without a skeleton, keep the status visible for every chart type. */
+:root[data-no-animations] .chart-load-frame:not([data-thumbnail-loading])
+  > .chart-load-announcement {
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: auto;
+  height: auto;
+  clip-path: none;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--board-surface, #27292d);
+  color: var(--board-muted, #a9adb1);
+  font-size: 12px;
+  pointer-events: none;
+}
 /* A zoomed-out board can show hundreds of cards. Keep the last silhouette
    and use a single lightweight status while its data loads. */
 .chart-load-frame[data-thumbnail-loading] > .chart-load-content {

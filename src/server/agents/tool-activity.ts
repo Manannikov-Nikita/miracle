@@ -182,6 +182,8 @@ export function miracleToolSummary(
       return { summary: "Работа с объектами завершена" };
     case "project_context":
       return { summary: "Контекст проекта получен" };
+    case "get_color_palette":
+      return { summary: "Получены палитры и сохранённые цвета" };
     case "table_guide":
     case "presentation_guide":
     case "chart_guide":

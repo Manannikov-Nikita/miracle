@@ -9,6 +9,7 @@ import {
   tableChartSeries,
 } from "../src/client/board/chartTableModel";
 import { buildTable, createTableSpec } from "../src/shared/tableModel";
+import { chartSpecSchema } from "../src/shared/board-schema";
 import { tableSpecSchema } from "../src/shared/table-schema";
 import { api } from "../src/client/api";
 import type { ChartSpec, ResultSet, TableSpec } from "../src/shared/types";
@@ -111,6 +112,127 @@ async function openChartCategoryAxis() {
   expect(summary).not.toBeNull();
   await act(async () => summary!.click());
 }
+
+describe("calendar heatmap settings", () => {
+  const layout = "Раскладка тепловой карты";
+  let spec: ChartSpec;
+  async function renderSettings(initial: ChartSpec) {
+    spec = initial;
+    const render = () =>
+      root.render(
+        createElement(ChartSettings, {
+          result,
+          spec,
+          onChange: (next) => {
+            spec = chartSpecSchema.parse(next);
+            render();
+          },
+        }),
+      );
+    await act(async () => render());
+  }
+
+  it("keeps day numbers, values and months per row independent across layouts", async () => {
+    const months = () =>
+      host.querySelector<HTMLSelectElement>('[aria-label="Месяцев в ряду"]');
+    const checkbox = (text: string) =>
+      Array.from(host.querySelectorAll(".board-chart-visibility label"))
+        .find((label) => label.textContent === text)
+        ?.querySelector("input");
+    const tab = (name: string) =>
+      act(async () => {
+        host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!.click();
+      });
+    await renderSettings({ ...chart, kind: "heatmap", heatmapLayout: "month" });
+    expect(months()?.value).toBe("1");
+    await choose("Месяцев в ряду", "2");
+    expect(spec.calendarMonths).toBe(2);
+    await choose("Месяцев в ряду", "3");
+    await tab("Оформление");
+    expect(checkbox("Номера дней")?.checked).toBe(true);
+    expect(checkbox("Значения")?.checked).toBe(false);
+    await act(async () => checkbox("Значения")!.click());
+    expect(checkbox("Номера дней")?.checked).toBe(true);
+    await act(async () => checkbox("Номера дней")!.click());
+    expect(spec).toMatchObject({ showDayNumbers: false, showLabels: true });
+
+    await tab("Данные");
+    await choose(layout, "week");
+    expect(months()).toBeNull();
+    expect(checkbox("Номера дней")?.checked).toBe(false);
+    await choose(layout, "matrix");
+    expect(months()).toBeNull();
+    expect(checkbox("Номера дней")).toBeUndefined();
+    await choose(layout, "month");
+    expect(months()?.value).toBe("3");
+    expect(checkbox("Номера дней")?.checked).toBe(false);
+    expect(checkbox("Значения")?.checked).toBe(true);
+  });
+
+  it("uses the full-year calendar without overwriting the monthly column count", async () => {
+    const original: ChartSpec = {
+      ...chart,
+      kind: "heatmap",
+      heatmapLayout: "month",
+      calendarMonths: 2,
+      showDayNumbers: false,
+      showLabels: true,
+    };
+    const field = (label: string) =>
+      host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
+    await renderSettings(original);
+    await choose(layout, "year");
+    expect(field(layout)?.selectedOptions[0].textContent).toBe("Весь год");
+    expect(spec).toEqual({ ...original, heatmapLayout: "year" });
+    expect(field("Месяцев в ряду")).toBeNull();
+    expect(field("Дата календаря")?.value).toBe("date");
+    expect(field("Значение календаря")?.value).toBe("metric:value");
+    expect(host.textContent).toContain("Номера дней");
+    await choose(layout, "month");
+    expect(field("Месяцев в ряду")?.value).toBe("2");
+    expect(spec).toEqual(original);
+  });
+
+  it("preserves matrix bindings and axis settings until explicitly changed", async () => {
+    const original: ChartSpec = {
+      ...chart,
+      kind: "heatmap",
+      series: "extra",
+      xLabelAngle: 45,
+    };
+    await renderSettings(original);
+    const field = (label: string) =>
+      host.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`);
+    expect(field(layout)?.value).toBe("matrix");
+    await choose(layout, "week");
+    expect(spec).toEqual({ ...original, heatmapLayout: "week" });
+    expect(field("Дата календаря")?.value).toBe("date");
+    expect(field("Значение календаря")?.value).toBe("metric:value");
+    expect(field("Разбивка")).toBeNull();
+    expect(field("Порядок X")).toBeNull();
+    expect(field("Показывать ось Y")).toBeNull();
+    expect(host.textContent).toContain("Цветовая шкала");
+    expect(host.textContent).toContain("Значения");
+    await choose(layout, "matrix");
+    expect(field("Разбивка")?.value).toBe("extra");
+    expect(spec).toEqual({ ...original, heatmapLayout: "matrix" });
+
+    await choose(layout, "month");
+    expect(spec).toEqual({ ...original, heatmapLayout: "month" });
+    const clear = Array.from(host.querySelectorAll("button")).find(
+      (button) => button.textContent === "Убрать разбивку",
+    );
+    await act(async () => clear!.click());
+    expect(spec.series).toBeUndefined();
+    await choose("Дата календаря", "extra");
+    expect(spec.x).toBe("extra");
+    await choose("Значение календаря", "count");
+    expect(spec).toMatchObject({ countRows: true, y: [] });
+    await choose("Значение календаря", "metric:value");
+    expect(spec.countRows).toBeUndefined();
+    expect(spec.y).toEqual(["value"]);
+  });
+});
 
 describe("date type settings persistence", () => {
   it("changes the chart category type while preserving the original table schema and settings", async () => {

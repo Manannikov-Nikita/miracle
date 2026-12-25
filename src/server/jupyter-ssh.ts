@@ -350,7 +350,9 @@ function jupyterTransport(base: URL, token: string | undefined, dispatcher: Agen
         "Ресурс Jupyter не найден. Проверьте путь к серверу или файлу.",
       );
     if (method === "PATCH" && response.statusCode === 409)
-      throw problem(409, "Файл с таким именем уже существует в Jupyter.");
+      throw problem(409, "В Jupyter уже есть файл или папка с таким именем.");
+    if (method === "DELETE" && path.startsWith("api/contents/") && response.statusCode === 400)
+      throw problem(422, "Jupyter отклонил удаление. Проверьте права на запись. Сервер может запрещать удаление непустых папок.");
     throw problem(
       422,
       "Jupyter вернул HTTP " +

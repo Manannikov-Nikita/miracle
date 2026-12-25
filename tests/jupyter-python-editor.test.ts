@@ -16,6 +16,7 @@ import {
   PythonCellEditor,
   type PythonCellProps,
 } from "../src/client/jupyter/PythonCellEditor";
+import { cursorIn } from "./helpers/cursor";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -434,8 +435,8 @@ function type(editor: EditorView, text: string) {
 }
 
 async function openAt(source: string) {
-  const position = source.indexOf("|");
-  await render({ value: source.replace("|", "") });
+  const [value, position] = cursorIn(source);
+  await render({ value });
   const editor = view();
   editor.focus();
   editor.dispatch({ selection: { anchor: position } });
@@ -456,8 +457,9 @@ it.each([
     // depends on the Python syntax tree, including any closing bracket.
     expect(forceParsing(editor, editor.state.doc.length, 1000)).toBe(true);
     expect(key(editor, "Enter").defaultPrevented).toBe(true);
-    expect(editor.state.doc.toString()).toBe(expected.replace("|", ""));
-    expect(editor.state.selection.main.head).toBe(expected.indexOf("|"));
+    const [value, position] = cursorIn(expected);
+    expect(editor.state.doc.toString()).toBe(value);
+    expect(editor.state.selection.main.head).toBe(position);
     expect(props.onRun).not.toHaveBeenCalled();
   },
 );
@@ -769,7 +771,7 @@ it.each([
   expect(props.onRun).not.toHaveBeenCalled();
   expect(props.onComplete).not.toHaveBeenCalled();
   expect(undo(editor)).toBe(true);
-  expect(editor.state.doc.toString()).toBe(source.replace("|", ""));
+  expect(editor.state.doc.toString()).toBe(cursorIn(source)[0]);
 });
 
 it("keeps the format command out of Python expressions and locked cells", async () => {
@@ -831,7 +833,7 @@ it("uses the active SQL source cache after an alias and replaces only the curren
   key(editor, "Tab");
   expect(editor.state.doc.toString()).toBe(source.replace("di|str", "district"));
   expect(undo(editor)).toBe(true);
-  expect(editor.state.doc.toString()).toBe(source.replace("|", ""));
+  expect(editor.state.doc.toString()).toBe(cursorIn(source)[0]);
 });
 
 it("keeps Python completion within an f-string expression inside SQL", async () => {

@@ -1,6 +1,7 @@
 import {
   ArrowsLeftRight,
   ArrowsOutSimple,
+  Rows,
   Columns,
   DotsThree,
   FileText,
@@ -20,7 +21,7 @@ import {
 import { catalogDragType } from "../catalog-drag";
 import { SQL_TAB_DRAG_TYPE } from "./sql-column-layout";
 import { IconButton } from "./UI";
-import type { Pane } from "../workspace-panes";
+import type { Pane, PaneEdge } from "../workspace-panes";
 import type { BoardKind } from "../../shared/types";
 
 export type NewDocumentKind = "sql" | BoardKind;
@@ -36,23 +37,53 @@ export function startPaneTabDrag(data: DataTransfer, pane: Pane) {
   data.effectAllowed = "move";
 }
 
-/** A lone column can split along either outer quarter or collect tabs in its center. */
-function columnDropEdge(host: HTMLElement, clientX: number, paired: boolean) {
-  if (paired) return;
-  const { left, width } = host.getBoundingClientRect();
-  if (!width || !Number.isFinite(clientX)) return;
-  const fraction = (clientX - left) / width;
-  return fraction < 0.25 ? "left" : fraction > 0.75 ? "right" : undefined;
+/** A drop on the tab strip always joins the group. The body previews the nearest free edge. */
+export function columnDropEdge(host: HTMLElement, event: DragEvent, horizontal: boolean, vertical: boolean): PaneEdge | undefined {
+  const { left, width, top, height } = host.getBoundingClientRect();
+  const x = (event.clientX - left) / width;
+  const y = (event.clientY - top) / height;
+  if (event.target instanceof Element && event.target.closest(".column-heading")) return;
+  if (horizontal && width && (x < 0.25 || x > 0.75)) return x < 0.5 ? "left" : "right";
+  if (vertical && height && (y < 0.25 || y > 0.75)) return y < 0.5 ? "top" : "bottom";
 }
 
 export const paneLabels: Record<Pane, string> = {
   sql: "Редактор",
   secondary: "Второй редактор",
+  tertiary: "Третий редактор",
+  quaternary: "Четвёртый редактор",
   board: "Доска",
   presentation: "Презентация",
   chat: "Чат с агентом",
   chat2: "Чат с агентом",
+  chat3: "Чат с агентом",
+  chat4: "Чат с агентом",
+  canvas3: "Третий холст",
+  canvas4: "Четвёртый холст",
 };
+
+// Editors, terminals and chats can stay mounted under inactive tabs.
+export function focusPaneContent(pane: Pane, previous?: HTMLElement) {
+  const body = document.querySelector<HTMLElement>(
+    `.pane-host[data-pane="${pane}"]:not([inert]) > .column-body`,
+  );
+  if (!body) return;
+  const available = (element: HTMLElement) =>
+    !element.closest("[hidden], [inert]") && !element.matches(":disabled");
+  if (previous && body.contains(previous) && available(previous)) {
+    previous.focus({ preventScroll: true });
+    if (document.activeElement === previous) return;
+  }
+  const target = Array.from(body.querySelectorAll<HTMLElement>([
+    ".editor-area :is(.cm-content, .native-edit-context, textarea)",
+    ".jupyter-remote-file :is(.cm-content, .native-edit-context, textarea)",
+    '.jupyter-cell[data-selected="true"]', '.jupyter-cells[tabindex="0"]',
+    ".project-terminal textarea", ".agent-composer textarea",
+    ".board-workspace", ".workspace-empty-cell button",
+  ].join(", "))).find(available);
+  target?.focus({ preventScroll: true });
+  if (!body.contains(document.activeElement)) body.focus({ preventScroll: true });
+}
 
 export default function WorkspaceColumn({
   pane,
@@ -62,6 +93,9 @@ export default function WorkspaceColumn({
   onPopOutChat,
   onNewChatBeside,
   paired,
+  horizontal = !paired,
+  vertical = false,
+  onSplit,
   onSwap,
   onClose,
   onLauncher,
@@ -70,6 +104,7 @@ export default function WorkspaceColumn({
   activeColumn,
   fileDestination,
   onFocus,
+  onCyclePane,
   onDrop,
   children,
 }: {
@@ -80,6 +115,9 @@ export default function WorkspaceColumn({
   onPopOutChat?: () => void;
   onNewChatBeside?: () => void;
   paired: boolean;
+  horizontal?: boolean;
+  vertical?: boolean;
+  onSplit?: (edge: "right" | "bottom") => void;
   onSwap: () => void;
   onClose: () => void;
   onLauncher: (trigger: HTMLButtonElement) => void;
@@ -88,7 +126,8 @@ export default function WorkspaceColumn({
   activeColumn: boolean;
   fileDestination?: boolean;
   onFocus: () => void;
-  onDrop: (data: DataTransfer, edge?: "left" | "right") => void;
+  onCyclePane?: (step: -1 | 1) => void;
+  onDrop: (data: DataTransfer, edge?: PaneEdge) => void;
   children: ReactNode;
 }) {
   const label = title ?? paneLabels[pane];
@@ -100,27 +139,40 @@ export default function WorkspaceColumn({
   ]
     .filter(Boolean)
     .join(" ");
-  const [over, setOver] = useState<"left" | "right" | "center" | null>(null);
+  const [over, setOver] = useState<PaneEdge | "center" | null>(null);
   const tabList = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
-  const openingChat = useRef(false);
+  const movingFocus = useRef(false);
+  const cyclePane = useEffectEvent((step: -1 | 1) => onCyclePane?.(step));
+  const canCycle = paired && !!onCyclePane;
   useLayoutEffect(() => {
     if (!visible || !activeColumn) return;
     function handleTabShortcut(event: KeyboardEvent) {
       if (event.ctrlKey && event.target instanceof Element && event.target.closest(".project-terminal")) return;
       if (
-        event.metaKey === event.ctrlKey || event.shiftKey || event.altKey ||
+        event.metaKey === event.ctrlKey || event.altKey ||
         event.isComposing || event.defaultPrevented || !event.cancelable
       ) return;
       const key = event.code || event.key.toLowerCase();
-      const closeTab = key === "KeyW" || key === "w";
-      const digit = /^(?:Digit)?([1-9])$/.exec(key);
-      if (!closeTab && !digit) return;
+      let step: -1 | 1 | undefined;
+      if (canCycle && event.metaKey && event.shiftKey) {
+        if (key === "BracketLeft" || key === "[" || key === "{") step = -1;
+        if (key === "BracketRight" || key === "]" || key === "}") step = 1;
+      }
+      const closeTab = !event.shiftKey && (key === "KeyW" || key === "w");
+      const digit = !event.shiftKey && /^(?:Digit)?([1-9])$/.exec(key);
+      if (!step && !closeTab && !digit) return;
       const openOverlay = document.querySelector(
         '[role="dialog"]:not([data-state="closed"]), [role="alertdialog"], ' +
         '[role="menu"][data-state="open"], [role="listbox"][data-state="open"]',
       );
       if (openOverlay) return;
+      if (step) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) cyclePane(step);
+        return;
+      }
 
       // The strip includes the SQL portal, in the same order the user sees.
       const strip = tabList.current;
@@ -138,7 +190,7 @@ export default function WorkspaceColumn({
     }
     window.addEventListener("keydown", handleTabShortcut, true);
     return () => window.removeEventListener("keydown", handleTabShortcut, true);
-  }, [visible, activeColumn]);
+  }, [visible, activeColumn, canCycle]);
   useLayoutEffect(() => {
     const strip = tabList.current;
     if (!strip || !visible) return;
@@ -174,8 +226,15 @@ export default function WorkspaceColumn({
           tab.right - bounds.right,
         );
     }
-    // SQL tabs arrive through a portal owned by the document store.
-    const selection = new MutationObserver(revealSelection);
+    // Count actual tab buttons, including SQL tabs rendered through a portal.
+    function updateStrip() {
+      if (!strip) return;
+      strip.parentElement?.toggleAttribute(
+        "data-single-tab", strip.querySelectorAll('button[role="tab"]').length === 1,
+      );
+      revealSelection();
+    }
+    const selection = new MutationObserver(updateStrip);
     selection.observe(strip, {
       childList: true,
       subtree: true,
@@ -184,7 +243,7 @@ export default function WorkspaceColumn({
     });
     const resize = new ResizeObserver(revealSelection);
     resize.observe(strip);
-    revealSelection();
+    updateStrip();
     return () => {
       strip.removeEventListener("wheel", scrollWithWheel);
       selection.disconnect();
@@ -218,7 +277,7 @@ export default function WorkspaceColumn({
       )
         ? "copy"
         : "move";
-      setOver(columnDropEdge(host!, event.clientX, paired) ?? "center");
+      setOver(columnDropEdge(host!, event, horizontal, vertical) ?? "center");
     }
     function leave(event: DragEvent) {
       if (!(
@@ -232,7 +291,7 @@ export default function WorkspaceColumn({
       event.preventDefault();
       event.stopPropagation();
       setOver(null);
-      dropTab(event.dataTransfer, columnDropEdge(host!, event.clientX, paired));
+      dropTab(event.dataTransfer, columnDropEdge(host!, event, horizontal, vertical));
     }
     const end = () => setOver(null);
     // Observe the physical column, including document portals with a React owner elsewhere.
@@ -250,7 +309,7 @@ export default function WorkspaceColumn({
       host.removeEventListener("dragend", end);
       host.removeEventListener("drop", drop, true);
     };
-  }, [visible, paired]);
+  }, [visible, horizontal, vertical]);
   return (
     <div
       ref={hostRef}
@@ -296,13 +355,30 @@ export default function WorkspaceColumn({
               align="end"
               sideOffset={4}
               onCloseAutoFocus={(event) => {
-                if (openingChat.current) event.preventDefault();
-                openingChat.current = false;
+                if (movingFocus.current) event.preventDefault();
+                movingFocus.current = false;
               }}
             >
+              {horizontal && onSplit && (
+                <Menu.Item onSelect={() => {
+                  movingFocus.current = true;
+                  onSplit("right");
+                }}>
+                  <Columns size={15} /> Разделить вправо
+                </Menu.Item>
+              )}
+              {vertical && onSplit && (
+                <Menu.Item onSelect={() => {
+                  movingFocus.current = true;
+                  onSplit("bottom");
+                }}>
+                  <Rows size={15} /> Разделить вниз
+                </Menu.Item>
+              )}
+              {onSplit && (horizontal || vertical) && <Menu.Separator />}
               {onNewChatBeside && (
                 <Menu.Item onSelect={() => {
-                  openingChat.current = true;
+                  movingFocus.current = true;
                   onNewChatBeside();
                 }}>
                   <Columns size={15} />
@@ -311,7 +387,7 @@ export default function WorkspaceColumn({
               )}
               {onPopOutChat && (
                 <Menu.Item onSelect={() => {
-                  openingChat.current = true;
+                  movingFocus.current = true;
                   onPopOutChat();
                 }}>
                   <ArrowsOutSimple size={15} />
@@ -335,7 +411,7 @@ export default function WorkspaceColumn({
           </Menu.Portal>
         </Menu.Root>
       </div>
-      <div className="column-body">{children}</div>
+      <div className="column-body" tabIndex={-1}>{children}</div>
     </div>
   );
 }

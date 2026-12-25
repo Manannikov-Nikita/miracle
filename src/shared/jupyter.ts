@@ -136,6 +136,7 @@ export interface JupyterNotebook {
 
 export interface JupyterNotebookChange {
   path: string;
+  directory?: boolean;
   lastModified?: string;
   previousPath?: string;
   previousLastModified?: string;
@@ -150,6 +151,8 @@ export interface JupyterNotebookRename {
   previousPath: string;
   previousLastModified: string;
 }
+
+export type JupyterDirectoryRename = JupyterNotebookRename & { directory: true };
 
 export interface JupyterEntry {
   path: string;

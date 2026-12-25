@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentChat,
   AgentConversation,
@@ -12,12 +12,34 @@ import type {
 } from "../../shared/agents";
 import { appendAgentText, type AgentTextDelta } from "../../shared/agents";
 import { api, json } from "../api";
+import type { TabStatus } from "../components/TabStatus";
 import { readSqlFormatLayers, type SqlFormatLayers } from "../sql-format-preferences";
+import { readAppearance, readBoardBackground } from "../appearance";
+import { getProjectSettings, readLibrary } from "../shared-settings";
+import { waitingForAnswer } from "./AgentQuestion";
 import { useProjectSync, type ProjectSync } from "./ProjectSync";
 import type { AgentContextUpdate } from "../../shared/agent-context";
 import type { WalkthroughAction } from "../../shared/agent-walkthrough";
 type Snapshot<T> = { value: T; cursor?: number };
 type AgentState = { activeTurn: AgentTurn | null; activeTurns?: AgentTurn[] };
+function readAgentColors() {
+  const view = { theme: readAppearance(), boardBackground: readBoardBackground() };
+  // The server reads project palettes directly, including edits during a turn.
+  if (getProjectSettings().settings?.palettes) return view;
+  try {
+    const palettes = readLibrary();
+    return palettes.colors.length || palettes.sets.length ? { ...view, palettes } : view;
+  } catch {
+    // A damaged or inaccessible personal library must never prevent sending.
+    return view;
+  }
+}
+const outcomes = {
+  completed: { state: "success", label: "Задача выполнена" },
+  failed: { state: "error", label: "Ошибка выполнения" },
+  interrupted: { state: "interrupted", label: "Выполнение прервано" },
+  cancelled: { state: "cancelled", label: "Выполнение отменено" },
+} satisfies Record<Exclude<AgentTurn["status"], "running" | "waiting">, TabStatus>;
 async function readSnapshot<T>(path: string, paged = false): Promise<Snapshot<T>> {
   let cursor: number | undefined;
   const value = await api<T>(path, { ...(paged && { headers: { "X-Miracle-History": "paged" } }), onEventCursor: id => { cursor = id; } });
@@ -113,6 +135,27 @@ export function useAgentChat(initialChatId?: string) {
     ),
     [activeTurns, setActiveTurns] = useState<AgentTurn[]>([]);
   const active = activeTurns.find(turn => turn.chatId === selected) ?? null;
+  const [completion, setCompletion] = useState<{ chatId: string; outcome: TabStatus }>();
+  const liveTurn = useRef<string | undefined>(undefined);
+  const trackTurn = useCallback((id: string | undefined) => {
+    liveTurn.current = id;
+    setCompletion(undefined);
+  }, []);
+  useEffect(() => {
+    if (active) trackTurn(active.id);
+  }, [active?.id, trackTurn]);
+  const awaitingAnswer = active?.status === "waiting" && conversation?.chat.id === selected &&
+    waitingForAnswer(conversation.messages, active);
+  const tabStatus = useMemo<TabStatus | undefined>(() => {
+    if (active?.status === "waiting")
+      return { state: "waiting", label: awaitingAnswer ? "Ожидает ответа" : "Ожидает разрешения" };
+    if (active) return { state: "running", label: "Работает" };
+    if (completion?.chatId !== selected) return;
+    return {
+      ...completion.outcome,
+      dismiss: () => setCompletion(current => current === completion ? undefined : current),
+    };
+  }, [active, awaitingAnswer, completion, selected]);
   const [error, setError] = useState(""),
     [connectionError, setConnectionError] = useState(""),
     [loading, setLoading] = useState(true),
@@ -197,6 +240,7 @@ export function useAgentChat(initialChatId?: string) {
     selectionVersion.current++;
     if (selectedRef.current !== id) {
       setUnread(false);
+      trackTurn(undefined);
       contextUpdates.current.clear();
     }
     selectedRef.current = id;
@@ -205,7 +249,7 @@ export function useAgentChat(initialChatId?: string) {
       modelDraftRef.current = { profileId: modelDraftRef.current.profileId };
       setNewModelDraft(modelDraftRef.current);
     }
-  }, []);
+  }, [trackTurn]);
   const sendRequests = useRef(
     new Map<
       string,
@@ -213,6 +257,7 @@ export function useAgentChat(initialChatId?: string) {
         chatId: string;
         turnId?: string;
         sqlFormat?: SqlFormatLayers;
+        colorContext?: ReturnType<typeof readAgentColors>;
         context: import("../../shared/agents").AgentTargetContext;
       }
     >(),
@@ -482,15 +527,26 @@ export function useAgentChat(initialChatId?: string) {
       }
       if (event.type === "turn.updated") {
         const turn = event.data as AgentTurn;
-        if (!covered(event.id, stateCursor.current) && !covered(event.id, turnCursors.current.get(turn.chatId))) {
+        const { status } = turn;
+        const fresh = !covered(event.id, stateCursor.current) && !covered(event.id, turnCursors.current.get(turn.chatId));
+        const running = status === "running" || status === "waiting";
+        const ended = terminalTurns.current.has(turn.id);
+        if (fresh) {
           turnCursors.current.set(turn.chatId, event.id);
           pendingTurnChanges.current?.add(turn.chatId);
-          const running = turn.status === "running" || turn.status === "waiting";
           if (!running) terminalTurns.current.add(turn.id);
-          else if (terminalTurns.current.has(turn.id)) return;
+          else if (ended) return;
           setActiveTurns(current => updateActiveTurn(current, turn));
         }
         if (turn.chatId !== selectedRef.current) return;
+        // A fast turn can start and finish in one render. Track events directly
+        // and never promote an old transcript entry to a new tab notification.
+        if (running) {
+          if (fresh) trackTurn(turn.id);
+        } else if (!ended && (liveTurn.current ? liveTurn.current === turn.id : fresh)) {
+          liveTurn.current = undefined;
+          setCompletion({ chatId: turn.chatId, outcome: outcomes[status] });
+        }
         if (currentTranscript.current?.id === turn.chatId && covered(event.id, currentTranscript.current.cursor)) return;
         if (!openRef.current) setUnread(true);
         const read = transcriptRead.current;
@@ -535,7 +591,7 @@ export function useAgentChat(initialChatId?: string) {
       unsubscribeReconnect();
       unsubscribe();
     };
-  }, [project, refresh, reconnect, receiveChat, receiveMessage, refreshProfiles, loadConversation]);
+  }, [project, refresh, reconnect, receiveChat, receiveMessage, refreshProfiles, loadConversation, trackTurn]);
   const action = async (fn: () => Promise<void>, interaction = false) => {
     const setPending = interaction ? setInteractionBusy : setBusy;
     setPending(true);
@@ -644,6 +700,7 @@ export function useAgentChat(initialChatId?: string) {
       const sqlFormat = retry ? retry.sqlFormat : turnId || content === "/compact"
         ? undefined
         : readSqlFormatLayers();
+      const colorContext = retry ? retry.colorContext : content === "/compact" ? undefined : readAgentColors();
       const context =
         retry?.context ||
         (content === "/compact" ? {} : await project?.prepare(references)) ||
@@ -654,7 +711,7 @@ export function useAgentChat(initialChatId?: string) {
         chatId = chat.id;
         onCreated?.(chat.id);
       }
-      sendRequests.current.set(clientRequestId, { chatId, turnId, context, sqlFormat });
+      sendRequests.current.set(clientRequestId, { chatId, turnId, context, sqlFormat, colorContext });
       const turn = await api<AgentTurn>(
         turnId
           ? `/api/agent-turns/${turnId}/steer`
@@ -662,7 +719,7 @@ export function useAgentChat(initialChatId?: string) {
         {
           method: "POST",
           body: json({
-            content, context, clientRequestId, images,
+            content, context, clientRequestId, images, colorContext,
             ...(sqlFormat && Object.keys(sqlFormat).length ? { sqlFormat } : {}),
           }),
         },
@@ -681,6 +738,9 @@ export function useAgentChat(initialChatId?: string) {
         !terminalTurns.current.has(turn.id)
       ) {
         // Live events may already have advanced this turn to a pending prompt.
+        // The transcript below can also reach the final event cursor before
+        // this running turn gets a render or its event arrives.
+        if (selectedRef.current === turn.chatId && !liveTurn.current) trackTurn(turn.id);
         setActiveTurns(current => current.some(item => item.chatId === turn.chatId)
           ? current
           : [...current, turn]);
@@ -737,6 +797,7 @@ export function useAgentChat(initialChatId?: string) {
     conversation: conversation?.chat.id === selected ? conversation : null,
     active,
     activeTurns,
+    tabStatus,
     error: connectionError || error,
     connectionError,
     reconnect,

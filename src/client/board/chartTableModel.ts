@@ -12,7 +12,7 @@ import {
   defaultChart,
   isNumericColumn,
 } from "./model";
-import { metricAxis } from "../../shared/chart-appearance";
+import { isCalendarHeatmap, metricAxis } from "../../shared/chart-appearance";
 import {
   configuredChartFormat,
   formatAxisNumber,
@@ -150,7 +150,9 @@ export function tableChartSeries(
       columns: indexes.map((i) => table.columns[i]),
     };
   }
-  if (table.groupCounts && spec.countRows) {
+  // Calendar days may contain multiple timestamp groups. Sum their original
+  // row counts after normalizing the timestamps, not as separate daily marks.
+  if (table.groupCounts && spec.countRows && !isCalendarHeatmap(spec)) {
     let metricId = "chart:count";
     while (table.columns.some((c) => c.id === metricId)) metricId += ":";
     const counts = table.groupCounts;
@@ -253,5 +255,6 @@ export function tableChartSeries(
           display.color && showColor ? tableColors[display.color] : undefined,
       };
     },
+    table.groupCounts,
   );
 }

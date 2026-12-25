@@ -20,6 +20,7 @@ import {
   type QueryLimits,
 } from "./connectors.js";
 import { queryExportDestination } from "./project-files.js";
+import { ConnectionDiagnosticError } from "./connectionErrors.js";
 import { problem } from "./project-store.js";
 
 const literal = (text: string) => "'" + text.replaceAll("'", "''") + "'";
@@ -114,10 +115,35 @@ export async function exportQueryFile(
   beforeWrite?: (path: string) => void,
 ) {
   return exportRowsFile(context, path, connection.engine, signal, async (append) => {
-    const result = await executeEngine(
-      connection, source, randomUUID(), limits, signal, onCancel, append,
-    );
-    return result.columns;
+    const effective = { ...limits };
+    const tightened = new Set<string>();
+    let receivedRows = false;
+    for (;;) {
+      signal.throwIfAborted();
+      try {
+        const result = await executeEngine(
+          connection, source, randomUUID(), effective, signal, onCancel,
+          (columns, row) => {
+            receivedRows = true;
+            append(columns, row);
+          },
+        );
+        return result.columns;
+      } catch (error) {
+        // ClickHouse rejects excessive HTTP settings before returning any rows.
+        // Retry only that refusal, once per limit, retaining both server and
+        // local enforcement. A query error or a partial stream is final.
+        if (receivedRows || connection.engine !== "clickhouse" || !(error instanceof ConnectionDiagnosticError))
+          throw error;
+        const match = /^ClickHouse HTTP (?:400|500): Code: 452\. DB::Exception: Setting (max_result_rows|max_result_bytes) shouldn't be greater than ([1-9]\d*)\. \(SETTING_CONSTRAINT_VIOLATION\)/.exec(error.details ?? "");
+        if (!match || tightened.has(match[1])) throw error;
+        const key = match[1] === "max_result_rows" ? "maxRows" : "maxBytes";
+        const cap = Number(match[2]);
+        if (!Number.isSafeInteger(cap) || cap >= effective[key]) throw error;
+        tightened.add(match[1]);
+        effective[key] = cap;
+      }
+    }
   }, beforeWrite);
 }
 

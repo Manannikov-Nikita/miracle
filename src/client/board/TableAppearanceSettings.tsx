@@ -10,12 +10,16 @@ import {
   type TableAppearance,
 } from "../../shared/tableTypes";
 import ColorPicker from "../colors/ColorPicker";
-import { Select } from "../components/Select";
+import { useRoleColors } from "../colors/role-colors";
+import { resolveSurfaceColors, resolveTableAppearanceColors } from "../../shared/board-role-colors";
+import SurfaceColorPicker from "./SurfaceColorPicker";
 import InspectorSection from "./InspectorSection";
 import { NumberField, SurfacePaddingField } from "./ShapeSettings";
 import { fontLabel } from "./text-fonts";
 import FontSelect from "../components/FontSelect";
+import { tableInk } from "./table-appearance";
 import {
+  mixTableColors,
   presentationTableStyle,
   slideTableDefaults,
 } from "./presentation-table-style";
@@ -83,40 +87,27 @@ export function TableSurfaceSettings({
   disabled: boolean;
 }) {
   const { surface, background, gradientEnd, change } = slide;
-  const { lowContrast } = presentationTableStyle(
-    appearance,
-    surface,
+  const roles = useRoleColors();
+  const painted = appearance && resolveTableAppearanceColors(appearance, roles);
+  const { lowContrast, fill } = presentationTableStyle(
+    painted,
+    surface && resolveSurfaceColors(surface, roles),
     background,
     gradientEnd,
   );
+  const autoFill = !surface || surface.mode === "auto"
+    ? fill
+    : presentationTableStyle(painted, undefined, background, gradientEnd).fill;
   return (
     <>
-      <div className="table-setting-field">
+      <div className="table-appearance-color">
         <span>Подложка</span>
-        <div className="table-surface-control">
-          <Select
-            aria-label="Подложка"
-            disabled={disabled}
-            value={surface?.mode ?? "auto"}
-            options={[
-              { value: "auto", label: "Авто" },
-              { value: "transparent", label: "Прозрачная" },
-              { value: "solid", label: "Свой цвет" },
-            ]}
-            onValueChange={(mode) =>
-              change({ ...surface, mode: mode as Surface["mode"] })
-            }
-          />
-          {surface?.mode === "solid" && (
-            <ColorPicker
-              label="Цвет подложки"
-              compact
-              disabled={disabled}
-              value={surface.color ?? "#ffffff"}
-              onChange={(color) => change({ ...surface, color })}
-            />
-          )}
-        </div>
+        <SurfaceColorPicker
+          surface={surface ?? { mode: "auto" }}
+          automatic={autoFill ?? background}
+          disabled={disabled}
+          onChange={(patch) => change({ ...surface, ...patch })}
+        />
       </div>
       {surface?.mode !== "transparent" && (
         <div className="text-block-padding">
@@ -152,6 +143,7 @@ export default function TableAppearanceSettings({
   disabled: boolean;
   onChange: (appearance?: TableAppearance) => void;
 }) {
+  const ink = useRoleColors();
   const defaults = slide
     ? slideTableDefaults
     : {
@@ -170,27 +162,51 @@ export default function TableAppearanceSettings({
     else next[field] = value;
     onChange(Object.keys(next).length ? next : undefined);
   }
+  function automaticColor(field: ColorField) {
+    const reset = resolveTableAppearanceColors({ ...appearance }, ink);
+    delete reset[field];
+    if (slide) {
+      const style = presentationTableStyle(
+        reset,
+        slide.surface && resolveSurfaceColors(slide.surface, ink),
+        slide.background,
+        slide.gradientEnd,
+      );
+      const base = style.fill ?? slide.background;
+      const color = style.appearance[field] ?? base;
+      // Transparent slides use translucent header and stripe overlays.
+      return color.length === 9
+        ? mixTableColors(
+            base,
+            color.slice(0, 7),
+            parseInt(color.slice(7), 16) / 255,
+          )
+        : color;
+    }
+    const text = tableInk(reset);
+    if (field === "headerColor") return text.header ?? ink.muted;
+    if (field === "rowColor") return text.row ?? ink.text;
+    if (field === "alternateBackground")
+      return mixTableColors(
+        reset.rowBackground ?? ink.background,
+        text.row ?? ink.text,
+        0.08,
+      );
+    return ink.background;
+  }
   function colorField(field: ColorField, label: string, caption = label) {
     const color = appearance?.[field];
+    const automatic = automaticColor(field);
     return (
       <div className="table-appearance-color">
         <span>{caption}</span>
-        <span className="table-appearance-value">
-          {color?.toUpperCase() ?? "Авто"}
-        </span>
         <ColorPicker
           label={label}
-          value={
-            color ??
-            (field === "headerColor" || field === "rowColor"
-              ? "#20252b"
-              : "#ffffff")
-          }
-          compact
-          addTrigger={!color}
+          value={color ?? automatic}
           disabled={disabled}
           onChange={(value) => set(field, value)}
           defaultOption={{
+            color: automatic,
             label: "Авто",
             selected: !color,
             onSelect: () => set(field, undefined),

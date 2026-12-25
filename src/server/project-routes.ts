@@ -16,7 +16,9 @@ import {
   searchProjectFiles,
 } from "./project-files.js";
 import { MAX_PROJECT_FILE_BYTES } from "../shared/project-files.js";
+import { MAX_SHARED_SETTINGS_BYTES, SHARED_SETTINGS_PATH } from "../shared/shared-settings.js";
 import { ProjectFileEditors } from "./project-file-editors.js";
+import { prepareProjectSettingsWrite, readProjectSettings } from "./shared-settings.js";
 import { syncMarkdownResultRefs, moveMarkdownResultRefs } from "./markdown-result-refs.js";
 import { assertProjectGitIdle } from "./project-git.js";
 import {
@@ -42,6 +44,40 @@ export function registerProjectRoutes(
     need(req);
     return store.context;
   });
+  app.get("/api/settings/shared", async (req) => {
+    need(req);
+    return readProjectSettings(store.context);
+  });
+  app.post(
+    "/api/settings/shared",
+    { bodyLimit: MAX_SHARED_SETTINGS_BYTES },
+    async (req) => {
+      need(req);
+      assertProjectGitIdle(store.context);
+      const path = SHARED_SETTINGS_PATH;
+      store.work.check([{ kind: "file", id: path }]);
+      const { content, baseRevision, settings } = prepareProjectSettingsWrite(
+        store.context,
+        req.body,
+      );
+      const saved = baseRevision === null
+        ? createProjectFile(
+            store.context,
+            { directory: "", name: path },
+            undefined,
+            bindFileEditor,
+            undefined,
+            content,
+          )
+        : saveProjectFile(store.context, path, { baseRevision, content }, bindFileEditor);
+      if (saved.content !== content)
+        throw problem(409, "Файл .mir изменился во время записи. Проверьте настройки проекта.");
+      store.publish("project.file.changed", undefined, {
+        path, revision: saved.revision, size: saved.size,
+      });
+      return { source: path, settings };
+    },
+  );
   app.get("/api/project/files", async (req) => {
     need(req);
     const { q, explorer } = z
