@@ -1,6 +1,6 @@
-# Miracle Desktop 0.26.1
+# Miracle Desktop 0.27.0
 
-[Скачать приложения и контрольные суммы](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.26.1) · [Обновить установленную версию](#обновление-desktop) · [Работать в браузере](local-installation.md)
+[Скачать приложения и контрольные суммы](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.27.0) · [Обновить установленную версию](#обновление-desktop) · [Работать в браузере](local-installation.md)
 
 ## macOS на Apple Silicon
 
@@ -9,18 +9,18 @@
 Выполните эту команду в Терминале, чтобы установить приложение в `~/Applications/Miracle.app`.
 
 ```sh
-curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/download/v0.26.1/install-macos.sh | sh
+curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/download/v0.27.0/install-macos.sh | sh
 ```
 
-Установщик проверяет SHA-256 архива, подпись и версию приложения. Если путь занят, установка останавливается и прежняя копия сохраняется. Можно также распаковать `Miracle-0.26.1-macos-arm64.zip` в отдельную папку.
+Установщик проверяет SHA-256 архива, подпись и версию приложения. Если путь занят, установка останавливается и прежняя копия сохраняется. Можно также распаковать `Miracle-0.27.0-macos-arm64.zip` в отдельную папку.
 
 Откройте `Miracle.app` и выберите папку проекта. Приложение подписано локально и не проходило нотариальное заверение Apple. Если macOS блокирует запуск, можно открыть проект в браузере через [CLI](local-installation.md#macos-и-linux).
 
 ## Windows x64 с WSL 2
 
 1. Установите [WSL 2](https://learn.microsoft.com/windows/wsl/install) с дистрибутивом Linux и [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), если его ещё нет. Графическая среда Linux не нужна.
-2. В терминале выбранного дистрибутива WSL [установите CLI](local-installation.md#macos-и-linux) или [обновите существующий](local-installation.md#переход-на-0261). Проверьте версию командой `~/.local/bin/miracle --version`. Версия сервера определяет версию рабочей области.
-3. В Windows распакуйте весь архив `Miracle-0.26.1-windows-x64.zip`. Если в нём есть `WebView2Loader.dll`, оставьте её рядом с `Miracle.exe`. Запустите приложение и выберите папку проекта.
+2. В терминале выбранного дистрибутива WSL [установите CLI](local-installation.md#macos-и-linux) или [обновите существующий](local-installation.md#переход-на-0270). Проверьте версию командой `~/.local/bin/miracle --version`. Версия сервера определяет версию рабочей области.
+3. В Windows распакуйте весь архив `Miracle-0.27.0-windows-x64.zip`. Если в нём есть `WebView2Loader.dll`, оставьте её рядом с `Miracle.exe`. Запустите приложение и выберите папку проекта.
 
 Для папки на диске Windows используется дистрибутив по умолчанию. Путь преобразуется через `wslpath`. Можно выбрать папку Linux через `\\wsl.localhost\Ubuntu\home\user\project` или `\\wsl$\Ubuntu\home\user\project`. В таком случае Miracle запустит CLI в указанном дистрибутиве. Терминал, SSH, агенты и сервер работают в Linux. Окно подключается через [localhost](https://learn.microsoft.com/windows/wsl/networking#accessing-linux-networking-apps-from-windows-localhost).
 
@@ -28,8 +28,8 @@ curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/download/v0.26.
 
 Сохраните изменения, завершите запросы и задачи агентов, затем закройте приложение. Сервер проекта может продолжать работу даже после закрытия окна. Проверьте [список серверов](#работа-с-папками), остановите их и [сделайте резервную копию](local-installation.md#резервное-копирование-и-восстановление). Скопируйте также обычные файлы проекта и внешний каталог данных, если используете `--data-dir`.
 
-- **На Mac** установите новую `Miracle.app` по инструкции выше. Её можно хранить рядом с `Miracle Beta.app`. Для отдельно установленного CLI выполните [обновление в терминале](local-installation.md#переход-на-0261).
-- **На Windows** сначала [обновите CLI в WSL 2](local-installation.md#переход-на-0261), затем распакуйте новый архив для Windows в отдельную папку.
+- **На Mac** установите новую `Miracle.app` по инструкции выше. Её можно хранить рядом с `Miracle Beta.app`. Для отдельно установленного CLI выполните [обновление в терминале](local-installation.md#переход-на-0270).
+- **На Windows** сначала [обновите CLI в WSL 2](local-installation.md#переход-на-0270), затем распакуйте новый архив для Windows в отдельную папку.
 
 Откройте проект в новом приложении и проверьте версию в настройках. Если видна прежняя версия, проверьте, остался ли запущен старый сервер проекта.
 

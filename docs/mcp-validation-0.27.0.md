@@ -47,4 +47,4 @@
 npm test -- tests/agent-tool-search.test.ts tests/agent-guide-budget.test.ts tests/agent-mcp-integration.test.ts tests/query-export.test.ts
 ```
 
-Интеграционные тесты создают временные проекты и запускают локальные процессы. Часть источников в них имитируется. Отдельная проверка DataFrame с pandas запускается при заданных `JUPYTER_SSH_HOST`, `JUPYTER_BASE_URL` и `JUPYTER_TEST_KERNEL`. В этом прогоне она пропущена. Живая проверка Jupyter по SSH использовала штатное ядро стенда и SQLite.
+Интеграционные тесты создают временные проекты и запускают локальные процессы. Часть источников в них имитируется. Отдельная проверка DataFrame с pandas запускается при заданных `JUPYTER_SSH_HOST`, `JUPYTER_BASE_URL` и `JUPYTER_TEST_KERNEL`. Перед выпуском она прошла отдельно через SSH с Jupyter Server 2.21.1 и pandas 3.1.2. Живая проверка Jupyter по SSH использовала штатное ядро стенда и SQLite.
