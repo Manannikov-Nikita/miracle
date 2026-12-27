@@ -20,14 +20,16 @@ export default function ShapePicker({
   open,
   onOpenChange,
   dragging,
+  picked,
   onPointerDown,
   suppressClick,
 }: {
   disabled: boolean;
-  onSelect: (type: ShapeTool) => void;
+  onSelect: (type: ShapeTool, pointer: boolean) => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   dragging?: boolean;
+  picked?: boolean;
   onPointerDown?: (event: PointerEvent, type: ShapeTool) => void;
   suppressClick?: (event: {
     preventDefault(): void;
@@ -45,6 +47,7 @@ export default function ShapePicker({
         disabled={disabled}
         title="Добавить фигуру"
         aria-label="Добавить фигуру"
+        aria-pressed={picked}
         onPointerDown={(event) => onPointerDown?.(event, "rectangle")}
         onClick={(event) => suppressClick?.(event)}
       >
@@ -77,10 +80,10 @@ export default function ShapePicker({
                 title={label}
                 textValue={label}
                 onPointerDown={(event) => onPointerDown?.(event, type)}
-                onClick={(event) => suppressClick?.(event)}
-                onSelect={() => {
-                  focusCanvas.current = type !== "line" && type !== "connector";
-                  onSelect(type);
+                onClick={(event) => {
+                  if (suppressClick?.(event)) return;
+                  focusCanvas.current = event.detail > 0 || (type !== "line" && type !== "connector");
+                  onSelect(type, event.detail > 0);
                 }}
               >
                 {type === "connector" ? (

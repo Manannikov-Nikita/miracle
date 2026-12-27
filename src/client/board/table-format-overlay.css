@@ -1,0 +1,96 @@
+.board-workspace .table-format-bar button.table-format-type {
+  flex: none;
+  gap: 3px;
+  height: 28px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 5px;
+}
+.table-format-type > svg:last-child {
+  color: var(--board-muted);
+}
+.board-workspace .table-format-bar button.table-format-type[aria-expanded="true"] {
+  background: var(--board-hover);
+  color: var(--board-accent);
+}
+.table-format-outline {
+  position: absolute;
+  box-shadow: inset 0 0 0 1.5px var(--board-accent);
+}
+.table-format-outline[data-selection="range"] {
+  box-shadow: inset 0 0 0 2px var(--board-accent);
+}
+.board-workspace .table-format-layer button.table-format-grip {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 12px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid var(--board-accent);
+  color: var(--board-accent);
+  background: var(--board-surface);
+  pointer-events: auto;
+  translate: -50% -50%;
+}
+.table-format-grip.is-row {
+  rotate: 90deg;
+}
+.table-format-grip::before {
+  content: "";
+  width: 2px;
+  height: 5px;
+  border-radius: 2px;
+  background: currentColor;
+  box-shadow: -4px 0 currentColor, 4px 0 currentColor;
+}
+.board-workspace .table-format-layer button.table-format-grip:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  color: var(--board-bg);
+  background: var(--board-accent);
+}
+.board-workspace .table-format-layer button.table-format-grip[data-movable] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.board-workspace .table-format-layer button.table-format-grip[data-movable]:active {
+  cursor: grabbing;
+}
+.table-format-layer[data-moving] :is(.table-format-outline, .table-format-bar, .table-format-grip:not(:active)) {
+  visibility: hidden;
+}
+.table-format-layer[data-moving] .table-format-grip:active {
+  opacity: 0;
+}
+/* Both the moving band and the drop line live outside the scaled canvas. */
+.table-format-layer[data-moving]::before,
+.table-format-layer[data-drop]::after {
+  content: "";
+  position: absolute;
+  background: var(--board-accent);
+  border-radius: 2px;
+}
+.table-format-layer[data-moving]::before {
+  background: color-mix(in srgb, var(--board-accent) 15%, transparent);
+  box-shadow: inset 0 0 0 1px var(--board-accent);
+}
+.table-format-layer[data-drop]::after {
+  --move-start: var(--move-edge);
+  --move-size: 2px;
+}
+.table-format-layer[data-moving="column"]::before,
+.table-format-layer[data-moving="column"][data-drop]::after {
+  left: var(--move-start);
+  top: var(--move-cross);
+  width: var(--move-size);
+  height: var(--move-span);
+}
+.table-format-layer[data-moving="row"]::before,
+.table-format-layer[data-moving="row"][data-drop]::after {
+  top: var(--move-start);
+  left: var(--move-cross);
+  height: var(--move-size);
+  width: var(--move-span);
+}

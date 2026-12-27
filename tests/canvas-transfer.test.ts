@@ -25,6 +25,7 @@ it("refreshes removed slide choices and returns keyboard focus to the transfer t
     async (path) =>
       (path.includes("?kind=")
         ? [
+            { id: "sample", name: "Sample", kind: "presentation", isTemplate: true },
             { id: "deck", name: "Deck", kind: "presentation" },
             { id: "other", name: "Other", kind: "presentation" },
           ]
@@ -79,6 +80,8 @@ it("refreshes removed slide choices and returns keyboard focus to the transfer t
     document.querySelector<HTMLButtonElement>(
       `[role="dialog"] [role="combobox"][aria-label="${label}"]`,
     )!;
+  expect(field("Презентация").textContent).toBe("Deck");
+  expect(field("Шаблон").textContent).toBe("Пустая презентация");
   expect(field("Слайд").textContent).toBe("1. first");
   await chooseSelectOption(field("Презентация"), "Other");
   expect(api).toHaveBeenCalledWith("/api/boards/other");

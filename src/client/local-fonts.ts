@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { isLocalFont, type TextFont } from "../shared/text-style";
 import type { BoardNode } from "../shared/types";
 import {
@@ -119,6 +119,18 @@ export function useMissingFont(value?: TextFont | "") {
   return Boolean(value && missing === value);
 }
 
+export function useFontChoices(value: TextFont | "", choices = textFontOptions) {
+  const { options } = useSystemFonts();
+  const missing = useMissingFont(value);
+  const fonts = useMemo(() => {
+    const all = [...choices, ...options];
+    // A project may name a font even before local discovery is authorized.
+    if (value && !all.some(item => item.value === value)) all.push(fontOption(value));
+    return all;
+  }, [value, choices, options]);
+  return { fonts, missing };
+}
+
 export async function unavailableBoardFonts(nodes: BoardNode[]) {
   const used = new Set<TextFont>();
   const add = (value?: TextFont) => {
@@ -130,6 +142,7 @@ export async function unavailableBoardFonts(nodes: BoardNode[]) {
     add(data.shape?.fontFamily);
     add(data.table?.appearance?.headerFontFamily);
     add(data.table?.appearance?.rowFontFamily);
+    for (const rule of data.visualTable?.formatting ?? []) add(rule.style.fontFamily);
     for (const run of data.textRuns ?? []) add(run.fontFamily);
   }
   const absent: string[] = [];

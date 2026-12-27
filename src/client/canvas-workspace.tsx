@@ -15,7 +15,13 @@ import type {
   ResultSet,
 } from "../shared/types";
 import type { BoardFragment } from "./board/clipboard";
-import { api, json } from "./api";
+import { api } from "./api";
+import {
+  type CanvasCreation,
+  createCanvasDocument,
+  prepareCanvasCreation,
+  readPresentationTemplate,
+} from "./board/create-canvas-document";
 import { ErrorBox, Modal, Spinner } from "./components/UI";
 import { Select } from "./components/Select";
 import type { CanvasSearchTarget } from "../shared/canvas-search-text";
@@ -455,6 +461,9 @@ function TransferPicker({
   restoreFocus(): void;
 }) {
   const [decks, setDecks] = useState<BoardSummary[]>([]);
+  const [templates, setTemplates] = useState<BoardSummary[]>([]);
+  const [templateId, setTemplateId] = useState("");
+  const creation = useRef<CanvasCreation | null>(null);
   const [deckId, setDeckId] = useState("");
   const [slides, setSlides] = useState<Board["document"]["slides"]>();
   const [slideId, setSlideId] = useState("");
@@ -466,8 +475,11 @@ function TransferPicker({
   useEffect(() => {
     let live = true;
     api<BoardSummary[]>("/api/boards?kind=presentation")
-      .then((items) => {
+      .then((catalog) => {
         if (!live) return;
+        const items = catalog.filter(item => !item.isTemplate);
+        setTemplates(catalog.filter(item => item.isTemplate));
+        setTemplateId("");
         setDecks(items);
         const current = registry.getCanvas("presentation")?.destination();
         setDeckId((chosen) =>
@@ -517,14 +529,14 @@ function TransferPicker({
     setBusy(true);
     setError(undefined);
     try {
-      const created = await api<Board>("/api/boards", {
-        method: "POST",
-        body: json({
-          name: newName.trim() || "Новая презентация",
-          kind: "presentation",
-          mutationId: crypto.randomUUID(),
-        }),
-      });
+      const source = templateId ? await readPresentationTemplate(templateId) : undefined;
+      const request = creation.current = prepareCanvasCreation(
+        creation.current, newName.trim() || "Новая презентация", source,
+      );
+      const created = await createCanvasDocument(
+        "presentation", request.name, request.document, request.mutationId,
+      );
+      creation.current = null;
       setDecks((items) => [
         ...items,
         {
@@ -624,6 +636,21 @@ function TransferPicker({
           )}
           <details open={!decks.length}>
             <summary>Новая презентация</summary>
+            {templates.length > 0 && (
+              <label>
+                Шаблон
+                <Select
+                  aria-label="Шаблон"
+                  disabled={busy}
+                  value={templateId}
+                  onValueChange={setTemplateId}
+                  options={[
+                    { value: "", label: "Пустая презентация" },
+                    ...templates.map(({ id, name }) => ({ value: id, label: name })),
+                  ]}
+                />
+              </label>
+            )}
             <label>
               Название
               <input

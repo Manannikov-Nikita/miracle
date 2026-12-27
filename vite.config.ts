@@ -32,6 +32,9 @@ export default defineConfig({
     },
   },
   test: {
+    // Let jsdom provide isolated storage. Node 25+ otherwise shadows it with
+    // a process-wide localStorage that has no backing file in test workers.
+    execArgv: ["--no-experimental-webstorage"],
     include: ["tests/**/*.test.ts", "src/**/*.test.ts"],
     testTimeout: 15000,
   },

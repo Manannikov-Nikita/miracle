@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Column, ResultSet } from "./types.js";
 import { tableColumnWidths } from "./tableTypes.js";
 import { isNumericColumn } from "./column-types.js";
+import { tableFormatLimit, tableFormatRuleSchema, type TableFormatRule } from "./visual-table-format.js";
 import {
   rebindVisualFormulaReferences,
   visualFormulaLengthLimit,
@@ -37,7 +38,10 @@ export interface VisualTableSpec {
   sourceSchema?: string;
   columns: VisualTableColumn[];
   rows?: VisualTableRow[];
+  /** Full drag order across pages. SQL rows use their snapshot index, manual rows their ID. */
+  rowOrder?: Array<number | string>;
   edits: VisualTableEdit[];
+  formatting?: TableFormatRule[];
   filters?: Array<{
     columnId: string;
     includeNull?: true;
@@ -55,10 +59,11 @@ export interface VisualTableSpec {
   }>;
   sort?: { columnId: string; direction: "asc" | "desc"; semanticType?: "date" };
 }
-/** Column widths affect layout only. Never omit row values named "width". */
+/** Skip layout-only fields while preserving row values with the same names. */
 export function visualTableCalculationKey(table: VisualTableSpec) {
+  const { formatting, ...data } = table;
   return JSON.stringify({
-    ...table,
+    ...data,
     columns: table.columns.map(({ width, ...column }) => column),
   });
 }
@@ -170,6 +175,24 @@ function isSnapshotRow(table: VisualTableSpec, rowId: string): boolean {
   const prefix = table.sourceResultSetId + ":";
   return rowId.startsWith(prefix) && /^(?:0|[1-9]\d*)$/.test(rowId.slice(prefix.length));
 }
+/** Removed fields and rows may leave local styles behind. A new SQL result
+ * has its own row IDs, even if some row positions happen to match. */
+function normalizeTableReferences(table: VisualTableSpec) {
+  // Sorting also restores the original tie-breaker, even after clearing sort.
+  if (table.sort) delete table.rowOrder;
+  if (!table.rowOrder && !table.formatting) return table;
+  const rows = new Set(table.rows?.map((row) => row.id));
+  if (table.rowOrder)
+    table.rowOrder = table.rowOrder.filter(key => typeof key === "number" || rows.has(key));
+  if (!table.formatting) return table;
+  const columns = new Set(table.columns.map((column) => column.id));
+  table.formatting = table.formatting.filter(({ target }) =>
+    (!("columnId" in target) || columns.has(target.columnId)) &&
+    (!("rowId" in target) || rows.has(target.rowId) || isSnapshotRow(table, target.rowId)),
+  );
+  if (!table.formatting.length) delete table.formatting;
+  return table;
+}
 export function isVisualTableSourceCell(
   table: VisualTableSpec,
   rowId: string,
@@ -239,9 +262,14 @@ const visualTableFields = z
       )
       .max(VISUAL_TABLE_LIMITS.manualRows)
       .optional(),
+    rowOrder: z.array(z.union([
+      z.number().int().nonnegative().lt(VISUAL_TABLE_LIMITS.sourceRows),
+      id,
+    ])).max(VISUAL_TABLE_LIMITS.sourceRows + VISUAL_TABLE_LIMITS.manualRows).optional(),
     edits: z
       .array(z.object({ rowId: id, columnId: id, value: scalar }).strict())
       .max(VISUAL_TABLE_LIMITS.edits),
+    formatting: z.array(tableFormatRuleSchema).max(tableFormatLimit).optional(),
     filters: z
       .array(
         z
@@ -289,6 +317,7 @@ export type LinkedGridLayout = z.infer<typeof linkedGridLayoutSchema>;
 
 export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = visualTableFields
   .overwrite(normalizeBooleanCells)
+  .overwrite(normalizeTableReferences)
   .superRefine((table, context) => {
     const fail = (message: string) =>
       context.addIssue({ code: "custom", message });
@@ -315,6 +344,18 @@ export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = visualTableFiel
     const rows = new Set(table.rows?.map((r) => r.id));
     if (rows.size !== (table.rows?.length ?? 0))
       fail("Идентификаторы строк должны быть уникальными.");
+    if (table.rowOrder) {
+      // The evaluator also checks against the actual snapshot size.
+      const keys = new Set(table.rowOrder);
+      const snapshotCount = table.rowOrder.length - rows.size;
+      if (
+        keys.size !== table.rowOrder.length ||
+        (!table.sourceResultSetId && snapshotCount !== 0) ||
+        table.rows?.some(({ id }) => !keys.has(id)) ||
+        table.rowOrder.some(key => typeof key === "number" && key >= snapshotCount)
+      )
+        fail("В порядке строк каждая строка таблицы должна встречаться ровно один раз.");
+    }
     if (
       table.sourceResultSetId &&
       table.rows?.some((row) =>
@@ -481,6 +522,70 @@ export function orderedManualRows(table: VisualTableSpec) {
   return rows;
 }
 
+/** Merge orderedManualRows with the original snapshot, without copying its cells. */
+export function* originalVisualTableRowOrder(
+  rows: readonly VisualTableRow[],
+  snapshotCount: number,
+) {
+  let source = 0;
+  for (const row of rows) {
+    while (source < (row.beforeSourceIndex ?? snapshotCount)) yield source++;
+    yield row.id;
+  }
+  while (source < snapshotCount) yield source++;
+}
+
+function rowKey(table: VisualTableSpec, id: string) {
+  return isSnapshotRow(table, id)
+    ? Number(id.slice(table.sourceResultSetId!.length + 1))
+    : id;
+}
+
+function checkedSnapshotCount(
+  table: VisualTableSpec,
+  sourceRowCount: number,
+) {
+  const snapshotCount = sourceRowCount - (table.rows?.length ?? 0);
+  if (
+    !Number.isSafeInteger(snapshotCount) ||
+    snapshotCount < 0 ||
+    snapshotCount > VISUAL_TABLE_LIMITS.sourceRows ||
+    (!table.sourceResultSetId && snapshotCount !== 0) ||
+    (table.rowOrder && table.rowOrder.length !== sourceRowCount) ||
+    table.rows?.some(
+      ({ beforeSourceIndex }) =>
+        beforeSourceIndex !== undefined && beforeSourceIndex >= snapshotCount,
+    )
+  )
+    throw new Error("Обновите таблицу перед изменением строк.");
+  return snapshotCount;
+}
+
+/** Reorder by stable IDs against the complete data, even when some rows are filtered out. */
+export function moveVisualTableRow(
+  table: VisualTableSpec,
+  sourceRowCount: number,
+  fromId: string,
+  toId: string,
+  side: "before" | "after",
+): VisualTableSpec {
+  if (table.sort || fromId === toId) return table;
+  const snapshotCount = checkedSnapshotCount(table, sourceRowCount);
+  const original = [...originalVisualTableRowOrder(orderedManualRows(table), snapshotCount)];
+  const order = table.rowOrder ?? original;
+  const from = order.indexOf(rowKey(table, fromId));
+  const to = order.indexOf(rowKey(table, toId));
+  if (from < 0 || to < 0) throw new Error("Строка не найдена.");
+  const destination = to + Number(side === "after") - Number(from < to);
+  if (from === destination) return table;
+  const rowOrder = order.slice();
+  const [moved] = rowOrder.splice(from, 1);
+  rowOrder.splice(destination, 0, moved);
+  const next: VisualTableSpec = { ...table, rowOrder };
+  if (rowOrder.every((key, index) => key === original[index])) delete next.rowOrder;
+  return next;
+}
+
 /** Both the input count and the returned index refer to the unfiltered,
  * unsorted table, including manual rows. Snapshot rows keep their original IDs. */
 export function insertVisualTableRow(
@@ -490,27 +595,15 @@ export function insertVisualTableRow(
   anchor?: { rowId: string; side: "before" | "after" },
 ): { table: VisualTableSpec; index: number } {
   const rows = orderedManualRows(table);
-  const snapshotCount = sourceRowCount - rows.length;
-  if (
-    !Number.isSafeInteger(snapshotCount) ||
-    snapshotCount < 0 ||
-    snapshotCount > VISUAL_TABLE_LIMITS.sourceRows ||
-    (!table.sourceResultSetId && snapshotCount !== 0) ||
-    rows.some(
-      ({ beforeSourceIndex }) =>
-        beforeSourceIndex !== undefined && beforeSourceIndex >= snapshotCount,
-    )
-  )
-    throw new Error("Обновите таблицу перед вставкой строки.");
+  const snapshotCount = checkedSnapshotCount(table, sourceRowCount);
 
   let gap = snapshotCount;
   let position = rows.length;
   if (anchor) {
     const after = anchor.side === "after";
-    if (isSnapshotRow(table, anchor.rowId)) {
-      const sourceIndex = Number(
-        anchor.rowId.slice(table.sourceResultSetId!.length + 1),
-      );
+    const key = rowKey(table, anchor.rowId);
+    if (typeof key === "number") {
+      const sourceIndex = key;
       if (sourceIndex >= snapshotCount) throw new Error("Строка не найдена.");
       gap = sourceIndex + Number(after);
       // Insert against the chosen SQL neighbour, even if its gap is occupied.
@@ -529,10 +622,19 @@ export function insertVisualTableRow(
     values: {},
     ...(gap < snapshotCount && { beforeSourceIndex: gap }),
   });
-  return {
-    table: visualTableSpecSchema.parse({ ...table, rows }),
-    index: gap + position,
-  };
+  const next = { ...table, rows };
+  let index = gap + position;
+  if (table.rowOrder) {
+    // Keep both the original insertion point (after sorting) and the displayed one.
+    if (anchor) {
+      const at = table.rowOrder.indexOf(rowKey(table, anchor.rowId));
+      if (at < 0) throw new Error("Строка не найдена.");
+      index = at + Number(anchor.side === "after");
+    }
+    next.rowOrder = table.rowOrder.slice();
+    next.rowOrder.splice(index, 0, id);
+  }
+  return { table: visualTableSpecSchema.parse(next), index };
 }
 
 /** Rebind saved expressions together, so even a swap of two names is atomic.

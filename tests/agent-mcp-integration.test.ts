@@ -274,6 +274,8 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       ["board_patch", true],
       ["edit_editor", true],
       ["save_query", true],
+      ["run_query", true],
+      ["export_query_file", true],
       ["jupyter_manage_cell", true],
       ["jupyter_rename_notebook", true],
       ["create_board", false],
@@ -2192,7 +2194,7 @@ it("exports SQL to a claimed project Parquet file through MCP", async () => {
   s.release();
 });
 
-it("rejects foreign capabilities and origins, enforces read-only SQL and cancels only owned query work", async () => {
+it("rejects foreign capabilities and origins, checks single SQL statements and cancels only owned query work", async () => {
   const s = await open();
   const { connection } = await addEngine(s);
   const agent = await s.start();
@@ -2226,7 +2228,7 @@ it("rejects foreign capabilities and origins, enforces read-only SQL and cancels
   expect(crossProject.status).toBe(401);
   const denied = await agent.mcpResponse("run_query", {
     connectionId: connection.id,
-    sql: "DROP TABLE sales",
+    sql: "SELECT 1; SELECT 2",
     mutationId: randomUUID(),
   });
   expect(((await denied.json()) as any).result.isError).toBe(true);

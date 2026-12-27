@@ -11,6 +11,32 @@
   border-radius: 0;
   overflow: visible;
 }
+/* Leave the text layout and measured edge anchors in board coordinates. */
+.board-artifact-text:has(> .board-resize-line),
+.board-artifact-text[data-text-draft] {
+  --text-frame-x: calc(8 * var(--board-resize-unit));
+  --text-frame-y: calc(4 * var(--board-resize-unit));
+  --board-resize-inset: calc(-1 * var(--text-frame-y)) calc(-1 * var(--text-frame-x));
+}
+.board-artifact-text > :is(.react-flow__resize-control.left, .react-flow__handle-left) {
+  --frame-dx: calc(-1 * var(--text-frame-x));
+}
+.board-artifact-text > :is(.react-flow__resize-control.right, .react-flow__handle-right) {
+  --frame-dx: var(--text-frame-x);
+}
+.board-artifact-text > :is(.react-flow__resize-control.top, .react-flow__handle-top) {
+  --frame-dy: calc(-1 * var(--text-frame-y));
+}
+.board-artifact-text > :is(.react-flow__resize-control.bottom, .react-flow__handle-bottom) {
+  --frame-dy: var(--text-frame-y);
+}
+.board-artifact-text > .react-flow__resize-control {
+  margin: var(--frame-dy, 0) 0 0 var(--frame-dx, 0);
+}
+.board-artifact-text > .react-flow__handle::before,
+.board-artifact-text > .react-flow__handle::after {
+  translate: var(--frame-dx, 0) var(--frame-dy, 0);
+}
 .board-text-content {
   font-synthesis: weight style;
   display: flex;
@@ -50,6 +76,11 @@
   cursor: text;
   user-select: text;
 }
+/* Let a drag start on the first or last glyph, even at low zoom. */
+.board-workspace .board-artifact:has(.board-text-editing) > .react-flow__handle {
+  visibility: hidden;
+  pointer-events: none;
+}
 .board-text-editing {
   cursor: text;
 }
@@ -59,39 +90,22 @@
 .board-text-editor::highlight(miracle-board-text-selection) {
   background: color-mix(in srgb, #4a8dff 33%, transparent);
 }
-.board-text-format {
+body > .canvas-format-layer {
   position: fixed;
   z-index: 1550;
-  display: flex;
-  width: max-content;
-  max-width: calc(100vw - 16px);
+}
+.board-text-format.table-format-controls {
   flex-wrap: wrap;
-  align-items: center;
+  gap: 2px;
+}
+.board-text-format button.shape-format-stroke[type="button"] {
+  display: inline-flex;
+  justify-content: center;
+  width: 46px;
   gap: 3px;
-  padding: 4px;
-  border: 1px solid var(--border, #3b3e43);
-  border-radius: 8px;
-  background: var(--surface, #27292d);
-  color: var(--text, #eeeff0);
-  box-shadow: 0 4px 16px rgb(0 0 0 / 24%);
-  font: 12px/1.2 var(--font-sans, system-ui);
 }
-.board-text-format .miracle-color-trigger.is-compact,
-.board-text-format-action {
-  width: 28px;
-  height: 28px;
-  min-height: 28px;
-}
-.board-text-format .board-text-format-font {
-  width: 137px;
-  min-height: 28px;
-  height: 28px;
-  padding: 0 7px;
-  border-radius: 5px;
-  background: transparent;
-}
-body:has(.board-text-format-font[data-state="open"]) .select-content {
-  z-index: 1551;
+.shape-format-stroke > svg:last-child {
+  color: var(--board-muted);
 }
 .board-text-format-divider {
   height: 17px;
@@ -100,21 +114,6 @@ body:has(.board-text-format-font[data-state="open"]) .select-content {
 }
 .board-text-format-action {
   position: relative;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-.board-text-format-action:hover:not([aria-disabled="true"]),
-.board-text-format-action[aria-pressed="true"] {
-  background: var(--hover, #34373b);
-}
-.board-text-format-action[aria-pressed="true"] {
-  color: var(--accent, #a4c3b2);
 }
 .board-text-format-action[aria-pressed="mixed"]::after {
   content: "";
@@ -125,45 +124,8 @@ body:has(.board-text-format-font[data-state="open"]) .select-content {
   border-radius: 2px;
   background: var(--accent);
 }
-.board-text-format-action[aria-disabled="true"] {
+.board-text-format .board-text-format-action[aria-disabled="true"] {
   cursor: default;
   color: var(--muted);
   opacity: 0.6;
-}
-.board-text-format-size {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 3px;
-  height: 28px;
-  padding: 0 5px;
-  border: 1px solid var(--border, #3b3e43);
-  border-radius: 5px;
-  color: var(--muted, #a9adb1);
-}
-.board-text-format .board-text-format-size input {
-  appearance: textfield;
-  box-sizing: border-box;
-  width: 4ch;
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  outline: 0;
-  box-shadow: none;
-  background: transparent;
-  color: var(--text, #eeeff0);
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.board-text-format-size input::-webkit-inner-spin-button,
-.board-text-format-size input::-webkit-outer-spin-button {
-  appearance: none;
-  margin: 0;
-}
-.board-text-format-size:has(input:focus-visible) {
-  box-shadow: var(--control-focus);
 }

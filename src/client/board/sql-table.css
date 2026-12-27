@@ -93,6 +93,7 @@
   --ag-header-column-border-height: 100%;
   --ag-column-border: 1px solid color-mix(in srgb, var(--sql-table-border) 72%, transparent);
   --ag-header-column-resize-handle-color: var(--sql-table-accent);
+  --ag-row-hover-color: transparent;
   --ag-row-border-color: color-mix(
     in srgb,
     var(--sql-table-border) 72%,
@@ -116,11 +117,21 @@
 [data-board-table-card] .ag-grid-pinned-right-cells {
   background-color: var(--table-row-background, var(--sql-table-bg));
 }
-.board-sql-table .ag-checkbox-cell {
-  justify-content: center;
+.board-sql-table :is(.ag-checkbox-cell, .ag-checkbox-edit) {
+  justify-content: var(--table-check-align, center);
   --ag-checkbox-indeterminate-background-color: transparent;
   --ag-checkbox-indeterminate-border-color: color-mix(in srgb, currentColor 50%, transparent);
   --ag-checkbox-indeterminate-shape-color: transparent;
+}
+/* Keep these controls to one line in vertically aligned cells. The custom
+   multiline editor measures its own height and must remain free to grow. */
+.board-sql-table .ag-cell :is(.ag-checkbox-cell, .ag-checkbox-edit),
+.board-sql-table .ag-cell-inline-editing:not(.sql-table-text) > :is(.ag-cell-wrapper, .ag-cell-edit-wrapper) {
+  height: var(--table-control-height, 100%);
+  min-height: var(--table-control-height, 0);
+}
+.board-sql-table :is(.ag-checkbox-cell, .ag-checkbox-edit) > .ag-checkbox {
+  height: auto;
 }
 .board-sql-table .ag-checkbox-cell input:enabled {
   cursor: pointer;
@@ -145,20 +156,21 @@
 .board-sql-table[data-table-filled-rows] .ag-cell.sql-table-source-cell {
   background-color: transparent;
 }
-/* AG Grid reserves a 1px focus border. Tint it along with the padding box,
-   keeping the column divider in place. The row owns its horizontal line. */
-.board-sql-table .ag-cell-last-left-pinned {
+.board-sql-table .ag-cell:is(.ag-cell-focus:focus-within, .ag-cell-inline-editing) {
+  --ag-range-selection-border-color: var(--sql-table-accent);
+  --ag-cell-editing-border: 1px solid var(--ag-range-selection-border-color);
+  border-radius: 0;
+}
+/* The formatting overlay draws one outline around the whole selection.
+   Keep the grid dividers in place without outlining the focused cell twice. */
+.board-sql-table[data-format-selection] .ag-cell-last-left-pinned {
   --cell-divider: var(--ag-pinned-column-border);
 }
-.board-sql-table .ag-body-horizontal-content-no-gap .ag-column-last {
-  --cell-divider: 1px solid var(--cell-tint);
+.board-sql-table[data-format-selection] .ag-body-horizontal-content-no-gap .ag-column-last {
+  --cell-divider: 1px solid transparent;
 }
-.board-sql-table .ag-cell:is(.ag-cell-focus:focus-within, .ag-cell-inline-editing) {
-  --cell-tint: color-mix(in srgb, var(--sql-table-accent) 15%, transparent);
-  --ag-range-selection-border-color: var(--cell-tint);
-  --ag-cell-editing-border: 1px solid var(--cell-tint);
-  border-radius: 0;
-  box-shadow: inset 0 0 0 100vmax var(--cell-tint);
+.board-sql-table[data-format-selection] .ag-cell:is(.ag-cell-focus:focus-within, .ag-cell-inline-editing) {
+  --ag-range-selection-border-color: transparent;
   /* The inline editor sets an important border shorthand on all four sides. */
   border-inline-end: var(--cell-divider, var(--ag-column-border)) !important;
 }
@@ -172,6 +184,7 @@
   line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  overflow: clip;
   align-content: center;
 }
 .board-sql-table .sql-table-text.ag-cell-wrap-text .ag-cell-value::after {
@@ -278,12 +291,23 @@
   .ag-header-cell-resize::after {
   opacity: 1;
 }
+/* Leave the cell and column under the pointer available to the context menu. */
+[data-board-table-card]:not(.board-artifact-selected) .board-sql-table .sql-table-grid :is(.nodrag, input) {
+  pointer-events: none;
+}
+[data-board-table-card]:not(.board-artifact-selected) :is(
+  .sql-table-insert, .ag-header-cell-resize, .sql-table-column-action:not(.is-sorted)
+) {
+  visibility: hidden;
+}
+[data-board-table-card]:not(.board-artifact-selected) :is(.board-node-body, .sql-table-grid, .ag-cell),
 .board-table-draggable-grid .ag-header,
 .board-table-draggable-grid .ag-header-cell,
 .board-workspace .board-table-draggable-grid .sql-table-column-name {
   cursor: grab;
   user-select: none;
 }
+[data-board-table-card]:not(.board-artifact-selected) :is(.board-node-body, .sql-table-grid, .ag-cell):active,
 .board-table-draggable-grid .ag-header:active,
 .board-table-draggable-grid .ag-header-cell:active,
 .board-workspace .board-table-draggable-grid .sql-table-column-name:active {
@@ -365,7 +389,7 @@
   text-align: left;
   overflow-wrap: anywhere;
   white-space: normal;
-  font-weight: 500;
+  font-weight: var(--table-header-weight, 500);
   font-family: var(--table-header-font-family, var(--font-table, inherit));
   font-size: var(--table-header-font-size, 12px);
   line-height: 1.4;
@@ -405,10 +429,6 @@
 }
 .board-sql-table .sql-table-column-title > button.sql-table-column-formula {
   font-size: 16px;
-}
-.board-sql-table .sql-table-column-title > button.sql-table-column-type {
-  font-size: 13px;
-  font-weight: 500;
 }
 .dropdown-menu.sql-table-type-menu {
   min-width: 0;
@@ -547,7 +567,8 @@
   font-weight: 600;
   background: var(--table-row-background, var(--sql-table-raised));
 }
-.board-sql-table[data-table-row-font-size] .ag-cell-not-inline-editing {
+.board-sql-table[data-table-row-font-size] .ag-cell-not-inline-editing,
+.board-sql-table [data-variable-row-height] .ag-cell-not-inline-editing {
   line-height: 1.4;
   align-content: center;
 }

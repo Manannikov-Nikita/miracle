@@ -18,6 +18,7 @@ import "./ShapeTransformControls.css";
 export type ShapeTransformPatch = {
   rotation?: number;
   rectangle?: ResizeRectangle;
+  sides?: ResizeSides;
   lineDirection?: ShapeSpec["lineDirection"];
 };
 
@@ -126,6 +127,7 @@ export default function ShapeTransformControls({
       if (ended) return;
       if (sides) {
         change({
+          sides,
           rectangle: rotatedResize(
             initialRectangle,
             initialRotation,

@@ -1,3 +1,18 @@
+/** A failed compact stream may already contain column names and data rows.
+ * Only the last, single-string row can be its diagnostic. */
+export function clickhouseExceptionRow(body: string): string | undefined {
+  const text = body.trimEnd();
+  const row = text.slice(text.lastIndexOf("\n") + 1).trimStart();
+  if (!/^\[[ \t]*"Code:\s/.test(row)) return;
+  try {
+    const parsed: unknown = JSON.parse(row);
+    if (Array.isArray(parsed) && parsed.length === 1 && typeof parsed[0] === "string")
+      return parsed[0];
+  } catch {
+    // Not a compact diagnostic. Keep the ordinary engine message.
+  }
+}
+
 // ClickHouse may use HTTP 404 for SQL errors. The same text can arrive in a
 // fresh API response or inside the single error field of an older query run.
 export function clickhouseExceptionCode(text: string) {

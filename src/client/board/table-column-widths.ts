@@ -1,3 +1,6 @@
+import type { TableFormatStyle } from "../../shared/visual-table-format";
+import { fontStack } from "./text-fonts";
+
 /** Use the original proportions every time the card grows or shrinks.
  * Round boundaries, not individual widths, so the final edge is exact. */
 export function fillTableColumnWidths(available: number, basis: number[]) {
@@ -58,6 +61,8 @@ type ColumnContent = {
   sorted?: boolean;
   controlsWidth?: number;
   extraWidthEm?: (index: number) => number;
+  headerFormat?: TableFormatStyle;
+  cellFormat?: (index: number) => TableFormatStyle | undefined;
   values: () => Iterable<string>;
   summary?: string;
 };
@@ -114,27 +119,45 @@ export function measureTableColumns(
   );
   const ctx = doc.createElement("canvas").getContext("2d");
   if (!ctx) return;
-  const headerStyle = view.getComputedStyle(header);
-  const rowStyle = cell ? view.getComputedStyle(cell) : headerStyle;
-  const font = (style: CSSStyleDeclaration, weight = style.fontWeight) =>
-    `${weight} ${style.fontSize} ${style.fontFamily}`;
-  // Both renderers include padding, cell borders and a little rounding room.
-  const inset = grid ? 20 : 24;
-  ctx.font = font(headerStyle);
   const wrapped = host.closest(".presentation-artifact")
     ? ([] as number[])
     : undefined;
-  const headers = columns.map(({ name, sorted, controlsWidth }) => {
+  // The first visible cell may itself have a font override. In formatted
+  // grids read the inherited table defaults, then apply each cell's rules.
+  const defaults = columns.some((column) => column.cellFormat) && view.getComputedStyle(host);
+  const baseFont = (kind: "header" | "row", sample: Element) => {
+    if (!defaults) return view.getComputedStyle(sample);
+    return {
+      fontWeight: kind === "row" ? "400" : wrapped ? "600" : "500",
+      fontSize: defaults.getPropertyValue(`--table-${kind}-font-size`) || "12px",
+      fontFamily: defaults.getPropertyValue(`--table-${kind}-font-family`) ||
+        defaults.getPropertyValue("--font-table") || defaults.fontFamily,
+    };
+  };
+  const headerStyle = baseFont("header", header);
+  const rowStyle = baseFont("row", cell ?? header);
+  const font = (base: typeof rowStyle, style?: TableFormatStyle) => {
+    const weight = style?.bold ? "700" : base.fontWeight;
+    const size = style?.fontSize ? `${style.fontSize}px` : base.fontSize;
+    const family = style?.fontFamily ? fontStack(style.fontFamily) : base.fontFamily;
+    return `${style?.italic ? "italic " : ""}${weight} ${size} ${family}`;
+  };
+  // Both renderers include padding, cell borders and a little rounding room.
+  const inset = grid ? 20 : 24;
+  const headers = columns.map(({ name, sorted, controlsWidth, headerFormat }) => {
+    ctx.font = font(headerStyle, headerFormat);
     const padding = inset + (controlsWidth ?? (sorted ? (grid ? 24 : 17) : 0));
     const full = ctx.measureText(name).width;
     wrapped?.push(wrappedTitle(ctx, name, full) + padding);
     return Math.min(max, Math.ceil(full + padding));
   });
-  ctx.font = font(rowStyle, "600");
+  ctx.font = `600 ${rowStyle.fontSize} ${rowStyle.fontFamily}`;
   const summaries = columns.map(({ summary }) =>
     summary ? Math.min(max, Math.ceil(ctx.measureText(summary).width + inset)) : 0,
   );
-  ctx.font = font(rowStyle);
+  const defaultFont = font(rowStyle);
+  let activeFont = defaultFont;
+  ctx.font = activeFont;
   const em = parseFloat(rowStyle.fontSize) || 12;
   const cache = new Map<string, number>();
   const preferred = columns.map((column, index) => {
@@ -142,13 +165,20 @@ export function measureTableColumns(
     let row = 0;
     for (const text of column.values()) {
       if (width >= max) break;
-      const extra = (column.extraWidthEm?.(row) ?? 0) * em;
+      const style = column.cellFormat?.(row);
+      const extra = (column.extraWidthEm?.(row) ?? 0) * (style?.fontSize ?? em);
       row++;
       if (!text && !extra) continue;
-      let size = cache.get(text);
+      const face = style ? font(rowStyle, style) : defaultFont;
+      const key = defaults ? `${face}\0${text}` : text;
+      let size = cache.get(key);
       if (size === undefined) {
+        if (face !== activeFont) {
+          ctx.font = face;
+          activeFont = face;
+        }
         size = ctx.measureText(text).width + inset;
-        if (cache.size < 2048) cache.set(text, size);
+        if (cache.size < 2048) cache.set(key, size);
       }
       width = Math.max(width, size + extra);
     }

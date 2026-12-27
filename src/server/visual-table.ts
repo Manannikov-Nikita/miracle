@@ -20,6 +20,7 @@ import {
   visualTableBoolean,
   createResultVisualTable,
   orderedManualRows,
+  originalVisualTableRowOrder,
   visualTableSourceSchema,
   visualTableSpecSchema,
   type VisualTableColumn,
@@ -222,6 +223,8 @@ function validateInput(input: EvaluateVisualTableInput) {
     )
       throw issue("Добавленная строка ссылается на отсутствующую строку снимка.");
     const manualRows = new Set(table.rows?.map((row) => row.id));
+    if (table.rowOrder && table.rowOrder.length !== result.rowCount + manualRows.size)
+      throw issue("Порядок строк не соответствует размеру снимка SQL.");
     for (const edit of table.edits)
       if (
         !manualRows.has(edit.rowId) &&
@@ -1111,17 +1114,16 @@ async function executeVisualTable(
     checkActive();
     const appender = await connection.createAppender("visual_source");
     try {
-      // Merge the manual rows into the snapshot without copying its cells.
       // Only __order changes. Source IDs and edits use the original row index.
-      let manualIndex = 0;
-      for (let order = 0; order < rowCount; order++) {
-        const sourceIndex = order - manualIndex;
-        const gap =
-          manualRows[manualIndex]?.beforeSourceIndex ?? snapshotRowCount;
-        const row =
-          sourceIndex === gap ? snapshotRowCount + manualIndex++ : sourceIndex;
+      const manualIndices = new Map(
+        manualRows.map(({ id }, index) => [id, snapshotRowCount + index]),
+      );
+      const orderKeys = table.rowOrder ?? originalVisualTableRowOrder(manualRows, snapshotRowCount);
+      let order = 0;
+      for (const key of orderKeys) {
+        const row = typeof key === "number" ? key : manualIndices.get(key)!;
         appender.appendVarchar(rowId(row));
-        appender.appendInteger(order);
+        appender.appendInteger(order++);
         for (const column of table.columns) {
           const value = valueAt(row, column);
           if (value === null) appender.appendNull();

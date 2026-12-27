@@ -36,6 +36,7 @@ export class SqlTableTextEditor
   private params!: Params;
   private cursor?: number;
   private observer?: ResizeObserver;
+  private measuredHeight = 0;
   private preview?: ReturnType<typeof previewTableRowHeight>;
 
   init(params: Params) {
@@ -62,6 +63,7 @@ export class SqlTableTextEditor
     root.dataset.text = input.value;
     input.addEventListener("input", () => {
       root.dataset.text = input.value;
+      this.measure();
     });
     input.addEventListener("keydown", (event) => {
       // The grid owns navigation, commit and cancellation. Keep native text
@@ -78,13 +80,20 @@ export class SqlTableTextEditor
     return this.root;
   }
 
+  private measure() {
+    if (!this.root.isConnected) return;
+    const height = this.root.offsetHeight;
+    if (!height || height === this.measuredHeight) return;
+    this.measuredHeight = height;
+    this.preview?.resize(height);
+  }
+
   afterGuiAttached() {
     const { api, node, eGridCell } = this.params;
     this.preview = previewTableRowHeight(api, node, eGridCell);
-    this.observer = new ResizeObserver(() => {
-      if (this.root.isConnected && this.root.offsetHeight)
-        this.preview?.resize(this.root.offsetHeight);
-    });
+    // Typing updates the row in the same event. Keep observing the mirror
+    // for line breaks caused by a column resize or a newly loaded font.
+    this.observer = new ResizeObserver(() => this.measure());
     this.observer.observe(this.root);
     this.input.focus({ preventScroll: true });
     if (this.cursor === undefined) this.input.select();

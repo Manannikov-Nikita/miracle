@@ -1,4 +1,5 @@
 import type { Engine } from "./types.js";
+import { afterBlockComment, afterLineComment, dollarQuoteTag, usesBackslashEscapes } from "./sql-quoting.js";
 
 export type DateGranularity = "day" | "week" | "month";
 export type WeekStartsOn = "monday" | "sunday";
@@ -124,7 +125,9 @@ interface Placeholder {
 }
 
 /** Recognize parameter values without changing comments or SQL identifiers. */
-function datePlaceholders(sql: string, engine: Engine, alias: string): Placeholder[] {
+function* datePlaceholders(sql: string, engine: Engine, alias: string): Generator<Placeholder> {
+  // Called on every edit. Most statements have no template tokens.
+  if (!sql.includes("{{")) return;
   const legacy = datePlaceholder();
   const custom = datePlaceholder(alias);
   function tokenLength(index: number) {
@@ -132,29 +135,21 @@ function datePlaceholders(sql: string, engine: Engine, alias: string): Placehold
     if (sql.startsWith(custom, index)) return custom.length;
     return sql.startsWith(legacy, index) ? legacy.length : 0;
   }
-  const found: Placeholder[] = [];
   for (let i = 0; i < sql.length;) {
     const c = sql[i];
+    const tag = c === "$" ? dollarQuoteTag(sql, i, engine) : undefined;
     if (sql.startsWith("--", i) || (engine === "clickhouse" && c === "#")) {
-      const end = sql.indexOf("\n", i);
-      i = end < 0 ? sql.length : end + 1;
+      i = afterLineComment(sql, i);
     } else if (sql.startsWith("/*", i)) {
-      let depth = 1;
-      i += 2;
-      while (i < sql.length && depth) {
-        if (sql.startsWith("/*", i)) {
-          depth++;
-          i += 2;
-        } else if (sql.startsWith("*/", i)) {
-          depth--;
-          i += 2;
-        } else i++;
-      }
+      const end = afterBlockComment(sql, i);
+      if (end < 0) return;
+      i = end;
     } else if (c === "'" || c === '"' || c === "`") {
       const quote = c;
+      const backslashEscapes = usesBackslashEscapes(sql, i, engine);
       i++;
       while (i < sql.length) {
-        if (engine === "clickhouse" && sql[i] === "\\") {
+        if (backslashEscapes && sql[i] === "\\") {
           i += 2;
           continue;
         }
@@ -166,41 +161,36 @@ function datePlaceholders(sql: string, engine: Engine, alias: string): Placehold
           }
         } else if (quote === "'" && tokenLength(i)) {
           const length = tokenLength(i);
-          found.push({ start: i, length, quoted: true });
+          yield { start: i, length, quoted: true };
           i += length;
         } else i++;
       }
-    } else if (
-      engine === "clickhouse" &&
-      c === "$" &&
-      /^\$(?:[A-Za-z_][\w]*)?\$/.test(sql.slice(i))
-    ) {
-      const tag = sql.slice(i).match(/^\$(?:[A-Za-z_][\w]*)?\$/)![0];
+    } else if (tag) {
       i += tag.length;
       const end = sql.indexOf(tag, i);
       const stop = end < 0 ? sql.length : end;
       while (i < stop) {
         if (tokenLength(i)) {
           const length = tokenLength(i);
-          found.push({ start: i, length, quoted: true });
+          yield { start: i, length, quoted: true };
           i += length;
         } else i++;
       }
       i = end < 0 ? sql.length : end + tag.length;
     } else if (tokenLength(i)) {
       const length = tokenLength(i);
-      found.push({ start: i, length, quoted: false });
+      yield { start: i, length, quoted: false };
       i += length;
     } else i++;
   }
-  return found;
 }
 /** Prefer the current spelling, while keeping saved templates runnable after a rename. */
 export function resolveSqlDateAlias(sql: string, engine: Engine | undefined, preferred: string, saved?: string) {
   for (const alias of [preferred, saved]) {
     if (!alias || alias === DEFAULT_DATE_ALIAS || !sql.includes(datePlaceholder(alias))) continue;
-    if (datePlaceholders(sql, engine ?? "clickhouse", alias).some(token => sql.startsWith(datePlaceholder(alias), token.start)))
-      return alias;
+    const custom = datePlaceholder(alias);
+    for (const token of datePlaceholders(sql, engine ?? "clickhouse", alias))
+      if (sql.startsWith(custom, token.start)) return alias;
   }
   return DEFAULT_DATE_ALIAS;
 }
@@ -210,7 +200,7 @@ export function hasDatePlaceholder(
   engine: Engine = "clickhouse",
   alias = DEFAULT_DATE_ALIAS,
 ): boolean {
-  return datePlaceholders(sql, engine, alias).length > 0;
+  return !datePlaceholders(sql, engine, alias).next().done;
 }
 /** Both `date = {{date}}` and `date = '{{date}}'` are supported. */
 export function substituteDate(

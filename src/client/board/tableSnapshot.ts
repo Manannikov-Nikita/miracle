@@ -8,7 +8,12 @@ import {
   type VisualTableSpec,
 } from "../../shared/visual-table";
 
-type Snapshot = { rows: Cell[][]; prepared?: TableViewData; message?: string };
+type Snapshot = {
+  rows: Cell[][];
+  rowIds?: string[];
+  prepared?: TableViewData;
+  message?: string;
+};
 type Entry = {
   promise: Promise<Snapshot>;
   controller: AbortController;
@@ -139,9 +144,16 @@ export function acquireTableSnapshot(
   );
 }
 
-export function acquireVisualTableSnapshot(table: VisualTableSpec) {
-  return acquireRows(visualTableCalculationKey(table), async (signal) => {
+export function acquireVisualTableSnapshot(
+  table: VisualTableSpec,
+  { includeRowIds = false } = {},
+) {
+  // The compact snapshot omits row identity. Native table exports with local
+  // formatting need evaluated ids, including after filtering and sorting.
+  const key = visualTableCalculationKey(table);
+  return acquireRows(includeRowIds ? `row-ids:${key}` : key, async (signal) => {
     const rows: Cell[][] = [];
+    const rowIds: string[] | undefined = includeRowIds ? [] : undefined;
     let total: number;
     do {
       const page = await evaluateVisualTable(
@@ -149,7 +161,7 @@ export function acquireVisualTableSnapshot(table: VisualTableSpec) {
           table,
           offset: rows.length,
           limit: VISUAL_TABLE_LIMITS.maxPageSize,
-          preferSnapshot: !rows.length,
+          preferSnapshot: !includeRowIds && !rows.length,
         },
         signal,
       );
@@ -160,11 +172,13 @@ export function acquireVisualTableSnapshot(table: VisualTableSpec) {
         (!page.rows.length && rows.length < total)
       )
         throw new Error("Не удалось получить все строки таблицы.");
-      for (const row of page.rows)
+      for (const row of page.rows) {
+        rowIds?.push(row.id);
         rows.push(table.columns.map((column) => row.values[column.id] ?? null));
+      }
     } while (rows.length < total);
-    return { rows };
-  });
+    return rowIds ? { rows, rowIds } : { rows };
+  }, !includeRowIds);
 }
 
 export function acquireChartData(key: string) {

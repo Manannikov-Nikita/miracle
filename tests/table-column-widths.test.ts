@@ -49,6 +49,38 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("measures repeated values with each cell's font, even outside the viewport", () => {
+  vi.stubGlobal("CanvasRenderingContext2D", class {});
+  const context = {
+    font: "",
+    measureText(text: string) {
+      const size = Number(this.font.match(/(\d+)px/)?.[1]);
+      const scale = this.font.includes("JetBrains Mono") ? 2 : 1;
+      return { width: size * scale * text.length };
+    },
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+    context as unknown as CanvasRenderingContext2D,
+  );
+  const host = document.createElement("div");
+  host.className = "sql-table-grid";
+  host.style.setProperty("--table-row-font-size", "14px");
+  host.style.setProperty("--font-table", "Arial");
+  host.innerHTML = `
+    <button class="sql-table-column-name" style="font-size: 32px">A</button>
+    <div class="ag-row"><div class="ag-cell-not-inline-editing" style="font-size: 144px">X</div></div>
+  `;
+  const values = () => ["X", "X"];
+  const widths = measureTableColumns(host, [
+    { name: "A", values, headerFormat: { fontSize: 32 }, cellFormat: () => ({ fontSize: 144 }) },
+    { name: "B", values, cellFormat: () => ({}) },
+    { name: "C", values, cellFormat: (i) => i ? { fontFamily: "mono" } : {} },
+    { name: "D", values, cellFormat: (i) => i ? { fontSize: 48 } : {} },
+  ], 400);
+  expect(widths?.headers).toEqual([52, 32, 32, 32]);
+  expect(widths?.preferred).toEqual([164, 34, 48, 68]);
+});
+
 it.each([
   {
     renderer: "SQL grid",

@@ -5,7 +5,8 @@ export type ToolDragPoint = { x: number; y: number; altKey?: boolean };
 
 type ToolDragOptions<T> = {
   onDrop: (tool: T, point: ToolDragPoint) => void;
-  onMove?: (tool: T, point: ToolDragPoint) => void;
+  onMove?: (tool: T, point: ToolDragPoint, picked: boolean) => void;
+  canPlace?: (point: ToolDragPoint) => boolean;
   onStart?: (tool: T) => void;
   onEnd?: () => void;
   disabled?: boolean;
@@ -14,9 +15,7 @@ type ToolDragOptions<T> = {
 
 type ToolDragGesture<T> = {
   tool: T;
-  pointerId: number;
-  origin: ToolDragPoint;
-  started: boolean;
+  mode: "pressed" | "dragging" | "picked";
   cleanup: () => void;
 };
 
@@ -29,10 +28,10 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
   const gesture = useRef<ToolDragGesture<T> | null>(null);
   const suppressed = useRef(false);
   const suppressionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [preview, setPreview] = useState<{
-    tool: T;
-    point: ToolDragPoint;
-  } | null>(null);
+  const [picked, setPicked] = useState<T | null>(null);
+  // Only the receiving canvas paints the preview. Moving across another pane
+  // must not render the original workspace again on every pointer event.
+  const [dragging, setDragging] = useState(false);
 
   const clearSuppressionTimer = useCallback(() => {
     if (suppressionTimer.current !== null) {
@@ -55,8 +54,11 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
       if (!current) return;
       gesture.current = null;
       current.cleanup();
-      if (updatePreview) setPreview(null);
-      if (current.started) {
+      if (updatePreview) {
+        setDragging(false);
+        setPicked(null);
+      }
+      if (current.mode === "dragging") {
         suppressed.current = true;
         clearSuppressionTimer();
         // Cancellation can happen while the pointer remains held. Keep its
@@ -64,7 +66,7 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
         if (dropPoint) expireSuppression();
       }
       try {
-        if (dropPoint && current.started)
+        if (dropPoint && current.mode !== "pressed")
           callbacks.current.onDrop(current.tool, dropPoint);
       } finally {
         callbacks.current.onEnd?.();
@@ -73,44 +75,47 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
     [clearSuppressionTimer, expireSuppression],
   );
 
-  const begin = useCallback(
-    (event: ReactPointerEvent, tool: T) => {
+  // A press starts a possible drag. A toolbar click picks up the tool until
+  // the next canvas click, sharing the drag's preview, snapping and cleanup.
+  const track = useCallback(
+    (tool: T, press?: ReactPointerEvent) => {
       if (
         callbacks.current.disabled ||
-        event.button !== 0 ||
-        event.isPrimary === false
+        (press && (press.button !== 0 || press.isPrimary === false))
       )
         return;
       finish();
       clearSuppressionTimer();
       suppressed.current = false;
+      const origin = press && { x: press.clientX, y: press.clientY };
+      const pointerId = press?.pointerId;
       const current: ToolDragGesture<T> = {
         tool,
-        pointerId: event.pointerId,
-        origin: { x: event.clientX, y: event.clientY },
-        started: false,
+        mode: origin ? "pressed" : "picked",
         cleanup: () => {},
       };
-      let pointer = current.origin;
+      if (!origin) setPicked(tool);
+      let pointer: ToolDragPoint | undefined = origin;
       const previewAt = (point: ToolDragPoint) => {
         pointer = point;
-        setPreview({ tool, point });
-        callbacks.current.onMove?.(tool, point);
+        callbacks.current.onMove?.(tool, point, current.mode === "picked");
       };
-      const position = (event: PointerEvent) => ({
+      const position = (event: MouseEvent) => ({
         x: event.clientX, y: event.clientY, ...(event.altKey && { altKey: true }),
       });
       const move = (next: PointerEvent) => {
-        if (gesture.current !== current || next.pointerId !== current.pointerId)
+        if (gesture.current !== current || next.isPrimary === false ||
+            (origin && next.pointerId !== pointerId))
           return;
         const point = position(next);
-        if (!current.started) {
+        if (current.mode === "pressed" && origin) {
           if (
-            Math.hypot(point.x - current.origin.x, point.y - current.origin.y) <
+            Math.hypot(point.x - origin.x, point.y - origin.y) <
             DRAG_THRESHOLD
           )
             return;
-          current.started = true;
+          current.mode = "dragging";
+          setDragging(true);
           suppressed.current = true;
           callbacks.current.onStart?.(tool);
           if (gesture.current !== current) return;
@@ -118,22 +123,42 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
         next.preventDefault();
         previewAt(point);
       };
-      const up = (next: PointerEvent) => {
-        if (
-          gesture.current !== current ||
-          next.pointerId !== current.pointerId ||
-          next.button !== 0
-        )
+      // Take the whole click before XYFlow or an underlying table can select,
+      // drag or edit anything. Leave clicks on other tools and panels alone.
+      const down = (next: PointerEvent) => {
+        if (next.button !== 0 || next.isPrimary === false ||
+            callbacks.current.canPlace?.(position(next)) === false) {
+          finish();
           return;
-        if (current.started) next.preventDefault();
+        }
+        next.preventDefault();
+        next.stopPropagation();
+      };
+      const click = (next: MouseEvent) => {
+        if (next.button !== 0 || !next.detail) {
+          finish();
+          return;
+        }
+        next.preventDefault();
+        next.stopPropagation();
+        finish(position(next));
+      };
+      const up = (next: PointerEvent) => {
+        if (gesture.current !== current || next.button !== 0) return;
+        if (current.mode === "picked") {
+          next.stopPropagation();
+          return;
+        }
+        if (next.pointerId !== pointerId) return;
+        if (current.mode === "dragging") next.preventDefault();
         finish(position(next));
       };
       const cancel = (next: PointerEvent) => {
-        if (next.pointerId === current.pointerId) finish();
+        if (!origin || next.pointerId === pointerId) finish();
       };
       const key = (next: KeyboardEvent) => {
         if (gesture.current !== current) return;
-        if (current.started && next.key === "Alt" && !!pointer.altKey !== next.altKey)
+        if (current.mode !== "pressed" && pointer && next.key === "Alt" && !!pointer.altKey !== next.altKey)
           previewAt({ x: pointer.x, y: pointer.y, altKey: next.altKey });
         if (next.key !== "Escape" || next.type !== "keydown") return;
         next.preventDefault();
@@ -144,6 +169,8 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
         if (next.target === next.currentTarget) finish();
       };
       current.cleanup = () => {
+        window.removeEventListener("pointerdown", down, true);
+        window.removeEventListener("click", click, true);
         window.removeEventListener("pointermove", move, true);
         window.removeEventListener("pointerup", up, true);
         window.removeEventListener("pointercancel", cancel, true);
@@ -152,6 +179,10 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
         window.removeEventListener("blur", blur, true);
       };
       gesture.current = current;
+      if (current.mode === "picked") {
+        window.addEventListener("pointerdown", down, true);
+        window.addEventListener("click", click, true);
+      }
       window.addEventListener("pointermove", move, true);
       window.addEventListener("pointerup", up, true);
       window.addEventListener("pointercancel", cancel, true);
@@ -191,5 +222,6 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
     [],
   );
 
-  return { begin, dragging: preview !== null, preview, suppressClick };
+  const begin = useCallback((event: ReactPointerEvent, tool: T) => track(tool, event), [track]);
+  return { begin, pick: track, picked, dragging, suppressClick };
 }

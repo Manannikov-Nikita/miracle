@@ -8,8 +8,11 @@ import {
 } from "../src/client/board/board-table-column-sizing";
 import { SqlTableHeader } from "../src/client/board/SqlTableHeader";
 import {
+  liveTableRowHeight,
   measureBoardTableContent,
   measureBoardTableFit,
+  observeWrappedRows,
+  previewTableRowHeight,
   registerBoardTableGrid,
 } from "../src/client/board/table-content-size";
 
@@ -70,6 +73,26 @@ it("limits an existing canvas table to its displayed page while retaining the au
   expect(node.style.height).toBe("420px");
 });
 
+it("grows a wrapped page up to the slide edge without changing the saved frame", async () => {
+  const node = document.createElement("div");
+  node.style.height = "180px";
+  const { article } = renderGrid({
+    columnDefs: [{ field: "a", wrapText: true, autoHeight: true }],
+    rowData: [{ a: "Long paragraph" }, { a: "Last row" }],
+    getRowHeight: () => 120,
+  }, node);
+  const minimum = () => node.style.getPropertyValue("--board-table-wrapped-height");
+  const full = measureBoardTableContent(article)!.height;
+  expect(full).toBeGreaterThan(240);
+  article.dataset.tableGrowLimit = "240";
+  await vi.waitFor(() => expect(minimum()).toBe("240px"));
+  article.dataset.tableGrowLimit = "900";
+  await vi.waitFor(() => expect(minimum()).toBe(`${full}px`));
+  delete article.dataset.tableGrowLimit;
+  await vi.waitFor(() => expect(minimum()).toBe(""));
+  expect(node.style.height).toBe("180px");
+});
+
 it("distributes extra pixels across rows and restores their natural size on fit", async () => {
   const node = document.createElement("div");
   const { article, grid, api } = renderGrid({
@@ -88,6 +111,73 @@ it("distributes extra pixels across rows and restores their natural size on fit"
   expect(await measureBoardTableFit(article)).toEqual(natural);
   delete article.dataset.tableFillHeight;
   await vi.waitFor(() => expect(heights()).toEqual([30, 30, 30, 30, 30]));
+});
+
+it("reflows wrapped cells and an active draft within a stretched page before the next paint", async () => {
+  const { article, grid, api } = renderGrid({
+    columnDefs: [
+      { field: "b", pinned: "left", width: 75, wrapText: true, autoHeight: true },
+      { field: "a", width: 165, wrapText: true, autoHeight: true },
+    ],
+    rowData: [{ a: "ДлиннаяСтрокаБезПробелов", b: "Закреплённая колонка" }, { a: "Ниже" }],
+    getRowHeight: ({ node }) => liveTableRowHeight(node, 30, true),
+  }, document.createElement("div"));
+  Object.defineProperty(grid.querySelector(".ag-grid-viewport")!, "clientHeight", { value: 137 });
+  Object.defineProperty(grid.querySelector(".ag-grid-pinned-top-rows")!, "offsetHeight", { value: 37 });
+  article.dataset.tableFillHeight = "true";
+  article.dataset.tableGrowLimit = "10000";
+  const minimum = () => article.parentElement!.style.getPropertyValue("--board-table-wrapped-height");
+  const first = api.getDisplayedRowAtIndex(0)!;
+  const next = api.getDisplayedRowAtIndex(1)!;
+  await vi.waitFor(() => expect(first.rowHeight).toBe(50));
+  expect(minimum()).toBe("");
+
+  const wrapped = (key: string) => grid.querySelector<HTMLElement>(
+    `.ag-row[row-index="0"] [col-id="${key}"] > .ag-cell-wrapper`,
+  )!;
+  const wrapper = wrapped("a");
+  const pinned = wrapped("b");
+  const cell = wrapper.parentElement!;
+  for (const element of [cell, pinned.parentElement!]) {
+    element.style.padding = "0";
+    element.style.border = "0";
+  }
+  let resize!: (height: number) => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: (entries: Partial<ResizeObserverEntry>[]) => void) {}
+    observe(target: Element) {
+      if (target !== wrapper) return;
+      resize = height => {
+        Object.defineProperty(wrapper, "offsetHeight", { configurable: true, value: height });
+        this.callback([{ target, contentRect: new DOMRect(0, 0, 100, height) }]);
+      };
+    }
+    unobserve() {}
+    disconnect() {}
+  });
+  dispose.unshift(observeWrappedRows(grid, api, () => 30), () => vi.unstubAllGlobals());
+  const redraw = vi.spyOn(api, "onRowHeightChanged");
+  resize(70);
+  expect([first.rowHeight, next.rowTop, next.rowHeight]).toEqual([70, 70, 30]);
+  resize(70);
+  expect(redraw).toHaveBeenCalledTimes(1);
+  Object.defineProperty(pinned, "offsetHeight", { value: 50 });
+  resize(40);
+  expect([first.rowHeight, next.rowTop, next.rowHeight]).toEqual([60, 60, 40]);
+  const before = minimum();
+  cell.classList.add("ag-cell-inline-editing");
+  const draft = previewTableRowHeight(api, first, cell);
+  draft.resize(90);
+  expect([first.rowHeight, next.rowTop, next.rowHeight]).toEqual([90, 90, 30]);
+  expect(minimum()).toBe(`${measureBoardTableContent(article)!.height}px`);
+  expect(minimum()).not.toBe(before);
+  api.resetRowHeights();
+  expect(first.rowHeight).toBe(90);
+  cell.classList.remove("ag-cell-inline-editing");
+  draft.restore();
+  await Promise.resolve();
+  expect([first.rowHeight, next.rowTop, next.rowHeight]).toEqual([60, 60, 40]);
+  expect(minimum()).toBe(before);
 });
 
 it("uses the new font's minimum height even when the previous stretch was exactly that tall", async () => {
@@ -223,6 +313,26 @@ it("fills an enlarged board table, including frozen columns, without changing it
   resize(900);
   await vi.waitFor(() => expect(widths()).toEqual([300, 600]));
   expect(api.getColumn("hidden")?.getActualWidth()).toBe(800);
+});
+
+it("keeps a wrapped column at its dragged width when an automatic neighbour has room", async () => {
+  const { article, grid, api } = renderGrid({
+    defaultColDef: { minWidth: 60, wrapText: true, autoHeight: true },
+    columnDefs: [
+      { field: "a", width: 120 },
+      { field: "b", width: 160, flex: 1 },
+    ],
+    rowData: [{ a: "Long text that wraps in a narrow cell", b: "Short" }],
+  });
+  article.dataset.boardTableCard = "true";
+  vi.spyOn(api, "getHorizontalPixelRange").mockReturnValue({ left: 0, right: 760 });
+  dispose.unshift(observeTableColumnWidths(grid, api));
+  api.setColumnWidths([{ key: "a", newWidth: 80 }], true, "uiColumnResized");
+  api.dispatchEvent({
+    type: "columnResized", source: "flex", finished: true, column: null, columns: [],
+  });
+  expect(api.getColumn("a")?.getActualWidth()).toBe(80);
+  expect(api.getColumn("b")?.getFlex()).toBeTruthy();
 });
 
 it("uses the whole formatted page for automatic widths and the card resize limit", async () => {

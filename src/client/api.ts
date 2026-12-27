@@ -275,6 +275,11 @@ export async function evaluateVisualTable(
   },
   signal?: AbortSignal,
 ): Promise<TablePage | TableSnapshot> {
+  // Presentation-only changes do not participate in SQL evaluation.
+  if (input.table.formatting) {
+    const { formatting, ...values } = input.table;
+    input.table = values;
+  }
   // An open workspace may still be connected to the previous server.
   const supportsPreview =
     !localSession || (localSession.visualTableApi ?? 1) >= 2;

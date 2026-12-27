@@ -260,6 +260,26 @@ describe("painted shape bounds", () => {
   });
 
   it.each([
+    [45, 25, 0, 10, 50],
+    [135, 50, 25, 0, 10],
+  ])("uses the correct corner for each extremum at %d°", (rotation, left, top, right, bottom) => {
+    const bounds = getNodeVisualBounds(
+      shapeNode({
+        type: "rectangle",
+        cornerRadius: { topLeft: 0, topRight: 10, bottomLeft: 25, bottomRight: 50 },
+        strokeWidth: 12,
+        rotation,
+      }, 150, 100),
+    );
+    // At 45° the tangency lies on the corner bisector, (√2 − 1)r inside the tip.
+    const distance = (radius: number) => 125 / Math.SQRT2 - (Math.SQRT2 - 1) * radius;
+    expect(bounds.x).toBeCloseTo(175 - distance(left));
+    expect(bounds.y).toBeCloseTo(250 - distance(top));
+    expect(bounds.right).toBeCloseTo(175 + distance(right));
+    expect(bounds.bottom).toBeCloseTo(250 + distance(bottom));
+  });
+
+  it.each([
     ["rectangle", 100, 40, 150, 220, 15 * Math.sqrt(3) + 20, 35],
     ["rounded-rectangle", 40, 100, 120, 250, 35, 15 * Math.sqrt(3) + 20],
   ] as const)(

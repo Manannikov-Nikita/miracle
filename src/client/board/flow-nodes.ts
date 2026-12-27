@@ -6,15 +6,16 @@ import { getNodeVisualBounds } from "./shape-geometry";
 
 export const tableHeaderDragSelector =
   ".board-table-column-drag, .board-table-draggable-grid .ag-header";
+const boardTableDragSelector =
+  `[data-board-table-card]:not(.board-artifact-selected), ${tableHeaderDragSelector}`;
 
 export type TableMeasurements = {
   scope: string;
   heights: Map<string, number>;
 };
 
-// Short tables have a CSS max-height based on their rows. XYFlow resets
-// measured sizes when selection or position changes, so keep the smaller
-// painted heights for both selection rectangles, outside the document.
+// Table content can shrink a short page or grow a wrapped one. Keep the
+// painted height through selection and position changes, outside the document.
 export function updateTableMeasurements(
   previous: TableMeasurements | undefined,
   scope: string,
@@ -29,7 +30,7 @@ export function updateTableMeasurements(
     const height = change.dimensions?.height;
     const table = tables.get(change.id);
     if (!table || !height || height <= 0) continue;
-    if (!table.data.tableFillHeight && height < (table.height ?? 300)) heights.set(table.id, height);
+    if (height !== (table.height ?? 300)) heights.set(table.id, height);
     else heights.delete(table.id);
   }
   for (const id of heights.keys()) if (!tables.has(id)) heights.delete(id);
@@ -43,8 +44,8 @@ export function visibleTableHeight(
   heights?: Map<string, number>,
 ) {
   const height = heights?.get(node.id);
-  if (height && height < (node.height ?? 300) &&
-      isBoardTableCard(node.data) && !node.data.tableFillHeight) return height;
+  if (height && isBoardTableCard(node.data) &&
+      (height > (node.height ?? 300) || !node.data.tableFillHeight)) return height;
 }
 
 // Board nodes are immutable. Retain at most the two selection variants per
@@ -103,7 +104,7 @@ export function toArtifactFlowNode(
             ? ".board-image-content"
             : node.data.kind === "text"
               ? ".board-text-content"
-              : `.board-node-header, [data-captionless-chart] > .board-node-body, ${tableHeaderDragSelector}`,
+              : `.board-node-header, [data-captionless-chart] > .board-node-body, ${boardTableDragSelector}`,
     // These nodes have explicit sizes. React Flow resets internal measurements
     // when controlled nodes change, so the resizer needs them on every render.
     measured: { width: renderedWidth, height: renderedHeight },

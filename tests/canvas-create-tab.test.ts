@@ -16,6 +16,7 @@ import {
 import { emptyPresentationDocument } from "../src/shared/presentation";
 import type { Board, BoardKind } from "../src/shared/types";
 vi.mock("../src/client/api", () => ({ api: vi.fn() }));
+vi.mock("../src/client/board/PresentationTemplatePreview", () => ({ default: () => null }));
 
 const original: PaneView = {
   mode: "secondary-board",
@@ -198,6 +199,49 @@ it.each<BoardKind>(["board", "presentation"])(
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   },
 );
+
+it("creates a regular deck from a saved template and reuses the same copy on retry", async () => {
+  const template: Board = {
+    id: "sample", name: "Отчёт", revision: 1, updatedAt: "now",
+    document: { ...emptyPresentationDocument(), isTemplate: true },
+  };
+  template.document.slides![0].speakerNotes = "Обсудить динамику";
+  await act(async () => canvases.create("presentation", "board"));
+  vi.mocked(api)
+    .mockResolvedValueOnce([
+      { id: "regular", name: "Доклад", kind: "presentation" },
+      { id: template.id, name: template.name, kind: "presentation", isTemplate: true },
+    ])
+    .mockResolvedValueOnce(template)
+    .mockRejectedValueOnce(new Error("Ответ потерян"))
+    .mockImplementationOnce(async (_path, options) => ({
+      ...template, id: "copy", document: JSON.parse(String(options?.body)).document,
+    }));
+  const mode = [...document.querySelectorAll("button")].find(button => button.textContent === "Из шаблона")!;
+  await act(async () => mode.click());
+  expect(api).toHaveBeenCalledWith("/api/boards/sample", expect.anything());
+  expect(document.querySelector('[aria-label="Шаблон"]')?.textContent).toBe("Отчёт");
+  await act(async () => submit());
+  const payload = JSON.parse(String(vi.mocked(api).mock.calls.at(-1)![1]?.body));
+  expect(payload.document.isTemplate).toBeUndefined();
+  expect(payload.document.slides[0].id).not.toBe(template.document.slides![0].id);
+  expect(payload.document.slides[0].speakerNotes).toBe("Обсудить динамику");
+  await act(async () => submit());
+  expect(JSON.parse(String(vi.mocked(api).mock.calls.at(-1)![1]?.body))).toEqual(payload);
+  expect(canvases.layout.tabs.map(tab => tab.id)).toEqual([oldTab.id, "copy"]);
+  expect(template.document.isTemplate).toBe(true);
+});
+
+it("does not submit a blank deck when the requested template is unavailable", async () => {
+  await act(async () => canvases.create("presentation", "board"));
+  vi.mocked(api).mockResolvedValueOnce([]);
+  const mode = [...document.querySelectorAll("button")].find(button => button.textContent === "Из шаблона")!;
+  await act(async () => mode.click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("пока нет шаблонов");
+  expect(document.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+  await act(async () => submit());
+  expect(api).toHaveBeenCalledTimes(1);
+});
 
 it("replays a failed creation with the same mutation and ignores its late success after switching projects", async () => {
   await act(async () => canvases.create("presentation", "board"));

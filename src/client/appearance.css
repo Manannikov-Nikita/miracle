@@ -152,9 +152,9 @@
   }
 }
 
-/* Include popovers, dialogs and decorative pseudo-elements outside the workspace. */
+/* Keep the running cell's progress indicator moving when decorative motion is off. */
 :root[data-no-animations],
-:root[data-no-animations] *,
+:root[data-no-animations] :not(.jupyter-cell-corner .spin),
 :root[data-no-animations] *::before,
 :root[data-no-animations] *::after {
   animation: none !important;

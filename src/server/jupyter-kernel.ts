@@ -9,6 +9,7 @@ import {
 } from "../shared/jupyter.js";
 import { problem } from "./project-store.js";
 import { JUPYTER_MAX_BYTES, type JupyterTunnel } from "./jupyter-ssh.js";
+import { JupyterProgress } from "./jupyter-progress.js";
 
 interface KernelMessage {
   channel?: string;
@@ -20,6 +21,7 @@ type Output = Record<string, unknown>;
 
 export class CellExecution {
   private outputs: Output[] = [];
+  private progress = new JupyterProgress();
   private displays = new Map<string, Output[]>();
   private waitForOutput = false;
   private sawIdle = false;
@@ -31,6 +33,7 @@ export class CellExecution {
 
   private clear() {
     this.outputs = [];
+    this.progress.clear();
     this.displays.clear();
     this.waitForOutput = false;
   }
@@ -66,6 +69,10 @@ export class CellExecution {
       else this.clear();
       return;
     }
+    if (type === "comm_open" || type === "comm_msg" || type === "comm_close") {
+      this.progress.receive(type, content);
+      return;
+    }
     if (
       !type ||
       ![
@@ -78,6 +85,7 @@ export class CellExecution {
     )
       return;
     if (this.waitForOutput) this.clear();
+    if (type !== "update_display_data") this.progress.display(content.data);
     if (type === "stream") {
       this.outputs.push({
         output_type: type,
@@ -97,8 +105,12 @@ export class CellExecution {
       )?.display_id;
       const bundle = { data: content.data, metadata: content.metadata ?? {} };
       if (type === "update_display_data") {
-        for (const previous of this.displays.get(displayId ?? "") ?? [])
+        const previousOutputs = this.displays.get(displayId ?? "") ?? [];
+        for (const previous of previousOutputs) {
+          this.progress.replace(previous.data);
           Object.assign(previous, bundle);
+        }
+        if (previousOutputs.length) this.progress.display(content.data);
       } else {
         const output: Output = { output_type: type, ...bundle };
         if (type === "execute_result")
@@ -116,6 +128,8 @@ export class CellExecution {
   // Only inspect the active text stream on demand. Leave the notebook and
   // project event log untouched until the execution finishes.
   streamPreview() {
+    const progress = this.progress.preview();
+    if (progress) return { output_type: "stream", name: "stdout", text: progress };
     const last = this.outputs.at(-1);
     if (last?.output_type !== "stream") return;
     let remaining = 4096;
@@ -133,7 +147,7 @@ export class CellExecution {
 
   result(): JupyterExecution {
     return {
-      outputs: this.outputs,
+      outputs: this.progress.finish(this.outputs),
       executionCount: this.executionCount,
       status: this.status,
     };
@@ -153,11 +167,17 @@ interface ShellRequest<T> {
   receive: (message: KernelMessage) => T | undefined;
 }
 
+// Only an unanswered handshake can trigger a fresh connection. Never replay
+// an execute_request, even if its reply was lost.
+const stalledHandshake = new Error("Jupyter readiness probe stalled");
+const reconnectAfter = 5;
+
 function requestKernel<T>(
   tunnel: JupyterTunnel,
   kernelId: string,
   session: string,
   request: ShellRequest<T>,
+  previousProbes = 0,
 ) {
   const channel = tunnel.channels(
     "api/kernels/" +
@@ -231,7 +251,10 @@ function requestKernel<T>(
     // On each connection Jupyter can open the WebSocket before shell and IOPub
     // are both connected. Retry only the side-effect-free readiness probe.
     function probe() {
-      if (probes.size >= 15)
+      if (finished || sent) return;
+      if (request.type === "execute_request" && !previousProbes && probes.size >= reconnectAfter)
+        return fail(stalledHandshake);
+      if (previousProbes + probes.size >= 15)
         return fail(problem(408, "Ядро не готово к выполнению."));
       const id = randomUUID();
       probes.add(id);
@@ -298,7 +321,7 @@ export function executeRemoteCell(
   run = new CellExecution(randomUUID()),
 ) {
   const id = run.requestId;
-  return requestKernel(tunnel, kernelId, session, {
+  const request: ShellRequest<JupyterExecution> = {
     id,
     type: "execute_request",
     waitForReady,
@@ -320,6 +343,12 @@ export function executeRemoteCell(
         ? String(message.content?.execution_state) : message.header?.msg_type ?? "message");
       return run.consume(message) ? run.result() : undefined;
     },
+  };
+  // Reusing a session can restore a stalled pair of ZMQ channels. A fresh
+  // session reconnects to the same kernel without resetting its variables.
+  return requestKernel(tunnel, kernelId, session, request).catch((error) => {
+    if (error !== stalledHandshake) throw error;
+    return requestKernel(tunnel, kernelId, randomUUID(), request, reconnectAfter);
   });
 }
 

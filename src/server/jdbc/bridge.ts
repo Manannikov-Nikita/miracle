@@ -137,7 +137,7 @@ async function invoke(
         ),
         "JDBC_ERROR",
       );
-    if (kind === "columns" && !columns && data.length) {
+    if (kind === "columns" && !columns && (data.length || request.mode === "query")) {
       columns = data.map((pair, i) => {
         if (
           !Array.isArray(pair) ||
@@ -148,7 +148,7 @@ async function invoke(
           throw invalid();
         return { id: String(i), name: pair[0], type: pair[1] };
       });
-    } else if (kind === "row" && columns && data.length === columns.length) {
+    } else if (kind === "row" && columns?.length && data.length === columns.length) {
       if (
         !data.every(
           (cell) =>

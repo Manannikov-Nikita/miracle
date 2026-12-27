@@ -10,7 +10,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from "react";
-import { PencilSimple, Play, Plus, TextAlignLeft, X } from "@phosphor-icons/react";
+import { Plus } from "@phosphor-icons/react";
 import { EditorView } from "@codemirror/view";
 import { useMemoryPressure } from "../memory-pressure";
 import { hasHeavyOutputs } from "./notebook-output-memory";
@@ -19,9 +19,10 @@ import {
   type NotebookSearchNavigation,
 } from "../../shared/workspace-search";
 import { useTabCompletion } from "../components/TabStatus";
-import { IconButton, Modal, Spinner } from "../components/UI";
+import { Modal } from "../components/UI";
+import { NotebookCellCorner } from "./NotebookCellCorner";
 import { isLongNotebookOutput, NotebookOutputs, useStreamPreview } from "./NotebookOutputs";
-import { confirmKernelRestart, NotebookKernelToolbar, NotebookSaveStatus } from "./NotebookKernelToolbar";
+import { confirmKernelRestart, NotebookKernelToolbar } from "./NotebookKernelToolbar";
 import { NotebookScrollAnchor } from "./NotebookScrollAnchor";
 import { AgentWorkIndicator, workStyle } from "../agents/AgentWorkIndicator";
 import { NotebookMarkdown, type NotebookMarkdownLocation } from "./NotebookMarkdown";
@@ -159,7 +160,6 @@ export function NotebookPane({
             searchNavigation={searchNavigation}
             onSearchHandled={onSearchHandled}
           />
-          <NotebookSaveStatus workspace={workspace} />
           <Modal
             open={help}
             onOpenChange={setHelp}
@@ -227,8 +227,6 @@ interface CellRowProps {
   running: boolean;
   sourceWritable: boolean;
   writable: boolean;
-  runDisabled: boolean;
-  markdownDisabled: boolean;
   kernelGeneration: number;
   notebookName: string;
   markdownLocation: NotebookMarkdownLocation;
@@ -240,7 +238,7 @@ interface CellRowProps {
 const NotebookCellRow = memo(function NotebookCellRow({
   near, visible, findOffsets, activeOffset,
   cell, index, cellId, isSelected, editing, showMarkdown, cellWork, pending, running, agentRun,
-  sourceWritable, writable, runDisabled, markdownDisabled, kernelGeneration,
+  sourceWritable, writable, kernelGeneration,
   notebookName, markdownLocation, saveFromOutput, toggleOutput, actions, sqlSource, sqlFormat,
 }: CellRowProps) {
   const [sqlCommand, setSqlCommand] = useState<{ run(): void } | null>(null);
@@ -261,6 +259,7 @@ const NotebookCellRow = memo(function NotebookCellRow({
     return () => observer.disconnect();
   }, [rich]);
   const markdown = cell.cell_type === "markdown";
+  const cellType = code ? "Python" : markdown ? "Markdown" : cell.cell_type;
   const source = sourceText(cell.source);
   const mode = !editing ? "command" : sourceWritable ? "edit" : "read";
   const modeLabel = mode === "command" ? "Режим команд" : mode === "edit" ? "Редактирование" : "Только чтение";
@@ -273,7 +272,7 @@ const NotebookCellRow = memo(function NotebookCellRow({
       data-cell-id={cellId}
       tabIndex={isSelected ? 0 : -1}
       aria-label={"Ячейка " + (index + 1)}
-      aria-description={isSelected ? modeLabel : undefined}
+      aria-description={isSelected ? cellType + " · " + modeLabel : cellType}
       data-selected={isSelected}
       data-mode={mode}
       onFocusCapture={(event) => {
@@ -302,82 +301,14 @@ const NotebookCellRow = memo(function NotebookCellRow({
           actions.current.focus(index, true);
       }}
     >
-      <div className="jupyter-cell-heading">
-        <span>
-          {code
-            ? "Python"
-            : cell.cell_type === "markdown"
-              ? "Markdown"
-              : cell.cell_type}
-        </span>
-        {mode === "read" && <span>{modeLabel}</span>}
-        {cellWork && <AgentWorkIndicator work={cellWork} />}
-        {code && (
-          <>
-            <code aria-label="Номер выполнения">
-              [
-              {running || agentRun === "running"
-                ? "*"
-                : (cell.execution_count ?? " ")}
-              ]
-            </code>
-            {agentRun && <span role="status">{
-              agentRun === "running" ? "Выполняет агент" :
-              agentRun === "preparing" ? "Агент готовит запуск" : "Запуск агента в очереди"
-            }</span>}
-            {pending && <span role="status">{pending === "preparing" ? "Подготовка запуска" : "В очереди"}</span>}
-            {isSelected && sourceWritable && !sqlFormat.disabled && sqlCommand && (
-              <IconButton
-                label="Форматировать SQL в тройных кавычках (⌥⌘L / Ctrl+Alt+L)"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={sqlCommand.run}
-              >
-                <TextAlignLeft size={15} />
-              </IconButton>
-            )}
-            {pending ? (
-              <IconButton label={"Отменить запуск ячейки " + (index + 1)}
-                onClick={() => void actions.current.workspace.cancelQueuedCell(index)}>
-                <X size={14} />
-              </IconButton>
-            ) : (
-            <IconButton
-              label={"Выполнить ячейку " + (index + 1)}
-              disabled={runDisabled}
-              onClick={() => {
-                actions.current.focus(index);
-                void actions.current.run(index, "stay");
-              }}
-            >
-              {running || agentRun === "running" ? (
-                <Spinner />
-              ) : (
-                <Play size={14} weight="fill" />
-              )}
-            </IconButton>
-            )}
-          </>
-        )}
-        {markdown && (
-          <IconButton
-            label={
-              (showMarkdown
-                ? "Редактировать Markdown "
-                : "Показать Markdown ") +
-              (index + 1)
-            }
-            disabled={markdownDisabled}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => actions.current.focus(index, showMarkdown)}
-          >
-            {showMarkdown ? (
-              <PencilSimple size={14} />
-            ) : (
-              <Play size={14} weight="fill" />
-            )}
-          </IconButton>
-        )}
-      </div>
+      <NotebookCellCorner
+        work={cellWork}
+        running={running}
+        agentRun={agentRun}
+        pending={pending}
+        onCancel={pending ? () => void actions.current.workspace.cancelQueuedCell(index) : undefined}
+        onFormat={code && isSelected && sourceWritable && !sqlFormat.disabled ? sqlCommand?.run : undefined}
+      />
       {code && !rich && !preserveEditor ? null : code ? (
         <PythonCellEditor
           value={source}
@@ -607,7 +538,8 @@ function NotebookCells({
     if (from !== undefined) {
       const output = visibleCellOutput(group.current, from);
       if (!output || !isLongNotebookOutput(output)) {
-        const reveal = focusRequest.edit ? target : article?.querySelector(".jupyter-cell-heading");
+        // Reveal only the first line, even when the next cell has a tall output.
+        const reveal = focusRequest.edit ? target : article?.querySelector(".jupyter-cell-corner");
         reveal?.scrollIntoView?.({ block: "nearest" });
       }
     }
@@ -945,7 +877,6 @@ function NotebookCells({
         ? clearCellOutput(cell) : cell;
     });
   }, [cells, workspace.runningCell, agentRuns, preview]);
-  const runDisabled = (!!workspace.busy && !executing) || !workspace.kernelName;
   const editingSource = focusRequest
     ? focusRequest.edit ? Math.min(focusRequest.index, keys.length - 1) : -1
     : editing ? selected : -1;
@@ -1012,8 +943,6 @@ function NotebookCells({
             running={running}
             sourceWritable={writable && !cellWork}
             writable={writable}
-            runDisabled={runDisabled || running || !!agentRun}
-            markdownDisabled={!writable || !!cellWork}
             kernelGeneration={workspace.kernelGeneration}
             notebookName={notebook.name}
             markdownLocation={markdownLocation}

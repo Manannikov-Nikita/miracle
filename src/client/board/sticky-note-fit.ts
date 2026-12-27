@@ -9,6 +9,7 @@ interface Note {
   mirror: HTMLElement;
   width: number;
   height: number;
+  limit: number;
   apply: (layout: NoteLayout) => void;
 }
 
@@ -20,9 +21,9 @@ function fitTogether(notes: Set<Note>) {
     if (width <= 0 || height <= 0 || (note.width === width && note.height === height)) continue;
     note.width = width;
     note.height = height;
-    tests.push({ note, low: minFont, high: maxNoteFont, size: maxNoteFont });
+    const { limit } = note;
+    tests.push({ note, low: Math.min(minFont, limit), high: limit, size: limit });
   }
-  for (const { note } of tests) note.mirror.style.width = note.width + "px";
   // A single layout resolves every mirror in this round of the binary search.
   let pending = tests;
   while (pending.length) {
@@ -31,10 +32,11 @@ function fitTogether(notes: Set<Note>) {
     for (const test of pending) {
       const { note, size } = test;
       const textHeight = note.mirror.scrollHeight;
-      if (textHeight <= note.height) test.low = size;
-      else test.high = Math.max(test.low, size - 1);
+      const overflow = textHeight > note.height || note.mirror.scrollWidth > note.width;
+      if (!overflow) test.low = size;
+      else test.high = Math.max(test.low, Math.ceil(size) - 1);
       if (size === test.low && test.low === test.high) {
-        note.apply({ fontSize: size, height: Math.min(note.height, textHeight + 2), overflow: textHeight > note.height });
+        note.apply({ fontSize: size, height: Math.min(note.height, textHeight + 2), overflow });
       } else {
         test.size = Math.ceil((test.low + test.high) / 2);
         next.push(test);
@@ -108,14 +110,14 @@ class NoteQueue {
 
 const queues = new WeakMap<Element, NoteQueue>();
 
-export function observeNoteFit(container: HTMLElement, mirror: HTMLElement, apply: Note["apply"]) {
+export function observeNoteFit(container: HTMLElement, mirror: HTMLElement, apply: Note["apply"], limit = maxNoteFont) {
   const viewport = container.closest(".react-flow__viewport") ?? container.ownerDocument.documentElement;
   let queue = queues.get(viewport);
   if (!queue) {
     queue = new NoteQueue(viewport);
     queues.set(viewport, queue);
   }
-  const note: Note = { container, mirror, width: 0, height: 0, apply };
+  const note: Note = { container, mirror, width: 0, height: 0, limit, apply };
   queue.add(note);
   return () => queue.remove(note);
 }

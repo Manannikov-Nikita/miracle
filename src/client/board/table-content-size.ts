@@ -10,6 +10,8 @@ export const boardTableGridDimensions = { headerHeight: 36, rowHeight: 30 } as c
 
 const grids = new WeakMap<HTMLElement, GridApi>();
 const stretchedRows = new WeakMap<IRowNode, { natural: number; height: number }>();
+const editorHeights = new WeakMap<IRowNode, number>();
+const rowLayouts = new WeakMap<GridApi, (heights: Map<IRowNode, number>) => void>();
 const scrollbarWidths = new WeakMap<HTMLElement, number>();
 const activeFits = new WeakMap<HTMLElement, () => void>();
 const tableChrome = [
@@ -23,32 +25,41 @@ const tableChrome = [
 
 type TableContentSize = { width: number; height: number };
 
-/** Short tables hug their content until the user drags a vertical resize handle. */
+/** Keep the authored size separate from the space needed by a live draft. */
 export function observeBoardTableHeight(
   content: HTMLElement,
   elements: HTMLElement[],
-  measure: (article: HTMLElement) => number | undefined,
+  measure: (article: HTMLElement, natural: boolean) => number | undefined,
   stretch: (article: HTMLElement, fill: boolean) => void,
 ) {
   const article = content.closest<HTMLElement>("article[data-canvas-table]");
   const node = article?.parentElement;
-  if (!article || !node?.classList.contains("react-flow__node")) return () => {};
+  if (!article || !node?.classList.contains("react-flow__node")) return;
   const view = content.ownerDocument.defaultView;
-  if (!view) return () => {};
+  if (!view) return;
+  const api = grids.get(content);
   let frame = 0;
   const property = "--board-table-content-height";
+  const wrappedProperty = "--board-table-wrapped-height";
+  const refresh = (fill: boolean) => {
+    if (!article.offsetWidth) return;
+    const limit = Number(article.dataset.tableGrowLimit);
+    const grow = limit > 0 && api && hasTallRows(api);
+    if (!grow) node.style.removeProperty(wrappedProperty);
+    if (fill && !grow) return;
+    const height = measure(article, fill);
+    if (height === undefined) return;
+    if (grow) node.style.setProperty(wrappedProperty, Math.min(limit, Math.ceil(height)) + "px");
+    if (!fill) node.style.setProperty(property, Math.ceil(height) + "px");
+  };
   const update = () => {
     frame = 0;
     if (!article.offsetWidth) return;
     const fill = article.dataset.tableFillHeight === "true" &&
-      Boolean(grids.get(content)?.getDisplayedRowCount() ?? content.querySelector(".table-view-row"));
+      Boolean(api?.getDisplayedRowCount() ?? content.querySelector(".table-view-row"));
     if (fill) node.style.removeProperty(property);
     stretch(article, fill);
-    if (fill) return;
-    const height = measure(article);
-    if (height === undefined) return;
-    const value = Math.ceil(height) + "px";
-    if (node.style.getPropertyValue(property) !== value) node.style.setProperty(property, value);
+    refresh(fill);
   };
   const schedule = () => {
     if (!frame) frame = view.requestAnimationFrame(update);
@@ -58,14 +69,27 @@ export function observeBoardTableHeight(
   // A refresh can finish without changing the displayed number of rows.
   const pending = new MutationObserver(schedule);
   pending.observe(content, { attributes: true, attributeFilter: ["data-board-table-size-pending"] });
-  pending.observe(article, { attributes: true, attributeFilter: ["data-table-fill-height"] });
+  pending.observe(article, { attributes: true, attributeFilter: ["data-table-fill-height", "data-table-grow-limit"] });
   update();
-  return () => {
+  const disconnect = () => {
     view.cancelAnimationFrame(frame);
     observer?.disconnect();
     pending.disconnect();
     node.style.removeProperty(property);
+    node.style.removeProperty(wrappedProperty);
   };
+  return { refresh, disconnect };
+}
+
+// A long single-line table can intentionally scroll. Extra space distributed
+// by a manual resize isn't a line break and must never lock in the old height.
+function hasTallRows(api: GridApi) {
+  const minimum = api.getSizesForCurrentTheme().rowHeight;
+  for (let i = 0; i < api.getDisplayedRowCount(); i++) {
+    const row = api.getDisplayedRowAtIndex(i);
+    if (row && naturalRowHeight(row, minimum) > minimum) return true;
+  }
+  return false;
 }
 
 function naturalRowHeight(row: IRowNode, minimum: number) {
@@ -77,41 +101,107 @@ function naturalRowHeight(row: IRowNode, minimum: number) {
     : row.rowHeight ?? minimum;
 }
 
-/** AG Grid pauses auto-height measurement for the cell being edited. The
- * preview still has to leave room for wrapped neighbours and any manual fill. */
+/** A delayed native auto-height pass can still have the pre-edit value.
+ * Keep its minimum in sync with the current draft and the board's fill. */
+export function liveTableRowHeight(row: IRowNode, minimum: number, wrap: boolean) {
+  const fill = wrap ? stretchedRows.get(row)?.height : undefined;
+  return Math.max(minimum, editorHeights.get(row) ?? 0, fill ?? 0);
+}
+
+function wrappedHeight(container: Element, minimum: number) {
+  let height = minimum;
+  for (const wrapper of container.querySelectorAll<HTMLElement>(
+    ".ag-cell-auto-height:not(.ag-cell-inline-editing) > .ag-cell-wrapper",
+  )) {
+    height = Math.max(height, wrapper.offsetHeight + verticalInsets(wrapper.parentElement!));
+  }
+  return height;
+}
+
+/** Read the natural wrappers, never the filled cell boxes. A single batch of
+ * line breaks can move several rows while the total page height stays fixed. */
+export function observeWrappedRows<T>(
+  grid: HTMLElement,
+  api: GridApi<T>,
+  minimum: (row: IRowNode<T>) => number,
+) {
+  const selector = ".ag-cell-auto-height > .ag-cell-wrapper";
+  const last = new WeakMap<Element, number>();
+  const observer = new ResizeObserver(entries => {
+    if (api.isDestroyed() || !grid.offsetWidth) return;
+    const changed = new Map<IRowNode<T>, HTMLElement>();
+    for (const { target, contentRect } of entries) {
+      if (last.get(target) === contentRect.height) continue;
+      last.set(target, contentRect.height);
+      const container = target.closest<HTMLElement>(".ag-row[row-index]:not(.ag-row-pinned)");
+      if (!container || !grid.contains(container)) continue;
+      const row = api.getDisplayedRowAtIndex(Number(container.getAttribute("row-index")));
+      if (row && !target.parentElement?.classList.contains("ag-cell-inline-editing"))
+        changed.set(row, container);
+    }
+    const heights = new Map<IRowNode, number>();
+    for (const [row, container] of changed) {
+      const base = minimum(row);
+      const height = wrappedHeight(container, Math.max(base, editorHeights.get(row) ?? 0));
+      if (height !== naturalRowHeight(row, 0)) heights.set(row, height);
+    }
+    if (heights.size) rowLayouts.get(api)?.(heights);
+  });
+  // AG Grid virtualizes rows and can replace a wrapper without replacing its row.
+  const watch = (node: Node, added: boolean) => {
+    if (!(node instanceof HTMLElement)) return;
+    const update = (wrapper: Element) => {
+      if (added) observer.observe(wrapper);
+      else {
+        observer.unobserve(wrapper);
+        last.delete(wrapper);
+      }
+    };
+    if (node.classList.contains("ag-cell-wrapper")) update(node);
+    else for (const wrapper of node.querySelectorAll(selector)) update(wrapper);
+  };
+  const changes = new MutationObserver(records => {
+    for (const record of records) {
+      for (const node of record.removedNodes) watch(node, false);
+      for (const node of record.addedNodes) watch(node, true);
+    }
+  });
+  changes.observe(grid, { childList: true, subtree: true });
+  watch(grid, true);
+  return () => {
+    changes.disconnect();
+    observer.disconnect();
+  };
+}
+
+/** AG Grid pauses auto-height measurement for the cell being edited. */
 export function previewTableRowHeight(api: GridApi, row: IRowNode, cell: HTMLElement) {
   const minimum = api.getSizesForCurrentTheme().rowHeight;
   const original = naturalRowHeight(row, minimum);
   const container = cell.closest(".ag-row");
-  let preview: number | undefined;
-  function setHeight(height: number) {
-    stretchedRows.delete(row);
-    row.setRowHeight(height);
-  }
+  const wrapped = cell.classList.contains("ag-cell-auto-height");
   return {
     resize(content: number) {
       if (api.isDestroyed()) return;
-      let height = Math.max(minimum, content + verticalInsets(cell));
-      if (container && height < original) {
-        for (const other of container.querySelectorAll<HTMLElement>(
-          ".ag-cell-auto-height:not(.ag-cell-inline-editing) > .ag-cell-wrapper",
-        )) {
-          height = Math.max(height, other.offsetHeight + verticalInsets(other.parentElement!));
-        }
-      }
+      const draft = Math.max(wrapped ? minimum : original, content + verticalInsets(cell));
+      if (editorHeights.get(row) === draft) return;
+      editorHeights.set(row, draft);
+      const height = wrapped && container ? wrappedHeight(container, draft) : draft;
       if (naturalRowHeight(row, minimum) === height) return;
-      preview = height;
-      setHeight(height);
-      api.onRowHeightChanged();
+      rowLayouts.get(api)?.(new Map([[row, height]]));
       if (row.rowIndex !== null) api.ensureIndexVisible(row.rowIndex);
     },
     restore() {
-      if (preview === undefined || api.isDestroyed() || preview === original ||
-        naturalRowHeight(row, minimum) !== preview) return;
-      setHeight(original);
-      // Destruction may happen during a grid redraw. Finish that pass first.
+      if (!editorHeights.delete(row)) return;
+      // Destruction may happen during a grid redraw. Read the actual displayed
+      // value after the editor leaves, including on Escape.
       queueMicrotask(() => {
-        if (!api.isDestroyed()) api.onRowHeightChanged();
+        if (api.isDestroyed() || editorHeights.has(row) || row.rowIndex === null) return;
+        const height = wrapped && container?.isConnected
+          ? wrappedHeight(container, minimum)
+          : original;
+        if (naturalRowHeight(row, minimum) !== height)
+          rowLayouts.get(api)?.(new Map([[row, height]]));
       });
     },
   };
@@ -141,13 +231,19 @@ function pinnedHeight(
 }
 
 /** Leave headings, pinned totals and scrollbars at their measured heights. */
-function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean, wasStretched: boolean) {
+function stretchGridRows(
+  grid: HTMLElement,
+  api: GridApi,
+  fill: boolean,
+  wasStretched: boolean,
+  measured?: Map<IRowNode, number>,
+) {
   const viewport = grid.querySelector<HTMLElement>(".ag-grid-viewport");
   const count = api.getDisplayedRowCount();
   if (!viewport || !count) return wasStretched;
   // The last row includes virtualized and wrapped rows above it. A scrolling
   // page cannot need extra height, unless we first have to undo a prior fill.
-  if (!wasStretched) {
+  if (!wasStretched && !measured) {
     const last = api.getDisplayedRowAtIndex(count - 1);
     if (last?.rowTop != null && last.rowHeight != null &&
         last.rowTop + last.rowHeight >= viewport.clientHeight) return false;
@@ -158,20 +254,20 @@ function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean, wasStre
       pinnedHeight(grid, api, "top", sizes) -
       pinnedHeight(grid, api, "bottom", sizes)
     : 0;
-  const rows: IRowNode[] = [];
+  const rows: { row: IRowNode; natural: number }[] = [];
   let naturalHeight = 0;
   for (let i = 0; i < count; i++) {
     const row = api.getDisplayedRowAtIndex(i);
     if (!row) return wasStretched;
-    rows.push(row);
-    naturalHeight += naturalRowHeight(row, sizes.rowHeight);
+    const natural = measured?.get(row) ?? naturalRowHeight(row, sizes.rowHeight);
+    rows.push({ row, natural });
+    naturalHeight += natural;
   }
   const space = Math.max(0, Math.floor(available - naturalHeight));
   const extra = Math.floor(space / count);
   const remainder = space % count;
   let changed = false;
-  rows.forEach((row, index) => {
-    const natural = naturalRowHeight(row, sizes.rowHeight);
+  rows.forEach(({ row, natural }, index) => {
     const height = natural + extra + (index < remainder ? 1 : 0);
     if (height > natural) stretchedRows.set(row, { natural, height });
     else stretchedRows.delete(row);
@@ -191,17 +287,33 @@ export function registerBoardTableGrid<T>(host: HTMLElement, api: GridApi<T>) {
     ".ag-grid-viewport, .ag-grid-scrolling-container, .ag-grid-pinned-top-rows, .ag-grid-pinned-bottom-rows",
   ));
   let stretched = false;
-  const stopObserving = observeBoardTableHeight(
+  const article = host.closest<HTMLElement>("article[data-canvas-table]");
+  const sizing = observeBoardTableHeight(
     host,
     parts,
-    article => measureBoardTableContent(article)?.height,
+    (article, natural) => measureBoardTableContent(
+      article, article.offsetWidth, article.offsetHeight, natural,
+    )?.height,
     (_, fill) => {
       if (fill || stretched) stretched = stretchGridRows(host, api, fill, stretched);
     },
   );
+  rowLayouts.set(api, heights => {
+    const fill = article?.dataset.tableFillHeight === "true";
+    if (fill || stretched) {
+      stretched = stretchGridRows(host, api, fill, stretched, heights);
+    } else {
+      for (const [row, height] of heights) row.setRowHeight(height);
+      api.onRowHeightChanged();
+    }
+    // Redistributing free space can hide a change in natural row height
+    // from ResizeObserver. Resize before the editor scrolls the active row.
+    if (article?.dataset.tableGrowLimit) sizing?.refresh(fill);
+  });
   return () => {
-    stopObserving();
+    sizing?.disconnect();
     activeFits.get(host)?.();
+    rowLayouts.delete(api);
     grids.delete(host);
   };
 }
@@ -333,7 +445,10 @@ export function measureBoardTableContent(
     }
   }
   const table = grid.closest<HTMLElement>(".board-sql-table") ?? grid;
-  let height = Math.max(0, article.offsetHeight - table.offsetHeight);
+  // An unselected slide can clip the grid to a page. The remaining blank
+  // space belongs to pagination, not to the table's natural height.
+  const slideBody = table.closest<HTMLElement>(".presentation-node-content");
+  let height = slideBody ? verticalInsets(slideBody) : Math.max(0, article.offsetHeight - table.offsetHeight);
   // Measure fixed controls independently of how much height the grid fills.
   for (const element of table.querySelectorAll<HTMLElement>(
     `:scope > :is(${tableChrome})`,
@@ -432,7 +547,8 @@ export function slideGridMetrics(host: HTMLElement, rowHeight: number, wrap: boo
   const header = gridPartHeight(host, ".ag-header", api.getSizesForCurrentTheme().headerHeight + 1);
   const summary = pinnedHeight(host, api, "bottom", { headerHeight: header, rowHeight });
   const widths = api.getAllDisplayedColumns().reduce((sum, col) => sum + col.getActualWidth(), 0);
-  const variableHeight = wrap || host.querySelector(".sql-table-cell-editor");
+  const variableHeight = wrap || host.hasAttribute("data-variable-row-height") ||
+    host.querySelector(".sql-table-cell-editor");
   const heights = variableHeight ? Array.from({ length: api.getDisplayedRowCount() }, (_, i) => {
     const row = api.getDisplayedRowAtIndex(i);
     return row ? naturalRowHeight(row, rowHeight) : rowHeight;

@@ -10,6 +10,7 @@ import {
   type SnapFrame,
 } from "./alignment";
 import { getNodeVisualBounds } from "./shape-geometry";
+import { textBlockMinimum } from "./text-block-layout";
 
 export type ResizeSides = {
   left?: boolean;
@@ -199,6 +200,7 @@ export function snapResizedNode(
   const right = moving.position.x + width;
   const bottom = moving.position.y + height;
   const markdown = moving.data.kind === "markdown";
+  const freeformMinimum = moving.data.kind === "text" ? textBlockMinimum(moving.data) : 40;
   const freeform =
     (!moving.slideId && moving.data.view === "chart") ||
     moving.data.kind === "shape" ||
@@ -218,7 +220,7 @@ export function snapResizedNode(
           Boolean(sides.left),
           {
             minimum: Math.min(
-              freeform ? 40 : markdown ? 240 : TABLE_RESIZE_MINIMUM.width,
+              freeform ? freeformMinimum : markdown ? 240 : TABLE_RESIZE_MINIMUM.width,
               maxWidth,
             ),
             maximum: maxWidth,
@@ -238,7 +240,7 @@ export function snapResizedNode(
           Boolean(sides.top),
           {
             minimum: Math.min(
-              freeform ? 40 : markdown ? 140 : TABLE_RESIZE_MINIMUM.height,
+              freeform ? freeformMinimum : markdown ? 140 : TABLE_RESIZE_MINIMUM.height,
               tableStartHeight,
               maxHeight,
             ),

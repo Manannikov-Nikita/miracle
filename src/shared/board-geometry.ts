@@ -1,5 +1,5 @@
 import {
-  rectangleCornerRadius,
+  rectangleCornerRadii,
   resolveShape,
   type ShapeKind,
   type ShapeSpec,
@@ -283,27 +283,37 @@ export function getNodeVisualBounds(node: BoardNode): VisualBounds {
   const radians = (spec.rotation * Math.PI) / 180;
   const cosine = Math.cos(radians);
   const sine = Math.sin(radians);
-  const corner = rectangleCornerRadius(width, height, spec.cornerRadius);
+  if (spec.type === "ellipse") {
+    const extentX = Math.hypot(innerWidth * cosine, innerHeight * sine) / 2 + radius;
+    const extentY = Math.hypot(innerWidth * sine, innerHeight * cosine) / 2 + radius;
+    return {
+      x: center.x - extentX,
+      y: center.y - extentY,
+      right: center.x + extentX,
+      bottom: center.y + extentY,
+    };
+  }
+  if (!spec.rotation || spec.rotation === 360)
+    return { x, y, right: x + width, bottom: y + height };
+
+  const corners = rectangleCornerRadii(width, height, spec.cornerRadius);
+  // Each world axis points into one local quadrant. Project that arc's center
+  // and add its outer radius. Opposite arcs can have different radii.
   const extent = (horizontal: number, vertical: number) => {
-    if (spec.type === "ellipse")
-      return (
-        Math.hypot((innerWidth / 2) * horizontal, (innerHeight / 2) * vertical) +
-        radius
-      );
-    // Project the four arc centers, then add the circular outer radius.
+    const corner = vertical < 0
+      ? (horizontal < 0 ? corners.topLeft : corners.topRight)
+      : (horizontal < 0 ? corners.bottomLeft : corners.bottomRight);
     return (
       (width / 2 - corner) * Math.abs(horizontal) +
       (height / 2 - corner) * Math.abs(vertical) +
       corner
     );
   };
-  const extentX = extent(cosine, sine);
-  const extentY = extent(sine, cosine);
   return {
-    x: center.x - extentX,
-    y: center.y - extentY,
-    right: center.x + extentX,
-    bottom: center.y + extentY,
+    x: center.x - extent(-cosine, sine),
+    y: center.y - extent(-sine, -cosine),
+    right: center.x + extent(cosine, -sine),
+    bottom: center.y + extent(sine, cosine),
   };
 }
 

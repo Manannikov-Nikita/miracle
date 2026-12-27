@@ -7,7 +7,7 @@ import {
   type EngineResult,
   type QueryLimits,
 } from "./connectors.js";
-import { assertReadOnly } from "./sql.js";
+import { validateSql } from "./sql.js";
 import {
   dateRangeDates,
   datePlaceholder,
@@ -35,11 +35,11 @@ export function prepareDateBatch(
   if (source.dateRange && !placeholder)
     throw new Error(`Для запуска по датам добавьте ${datePlaceholder(source.dateRange.alias)} в SQL`);
   if (!source.dateRange) {
-    assertReadOnly(source.sql, engine.engine);
+    validateSql(source.sql, engine.engine);
     return;
   }
   const dates = dateRangeDates(source.dateRange);
-  assertReadOnly(
+  validateSql(
     substituteDate(source.sql, dates[0]!, engine.engine, source.dateRange.alias),
     engine.engine,
   );
@@ -290,7 +290,7 @@ export async function performDateBatch(options: {
         }, limits.timeoutMs);
         try {
           const sql = substituteDate(source.sql, item.date, engine.engine, source.dateRange?.alias);
-          assertReadOnly(sql, engine.engine);
+          validateSql(sql, engine.engine);
           const output = await executeEngine(
             engine,
             { ...source, sql, dateRange: undefined },

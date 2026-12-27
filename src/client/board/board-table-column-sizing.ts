@@ -112,20 +112,24 @@ function measurePage<T>(
     const definition = column.getColDef();
     const header = definition.headerComponentParams;
     const extraWidthEm = definition.context?.extraWidthEm;
+    const format = definition.context?.getMeasureFormat?.();
     const value = (rowNode: IRowNode<T>) =>
       api.getCellValue({ rowNode, colKey: column, useFormatter: true }) ?? "";
     return {
       name: definition.headerName ?? "",
       extraWidthEm: extraWidthEm ? (i: number) => extraWidthEm(rows[i].data) : undefined,
+      headerFormat: format && header?.format,
+      cellFormat: format ? (i: number) => rows[i].data && format(rows[i].data) : undefined,
       controlsWidth:
-        header?.reserveActions || (header?.editable && header.openAction)
+        (header?.reserveActions || header?.editable) && header?.openAction
           ? 48
-          : header?.sortable
+          : header?.sortable || header?.reserveActions
             ? header.align === "center"
               ? 48
               : 24
             : 0,
       *values() {
+        if (definition.context?.measureValues === false) return;
         for (const row of rows) yield value(row);
       },
       summary: total && value(total),
@@ -162,11 +166,12 @@ function measurePage<T>(
 }
 
 /** A board resize (including board_spatial and board_patch) changes only the
- * card. Share spare room between all visible columns, even fixed and frozen
- * ones. When space runs out, restore fixed sizes and let the usual fit handle
- * clipping and minimum widths. */
+ * card. Share spare room proportionally, except where a manual width controls
+ * line breaks and automatic neighbours can take up the remaining space. */
 function fillBoardColumns<T>(api: GridApi<T>, centerWidth: number) {
   const columns = api.getAllDisplayedColumns();
+  const preserveWrap = columns.some(column => column.getColDef().wrapText && !hasAutomaticWidth(column)) &&
+    columns.some(column => !column.isPinned() && hasAutomaticWidth(column));
   let available = centerWidth;
   const basis = columns.map((column) => {
     if (column.isPinned()) available += column.getActualWidth();
@@ -175,8 +180,8 @@ function fillBoardColumns<T>(api: GridApi<T>, centerWidth: number) {
   });
   // A wide frozen column can temporarily consume the entire viewport on
   // shrink. Release the previous expansion before fitting the center.
-  const widths =
-    centerWidth > 0 ? fillTableColumnWidths(available, basis) : undefined;
+  const widths = centerWidth > 0 && !preserveWrap
+    ? fillTableColumnWidths(available, basis) : undefined;
   const state: ColumnState[] = [];
   columns.forEach((column, i) => {
     const colId = column.getColId();

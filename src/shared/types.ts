@@ -379,6 +379,7 @@ export interface PresentationSlide {
 export interface BoardDocument {
   schemaVersion: 1;
   kind?: BoardKind;
+  isTemplate?: true;
   slides?: PresentationSlide[];
   nodes: BoardNode[];
   edges: BoardEdge[];
@@ -394,6 +395,7 @@ export interface Board {
 export interface BoardSummary {
   id: string;
   kind?: BoardKind;
+  isTemplate?: true;
   name: string;
   revision: number;
   updatedAt: string;

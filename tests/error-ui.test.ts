@@ -18,6 +18,41 @@ afterEach(async () => {
 });
 
 describe("error explanation and full diagnostics", () => {
+  it.each(["[]\n[]", '["n"]\n["UInt8"]\n[1]'])("shows three engine lines without ClickHouse headers %s", async (headers) => {
+    const body = "Code: 62. DB::Exception: Syntax error\nSELECT (\n       ^\nExpected expression";
+    const error = "Ошибка в синтаксисе SQL.\n\nClickHouse HTTP 400: " + headers + "\n" + JSON.stringify([body]);
+    await act(async () => root.render(createElement(ErrorBox, { context: "query", error })));
+    const preview = "Code: 62. DB::Exception: Syntax error\nSELECT (\n       ^";
+    expect(host.querySelector("pre")?.textContent).toBe(preview);
+    expect(host.querySelector(".error-title, .error-hint")).toBeNull();
+    const toggle = host.querySelector("button")!;
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector("pre")?.textContent).toBe(body);
+    await act(async () => toggle.click());
+    expect(host.querySelector("pre")?.textContent).toBe(preview);
+  });
+
+  it("leaves short Trino messages intact without redundant details", async () => {
+    const body = "line 1:4: mismatched input '('.\nExpected expression";
+    const error = "Trino\nSYNTAX_ERROR\nCode: 1\n" + body;
+    await act(async () => root.render(createElement(ErrorBox, { context: "query", error })));
+    expect(host.textContent).toBe(body);
+    expect(host.querySelector("button, details")).toBeNull();
+  });
+
+  it("keeps the original SQL message open when the toast expires", async () => {
+    const message = "Binder Error\nLINE 1\nSELECT invalid\n       ^";
+    const item = { id: 1, tone: "error", context: "query" as const, message };
+    const onDismiss = vi.fn();
+    await act(async () => root.render(createElement(Toasts, { items: [item], onDismiss })));
+    expect(host.querySelector("pre")?.textContent).toBe("Binder Error\nLINE 1\nSELECT invalid");
+    await act(async () => host.querySelector<HTMLButtonElement>(".sql-error-toggle")!.click());
+    await act(async () => root.render(createElement(Toasts, { items: [], onDismiss })));
+    expect(document.querySelector('[role="dialog"] pre')?.textContent).toBe(message);
+    expect(document.querySelector('[role="dialog"] .error-hint')).toBeNull();
+  });
+
   it("explains a Codex configuration failure before opening technical details", async () => {
     const message =
       "Не удалось проверить конфигурацию Codex. Проверьте совместимость версии CLI с настройками config.toml и командой профиля Miracle.\n" +

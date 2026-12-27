@@ -8,10 +8,12 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactElement,
   type RefObject,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import * as ContextMenu from "@radix-ui/react-context-menu";
 import {
   BaseEdge,
   useStore,
@@ -22,6 +24,7 @@ import {
 } from "@xyflow/react";
 import type { BoardEdge } from "../../shared/types";
 import BoardEdgeToolbar from "./BoardEdgeToolbar";
+import LayerMenuItems from "./LayerMenuItems";
 import { BoardActions } from "./board-actions";
 import { resolveBoardEdgeColors } from "../../shared/board-role-colors";
 import { edgeAppearance, edgeBendPoint, edgeGeometry } from "./edge-appearance";
@@ -72,6 +75,63 @@ function selectLabelHost(state: ReactFlowState) {
 function EdgeOverlay({ children }: { children: ReactNode }) {
   const host = useStore(selectLabelHost);
   return host && createPortal(children, host);
+}
+
+function EdgeLayerMenu({
+  data,
+  dragging,
+  children,
+}: {
+  data: BoardEdgeViewData;
+  dragging: boolean;
+  children: ReactElement;
+}) {
+  const actions = useContext(BoardActions);
+  if (!data.editable || data.editing || !actions.editable || !actions.layerMove)
+    return children;
+  return (
+    <ContextMenu.Root
+      modal={false}
+      onOpenChange={(open) => {
+        if (open) data.onSelect?.();
+      }}
+    >
+      <ContextMenu.Trigger
+        asChild
+        disabled={dragging}
+        aria-haspopup="menu"
+        onContextMenu={(event) => {
+          if (dragging) return;
+          event.stopPropagation();
+          // Radix restores focus to the active element when the menu closes.
+          event.currentTarget.closest<HTMLElement | SVGGraphicsElement>(
+            "button, .react-flow__edge",
+          )?.focus({ preventScroll: true });
+          // Edges only have ordering commands. Select a lone edge without
+          // opening an empty popup.
+          if (!actions.layerMove?.("edge", data.edge.id, "up") &&
+              !actions.layerMove?.("edge", data.edge.id, "down")) {
+            event.preventDefault();
+            data.onSelect?.();
+          }
+        }}
+      >
+        {children}
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content
+          aria-label="Слои стрелки"
+          className="dropdown-menu board-card-menu nodrag nopan nowheel"
+          collisionPadding={8}
+          onKeyDown={(event) => event.stopPropagation()}
+          onKeyUp={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <LayerMenuItems actions={actions} kind="edge" id={data.edge.id} />
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+  );
 }
 
 function EdgeCaption({
@@ -150,32 +210,34 @@ function EdgeCaption({
   if (!label) return null;
   position.transform = `translate(-50%, -50%) scale(${scale})`;
   return data.editable ? (
-    <button
-      ref={(element) => {
-        labelRef.current = element;
-      }}
-      type="button"
-      className="board-edge-label nodrag nopan nokey"
-      data-selected={selected || undefined}
-      data-dragging={gestures.preview?.kind === "label" || undefined}
-      style={position}
-      title="Перетащите подпись или нажмите, чтобы изменить текст"
-      onDragStart={event => event.preventDefault()}
-      onPointerDown={(event) => gestures.begin("label", event)}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
+    <EdgeLayerMenu data={data} dragging={!!gestures.preview}>
+      <button
+        ref={(element) => {
+          labelRef.current = element;
+        }}
+        type="button"
+        className="board-edge-label nodrag nopan nokey"
+        data-selected={selected || undefined}
+        data-dragging={gestures.preview?.kind === "label" || undefined}
+        style={position}
+        title="Перетащите подпись или нажмите, чтобы изменить текст"
+        onDragStart={event => event.preventDefault()}
+        onPointerDown={(event) => gestures.begin("label", event)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            data.onClose();
+          } else gestures.keyboard("label", event);
+        }}
+        onClick={(event) => {
           event.stopPropagation();
-          data.onClose();
-        } else gestures.keyboard("label", event);
-      }}
-      onClick={(event) => {
-        event.stopPropagation();
-        if (gestures.consumeClick()) return;
-        data.onEdit();
-      }}
-    >
-      {label}
-    </button>
+          if (gestures.consumeClick()) return;
+          data.onEdit();
+        }}
+      >
+        {label}
+      </button>
+    </EdgeLayerMenu>
   ) : (
     <span
       ref={(element) => {
@@ -386,70 +448,72 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
           <path d="M0 0L8 4L0 8Z" fill={workColor ?? appearance.color} />
         </marker>
       </defs>
-      <g
-        ref={edgeGroup}
-        className={`${data.editable && !data.editing ? "board-edge-draggable nodrag nopan" : ""}${data.work ? " board-edge-agent-work" : ""}`}
-        onPointerDown={(event) => gestures.begin("line", event)}
-        onClickCapture={(event) => {
-          if (gestures.consumeClick()) {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-        }}
-        onDoubleClick={(event) => {
-          if (data.editable) {
-            event.stopPropagation();
-            data.onEdit();
-          }
-        }}
-      >
-        {showHandles && overlapsGrip && (
-          <line
-            x1={bendPoint.x}
-            y1={bendPoint.y}
-            x2={bendGrip.x}
-            y2={bendGrip.y}
-            stroke="var(--board-accent)"
-            strokeDasharray="2 3"
-            strokeWidth={1}
-            vectorEffect="non-scaling-stroke"
-            opacity={0.6}
-            pointerEvents="none"
-          />
-        )}
-        {(props.selected || data.inSelection) && (
-          <path
-            className="board-edge-selection"
-            d={path}
-            fill="none"
-            stroke={workColor ?? "var(--board-accent)"}
-            strokeWidth={appearance.width + 5}
-            opacity={0.22}
-            pointerEvents="none"
-          />
-        )}
-        <BaseEdge
-          id={props.id}
-          path={path}
-          interactionWidth={20}
-          markerStart={appearance.startArrow ? `url(#${markerId})` : undefined}
-          markerEnd={appearance.endArrow ? `url(#${markerId})` : undefined}
-          style={{
-            stroke: workColor ?? appearance.color,
-            strokeWidth: appearance.width,
-            strokeDasharray: appearance.dash,
-            strokeLinecap: "round",
+      <EdgeLayerMenu data={data} dragging={!!gestures.preview}>
+        <g
+          ref={edgeGroup}
+          className={`${data.editable && !data.editing ? "board-edge-draggable nodrag nopan" : ""}${data.work ? " board-edge-agent-work" : ""}`}
+          onPointerDown={(event) => gestures.begin("line", event)}
+          onClickCapture={(event) => {
+            if (gestures.consumeClick()) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
           }}
-        />
-        {offset && props.selected && data.edge.label && (
-          <g pointerEvents="none" aria-hidden="true">
-            <line x1={anchorX} y1={anchorY} x2={x} y2={y}
-              stroke="var(--board-accent)" strokeWidth={1} strokeDasharray="3 3"
-              vectorEffect="non-scaling-stroke" opacity={0.75} />
-            <circle cx={anchorX} cy={anchorY} r={3 / zoom} fill="var(--board-accent)" />
-          </g>
-        )}
-      </g>
+          onDoubleClick={(event) => {
+            if (data.editable) {
+              event.stopPropagation();
+              data.onEdit();
+            }
+          }}
+        >
+          {showHandles && overlapsGrip && (
+            <line
+              x1={bendPoint.x}
+              y1={bendPoint.y}
+              x2={bendGrip.x}
+              y2={bendGrip.y}
+              stroke="var(--board-accent)"
+              strokeDasharray="2 3"
+              strokeWidth={1}
+              vectorEffect="non-scaling-stroke"
+              opacity={0.6}
+              pointerEvents="none"
+            />
+          )}
+          {(props.selected || data.inSelection) && (
+            <path
+              className="board-edge-selection"
+              d={path}
+              fill="none"
+              stroke={workColor ?? "var(--board-accent)"}
+              strokeWidth={appearance.width + 5}
+              opacity={0.22}
+              pointerEvents="none"
+            />
+          )}
+          <BaseEdge
+            id={props.id}
+            path={path}
+            interactionWidth={20}
+            markerStart={appearance.startArrow ? `url(#${markerId})` : undefined}
+            markerEnd={appearance.endArrow ? `url(#${markerId})` : undefined}
+            style={{
+              stroke: workColor ?? appearance.color,
+              strokeWidth: appearance.width,
+              strokeDasharray: appearance.dash,
+              strokeLinecap: "round",
+            }}
+          />
+          {offset && props.selected && data.edge.label && (
+            <g pointerEvents="none" aria-hidden="true">
+              <line x1={anchorX} y1={anchorY} x2={x} y2={y}
+                stroke="var(--board-accent)" strokeWidth={1} strokeDasharray="3 3"
+                vectorEffect="non-scaling-stroke" opacity={0.75} />
+              <circle cx={anchorX} cy={anchorY} r={3 / zoom} fill="var(--board-accent)" />
+            </g>
+          )}
+        </g>
+      </EdgeLayerMenu>
       {needsLabelPoint && <EdgeOverlay>
         {data.work && (
           <div

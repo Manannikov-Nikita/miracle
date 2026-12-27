@@ -490,25 +490,18 @@ try {
   console.log(
     "PASS independent board data and original SQL after a new query run, query deletion and table edits",
   );
-  for (const denied of [
-    "INSERT INTO demo.sales VALUES (999999, today(), 'x', 1, 1, NULL)",
-    "DROP TABLE demo.sales",
-  ])
-    await editor.request(
-      "POST",
-      "/api/query-runs",
-      { connectionId: ch.id, sql: denied },
-      400,
-    );
-  await editor.request(
-    "POST",
-    "/api/query-runs",
-    {
-      connectionId: trino.id,
-      sql: "CREATE TABLE tpch.tiny.forbidden (id BIGINT)",
-    },
-    400,
+  // The HTTP API accepts writes. Both demo backends deny them. Select zero
+  // rows so the fixture remains unchanged even if the demo grants change.
+  const refused = await run(
+    { connectionId: ch.id, sql: "INSERT INTO demo.sales SELECT * FROM demo.sales WHERE 0" },
+    "failed",
   );
+  assert.match(refused.error ?? "", /ACCESS_DENIED|READONLY|privileg|read.only|прав/i);
+  const unsupported = await run(
+    { connectionId: trino.id, sql: "INSERT INTO tpch.tiny.orders SELECT * FROM tpch.tiny.orders WHERE false" },
+    "failed",
+  );
+  assert.match(unsupported.error ?? "", /Trino|NOT_SUPPORTED|PERMISSION_DENIED/i);
   // These are valid selects; connector/database limits must reject them.
   const rowLimit = await run(
     { connectionId: ch.id, sql: "SELECT number FROM numbers(21)" },
@@ -567,7 +560,7 @@ try {
     await editor.request("POST", `/api/query-runs/${current.id}/cancel`, {});
   checks++;
   console.log(
-    "PASS denied mutations, row/byte/time/concurrency limits and cancellation",
+    "PASS engine-side write permissions, row/byte/time/concurrency limits and cancellation",
   );
   // A restart retains snapshots/boards/credentials and renews in-memory sessions.
   await app.close();

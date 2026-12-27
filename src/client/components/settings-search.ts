@@ -3,7 +3,7 @@ import { appearances } from "../appearance";
 import { autosaveIntervals } from "../autosave-preferences";
 import { presentationGridFields } from "../board/PresentationGrid";
 import type { SavedColor } from "../colors/saved-colors";
-import { fontOptions } from "../font-preferences";
+import { fontOptions, readFonts, textStylesFor } from "../font-preferences";
 import {
   appearanceItems as appearance,
   autosaveFields,
@@ -22,6 +22,7 @@ const fontRows = (Object.keys(fontExamples) as (keyof typeof fontExamples)[]).ma
   return [key, [group, fontExamples[key][0], ...names].join(" ")] as const;
 });
 const intervals = autosaveIntervals.map(({ label }) => label).join(" ");
+const styleTerms = "Стили текста стиль надписи название размер шрифта типографика px";
 
 // Index labels independently of the mounted panel: browsing the menu must not
 // fetch storage statistics, start monitoring, or open any of the edit forms.
@@ -41,6 +42,8 @@ export const settingsSections = [
     label: "Шрифты",
     items: {
       ...Object.fromEntries(fontRows),
+      boardStyles: styleTerms + " Доска доски доске досок",
+      presentationStyles: styleTerms + " Презентация презентации презентаций слайды слайдов",
       system: "Показать системные шрифты на компьютере обновить список",
       reset: "Сбросить всё",
     },
@@ -161,7 +164,13 @@ export function searchSettings(
       continue;
     }
     const match = (text: string) => words.every((word) => text.includes(word));
-    const hits = new Set(rows.filter(({ text }) => match(text)).map(({ key }) => key));
+    const hits = new Set(rows.filter(({ key, text }) => {
+      if (id === "fonts" && (key === "boardStyles" || key === "presentationStyles")) {
+        return textStylesFor(readFonts(), key === "presentationStyles").some(({ name, fontSize }) =>
+          match(`${text} ${normalizeSettingsText(name)} ${fontSize}`));
+      }
+      return match(text);
+    }).map(({ key }) => key));
     if (id === "colors") {
       if (colors.some(({ name, color }) => match(normalizeSettingsText(name + " " + color))))
         hits.add("colors");

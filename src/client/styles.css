@@ -57,7 +57,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.agent-work-indicator .sr-only {
+.agent-work-indicator .sr-only,
+.jupyter-notebook-actions .sr-only,
+.jupyter-cell-corner .sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -534,6 +536,7 @@ svg {
   min-width: 0;
   min-height: 0;
   padding-right: 5px;
+  background: var(--bg);
 }
 .explorer-panel-content {
   display: flex;
@@ -541,14 +544,34 @@ svg {
   min-width: 0;
   min-height: 0;
 }
-.explorer-resize {
+/* Keep the 5px drag target, but paint only the edge of the panel. */
+.resize-separator.explorer-resize {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
+  background: transparent;
+  border-right-color: var(--border-subtle);
   cursor: col-resize;
   touch-action: none;
   user-select: none;
+}
+.explorer-resize::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -2px;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 40px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 120ms ease;
+  pointer-events: none;
+}
+.explorer-resize:is(:hover, :focus-visible, [data-separator="active"])::after {
+  opacity: 1;
 }
 .explorer {
   display: flex;
@@ -558,7 +581,6 @@ svg {
   min-width: 0;
   min-height: 0;
   background: var(--bg);
-  border-right: 1px solid var(--border-subtle);
 }
 .explorer-toolbar {
   display: flex;
@@ -1054,6 +1076,14 @@ svg {
   height: 22px;
   color: var(--text-quiet);
 }
+/* Include the tab's trailing padding in the hit area without moving the X. */
+.query-tab > .icon-button[data-close-tab] {
+  width: 24px;
+  height: 100%;
+  margin-right: -4px;
+  padding-right: 4px;
+  border-radius: 0 var(--block-radius) var(--block-radius) 0;
+}
 .unsaved-dot {
   width: 5px;
   height: 5px;
@@ -1309,6 +1339,15 @@ svg {
   color: var(--muted);
   font-size: 12px;
   padding: 5px 2px;
+}
+.query-results > .query-error:has(.sql-error-text) {
+  max-height: none;
+  min-height: 0;
+  flex-shrink: 1;
+}
+.query-results > .query-error .sql-error-text pre.expanded {
+  max-height: none;
+  overflow: visible;
 }
 .query-results:has(> .query-error .error-details[open]) {
   overflow: auto;
@@ -1710,6 +1749,41 @@ kbd {
 .error-full-text {
   max-height: 55vh;
 }
+.sql-error-text {
+  min-width: 0;
+}
+.sql-error-text pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  font: 12px/1.5 var(--font-mono, "JetBrains Mono", monospace);
+}
+.sql-error-text pre.preview {
+  max-height: 4.5em;
+  overflow: hidden;
+}
+.sql-error-text pre.expanded {
+  max-height: min(240px, 35vh);
+  overflow: auto;
+}
+.sql-error-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.sql-error-toggle:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .error-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2065,6 +2139,12 @@ kbd {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.toast:has(.sql-error-text) {
+  align-items: flex-start;
+}
+.toast > .sql-error-text {
+  flex: 1;
 }
 .toast > svg,
 .toast > button {
@@ -2536,10 +2616,9 @@ kbd {
 .batch-pause > .batch-pause-error {
   grid-column: 1 / -1;
 }
-.batch-pause-diagnostic summary {
+.batch-pause-message .sql-error-text {
   margin-top: 4px;
-  color: var(--muted);
-  cursor: pointer;
+  color: var(--danger);
 }
 .history-dot.paused {
   background: var(--muted);
@@ -2567,9 +2646,6 @@ kbd {
 .batch-failures li strong {
   flex: 0 0 auto;
   font-variant-numeric: tabular-nums;
-}
-.batch-failures li span {
-  overflow-wrap: anywhere;
 }
 .result-refresh-error {
   padding: 8px 12px;

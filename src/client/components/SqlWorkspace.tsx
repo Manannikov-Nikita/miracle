@@ -264,6 +264,8 @@ function SqlColumn({
     modelRetention,
     markdownSnapshots,
     files,
+    filesById,
+    headerWorkForId,
     readOnlyFiles,
     pathMutating,
     fileSaving,
@@ -321,7 +323,7 @@ function SqlColumn({
     textFiles.find((file) => file.id === activeId) ??
     (active.id ? undefined : textFiles[0]);
   const activeFile =
-    activeTextFile ?? files.find((file) => file.id === active.id);
+    activeTextFile ?? filesById.get(active.id);
   const activeTextFileRef = useRef(activeTextFile);
   activeTextFileRef.current = activeTextFile;
   const visibleId = activeTextFile?.id || active.id;
@@ -335,6 +337,13 @@ function SqlColumn({
   const activeWork = visibleId ? workForId(visibleId) : undefined;
   const visibleQuery = visible && !activeTextFile && !p.columns?.notebookActive?.[column]
     ? active.id : undefined;
+  useLayoutEffect(() => {
+    if (!visibleQuery) return;
+    const queries = shared.visibleQueries.current;
+    queries.add(visibleQuery);
+    p.onQueryVisible?.(visibleQuery);
+    return () => { queries.delete(visibleQuery); };
+  }, [visibleQuery, shared.visibleQueries, p.onQueryVisible]);
   useTabCompletion(visibleQuery, visibleQuery ? shared.tabStatus(visibleQuery)?.dismiss : undefined);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -577,7 +586,12 @@ function SqlColumn({
   const [resultMaximized, setResultMaximized] = useState(false);
   const [cursor, setCursor] = useState({ lineNumber: 1, column: 1 });
   const activeRun = runs[active.id];
-  const result = results[active.id];
+  const savedResult = results[active.id];
+  const result = savedResult?.columns.length ? savedResult : undefined;
+  const commandCompleted =
+    activeRun?.status === "completed" &&
+    savedResult?.id === activeRun.resultSetId &&
+    savedResult?.columns.length === 0;
   // Progress already explains these summaries; keep specific execution errors.
   const summarizedBatchError =
     activeRun?.batch &&
@@ -1004,7 +1018,7 @@ function SqlColumn({
     try {
       await startRun(tab.id, source);
     } catch (error) {
-      p.onNotify(describeError(error).details, "error");
+      p.onNotify(error instanceof Error ? error.message : String(error), "error", "query");
     }
   }
   runAction.current = () => {
@@ -1267,20 +1281,18 @@ function SqlColumn({
     );
     event.dataTransfer.effectAllowed = "move";
   }
-  if (!visible && !hasOpenDocuments && !exportRequest && !p.columns)
-    return null;
   const tabHost = p.columns?.tabHosts?.[column];
+  const tabSlots = p.columns?.tabSlots?.[column];
   const selectedTabId = p.columns?.notebookActive?.[column]
     ? undefined
     : visibleId;
   const showHeader = (doc: { id: string }) =>
     !p.columns?.hiddenTabHeaders?.some((tab) => tab.group === column && tab.id === doc.id);
-  const documentTabs = (
-    <>
-      {sqlTabs.filter(showHeader).map((t) => {
-        const file = files.find((file) => file.id === t.id);
+  const documentTabs = [
+      ...sqlTabs.filter(showHeader).map((t) => {
+        const file = filesById.get(t.id);
         const name = file?.name ?? t.name;
-        const work = workForId(t.id);
+        const work = headerWorkForId(t.id);
         const status = work ? undefined : shared.tabStatus(t.id);
         const title = t.boardSource
           ? `Источник «${name}». Выполнение всего SQL обновит данные.`
@@ -1332,9 +1344,9 @@ function SqlColumn({
             </IconButton>
           </div>
         );
-      })}
-      {textFiles.filter(showHeader).map((file) => {
-        const work = workForId(file.id);
+      }),
+      ...textFiles.filter(showHeader).map((file) => {
+        const work = headerWorkForId(file.id);
         return (
           <div
             className={`query-tab ${file.id === selectedTabId ? "active" : ""}${work ? " agent-work-active" : ""}`}
@@ -1367,9 +1379,15 @@ function SqlColumn({
             </IconButton>
           </div>
         );
-      })}
-    </>
-  );
+      }),
+  ];
+  useLayoutEffect(() => {
+    if (!tabSlots || (tabSlots.size === documentTabs.length &&
+      documentTabs.every(tab => tabSlots.has(tab.key!)))) return;
+    p.columns?.onTabIdsChange?.(column, documentTabs.map(tab => tab.key!));
+  });
+  if (!visible && !hasOpenDocuments && !exportRequest && !p.columns)
+    return null;
   return (
     <section
       className="sql-workspace"
@@ -1411,7 +1429,10 @@ function SqlColumn({
         </div>
       )}
       {p.columns?.tabHosts ? (
-        tabHost && createPortal(documentTabs, tabHost)
+        // The trailing host shows new headers immediately, before the parent
+        // assigns their individual positions in the mixed tab strip.
+        tabHost && documentTabs.map(tab =>
+          createPortal(tab, tabSlots?.get(tab.key!) ?? tabHost, tab.key))
       ) : (
         <div className="sql-tabs-bar">
           <div
@@ -1958,7 +1979,7 @@ function SqlColumn({
                 )}
                 {runError && (
                   <div className="query-error">
-                    <ErrorBox context="query" engine={connection?.engine}>{runError}</ErrorBox>
+                    <ErrorBox key={activeRun?.id} context="query">{runError}</ErrorBox>
                   </div>
                 )}
                 {result && activeRun && result.id !== activeRun.resultSetId && (
@@ -1974,7 +1995,13 @@ function SqlColumn({
                     actionsTarget={resultActionsTarget}
                     onNotify={p.onNotify}
                   />
-                ) : !p.connections.length ? (
+                ) : commandCompleted ? (
+                  <EmptyState
+                    icon={<CheckCircle size={27} />}
+                    title="Команда выполнена"
+                    description="База данных не вернула таблицу."
+                  />
+                ) : runError ? null : !p.connections.length ? (
                   <EmptyState
                     icon={<Database size={27} />}
                     title="Подключите первый источник"

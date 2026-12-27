@@ -54,7 +54,9 @@ export function refreshedSqlCard(
       )) throw incompatible();
     }
   }
-  const grid = data.visualTable;
+  // A new snapshot can contain unrelated rows at the old offsets.
+  const grid = data.visualTable && { ...data.visualTable };
+  if (grid) delete grid.rowOrder;
   if (!grid && data.table && needsFullTableSnapshot(data.table))
     checkTableSourceMetadata(result.rowCount, result.columns.length, result.byteCount);
   if (grid) {

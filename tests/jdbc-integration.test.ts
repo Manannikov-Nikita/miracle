@@ -169,6 +169,19 @@ it.runIf(!!jarPath)(
       expect(streamed.rows).toEqual([]);
       expect(streamed.byteCount).toBeGreaterThan(0);
 
+      // Each invocation has a fresh in-memory H2 database. The primary key also
+      // catches an accidental second execution of the same INSERT.
+      const write = await executeEngine(
+        { ...draft, url: draft.url + ";INIT=CREATE TABLE changes(id INT PRIMARY KEY)" },
+        { connectionId: saved.id, sql: "INSERT INTO changes VALUES (1), (2);" },
+        "h2-insert",
+        { timeoutMs: 20000, maxRows: 100, maxBytes: 1024 },
+        new AbortController().signal,
+        () => {},
+      );
+      expect(write.columns).toEqual([{ id: "0", name: "affected_rows", type: "BIGINT" }]);
+      expect(write.rows).toEqual([[2]]);
+
       // The raw H2 exception names the invalid setting. It must not be forwarded.
       const failure = await request(
         "/api/connections/test",

@@ -508,7 +508,6 @@ it.each([3, 0, 501])(
 describe("SQL run notifications", () => {
   const memoryError =
     "Code: 241. DB::Exception: Memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)";
-  const memoryTitle = "Запрос превысил доступный объём памяти.";
 
   async function openSuccessfulSibling() {
     const successful: QueryRun = {
@@ -575,14 +574,14 @@ describe("SQL run notifications", () => {
       await render("SELECT 1", currentRun);
       expect(tabStatus()).toBeNull();
       expect(container.querySelector(".query-error")?.textContent).toContain(
-        memoryTitle,
+        memoryError,
       );
       expect(notify).not.toHaveBeenCalled();
       await openSuccessfulSibling();
       expect(notify).not.toHaveBeenCalled();
       await render("SELECT 1", currentRun, { seed: false });
       expect(container.querySelector(".query-error")?.textContent).toContain(
-        memoryTitle,
+        memoryError,
       );
       expect(notify).not.toHaveBeenCalled();
       await act(async () => vi.advanceTimersByTimeAsync(1000));
@@ -590,14 +589,14 @@ describe("SQL run notifications", () => {
       root = createRoot(container);
       await render("SELECT 1", undefined, { seed: false });
       expect(container.querySelector(".query-error")?.textContent).toContain(
-        memoryTitle,
+        memoryError,
       );
       expect(notify).not.toHaveBeenCalled();
     },
   );
 
   it.each(["failed", "interrupted"] as const)(
-    "notifies once when a new running query becomes %s and does not repeat it for sibling activity",
+    "shows a new %s error inline only when the query tab is active",
     async (status) => {
       currentRun = {
         ...currentRun,
@@ -611,18 +610,36 @@ describe("SQL run notifications", () => {
       currentRun = { ...currentRun, status, error: memoryError };
       await act(async () => vi.advanceTimersByTimeAsync(650));
       expect(tabStatus()).toBe(status === "failed" ? "error" : "interrupted");
-      expect(notify).toHaveBeenCalledExactlyOnceWith(memoryError, "error");
+      expect(notify).not.toHaveBeenCalled();
       await openSuccessfulSibling();
       await render("SELECT 1", currentRun, { seed: false });
       await act(async () => vi.advanceTimersByTimeAsync(1000));
       expect(container.querySelector(".query-error")?.textContent).toContain(
-        memoryTitle,
+        memoryError,
       );
-      expect(notify).toHaveBeenCalledExactlyOnceWith(memoryError, "error");
+      expect(notify).not.toHaveBeenCalled();
     },
   );
 
-  it("notifies once when the launch response already contains a failed query", async () => {
+  it.each(["failed", "interrupted"] as const)(
+    "notifies once if the tab moves to the background before a %s response",
+    async (status) => {
+      currentRun = { ...currentRun, source: { ...source, sql: "SELECT 1" }, batch: undefined };
+      await render("SELECT 1");
+      await act(async () => button("Выполнить").click());
+      await openSuccessfulSibling();
+      currentRun = { ...currentRun, status, error: memoryError };
+      await act(async () => vi.advanceTimersByTimeAsync(650));
+      expect(notify).toHaveBeenCalledExactlyOnceWith(memoryError, "error", "query", "tab");
+      const tab = container.querySelector<HTMLButtonElement>('.query-tab:not(.active) [role="tab"]')!;
+      await act(async () => tab.click());
+      expect(container.querySelector(".query-error")?.textContent).toContain(memoryError);
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(notify).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps an immediate failure inline on the active tab", async () => {
     currentRun = {
       ...currentRun,
       source: { ...source, sql: "SELECT 1" },
@@ -632,12 +649,12 @@ describe("SQL run notifications", () => {
     };
     await render("SELECT 1");
     await act(async () => button("Выполнить").click());
-    expect(notify).toHaveBeenCalledExactlyOnceWith(memoryError, "error");
+    expect(notify).not.toHaveBeenCalled();
     await openSuccessfulSibling();
-    expect(notify).toHaveBeenCalledExactlyOnceWith(memoryError, "error");
+    expect(notify).not.toHaveBeenCalled();
   });
 
-  it("notifies once when an explicitly resumed historical batch fails immediately", async () => {
+  it("keeps an immediately failed resumed batch inline on the active tab", async () => {
     currentRun = {
       ...currentRun,
       status: "paused",
@@ -657,9 +674,9 @@ describe("SQL run notifications", () => {
       }),
     );
     await act(async () => button("Продолжить").click());
-    expect(notify).toHaveBeenCalledExactlyOnceWith(memoryError, "error");
+    expect(notify).not.toHaveBeenCalled();
     await openSuccessfulSibling();
-    expect(notify).toHaveBeenCalledExactlyOnceWith(memoryError, "error");
+    expect(notify).not.toHaveBeenCalled();
   });
 });
 
@@ -1201,7 +1218,7 @@ describe("SQL batch execution", () => {
       startDate: "2026-10-01",
       endDate: "2026-10-02",
       granularity: "day",
-      retries: 2,
+      retries: 0,
     });
   });
   it("shows successful rows before completion and retains the aggregate after later failure", async () => {

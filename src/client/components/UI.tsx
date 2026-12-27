@@ -1,5 +1,6 @@
 import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { describeError, type ErrorContext } from "../error-message";
+import { QueryErrorText } from "./QueryErrorText";
 import type { Engine } from "../../shared/types";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
@@ -126,15 +127,19 @@ export function ErrorBox({
   actions?: ReactNode;
   className?: string;
 }) {
+  const raw = error ?? children;
+  const query = context === "query" && typeof raw === "string";
   const diagnostic =
-    error !== undefined || typeof children === "string"
+    !query && (error !== undefined || typeof children === "string")
       ? describeError(error ?? children, { context, engine })
       : undefined;
   return (
     <div className={`error-box ${className}`} role="alert">
       <WarningCircle size={18} aria-hidden="true" />
       <div className="error-content">
-        {diagnostic ? (
+        {query ? (
+          <QueryErrorText key={raw} error={raw} />
+        ) : diagnostic ? (
           <>
             <strong className="error-title">{title ?? diagnostic.title}</strong>
             <p className="error-hint">{hint ?? diagnostic.hint}</p>
@@ -187,11 +192,19 @@ export function Brand({ large = false }: { large?: boolean }) {
     </div>
   );
 }
+export interface ToastItem {
+  id: number;
+  message: string;
+  tone: string;
+  context?: "query";
+  queryTabId?: string;
+}
+
 export function Toasts({
   items,
   onDismiss,
 }: {
-  items: { id: number; message: string; tone: string }[];
+  items: ToastItem[];
   onDismiss: (id: number) => void;
 }) {
   // Keep a snapshot so an expiring toast cannot remove diagnostics mid-read.
@@ -201,8 +214,9 @@ export function Toasts({
     <>
       <div className="toasts" aria-live="polite">
         {items.map((t) => {
+          const query = t.tone === "error" && t.context === "query";
           const diagnostic =
-            t.tone === "error" ? describeError(t.message) : undefined;
+            t.tone === "error" && !query ? describeError(t.message) : undefined;
           return (
             <div key={t.id} className={`toast toast-${t.tone}`}>
               {t.tone === "error" ? (
@@ -212,16 +226,27 @@ export function Toasts({
               ) : (
                 <ArrowRight size={18} />
               )}
-              <span>
-                {diagnostic ? (
-                  <>
-                    <strong className="error-title">{diagnostic.title}</strong>
-                    <span className="error-hint">{diagnostic.hint}</span>
-                  </>
-                ) : (
-                  t.message
-                )}
-              </span>
+              {query ? (
+                <QueryErrorText
+                  error={t.message}
+                  onExpand={(details) => setSelectedError({
+                    title: "Полный текст ошибки",
+                    hint: "",
+                    details,
+                  })}
+                />
+              ) : (
+                <span>
+                  {diagnostic ? (
+                    <>
+                      <strong className="error-title">{diagnostic.title}</strong>
+                      <span className="error-hint">{diagnostic.hint}</span>
+                    </>
+                  ) : (
+                    t.message
+                  )}
+                </span>
+              )}
               {diagnostic && (
                 <button
                   type="button"

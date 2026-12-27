@@ -71,7 +71,8 @@ export interface SqlWorkspaceProps {
   onSavedConsumed: () => void;
   onQueriesChanged: () => void;
   resultCanvases?: import("../canvas-tabs").CanvasTab[];
-  onNotify: (m: string, t?: "error" | "success" | "info") => void;
+  onNotify: (m: string, t?: "error" | "success" | "info", context?: "query", queryTabId?: string) => void;
+  onQueryVisible?: (tabId: string) => void;
   onOpenConnections: () => void;
   onMaximize: (column?: SqlColumnId) => void;
   onCollapse: (column?: SqlColumnId) => void;

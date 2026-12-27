@@ -2,9 +2,13 @@ import { useSyncExternalStore } from "react";
 import {
   codeFontKeys,
   defaultFonts,
+  defaultTextStyles,
   fontPreferencesSchema,
   interfaceFontKeys,
+  textStylePresetsSchema,
   type FontPreferences,
+  type TextStylePreset,
+  type TextStyleScope,
 } from "../shared/font-preferences";
 import type { TextFont } from "../shared/text-style";
 import { fontFamilies, fontStack, textFontOptions } from "./board/text-fonts";
@@ -41,11 +45,31 @@ export const fontOptions = {
 };
 
 export const FONTS_STORAGE_KEY = "miracle.fonts";
-const fields = Object.keys(defaultFonts) as (keyof FontPreferences)[];
+const fields = Object.keys(fontOptions) as (keyof typeof fontOptions)[];
 let snapshot: FontPreferences | undefined;
 
+export function withTextStyles(fonts: FontPreferences, scope: TextStyleScope, presets: TextStylePreset[]): FontPreferences {
+  const { textStyles, ...families } = fonts;
+  const styles = { ...textStyles };
+  if (presets.length === defaultTextStyles.length && presets.every(({ name, fontSize, fontFamily }, i) =>
+    name === defaultTextStyles[i].name && fontSize === defaultTextStyles[i].fontSize && !fontFamily))
+    delete styles[scope];
+  else styles[scope] = presets;
+  return Object.keys(styles).length ? { ...families, textStyles: styles } : families;
+}
+
+export function textStylesFor(fonts: FontPreferences, presentation?: boolean) {
+  return fonts.textStyles?.[presentation ? "presentation" : "board"] ?? defaultTextStyles;
+}
+
+export function bodyTextStyle(fonts: FontPreferences, kind: "text" | "shape", presentation?: boolean) {
+  const body = textStylesFor(fonts, presentation)[1];
+  return { fontSize: body.fontSize, fontFamily: body.fontFamily ?? fonts[kind] };
+}
+
 export function isDefaultFonts(fonts: FontPreferences) {
-  return fields.every((key) => fonts[key] === defaultFonts[key]);
+  return !fonts.textStyles?.board && !fonts.textStyles?.presentation &&
+    fields.every((key) => fonts[key] === defaultFonts[key]);
 }
 
 function loadFonts(): FontPreferences {
@@ -53,11 +77,16 @@ function loadFonts(): FontPreferences {
     const raw = window.localStorage.getItem(FONTS_STORAGE_KEY);
     if (!raw) return defaultFonts;
     const stored = JSON.parse(raw);
-    const fonts = { ...defaultFonts };
+    let fonts = { ...defaultFonts };
     for (const key of fields) {
       // Retain valid roles even if one personal preference is corrupted.
       const role = fontPreferencesSchema.shape[key].safeParse(stored?.[key]);
       if (role.success) Object.assign(fonts, { [key]: role.data });
+    }
+    for (const scope of ["board", "presentation"] as const) {
+      if (!stored?.textStyles?.[scope]) continue;
+      const styles = textStylePresetsSchema.safeParse(stored.textStyles[scope]);
+      if (styles.success) fonts = withTextStyles(fonts, scope, styles.data);
     }
     return fonts;
   } catch {

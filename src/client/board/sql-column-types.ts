@@ -2,9 +2,9 @@ import { CheckSquare, Hash, TextAa } from "@phosphor-icons/react";
 import type { VisualTableSpec } from "../../shared/visual-table";
 
 export const columnTypes = {
-  number: { icon: Hash, label: "Число", symbol: "#" },
-  text: { icon: TextAa, label: "Текст", symbol: "Aa" },
-  boolean: { icon: CheckSquare, label: "Да / нет", symbol: "☑" },
+  number: { icon: Hash, label: "Число" },
+  text: { icon: TextAa, label: "Текст" },
+  boolean: { icon: CheckSquare, label: "Да / нет" },
 };
 
 export function nextColumnName(spec: VisualTableSpec) {

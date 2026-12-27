@@ -437,9 +437,10 @@ export class ProjectDocuments {
       "SELECT id,kind,title,path,previous_path,checksum,pending FROM project_documents WHERE id=?1",
       [id],
     ).rows[0];
-    const doc: Pick<Content, "name" | "kind"> | undefined = this.db.query(
-      `SELECT name,'query' AS kind FROM queries WHERE id=?1
-       UNION ALL SELECT name,COALESCE(?2,json_extract(document,'$.kind'),'board')
+    const doc: { name: string; kind: ProjectDocumentKind; is_template: number | null } | undefined = this.db.query(
+      `SELECT name,'query' AS kind,0 AS is_template FROM queries WHERE id=?1
+       UNION ALL SELECT name,COALESCE(?2,json_extract(document,'$.kind'),'board'),
+         CASE WHEN ?2 IS NULL THEN json_extract(document,'$.isTemplate') END
        FROM boards WHERE id=?1 LIMIT 1`,
       [id, old?.kind],
     ).rows[0];
@@ -458,7 +459,11 @@ export class ProjectDocuments {
     const path =
       doc && (!old || old.title !== doc.name)
         ? this.allocate(
-            old ? parent(old.path) : this.folders()[doc.kind],
+            old
+              ? parent(old.path)
+              : doc.is_template
+                ? posix.join(this.folders().presentation, "templates")
+                : this.folders()[doc.kind],
             doc.name,
             suffixes[doc.kind],
             old?.path,

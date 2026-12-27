@@ -110,7 +110,15 @@ it("downloads accessible offline table cells only after the lazy table and its d
                 padding: { top: 8, right: 12, bottom: 16, left: 4 },
               },
             },
-            visualTable: { version: 1, columns, rows: [], edits: [] },
+            visualTable: {
+              version: 1, columns, rows: [], edits: [],
+              formatting: [
+                {
+                  target: { kind: "column", columnId: "name" },
+                  style: { fontFamily: "caveat", verticalAlign: "bottom" },
+                },
+              ],
+            },
           },
         },
       ],
@@ -169,10 +177,12 @@ it("downloads accessible offline table cells only after the lazy table and its d
       await file!.text(),
       "text/html",
     );
-    const cell = [...offline.querySelectorAll('[role="gridcell"]')].find(
+    const cell = [...offline.querySelectorAll<HTMLElement>('[role="gridcell"]')].find(
       (item) => item.textContent === "Осциллограф",
     );
     expect(cell).toBeDefined();
+    expect(cell!.style.fontFamily).toContain("Caveat Variable");
+    expect(cell!.style.alignContent).toBe("end");
     expect(offline.body.textContent).not.toContain("Мультиметр");
     const table = cell!.closest<HTMLElement>(".board-sql-table")!;
     expect(table.style.getPropertyValue("--table-surface")).toBe("#172033");

@@ -17,6 +17,7 @@ import {
 } from "../../shared/board-card-heading";
 import type { BoardNodeData } from "../../shared/types";
 import type { BoardActions } from "./board-actions";
+import LayerMenuItems from "./LayerMenuItems";
 import {
   BoardTableMenuCommands,
   BoardTableMenuContext,
@@ -156,15 +157,25 @@ export default function BoardCardMenu({
                   Редактировать текст
                 </ContextMenu.Item>
               )}
-              <ContextMenu.Item
-                onSelect={() => {
-                  focusAfterClose.current = "properties";
-                  actions.inspect(id);
-                }}
-              >
-                <SlidersHorizontal size={16} aria-hidden="true" />
-                {labels.properties}
-              </ContextMenu.Item>
+              {(actions.presentation || data.kind !== "note") && (
+                <ContextMenu.Item
+                  onSelect={() => {
+                    focusAfterClose.current = "properties";
+                    actions.inspect(id);
+                  }}
+                >
+                  <SlidersHorizontal size={16} aria-hidden="true" />
+                  {labels.properties}
+                </ContextMenu.Item>
+              )}
+              {actions.editable && actions.layerMove && (
+                <LayerMenuItems
+                  actions={actions}
+                  kind="node"
+                  id={id}
+                  onMove={() => { focusAfterClose.current = "card"; }}
+                />
+              )}
               {actions.presentation && actions.discuss && (
                 <ContextMenu.Item
                   onSelect={() => {

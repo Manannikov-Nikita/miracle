@@ -12,18 +12,6 @@
 }
 [data-miracle-macos] .explorer-panel {
   padding-top: var(--mac-title-height);
-  background: var(--bg);
-}
-[data-miracle-macos] .explorer {
-  border-right: 0;
-}
-/* Keep the whole 5px resize target, painting only its outer edge. */
-[data-miracle-macos] .explorer-resize {
-  background: transparent;
-  border-right-color: var(--border-subtle);
-}
-[data-miracle-macos] .explorer-resize:is(:hover, :focus-visible, [data-separator="active"]) {
-  border-right: 2px solid var(--accent);
 }
 [data-miracle-macos] .explorer .explorer-toolbar {
   min-height: var(--mac-toolbar-height);

@@ -15,7 +15,7 @@ import {
 } from "../../shared/tableTypes";
 import { api, requiresSessionReload } from "../api";
 import { useAutosaveInterval } from "../autosave-preferences";
-import { readBoardCollection } from "../board-collection";
+import { boardSummary, readBoardCollection } from "../board-collection";
 import { selectedCanvasKey } from "../canvas-tabs";
 import { emptyDocument } from "./model";
 import { loadDefaultPresentationGrid } from "../presentation-grid-preferences";
@@ -536,7 +536,8 @@ export function useBoard(
         try {
           preferred = localStorage.getItem(selectedKey);
         } catch {}
-        const initial = items.find((item) => item.id === preferred) || items[0];
+        const documents = items.filter(item => !item.isTemplate);
+        const initial = documents.find(item => item.id === preferred) ?? documents[0];
         if (initial) void select(initial.id, { signal });
         else {
           setLoading(false);
@@ -671,10 +672,10 @@ export function useBoard(
         items.some((item) => item.id === value.id)
           ? items.map((item) =>
               item.id === value.id && item.revision < value.revision
-                ? value
+                ? boardSummary(value)
                 : item,
             )
-          : [value, ...items],
+          : [boardSummary(value), ...items],
       );
       if (!old || old.id !== value.id || value.revision < old.revision ||
           (!missing && value.revision === old.revision) ||
@@ -1002,10 +1003,10 @@ export function useBoard(
       items.some((item) => item.id === value.id)
         ? items.map((item) =>
             item.id === value.id && item.revision < value.revision
-              ? value
+              ? boardSummary(value)
               : item,
           )
-        : [value, ...items],
+        : [boardSummary(value), ...items],
     );
     if (
       pinnedId ||
@@ -1055,7 +1056,7 @@ export function useBoard(
     setList((items) =>
       items.map((item) =>
         item.id === renamed.id && item.revision < renamed.revision
-          ? renamed
+          ? boardSummary(renamed)
           : item,
       ),
     );
@@ -1086,7 +1087,7 @@ export function useBoard(
       throw error;
     }
     persistDraft(draftKey(workspaceId, value.id), null);
-    const remaining = list.filter((b) => b.id !== value.id);
+    const remaining = list.find((b) => b.id !== value.id && !b.isTemplate);
     setList((items) => items.filter((board) => board.id !== value.id));
     if (current.current?.id !== value.id && current.current) return;
     ++loadSequence.current;
@@ -1095,7 +1096,7 @@ export function useBoard(
     saved.current = null;
     blockSave(null);
     if (pinnedId) setRemoved(true);
-    else if (remaining[0]) await select(remaining[0].id);
+    else if (remaining) await select(remaining.id);
   };
   const applyTo = (
     targetId: string | null,
@@ -1367,7 +1368,7 @@ export function useBoard(
     persisted,
     current,
     loading,
-    ready: !loading && collectionLoaded && (!!board || !list.length),
+    ready: !loading && collectionLoaded && (!!board || !list.some(item => !item.isTemplate)),
     state,
     hasChanges,
     saving: saving.current,

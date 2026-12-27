@@ -3,6 +3,12 @@ import {
   textStyleRunSchema,
   type TextStyleRun,
 } from "./text-style.js";
+import type { BoardNodeData } from "./types.js";
+
+export function supportsTextRuns(data: Pick<BoardNodeData, "kind" | "shape">) {
+  return data.kind === "text" || data.kind === "note" ||
+    (data.kind === "shape" && !!data.shape && data.shape.type !== "line");
+}
 
 type TextRange = Pick<TextStyleRun, "start" | "end">;
 type TextRunStyle = Omit<TextStyleRun, keyof TextRange>;

@@ -132,6 +132,14 @@ describe("shape artifact rendering", () => {
     );
   }
 
+  async function setShapeNumber(label: string, value: string) {
+    const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
   it.each([
     ["rectangle", "rect"],
     ["rounded-rectangle", "rect"],
@@ -156,7 +164,7 @@ describe("shape artifact rendering", () => {
       expect(
         host.querySelector(".board-node-body")?.classList.contains("nodrag"),
       ).toBe(false);
-      expect(host.querySelector("textarea")).toBeNull();
+      expect(host.querySelector("textarea, .board-shape-editor[contenteditable]")).toBeNull();
     },
   );
 
@@ -195,6 +203,77 @@ describe("shape artifact rendering", () => {
       }
     },
   );
+
+  function strokeSegments(outline: Element) {
+    const pattern = outline.getAttribute("stroke-dasharray")!.split(" ").map(Number);
+    const segments = [];
+    let start = -Number(outline.getAttribute("stroke-dashoffset"));
+    for (let i = 0; i < pattern.length; i += 2) {
+      const end = start + pattern[i];
+      segments.push({ start, end });
+      start = end + pattern[i + 1];
+    }
+    return segments;
+  }
+
+  it.each(["dashed", "dotted"] as const)("keeps all four %s corners painted after resizing", async strokeStyle => {
+    for (const [width, height, strokeWidth] of [[240, 160, 4], [381.5, 219, 3.5], [40, 61, 12]]) {
+      await act(async () => root.render(createElement(ShapeContent, {
+        width, height, text: "", editable: false, onChange: () => {},
+        shape: { type: "rectangle", strokeStyle, strokeWidth },
+      })));
+      const segments = strokeSegments(host.querySelector(".board-shape-outline rect")!);
+      const w = width - strokeWidth, h = height - strokeWidth;
+      for (const corner of [0, w, w + h, 2 * w + h]) {
+        if (strokeStyle === "dotted") {
+          expect(segments.some(({ start, end }) => start === end && Math.abs(start - corner) < 0.001)).toBe(true);
+        } else {
+          expect(segments.some(({ start, end }) => start < corner && end > corner)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("keeps circular corners in clockwise order across the stroke, clipping and text insets", async () => {
+    await render({
+      type: "rectangle",
+      cornerRadius: { topLeft: 10, topRight: 20, bottomRight: 40, bottomLeft: 0 },
+      strokeWidth: 4,
+      strokeStyle: "dashed",
+      fill: "#123456",
+    });
+    const path = host.querySelector(".board-shape-outline path")!;
+    expect(path.getAttribute("d")).toBe(
+      "M14 0 H206 A30 30 0 0 1 236 30 V94 A62 62 0 0 1 174 156 H0 V14 A14 14 0 0 1 14 0 Z",
+    );
+    // The bottom-left corner is sharp, following two different circular arcs.
+    const bottomLeft = 192 + 64 + 174 + (30 + 62) * Math.PI / 2;
+    expect(strokeSegments(path).some(({ start, end }) => start < bottomLeft && end > bottomLeft)).toBe(true);
+    expect(path.getAttribute("fill")).toBe("#123456");
+    expect(host.querySelector<HTMLElement>(".board-shape-text-clip")?.style.clipPath)
+      .toBe("inset(0 round 16px 32px 64px 0px)");
+    expect(host.querySelector<HTMLElement>(".board-shape-text-area")?.style.inset)
+      .toBe("6.25% 12.5% 12.5% 5%");
+  });
+
+  it("clips thick outlines at small corners and keeps equal radii on the native rectangle", async () => {
+    await render({
+      type: "rounded-rectangle",
+      strokeWidth: 12,
+      cornerRadius: { topLeft: 0, topRight: 2.5, bottomRight: 25, bottomLeft: 50 },
+    });
+    const content = host.querySelector<HTMLElement>(".board-shape-content")!;
+    expect(content.style.clipPath).toBe("inset(0 round 0px 4px 40px 80px)");
+    await act(async () => change({
+      ...current,
+      shape: {
+        ...current.shape!,
+        cornerRadius: { topLeft: 25, topRight: 25, bottomRight: 25, bottomLeft: 25 },
+      },
+    }));
+    expect(content.style.clipPath).toBe("");
+    expect(content.querySelector(".board-shape-outline rect")?.getAttribute("rx")).toBe("34");
+  });
 
   it("marks a shape claimed directly by the main agent, even without a named worker", async () => {
     await render(
@@ -302,6 +381,61 @@ describe("shape artifact rendering", () => {
     expect(text.textContent).toContain('<img src=x onerror="alert(1)">');
   });
 
+  it("shows the stroke color on the trigger and groups color, width and dash style in its popup", async () => {
+    await render({ type: "rectangle", stroke: "#74c59a" }, { selected: true });
+    const toolbar = document.querySelector('[role="toolbar"][aria-label="Форматирование фигуры"]')!;
+    expect(toolbar.querySelector('input[type="number"]')).toBeNull();
+    expect(toolbar.querySelector('button[aria-label="Обводка"]')).toBeNull();
+    const trigger = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Стиль обводки"]')!;
+    expect(trigger.querySelector('path[stroke="#74c59a"]')).not.toBeNull();
+    await act(async () => {
+      trigger.focus();
+      trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    });
+    const menu = document.getElementById(trigger.getAttribute("aria-controls")!)!;
+    const style = (label: string) => menu.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    expect(style("Обводка").getAttribute("aria-haspopup")).toBe("dialog");
+    const width = menu.querySelector<HTMLInputElement>('input[aria-label="Толщина обводки"]')!;
+    expect(width.value).toBe("2");
+    expect(style("Сплошная").getAttribute("aria-pressed")).toBe("true");
+    await act(async () => style("Пунктирная").click());
+    expect(width.isConnected).toBe(true);
+    await setShapeNumber("Толщина обводки", "3.5");
+    expect(current.shape).toMatchObject({ strokeStyle: "dashed", strokeWidth: 3.5 });
+    expect(style("Пунктирная").getAttribute("aria-pressed")).toBe("true");
+    await act(async () => style("Точечная").click());
+    expect(current.shape).toMatchObject({ strokeStyle: "dotted", strokeWidth: 3.5, stroke: "#74c59a" });
+    expect(trigger.querySelector('path[stroke="#74c59a"]')?.getAttribute("stroke-dasharray")).toBe("0 5");
+  });
+
+  it("shows both alignment menus and only offers corner rounding on rectangles", async () => {
+    await render({ type: "rounded-rectangle", textAlign: "right", verticalAlign: "bottom" }, { selected: true });
+    const toolbar = document.querySelector<HTMLElement>('[role="toolbar"][aria-label="Форматирование фигуры"]')!;
+    const menus = toolbar.querySelectorAll('button[aria-haspopup="menu"][aria-label^="Выравнивание текста"]');
+    expect([...menus].map(item => item.getAttribute("aria-description"))).toEqual([
+      "Текст по правому краю", "Текст снизу",
+    ]);
+    const trigger = 'button[aria-label="Скругление углов"]';
+    const button = toolbar.querySelector<HTMLButtonElement>(trigger)!;
+    expect(toolbar.querySelector('input[aria-label="Скругление углов, px"]')).toBeNull();
+    await act(async () => {
+      button.focus();
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Скругление углов, px"]')?.value).toBe("25.6");
+    await setShapeNumber("Скругление углов, px", "80");
+    expect(current.shape).toMatchObject({ cornerRadius: 50, textAlign: "right", verticalAlign: "bottom" });
+    const area = host.querySelector<HTMLElement>(".board-shape-text-area")!;
+    expect(parseFloat(area.style.inset)).toBeGreaterThan(50 * (1 - Math.SQRT1_2));
+    const split = document.querySelector<HTMLButtonElement>('[aria-label="Настроить углы по отдельности"]')!;
+    await act(async () => split.click());
+    await setShapeNumber("Верхний левый угол, px", "20");
+    expect(current.shape?.cornerRadius).toEqual({ topLeft: 12.5, topRight: 50, bottomRight: 50, bottomLeft: 50 });
+    await act(async () => change({ ...current, shape: { type: "ellipse" } }));
+    expect(document.querySelector(trigger)).toBeNull();
+    expect(document.querySelector('[aria-label="Верхний левый угол, px"]')).toBeNull();
+  });
+
   it("keeps connection handles on triangle and arrow outlines after switching shape", async () => {
     await render({ type: "triangle" });
     const handle = (side: string) =>
@@ -394,7 +528,7 @@ describe("shape artifact rendering", () => {
       expect(host.querySelector(".board-shape-text")).toBeNull();
       expect(host.querySelector("[data-editable-text]")).toBeNull();
       await doubleClick();
-      expect(host.querySelector("textarea")).toBeNull();
+      expect(host.querySelector("textarea, .board-shape-editor[contenteditable]")).toBeNull();
       expect(updates).toEqual([]);
     },
   );
@@ -431,17 +565,26 @@ describe("shape artifact rendering", () => {
       .dispatchEvent(new Event("pointerdown", { bubbles: true }));
     expect(pointer).toHaveBeenCalledTimes(1);
     await doubleClick();
-    const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    const editor = host.querySelector<HTMLElement>(".board-shape-editor[contenteditable]")!;
     expect(editor).not.toBeNull();
     expect(document.activeElement).toBe(editor);
     expect(editor.classList.contains("nodrag")).toBe(true);
     expect(editor.classList.contains("nokey")).toBe(true);
-    expect(editor.maxLength).toBe(200000);
+    // Strikethrough is an inline mark only. A caret without a selection
+    // must not write an unsupported property to the whole shape.
+    const strike = new KeyboardEvent("keydown", {
+      bubbles: true, cancelable: true, code: "KeyX", shiftKey: true, metaKey: true,
+    });
+    await act(async () => editor.dispatchEvent(strike));
+    expect(strike.defaultPrevented).toBe(false);
+    expect(updates).toEqual([]);
     await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        "value",
-      )!.set!.call(editor, "Новый текст");
+      editor.textContent = "a".repeat(200001);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(updates).toEqual([]);
+    await act(async () => {
+      editor.textContent = "Новый текст";
       editor.dispatchEvent(new Event("input", { bubbles: true }));
       editor.dispatchEvent(new Event("pointerdown", { bubbles: true }));
       editor.dispatchEvent(
@@ -466,7 +609,7 @@ describe("shape artifact rendering", () => {
         new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
       ),
     );
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector("textarea, .board-shape-editor[contenteditable]")).toBeNull();
     expect(host.querySelector(".board-shape-text")?.textContent).toBe(
       "Новый текст",
     );
@@ -476,15 +619,15 @@ describe("shape artifact rendering", () => {
     await render({ type: "ellipse" });
     await doubleClick();
     await act(async () =>
-      host.querySelector<HTMLTextAreaElement>("textarea")!.blur(),
+      host.querySelector<HTMLElement>(".board-shape-editor[contenteditable]")!.blur(),
     );
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector("textarea, .board-shape-editor[contenteditable]")).toBeNull();
     await doubleClick();
     await act(async () => setEditable(false));
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector("textarea, .board-shape-editor[contenteditable]")).toBeNull();
     expect(host.querySelector("[data-editable-text]")).toBeNull();
     await doubleClick();
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector("textarea, .board-shape-editor[contenteditable]")).toBeNull();
     expect(updates).toEqual([]);
   });
 
@@ -493,7 +636,7 @@ describe("shape artifact rendering", () => {
     async (options) => {
       await render({ type: "hexagon" }, options);
       await doubleClick();
-      expect(host.querySelector("textarea")).toBeNull();
+      expect(host.querySelector("textarea, .board-shape-editor[contenteditable]")).toBeNull();
       expect(host.querySelector(".board-shape-text")?.textContent).toBe(
         "Текст фигуры",
       );

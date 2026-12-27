@@ -1,6 +1,6 @@
 import type { EngineConnection } from "./connectors.js";
 import type { ZodError } from "zod";
-import { clickhouseExceptionCode, clickhouseQueryDiagnostic } from "../shared/clickhouse-diagnostics.js";
+import { clickhouseExceptionCode, clickhouseExceptionRow, clickhouseQueryDiagnostic } from "../shared/clickhouse-diagnostics.js";
 
 export const CONNECTION_ERROR_MAX_BYTES = 1024 * 1024;
 export const CONNECTION_ERROR_TOO_LARGE =
@@ -223,10 +223,17 @@ export function connectionHttpError(
   text: string,
 ) {
   const engine = connection.engine === "clickhouse" ? "ClickHouse" : "Trino";
-  const details = `${engine} HTTP ${status}${text ? ": " + redactConnectionText(text, connection) : ""}`;
+  // Strip partial results before storing a failure. Decode JSON escapes before
+  // redaction and preserve the compact envelope so this cannot be mistaken
+  // for a pre-execution HTTP settings refusal eligible for export retry.
+  const compact = engine === "ClickHouse" ? clickhouseExceptionRow(text) : undefined;
+  const safe = compact
+    ? JSON.stringify([redactConnectionText(compact, connection)])
+    : redactConnectionText(text, connection);
+  const details = `${engine} HTTP ${status}${safe ? ": " + safe : ""}`;
   const clickhouseCode =
     connection.engine === "clickhouse"
-      ? clickhouseExceptionCode(text) ?? /^\s*Code:\s*(\d+)\./.exec(text)?.[1]
+      ? clickhouseExceptionCode(compact ?? text) ?? /^\s*Code:\s*(\d+)\./.exec(text)?.[1]
       : undefined;
   const diagnostic = clickhouseQueryDiagnostic(clickhouseCode);
   if (diagnostic)

@@ -149,6 +149,11 @@ export function describeError(
   // Engine headers are authoritative; the SQL excerpt may itself contain words
   // such as ECONNREFUSED or ENOTFOUND as identifiers or string literals.
   const clickhouseDiagnostic = clickhouseExceptionCode(text);
+  if (clickhouseDiagnostic === "164")
+    return result(
+      "ClickHouse отклонил команду в режиме только для чтения.",
+      "Проверьте профиль пользователя и настройки подключения с администратором ClickHouse.",
+    );
   const queryDiagnostic = clickhouseQueryDiagnostic(clickhouseDiagnostic);
   if (queryDiagnostic) return { ...queryDiagnostic, details };
   const trinoDiagnostic =
@@ -174,7 +179,7 @@ export function describeError(
   if (sqlState?.startsWith("42") && sqlState !== "42501")
     return result(
       "Ошибка SQL или недостаточно прав.",
-      "Проверьте имена таблиц и столбцов, синтаксис запроса и права на чтение.",
+      "Проверьте имена таблиц и столбцов, синтаксис запроса и права на выполнение операции.",
     );
   if (
     /CONNECTION_DNS|\bENOTFOUND\b|\bEAI_AGAIN\b|UnknownHostException|не удалось найти сервер/i.test(
@@ -270,7 +275,7 @@ export function describeError(
   if (/отменён или истёк таймаут/i.test(text))
     return result(
       "Запрос остановлен.",
-      "Если вы не отменяли запрос, проверьте доступность сервера и таймаут, затем повторите запрос.",
+      "Проверьте доступность сервера и таймаут. Перед повтором убедитесь, что база ещё не применила изменения.",
     );
   if (
     /CONNECTION_TIMEOUT|\bETIMEDOUT\b|\bESOCKETTIMEDOUT\b|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT|TIMEOUT_EXCEEDED|timed? out|timeout exceeded|истёк таймаут/i.test(
@@ -280,7 +285,7 @@ export function describeError(
     return result(
       "Сервер не ответил вовремя.",
       options.context === "query"
-        ? "Сократите объём данных в запросе или проверьте таймаут подключения и нагрузку на сервер."
+        ? "Проверьте таймаут запроса и нагрузку на сервер. Перед повтором убедитесь, что база ещё не применила изменения."
         : "Проверьте доступность сервера, сеть и VPN. Если сервер отвечает медленно, проверьте таймаут подключения.",
     );
   if (/CONNECTION_RESET|\bECONNRESET\b|\bEPIPE\b|UND_ERR_SOCKET/.test(text))
@@ -314,6 +319,7 @@ export function describeError(
       "Проверьте способ входа, имя пользователя и пароль в настройках подключения.",
     );
   if (
+    clickhouseDiagnostic === "497" ||
     sqlState === "42501" ||
     code === "CONNECTION_ACCESS" ||
     /(?:^|\r?\n)Trino\r?\n(?:PERMISSION_DENIED|ACCESS_DENIED)(?:\r?\n|$)/i.test(
@@ -327,7 +333,7 @@ export function describeError(
   )
     return result(
       "Сервер запретил доступ.",
-      "Проверьте права пользователя на подключение и нужные данные; при необходимости обратитесь к администратору.",
+      "Проверьте права пользователя и его ролей на эту операцию. При необходимости обратитесь к администратору базы данных.",
     );
   if (
     /CONNECTION_DATABASE|UNKNOWN_DATABASE|DATABASE_NOT_FOUND|(?:database[^\n]*does not exist)|unknown database/i.test(
@@ -404,6 +410,8 @@ export function describeError(
       : options.context === "query"
         ? "Не удалось выполнить запрос."
         : "Не удалось выполнить действие.",
-    "Откройте подробности ошибки, проверьте указанные там параметры и повторите действие.",
+    options.context === "query"
+      ? "Откройте подробности ошибки. Перед повтором проверьте, успела ли база применить изменения."
+      : "Откройте подробности ошибки, проверьте указанные там параметры и повторите действие.",
   );
 }

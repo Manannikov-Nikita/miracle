@@ -7,12 +7,24 @@ import {
   FloppyDisk,
   Keyboard,
   PencilSimple,
+  Play,
   Stop,
 } from "@phosphor-icons/react";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import type { NotebookWorkspace } from "./useJupyterNotebook";
 
-export function confirmKernelRestart(workspace: NotebookWorkspace) {
+// The landing page renders the same toolbar with an inert notebook.
+export type KernelToolbarWorkspace = Pick<NotebookWorkspace,
+  | "connection" | "document" | "kernelName" | "hasKernel" | "busy"
+  | "runningCell" | "preparingCell" | "queuedCells" | "interrupting"
+  | "agentRuns" | "agentWork" | "hasCellWork" | "getCellReference"
+  | "canSave" | "dirty" | "saveStatus" | "autosaveInterval"
+  | "errorKind" | "error" | "localHints" | "setLocalHints"
+  | "chooseKernel" | "runCell" | "runAllCells" | "interrupt"
+  | "restartKernel" | "shutdownKernel" | "save"
+>;
+
+export function confirmKernelRestart(workspace: KernelToolbarWorkspace) {
   const { busy, hasKernel } = workspace;
   if (!hasKernel || (busy && busy !== "execute" && busy !== "runAll")) return;
   if (window.confirm("Перезапустить ядро? Переменные текущего ядра будут потеряны."))
@@ -24,7 +36,7 @@ export function NotebookKernelToolbar({
   onHelp,
   onRename,
 }: {
-  workspace: NotebookWorkspace;
+  workspace: KernelToolbarWorkspace;
   onHelp: () => void;
   onRename?: (trigger: HTMLButtonElement) => void;
 }) {
@@ -46,6 +58,12 @@ export function NotebookKernelToolbar({
   const canRun =
     kernelName &&
     document.content.cells.some((cell) => cell.cell_type === "code");
+  const selected = workspace.getCellReference();
+  const canRunSelected = selected && kernelName && (!busy || executing) && !interrupting &&
+    document.content.cells[selected.index]?.cell_type === "code" &&
+    workspace.runningCell !== selected.index && workspace.preparingCell !== selected.index &&
+    !workspace.queuedCells.includes(selected.index) &&
+    !workspace.agentRuns?.some(run => run.cellId === selected.id);
   return (
     <>
       <header
@@ -73,6 +91,18 @@ export function NotebookKernelToolbar({
           <span>{label}</span>
           <CaretDown size={10} aria-hidden="true" />
         </button>
+        <IconButton
+          label="Выполнить выбранную ячейку"
+          title="Выполнить выбранную ячейку (Ctrl+Enter)"
+          className="jupyter-run-cell"
+          disabled={!canRunSelected}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            if (selected) void workspace.runCell(selected.index);
+          }}
+        >
+          <Play size={15} weight="fill" />
+        </IconButton>
         <IconButton
           label="Выполнить все ячейки"
           className="jupyter-run-all"
@@ -131,6 +161,7 @@ export function NotebookKernelToolbar({
           >
             {workspace.saveStatus === "saving" ? <Spinner /> : <FloppyDisk size={16} />}
           </IconButton>
+          <NotebookSaveStatus workspace={workspace} />
           <IconButton label="Сочетания клавиш ноутбука" onClick={onHelp}>
             <Keyboard size={16} />
           </IconButton>
@@ -228,9 +259,9 @@ export function NotebookKernelToolbar({
   );
 }
 
-export function NotebookSaveStatus({ workspace }: { workspace: NotebookWorkspace }) {
-  const { connection, document, dirty, canSave, saveStatus, saveError } = workspace;
-  if (!connection || !document) return null;
+export function NotebookSaveStatus({ workspace }: { workspace: KernelToolbarWorkspace }) {
+  const { document, dirty, canSave, saveStatus } = workspace;
+  if (!document) return null;
   const labels = {
     saved: "Сохранено в Jupyter",
     pending: "Ожидает сохранения",
@@ -238,30 +269,12 @@ export function NotebookSaveStatus({ workspace }: { workspace: NotebookWorkspace
     error: "Ошибка сохранения",
   };
   let label = labels[saveStatus];
-  const manual = workspace.autosaveInterval === null;
-  let description = manual
-    ? "Автосохранение выключено. Чтобы записать правки в Jupyter, нажмите ⌘S или Ctrl+S."
-    : "Изменения ячеек автоматически сохраняются в этот файл на сервере Jupyter.";
   if (document.writable === false) {
     label = dirty ? "Только чтение · есть изменения" : "Только чтение";
-    description = "Этот файл доступен только для чтения.";
   } else if (saveStatus === "pending" && !canSave) {
     label = "Сохранение приостановлено";
-  } else if (saveStatus === "pending" && manual) {
-    label = "Есть несохранённые изменения";
+  } else if (saveStatus === "pending" && workspace.autosaveInterval === null) {
+    label = "Есть несохранённые изменения. Автосохранение выключено.";
   }
-  return (
-    <footer className="editor-status jupyter-save-status">
-      <span className="jupyter-save-path" title={connection.host + " · " + document.path}>
-        {document.path}
-      </span>
-      <span
-        role="status"
-        data-error={saveStatus === "error" || undefined}
-        title={saveError || description}
-      >
-        {label}
-      </span>
-    </footer>
-  );
+  return <span className="sr-only" role="status">{label}</span>;
 }

@@ -1,0 +1,60 @@
+import type { TableFormatSelection } from "../../shared/visual-table-format";
+
+// Virtualization can unmount either endpoint while the middle of the range
+// is still visible. Match rendered rows and columns independently by ID.
+function* rendered(grid: HTMLElement, selector: string, attribute: string, ids: string[]) {
+  if (ids.length === 1) {
+    const item = grid.querySelector(`${selector}[${attribute}="${CSS.escape(ids[0])}"]`);
+    if (item) yield item;
+    return;
+  }
+  const selected = new Set(ids);
+  for (const item of grid.querySelectorAll(`${selector}[${attribute}]`)) {
+    if (selected.has(item.getAttribute(attribute)!)) yield item;
+  }
+}
+
+/** Screen coordinates, including the board's zoom and any scroll offsets. */
+export function selectionBounds(grid: HTMLElement, target: TableFormatSelection) {
+  const header = grid.querySelector(".ag-header")?.getBoundingClientRect();
+  if (!header) return;
+  const viewport = (grid.querySelector(".ag-grid-viewport") ?? grid).getBoundingClientRect();
+  const totals = grid.querySelector(".ag-grid-pinned-bottom-rows")?.getBoundingClientRect();
+  const end = totals?.height ? Math.min(totals.top, viewport.bottom) : viewport.bottom;
+  const rows = target.kind === "range" ? target.rowIds : "rowId" in target ? [target.rowId] : undefined;
+  const columns = target.kind === "range" ? target.columnIds : "columnId" in target ? [target.columnId] : undefined;
+
+  let top = header.top;
+  let bottom = target.kind === "column" ? end : header.bottom;
+  if (rows) {
+    top = Infinity;
+    bottom = -Infinity;
+    for (const row of rendered(grid, ".ag-row:not(.ag-row-pinned)", "row-id", rows)) {
+      const box = row.getBoundingClientRect();
+      top = Math.min(top, box.top);
+      bottom = Math.max(bottom, box.bottom);
+    }
+    top = Math.max(top, header.bottom, viewport.top);
+    bottom = Math.min(bottom, end);
+    if (bottom <= top) return;
+  }
+
+  const start = Math.max(header.left, viewport.left);
+  const stop = Math.min(header.right, viewport.right);
+  let left = start;
+  let right = stop;
+  if (columns) {
+    const pinned = grid.querySelector(".ag-header .ag-grid-pinned-left-cells")?.getBoundingClientRect();
+    left = Infinity;
+    right = -Infinity;
+    for (const heading of rendered(grid, ".ag-header-cell", "col-id", columns)) {
+      const box = heading.getBoundingClientRect();
+      const clipped = pinned?.width && !heading.closest(".ag-grid-pinned-left-cells")
+        ? Math.max(start, pinned.right) : start;
+      if (box.right <= clipped || box.left >= stop) continue;
+      left = Math.min(left, Math.max(clipped, box.left));
+      right = Math.max(right, Math.min(stop, box.right));
+    }
+  }
+  if (right > left && bottom > top) return { left, top, width: right - left, height: bottom - top };
+}

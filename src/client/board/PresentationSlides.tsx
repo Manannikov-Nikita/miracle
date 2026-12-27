@@ -20,10 +20,9 @@ import {
   NotePencil,
   X,
   PencilSimple,
-  Plus,
   Trash,
 } from "@phosphor-icons/react";
-import type { BoardDocument, PresentationSlide } from "../../shared/types";
+import type { BoardDocument, BoardSummary, PresentationSlide } from "../../shared/types";
 import {
   PRESENTATION_GRADIENT_ANGLE,
   PRESENTATION_MAX_SLIDES,
@@ -35,6 +34,7 @@ import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { slideWork } from "./agent-work";
 import { PresentationGridSettings } from "./PresentationGrid";
 import PresentationThumbnail from "./PresentationThumbnail";
+import AddSlideButton from "./AddSlideButton";
 import ColorPicker from "../colors/ColorPicker";
 import { useLocalColorHistory } from "../colors/color-edit";
 import "./presentation-slides.css";
@@ -106,9 +106,12 @@ interface Props {
   metadataEditable: boolean;
   deletionEditable: boolean;
   presentationActions?: ReactNode;
+  onUseTemplate?(trigger: HTMLElement): void;
   agentLocks?: AgentEntityWork[];
   onSelect(id: string): void;
   onAdd(): void;
+  templates?: BoardSummary[];
+  onInsertTemplateSlide?(template: BoardDocument, slideId: string): void;
   onDuplicate(id: string): void;
   onUpdate(
     id: string,
@@ -136,9 +139,12 @@ export default function PresentationSlides({
   metadataEditable,
   deletionEditable,
   presentationActions,
+  onUseTemplate,
   agentLocks = [],
   onSelect,
   onAdd,
+  templates,
+  onInsertTemplateSlide,
   onDuplicate,
   onUpdate,
   onRemove,
@@ -426,17 +432,23 @@ export default function PresentationSlides({
           disabled={!metadataEditable}
           onChange={(grid) => onUpdate(selected.id, { grid })}
         />
-        <button
-          className="board-header-icon"
-          type="button"
-          aria-label="Добавить слайд"
-          title="Добавить слайд"
+        <AddSlideButton
           disabled={!canAdd}
-          onClick={() => onAdd()}
-        >
-          <Plus size={16} aria-hidden="true" />
-        </button>
+          onAdd={onAdd}
+          templates={templates}
+          onInsert={onInsertTemplateSlide}
+        />
       </div>
+      {document.isTemplate && (
+        <div className="presentation-template-label">
+          Шаблон
+          {onUseTemplate && (
+            <button type="button" onClick={event => onUseTemplate(event.currentTarget)}>
+              Создать из шаблона
+            </button>
+          )}
+        </div>
+      )}
       <ol
         className="presentation-slide-list"
         ref={listRef}

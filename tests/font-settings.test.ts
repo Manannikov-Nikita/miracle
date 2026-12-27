@@ -4,10 +4,12 @@ import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createToolNode } from "../src/client/board/canvas-tools";
+import { resetBlockText } from "../src/client/board/text-format";
 import TextBlockContent from "../src/client/board/TextBlockContent";
 import ShapeContent from "../src/client/board/ShapeContent";
 import { tableAppearanceProps } from "../src/client/board/table-appearance";
 import { unavailableBoardFonts } from "../src/client/local-fonts";
+import { defaultTextStyles } from "../src/shared/font-preferences";
 import type { BoardNode } from "../src/shared/types";
 import {
   DeferredEditor,
@@ -15,11 +17,15 @@ import {
 } from "../src/client/components/DeferredEditor";
 import SettingsDialog from "../src/client/components/SettingsDialog";
 import {
+  bodyTextStyle,
   defaultFonts,
+  FONTS_STORAGE_KEY,
   fontOptions,
   initializeFonts,
   readFonts,
   saveFonts,
+  textStylesFor,
+  withTextStyles,
 } from "../src/client/font-preferences";
 
 vi.mock("../src/client/configured-monaco", () => ({ monaco: {} }));
@@ -119,6 +125,76 @@ it("previews changes, restores saved fonts on startup and resets individual role
   await act(async () => button("Сбросить всё").click());
   expect(readFonts()).toEqual(defaultFonts);
   expect(localStorage.getItem("miracle.fonts")).toBeNull();
+});
+
+it("starts boards and slides with the same five sizes and applies Body to new labels", () => {
+  const center = { x: 0, y: 0 };
+  for (const slideId of [undefined, "slide"]) {
+    expect(textStylesFor(readFonts(), !!slideId)).toEqual([
+      { name: "Small", fontSize: 14 },
+      { name: "Body", fontSize: 16 },
+      { name: "Large", fontSize: 28 },
+      { name: "Extra large", fontSize: 48 },
+      { name: "Huge", fontSize: 96 },
+    ]);
+    const options = { id: "new", slideId };
+    expect(createToolNode({ kind: "text" }, center, options).data.textStyle?.fontSize).toBe(16);
+    expect(createToolNode({ kind: "shape", shape: "rectangle" }, center, options).data.shape?.fontSize).toBe(16);
+    for (const shape of ["line", "connector"] as const) {
+      expect(createToolNode({ kind: "shape", shape }, center, options).data.shape?.fontSize).toBeUndefined();
+    }
+  }
+});
+
+it("restores and resets each text scale independently, even when only presets changed", () => {
+  const board = defaultTextStyles.map((style, index) =>
+    index === 1 ? { name: "Подпись", fontSize: 18 } : style,
+  );
+  const presentation = defaultTextStyles.map((style, index) =>
+    index === 1 ? { name: "Основной", fontSize: 36, fontFamily: "local:Моя гарнитура" as const } : style,
+  );
+  expect(saveFonts(withTextStyles(readFonts(), "board", board))).toBe(true);
+  expect(textStylesFor(readFonts(), true)).toEqual(defaultTextStyles);
+  expect(saveFonts(withTextStyles(readFonts(), "presentation", presentation))).toBe(true);
+  stopFonts();
+  stopFonts = initializeFonts();
+  expect(textStylesFor(readFonts())).toEqual(board);
+  expect(textStylesFor(readFonts(), true)).toEqual(presentation);
+
+  const center = { x: 0, y: 0 };
+  for (const [slideId, expected] of [
+    [undefined, { fontSize: 18, fontFamily: "sans" }],
+    ["slide", { fontSize: 36, fontFamily: "local:Моя гарнитура" }],
+  ] as const) {
+    const options = { id: "new", slideId };
+    expect(createToolNode({ kind: "text" }, center, options).data.textStyle).toMatchObject(expected);
+    expect(createToolNode({ kind: "shape", shape: "ellipse" }, center, options).data.shape).toMatchObject(expected);
+    const body = bodyTextStyle(readFonts(), "text", !!slideId);
+    expect(resetBlockText({
+      kind: "text", title: "", textStyle: { bold: true, fontSize: 64, padding: 9 },
+    }, body)).toMatchObject({ textStyle: { ...expected, padding: 9, verticalAlign: "top" } });
+    expect(resetBlockText({
+      kind: "shape", title: "", shape: { type: "ellipse", fill: "#336699", italic: true },
+    }, bodyTextStyle(readFonts(), "shape", !!slideId))).toEqual({
+      shape: { type: "ellipse", fill: "#336699", ...expected }, textRuns: undefined,
+    });
+  }
+  saveFonts(withTextStyles(readFonts(), "board", defaultTextStyles));
+  expect(readFonts().textStyles).toEqual({ presentation });
+  saveFonts(withTextStyles(readFonts(), "presentation", defaultTextStyles));
+  expect(readFonts()).toStrictEqual(defaultFonts);
+  expect(localStorage.getItem(FONTS_STORAGE_KEY)).toBeNull();
+});
+
+it("ignores a damaged local scale without losing the other scale or font families", () => {
+  const presentation = defaultTextStyles.map(style => ({ ...style, fontSize: style.fontSize + 1 }));
+  localStorage.setItem(FONTS_STORAGE_KEY, JSON.stringify({
+    text: "marck",
+    textStyles: { board: defaultTextStyles.slice(1), presentation },
+  }));
+  window.dispatchEvent(new StorageEvent("storage", { key: FONTS_STORAGE_KEY }));
+  expect(readFonts()).toEqual({ ...defaultFonts, text: "marck", textStyles: { presentation } });
+  expect(textStylesFor(readFonts())).toEqual(defaultTextStyles);
 });
 
 it("retains the editor model and only accepts known monospace code families across tabs", async () => {
@@ -380,6 +456,24 @@ it("restores local names without enumeration and rejects malformed CSS or a loca
     "--table-row-font-family": expect.stringContaining('"Моя гарнитура"'),
   });
   expect(query).not.toHaveBeenCalled();
+});
+
+it("reports missing table fonts once across header, column and cell formatting", async () => {
+  const load = vi.fn().mockRejectedValue(new DOMException("Missing"));
+  vi.stubGlobal("FontFace", class { load = load; });
+  const table = createToolNode({ kind: "table" }, { x: 0, y: 0 }, { id: "table" });
+  const grid = table.data.visualTable!;
+  const columnId = grid.columns[0].id;
+  grid.formatting = [
+    { target: { kind: "header" }, style: { fontFamily: "onest" } },
+    { target: { kind: "column", columnId }, style: { fontFamily: "local:Missing Grid" } },
+    {
+      target: { kind: "cell", columnId, rowId: grid.rows![0].id },
+      style: { fontFamily: "local:Missing Grid" },
+    },
+  ];
+  expect(await unavailableBoardFonts([table])).toEqual(["Missing Grid"]);
+  expect(load).toHaveBeenCalledTimes(1);
 });
 
 it("warns about a missing family once per document without changing its text or runs", async () => {

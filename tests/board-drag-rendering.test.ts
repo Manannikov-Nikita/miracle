@@ -50,6 +50,12 @@ beforeEach(() => {
   project = new ProjectSync();
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  if (!globalThis.CSS?.escape) {
+    vi.stubGlobal("CSS", {
+      ...globalThis.CSS,
+      escape: (id: string) => id.replace(/[^\w-]/g, (char) => "\\" + char),
+    });
+  }
   measureNodes = [];
   vi.stubGlobal(
     "ResizeObserver",
@@ -164,7 +170,7 @@ async function move(x: number, dragging = true) {
   );
 }
 
-async function dragFrom(target: HTMLElement) {
+async function dragFrom(target: HTMLElement, whileMoving?: () => void) {
   const view = target.ownerDocument.defaultView!;
   const events = [
     [target, "mousedown", 200],
@@ -173,7 +179,7 @@ async function dragFrom(target: HTMLElement) {
     [view, "mouseup", 245],
     [target, "click", 245],
   ] as const;
-  for (const [element, type, x] of events)
+  for (const [element, type, x] of events) {
     await act(async () => {
       const event = new MouseEvent(type, {
         bubbles: true,
@@ -186,6 +192,8 @@ async function dragFrom(target: HTMLElement) {
       Object.defineProperty(event, "view", { value: view });
       element.dispatchEvent(event);
     });
+    if (type === "mousemove" && x === 245) whileMoving?.();
+  }
   // D3 suppresses the click immediately following a drag for one tick.
   await act(() => vi.advanceTimersByTimeAsync(0));
 }
@@ -209,18 +217,23 @@ it("moves a sticky note from the text and empty space until text editing starts"
   const initial = position();
   await dragFrom(text);
   expect(position().x).toBeGreaterThan(initial.x);
+  expect(text.querySelector("[contenteditable=true]")).toBeNull();
   const afterText = position();
   await dragFrom(surface);
   expect(position().x).toBeGreaterThan(afterText.x);
+  expect(text.querySelector("[contenteditable=true]")).toBeNull();
   const afterSurface = position();
   await click(text, "dblclick");
   const editor = text.querySelector<HTMLElement>('[contenteditable="true"]')!;
   expect(editor).not.toBeNull();
   await dragFrom(editor);
   expect(position()).toEqual(afterSurface);
+  await dragFrom(surface);
+  expect(position().x).toBeGreaterThan(afterSurface.x);
+  expect(text.querySelector("[contenteditable=true]")).toBeNull();
 });
 
-it("edits a sticky note on double-click and returns to display mode on blur or Escape", async () => {
+it("edits a sticky note on one click and returns to display mode on blur or Escape", async () => {
   await open(false);
   const workspace = host.querySelector<HTMLElement>(".board-workspace")!;
   const text = workspace.querySelector<HTMLElement>(".board-note-text")!;
@@ -228,9 +241,6 @@ it("edits a sticky note on double-click and returns to display mode on blur or E
   expect(editor()).toBeNull();
   expect(text.tabIndex).toBe(-1);
   await click(text, "click");
-  expect(editor()).toBeNull();
-
-  await click(text, "dblclick");
   expect(editor()).not.toBeNull();
   expect(document.activeElement).toBe(editor());
   await act(async () => {
@@ -259,6 +269,38 @@ it("edits a sticky note on double-click and returns to display mode on blur or E
   );
   expect(editor()).toBeNull();
   expect(document.activeElement).toBe(workspace);
+});
+
+it("keeps a full note selection when the pointer is released outside the editor", async () => {
+  await open(false);
+  const text = host.querySelector<HTMLElement>(".board-note-text")!;
+  await click(text, "click");
+  const editor = text.querySelector<HTMLElement>("[contenteditable=true]")!;
+  const surface = text.closest<HTMLElement>(".board-sticky-editor")!;
+  const selection = document.getSelection()!;
+  await act(async () => {
+    editor.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    selection.selectAllChildren(editor);
+    document.dispatchEvent(new Event("selectionchange"));
+    surface.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    surface.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  });
+  expect(document.activeElement).toBe(editor);
+  expect(selection.toString()).toBe("moving");
+  expect(host.querySelector('[aria-label="Форматирование выделения"]')).not.toBeNull();
+});
+
+it("focuses an empty sticky note as soon as it is placed with a click", async () => {
+  vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
+  await open(false);
+  const tool = host.querySelector<HTMLElement>('[aria-label="Добавить заметку"]')!;
+  const canvas = host.querySelector<HTMLElement>(".board-canvas")!;
+  const options = { bubbles: true, cancelable: true, detail: 1, clientX: 450, clientY: 450 };
+  await act(async () => tool.dispatchEvent(new MouseEvent("click", options)));
+  await act(async () => canvas.dispatchEvent(new MouseEvent("click", options)));
+  const editor = canvas.querySelector(".board-artifact-note.board-artifact-selected [contenteditable=true]");
+  expect(editor?.textContent).toBe("");
+  expect(document.activeElement).toBe(editor);
 });
 
 it("renders attached and free arrows in the read-only slide scene", async () => {
@@ -542,7 +584,7 @@ it("keeps a recovered draft's table editable after saving and restores controls 
   );
 });
 
-it("moves a named table by its title or column header and keeps its actions in the context menu", async () => {
+it("moves an inactive table from a cell and keeps active table drags on the title and header", async () => {
   const position = { x: 140, y: 180 };
   const snapshot = "00000000-0000-4000-8000-000000000001";
   board.document.nodes.push({
@@ -613,11 +655,77 @@ it("moves a named table by its title or column header and keeps its actions in t
     expect(cell.textContent).toBe("1");
     expect(heading.textContent).toBe("Таблица 1");
     expect(heading.closest("header")!.querySelector("button")).toBeNull();
+    const options = { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", detail: 1 };
+    const pointerDown = async () => {
+      const event = new PointerEvent("pointerdown", { ...options, buttons: 1 });
+      await act(async () => {
+        cell.dispatchEvent(event);
+      });
+      return event;
+    };
+    const pressCell = async () => {
+      await pointerDown();
+      await act(async () => {
+        cell.dispatchEvent(new PointerEvent("pointerup", options));
+        cell.dispatchEvent(new MouseEvent("click", options));
+      });
+    };
+    expect((await pointerDown()).defaultPrevented).toBe(false);
+    expect(node.querySelector(".board-artifact-selected")).toBeNull();
+    await dragFrom(cell, () => {
+      expect(node.closest(".board-canvas")?.hasAttribute("data-dragging-nodes")).toBe(true);
+      expect(node.querySelector(".board-artifact-selected")).toBeNull();
+      expect(node.querySelector(".board-resize-handle")).toBeNull();
+      expect(host.querySelector(".table-format-bar")).toBeNull();
+    });
+    const moved = tablePosition();
+    expect(moved.x).toBeGreaterThan(position.x);
+    expect(node.querySelector(".board-artifact-selected")).toBeNull();
+    expect(host.querySelector(".table-format-bar")).toBeNull();
+    await pressCell();
+    expect(node.querySelector(".board-artifact-selected")).not.toBeNull();
+    expect(document.activeElement).not.toBe(cell);
+    expect(host.querySelector(".table-format-bar")).toBeNull();
+    const grid = node.querySelector<HTMLElement>(".sql-table-grid")!;
+    // When the grid replaces a focused cell, the browser can deliver click
+    // to the nearest surviving ancestor instead of the original cell.
+    await pointerDown();
+    await act(async () => {
+      cell.dispatchEvent(new PointerEvent("pointerup", options));
+      grid.dispatchEvent(new MouseEvent("click", options));
+    });
+    const bar = host.querySelector('[aria-label="Форматирование ячейки"]')!;
+    expect(bar.querySelector('[aria-label="Стиль текста"]')).not.toBeNull();
+    expect(bar.querySelector('[aria-label="Выравнивание текста по горизонтали"]')).not.toBeNull();
+    expect(bar.querySelector('[aria-label="Выравнивание текста по вертикали"]')).not.toBeNull();
+    // Simulate keyup going to another tab. The next unmodified press must
+    // not toggle the entire table off when the click reaches XYFlow.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", code: "ShiftLeft", shiftKey: true }));
+    });
+    await pressCell();
+    expect(node.querySelector(".board-artifact-selected")).not.toBeNull();
+    expect(host.querySelector('[aria-label="Форматирование ячейки"]')).toBe(bar);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", code: "ShiftLeft" }));
+    });
     await dragFrom(cell);
-    expect(tablePosition()).toEqual(position);
+    expect(tablePosition()).toEqual(moved);
     expect(node.querySelector(".board-table-drag-handle")).toBeNull();
-    await dragFrom(column);
-    expect(tablePosition().x).toBeGreaterThan(position.x);
+    await act(async () => grid.focus());
+    expect((await pressFocusedKey("Escape")).defaultPrevented).toBe(true);
+    expect(host.querySelector(".table-format-bar")).toBeNull();
+    expect(node.querySelector(".board-artifact-selected")).not.toBeNull();
+    expect(document.activeElement).toBe(grid);
+    expect((await pressFocusedKey("Escape")).defaultPrevented).toBe(true);
+    expect(node.querySelector(".board-artifact-selected")).toBeNull();
+    expect(document.activeElement).toBe(host.querySelector(".board-workspace"));
+    await pressCell();
+    await dragFrom(column, () => {
+      expect(node.querySelector(".board-artifact-selected")).not.toBeNull();
+    });
+    expect(node.querySelector(".board-artifact-selected")).not.toBeNull();
+    expect(tablePosition().x).toBeGreaterThan(moved.x);
     expect(tablePosition().y).toBe(position.y);
     const afterColumnDrag = tablePosition().x;
     await dragFrom(heading);
@@ -628,14 +736,20 @@ it("moves a named table by its title or column header and keeps its actions in t
       probe.flow.nodes!.find((n) => n.id === "table")?.data.visualTable,
     ).toMatchObject({ sort: { columnId: "n", direction: "asc" } });
     await act(async () =>
-      heading.dispatchEvent(
+      probe.flow.onNodesChange!([{ type: "select", id: "table", selected: false }]),
+    );
+    await act(async () => {
+      column.dispatchEvent(new PointerEvent("pointerdown", { ...options, button: 2, buttons: 2 }));
+      column.dispatchEvent(
         new MouseEvent("contextmenu", {
           button: 2,
           bubbles: true,
           cancelable: true,
         }),
-      ),
-    );
+      );
+    });
+    expect(node.querySelector(".board-artifact-selected")).toBeNull();
+    expect(host.querySelector(".table-format-bar")).toBeNull();
     const menu = document.querySelector(
       '[role="menu"][aria-label="Действия с таблицей"]',
     );
@@ -748,8 +862,9 @@ it("shows board work on the tab and blocks editing all cards until release witho
     project.receiveWorkSnapshot({ revision: 2, locks: [] }),
   );
   expect(host.querySelector('[role="tab"] [role="status"]')).toBeNull();
-  await click(text, "dblclick");
-  expect(text.querySelector("[contenteditable=true]")).not.toBeNull();
+  const released = host.querySelector<HTMLElement>('article[aria-label="stationary"] .board-note-text')!;
+  await click(released, "click");
+  expect(released.querySelector("[contenteditable=true]")).not.toBeNull();
 });
 
 it("locks one card without blocking its neighbor or copying and selection", async () => {
@@ -919,13 +1034,14 @@ it("edits a clicked shape with Enter, keeps newlines local and returns focus on 
   await open(false);
   const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
   const shape = canvas.querySelector<HTMLElement>(".board-shape-content")!;
-  const editor = () => shape.querySelector<HTMLTextAreaElement>("textarea");
+  const editor = () => shape.querySelector<HTMLElement>(".board-shape-editor[contenteditable]");
   await click(shape, "click");
-  expect(canvas.querySelector(".board-inspector")).not.toBeNull();
+  expect(canvas.querySelector(".board-inspector")).toBeNull();
+  expect(canvas.querySelector('[aria-label="Форматирование фигуры"]')).not.toBeNull();
   expect(editor()).toBeNull();
   expect(document.activeElement === canvas).toBe(true);
   expect((await pressFocusedKey("Enter")).defaultPrevented).toBe(true);
-  expect(editor()?.value).toBe("Итоги");
+  expect(editor()?.textContent).toBe("Итоги");
   expect(document.activeElement).toBe(editor());
   expect((await pressFocusedKey("Enter")).defaultPrevented).toBe(false);
   expect((await pressFocusedKey("Escape")).defaultPrevented).toBe(true);

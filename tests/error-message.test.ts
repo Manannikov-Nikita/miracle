@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { describeError, type ErrorContext } from "../src/client/error-message";
+import { queryErrorMessage } from "../src/client/components/QueryErrorText";
 import {
   connectionHttpError,
   queryErrorText,
@@ -7,6 +8,19 @@ import {
 } from "../src/server/connectionErrors";
 
 describe("user-facing error descriptions", () => {
+  it("keeps partial rows and JSON-escaped credentials out of stored ClickHouse diagnostics", () => {
+    const connection = {
+      engine: "clickhouse" as const, username: "reader", password: 'test"quoted\\value',
+      url: "https://ch.test",
+    };
+    const message = "Code: 62. DB::Exception: invalid value " + connection.password + "\nline 2";
+    const response = ['["customer"]', '["String"]', '["private row"]', JSON.stringify([message]), ""].join("\r\n");
+    const error = connectionHttpError(connection, 400, response);
+    const stored = queryErrorText(error, connection);
+    expect(error.details).not.toContain("private row");
+    expect(stored).not.toContain("quoted");
+    expect(queryErrorMessage(stored)).toBe("Code: 62. DB::Exception: invalid value [скрыто]\nline 2");
+  });
   const cases: {
     name: string;
     message: string;
@@ -59,7 +73,14 @@ describe("user-facing error descriptions", () => {
       code: "ETIMEDOUT",
       context: "query",
       title: "Сервер не ответил вовремя.",
-      hint: /запрос.*таймаут/,
+      hint: /таймаут запроса.*Перед повтором/,
+    },
+    {
+      name: "ClickHouse readonly profile",
+      message: "ClickHouse HTTP 500: Code: 164. DB::Exception: Cannot execute query in readonly mode. (READONLY)",
+      context: "query",
+      title: "ClickHouse отклонил команду в режиме только для чтения.",
+      hint: /профиль пользователя/,
     },
     {
       name: "Russian CA error",

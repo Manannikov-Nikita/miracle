@@ -46,6 +46,17 @@ function fixture() {
 }
 
 describe("shared metadata store", () => {
+  it("keeps the catalog progress indicator off during autocomplete lookups", async () => {
+    const { request } = fixture();
+    const store = createMetadataStore(request, undefined, "on-demand");
+    const pending = store.loadTables("a", scope);
+    expect(store.getSnapshot("a").background).toBe(false);
+    await pending;
+    const columns = store.loadColumns("a", table);
+    expect(store.getSnapshot("a").background).toBe(false);
+    await columns;
+    store.dispose();
+  });
   it("reads just the active schema until search needs the complete catalog", async () => {
     vi.useFakeTimers();
     const { request, paths } = fixture();
@@ -60,6 +71,7 @@ describe("shared metadata store", () => {
     await vi.runAllTimersAsync();
     expect(paths.some(path => path.includes("/columns"))).toBe(false);
     store.setBackgroundPaused(false);
+    expect(store.getSnapshot("a").background).toBe(true);
     await vi.runAllTimersAsync();
     expect(store.getSnapshot("a").complete).toBe(true);
     expect(store.getTables("a").find(t => t.name === "hidden")?.columns)

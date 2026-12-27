@@ -20,7 +20,7 @@ function defaults(initial?: DateRangeOptions): DateRangeOptions {
       startDate: today(),
       endDate: today(),
       granularity: "day",
-      retries: 2,
+      retries: 0,
     }
   );
 }
@@ -283,8 +283,10 @@ export default function DateBatchDialog({
               disabled={busy}
             />
             <small>
-              Дополнительные попытки для каждой даты, от 0 до 10. Если все
-              попытки неудачны, серия приостановится до вашего решения.
+              Дополнительные попытки для каждой даты, от 0 до 10.{" "}
+              {options.retries > 0
+                ? "Повтор команды может записать данные дважды."
+                : "При ошибке серия приостановится."}
             </small>
           </label>
           {preview.error ? (

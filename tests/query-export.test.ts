@@ -133,6 +133,11 @@ it("honors stricter ClickHouse profile caps on export without relaxing or replay
       res.writeHead(500);
       res.end(`Code: 452. DB::Exception: Setting ${setting} shouldn't be greater than ${maximum}. (SETTING_CONSTRAINT_VIOLATION) (version 25.8)`);
     }
+    if (mode === "partial") {
+      res.writeHead(500);
+      res.write('["x"]\n["UInt8"]\n[1]\n');
+      return res.end(JSON.stringify(["Code: 452. DB::Exception: Setting max_result_rows shouldn't be greater than 2. (SETTING_CONSTRAINT_VIOLATION)"]));
+    }
     if (mode === "relax") return reject("max_result_rows", rows + 1);
     if (mode === "other") return reject("max_execution_time", 1);
     if (mode === "repeat") return reject("max_result_rows", rows - 1);
@@ -161,7 +166,7 @@ it("honors stricter ClickHouse profile caps on export without relaxing or replay
     await expect(run()).rejects.toThrow("Превышен лимит результата");
     expect(attempts).toEqual(constrained);
     expect(existsSync(join(ctx.projectRoot, "exports/overflow.parquet"))).toBe(false);
-    for (mode of ["relax", "other", "repeat"]) {
+    for (mode of ["relax", "other", "repeat", "partial"]) {
       attempts.length = 0;
       await expect(run()).rejects.toMatchObject({ code: "CONNECTION_HTTP" });
       expect(attempts).toEqual(mode === "repeat" ? [[100, 4096], [99, 4096]] : [[100, 4096]]);

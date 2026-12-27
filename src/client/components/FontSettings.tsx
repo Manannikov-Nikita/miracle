@@ -11,6 +11,7 @@ import {
 import { fontStack } from "../board/text-fonts";
 import { canListFonts, listSystemFonts, useSystemFonts } from "../local-fonts";
 import FontSelect from "./FontSelect";
+import TextStyleSettings from "./TextStyleSettings";
 import { Select } from "./Select";
 import { IconButton } from "./UI";
 import { useProjectSettings } from "../project-settings";
@@ -37,7 +38,9 @@ export default function FontSettings({ matches }: { matches?: SettingsFilter }) 
 
   const save = (next: FontPreferences) => setFailed(!saveFonts(next));
   const show = (key: string) => !matches || matches(key) || matches("reset");
-  function row(key: keyof FontPreferences) {
+  const boardStyles = show("boardStyles");
+  const presentationStyles = show("presentationStyles");
+  function row(key: keyof typeof fontOptions) {
     if (!show(key)) return null;
     const [label, sample] = examples[key];
     const value = fonts[key];
@@ -150,6 +153,14 @@ export default function FontSettings({ matches }: { matches?: SettingsFilter }) 
             {row("table")}
           </div>
         </>
+      )}
+      {(boardStyles || presentationStyles) && (
+        <TextStyleSettings
+          fonts={fonts}
+          locked={locked}
+          save={save}
+          searchScope={boardStyles === presentationStyles ? undefined : boardStyles ? "board" : "presentation"}
+        />
       )}
     </div>
   );

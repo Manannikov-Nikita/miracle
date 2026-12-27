@@ -408,7 +408,14 @@ async function trino(
           type: x.type,
         }));
       if (page.data) for (const row of page.data) result.add(columns, row);
-      if (!page.nextUri) break;
+      if (!page.nextUri) {
+        // Some connectors return only an update count, without a result set.
+        if (!columns.length && !page.data?.length && page.updateCount != null) {
+          columns = [{ id: "0", name: "affected_rows", type: "bigint" }];
+          result.add(columns, [page.updateCount]);
+        }
+        break;
+      }
       response = await checked(
         await transport.request(uri!, { headers, signal }),
         c,

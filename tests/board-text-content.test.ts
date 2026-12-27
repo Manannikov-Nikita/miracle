@@ -96,6 +96,27 @@ describe("standalone text content", () => {
     );
   }
 
+  async function openSelectionStyles() {
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[role="toolbar"] button[aria-label="Стиль выделенного текста"]',
+    )!;
+    await act(async () => {
+      trigger.focus();
+      trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    });
+  }
+
+  async function openStyleSubmenu(name: string) {
+    await openSelectionStyles();
+    const sub = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(item => (item.getAttribute("aria-label") ?? item.textContent?.trim()) === name)!;
+    await act(async () => {
+      sub.focus();
+      sub.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    });
+    return sub;
+  }
+
   async function input(
     target: HTMLInputElement | HTMLTextAreaElement,
     value: string,
@@ -139,10 +160,12 @@ describe("standalone text content", () => {
       document.dispatchEvent(new Event("selectionchange"));
     });
     const toolbar = document.querySelector<HTMLElement>('[role="toolbar"]')!;
-    const size = toolbar.querySelector<HTMLInputElement>('input[type="number"]')!;
+    await openStyleSubmenu("Свой размер");
+    const size = document.querySelector<HTMLInputElement>('[aria-label="Свой размер текста"]')!;
     await act(async () => size.focus());
     await input(size, "58");
     await act(async () => size.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor));
     const bold = toolbar.querySelector<HTMLButtonElement>('[aria-label="Жирный шрифт выделения"]')!;
     await act(async () => bold.click());
     expect(current.textRuns).toEqual([{ start: 3, end: 12, fontSize: 58, bold: false }]);
@@ -206,6 +229,23 @@ describe("standalone text content", () => {
     expect(textRuns[0].end).toBe(8);
   });
 
+  it("applies a named size to just the selection and keeps the inherited family", async () => {
+    await render();
+    await edit();
+    const editor = host.querySelector<HTMLElement>(textEditor)!;
+    await act(async () => {
+      document.getSelection()!.setBaseAndExtent(editor.firstChild!, 3, editor.firstChild!, 12);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await openSelectionStyles();
+    const large = document.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="Extra large 48"]')!;
+    await act(async () => large.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor));
+    expect(current.textRuns).toEqual([{ start: 3, end: 12, fontSize: 48 }]);
+    expect(current.textStyle).toEqual(style);
+    expect(document.querySelector(".text-style-trigger")?.textContent).toContain("Extra large");
+  });
+
   it("keeps a backward selection across the font popup, toggles inherited marks and resets only that selection", async () => {
     await render();
     await edit();
@@ -216,16 +256,12 @@ describe("standalone text content", () => {
     });
     const button = (label: string) =>
       document.querySelector<HTMLButtonElement>(`[role="toolbar"] button[aria-label="${label}"]`)!;
-    const family = button("Шрифт выделенного текста");
+    const family = await openStyleSubmenu("Шрифт выделенного текста");
     expect(family.textContent).toContain("Georgia");
-    await act(async () => {
-      family.focus();
-      family.click();
-    });
-    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    const option = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
       .find((item) => item.textContent?.trim() === "Marck Script")!;
     await act(async () => option.click());
-    await vi.waitFor(() => expect(document.activeElement).toBe(family));
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor));
     for (const label of ["Курсив", "Подчёркнутый", "Зачёркнутый"]) {
       await act(async () => button(label).click());
     }
@@ -580,15 +616,19 @@ describe("standalone text content", () => {
     };
     await draw(true);
     const entry = host.querySelector<HTMLElement>("[data-editable-text]")!;
-    await act(async () => { entry.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    await act(async () => { entry.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    if (kind !== "note") {
+      expect(entry.hasAttribute("data-text-editing")).toBe(false);
+      await act(async () => { entry.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    }
     const control = entry.querySelector<HTMLElement>('textarea,[contenteditable="true"]')!;
     expect(document.activeElement).toBe(control);
     if (control instanceof HTMLTextAreaElement) {
       await input(control, "One\nTwo");
       expect(update).toHaveBeenCalledWith("block", { text: "One\nTwo" });
     }
-    if (kind === "note") {
-      expect(control.getAttribute("aria-label")).toBe("Текст заметки");
+    if (kind === "note" || kind === "shape") {
+      expect(control.getAttribute("aria-label")).toBe(kind === "note" ? "Текст заметки" : "Текст фигуры");
       await act(async () => {
         document.getSelection()!.setBaseAndExtent(control.firstChild!, 0, control.firstChild!, 2);
         document.dispatchEvent(new Event("selectionchange"));

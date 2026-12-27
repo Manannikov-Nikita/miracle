@@ -37,6 +37,7 @@ import { resolveRoleColor } from "../../shared/color-roles";
 import { chartSurfaceColors } from "./chart-surface";
 import { presentationColors } from "./presentation-colors";
 import TextBlockSettings from "./TextBlockSettings";
+import { stickyNoteFill } from "./text-format";
 
 const cardHeadingFields = [
   {
@@ -352,15 +353,9 @@ export default function Inspector({
         {node.data.kind === "note" && (
           <ColorField
             label="Фон стикера"
-            value={node.data.color ?? "#f4df88"}
             disabled={!editable}
-            defaultOption={{
-              label: "Авто",
-              selected: !node.data.color,
-              color: "#f4df88",
-              onSelect: () => change({ ...node, data: { ...node.data, color: undefined } }),
-            }}
-            onChange={(color) => change({ ...node, data: { ...node.data, color } })}
+            {...stickyNoteFill(node.data.color, presentation, color =>
+              change({ ...node, data: { ...node.data, color } }))}
           />
         )}
         {markdownBlock && (

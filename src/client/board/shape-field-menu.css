@@ -1,0 +1,81 @@
+.menu-surface.shape-field-menu {
+  z-index: 1551;
+  padding: 7px;
+  box-shadow: 0 5px 18px #0003, 0 1px 3px #0002;
+}
+.shape-field-controls {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+}
+.shape-field-controls > .board-number-with-unit {
+  width: 72px;
+}
+.shape-corner-fields {
+  display: grid;
+  gap: 6px;
+  width: 158px;
+}
+.shape-corner-fields[data-separate] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.shape-field-controls input {
+  width: 100%;
+  height: 30px;
+  padding: 0 29px 0 11px;
+  appearance: textfield;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  background: var(--control-bg);
+  border: 1px solid transparent;
+  border-radius: 7px;
+}
+.shape-corner-fields[data-separate] input {
+  padding: 0 5px;
+  text-align: center;
+}
+.shape-corner-fields[data-separate] label > span {
+  display: none;
+}
+.shape-corner-fields[data-separate] label::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  width: 12px;
+  height: 12px;
+  top: 0;
+  left: 0;
+  border: solid var(--accent);
+  border-width: 2px 0 0 2px;
+  border-radius: 7px 0 0 0;
+}
+.shape-corner-fields[data-separate] label:nth-child(even)::after {
+  left: auto;
+  right: 0;
+  scale: -1 1;
+}
+.shape-corner-fields[data-separate] label:nth-child(n + 3)::after {
+  top: auto;
+  bottom: 0;
+  transform: scaleY(-1);
+}
+.shape-field-controls input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.shape-field-controls button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+}
+.shape-field-controls button:hover {
+  background: var(--hover);
+}
+.shape-field-controls button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent);
+}

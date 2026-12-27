@@ -1,4 +1,4 @@
-import { Check, Function as FunctionIcon } from "@phosphor-icons/react";
+import { CaretDown, Check, Function as FunctionIcon } from "@phosphor-icons/react";
 import { useLayoutEffect, useRef } from "react";
 import type { VisualTableColumn } from "../../shared/visual-table";
 import { columnTypes } from "./sql-column-types";
@@ -11,7 +11,39 @@ type Props = {
   onClose: () => void;
 };
 
-/** The header belongs to AG Grid. Keep the menu outside its clipped viewport. */
+export function ColumnTypeButton({
+  column,
+  open,
+  onOpen,
+}: {
+  column: VisualTableColumn;
+  open: boolean;
+  onOpen: (anchor: HTMLButtonElement) => void;
+}) {
+  const { icon: Icon, label } = columnTypes[column.type];
+  return (
+    <button
+      type="button"
+      className="table-format-type"
+      aria-label={`Тип столбца ${column.name}`}
+      aria-description={label}
+      title={`Тип столбца «${column.name}» · ${label}`}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={(event) => onOpen(event.currentTarget)}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowDown" || open) return;
+        event.preventDefault();
+        onOpen(event.currentTarget);
+      }}
+    >
+      <Icon size={16} aria-hidden="true" />
+      <CaretDown size={10} aria-hidden="true" />
+    </button>
+  );
+}
+
+/** Shared by the formatting toolbar and the new-column buttons. */
 export default function SqlTableColumnTypeMenu({
   column,
   needsNumber,

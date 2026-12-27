@@ -9,6 +9,11 @@ import {
   type VisualTableSpec,
 } from "../src/shared/visual-table";
 import type { TableSpec } from "../src/shared/tableTypes";
+import { visualTableLayout } from "../src/shared/board-table-layout";
+import {
+  minimumColumnWidth,
+  preferredColumnWidth,
+} from "../src/client/board/board-table-column-sizing";
 import SqlTableView from "../src/client/board/SqlTableView";
 import BoardCardMenu from "../src/client/board/BoardCardMenu";
 import { BoardActions } from "../src/client/board/ArtifactNode";
@@ -28,6 +33,7 @@ vi.mock("../src/client/components/DeferredEditor", () => ({
 let host: HTMLDivElement, root: Root, current: VisualTableSpec;
 function Harness({
   editable = true,
+  formattingActive = false,
   onKeyDown,
   initialSpec,
   layout,
@@ -37,6 +43,7 @@ function Harness({
   presentationBackground,
 }: {
   editable?: boolean;
+  formattingActive?: boolean;
   onKeyDown?: () => void;
   initialSpec?: VisualTableSpec;
   layout?: TableSpec;
@@ -55,29 +62,37 @@ function Harness({
     layout,
     onInspectSettings,
     editable,
+    formattingActive,
     allowReaderSort,
     presentationBackground,
     onChange: setTable,
   });
+  const content = card
+    ? createElement(
+        "div",
+        { className: "react-flow__node", tabIndex: 0 },
+        createElement(BoardCardMenu, {
+          id: "table",
+          data: { kind: "table", title: "Каталог", visualTable: table },
+          actions: { ...actions, editable },
+          children: createElement("article", null, view),
+        }),
+      )
+    : view;
   return createElement(
     "div",
     { onKeyDown, className: "board-workspace" },
-    card
-      ? createElement(
-          "div",
-          { className: "react-flow__node", tabIndex: 0 },
-          createElement(BoardCardMenu, {
-            id: "table",
-            data: { kind: "table", title: "Каталог", visualTable: table },
-            actions: { ...actions, editable },
-            children: createElement("article", null, view),
-          }),
-        )
-      : view,
+    createElement("div", { className: "board-canvas" }, content),
   );
 }
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  if (!globalThis.CSS?.escape) {
+    vi.stubGlobal("CSS", {
+      ...globalThis.CSS,
+      escape: (id: string) => id.replace(/[^\w-]/g, (char) => "\\" + char),
+    });
+  }
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -159,6 +174,30 @@ async function openCardSubmenu(label: string, child: string) {
 }
 function openCardColumnTypes() {
   return openCardSubmenu("Добавить столбец", "Текст");
+}
+function showFormattingLayer(grid: Element) {
+  // The type menu closes if its toolbar leaves the canvas. jsdom has no layout.
+  const layer = host.querySelector<HTMLElement>(".table-format-layer")!;
+  vi.spyOn(layer, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 900, 600),
+  );
+  vi.spyOn(grid.querySelector(".sql-table-grid")!, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(100, 100, 600, 300));
+  return layer;
+}
+async function selectManualColumn(
+  column: VisualTableSpec["columns"][number],
+  grid: Element = host,
+) {
+  const layer = showFormattingLayer(grid);
+  const cell = grid.querySelector<HTMLElement>(
+    `.ag-row[row-index="0"] .ag-cell[col-id="${column.id}"]`,
+  )!;
+  await act(async () => cell.click());
+  const trigger = button(`Тип столбца ${column.name}`);
+  expect(layer.style.visibility).not.toBe("hidden");
+  expect(layer.querySelector(".table-format-bar")?.contains(trigger)).toBe(true);
+  return trigger;
 }
 function columnTypeMenu() {
   return vi.waitFor(() => {
@@ -371,7 +410,7 @@ it("deletes a manual column from its header and protects SQL source columns", as
   const initialSpec = sqlSpec();
   initialSpec.columns.unshift({ id: "extra", name: "Скидка", type: "number" });
   await act(async () =>
-    root.render(createElement(Harness, { card: true, initialSpec })),
+    root.render(createElement(Harness, { card: true, formattingActive: true, initialSpec })),
   );
   const header = (id: string) =>
     host.querySelector<HTMLElement>(`.ag-header-cell[col-id="${id}"]`)!;
@@ -505,11 +544,16 @@ it("keeps the click position and the caption draft when header alignment changes
   expect(document.activeElement).toBe(title);
   expect(caption.textContent).toBe("Цена");
 });
-it("restores rename, type and sort controls when a read-only table becomes editable", async () => {
+it("keeps the manual type picker in the formatting toolbar when editing becomes available", async () => {
   const render = (editable: boolean) =>
     act(async () =>
       root.render(
-        createElement(Harness, { card: true, editable, allowReaderSort: true }),
+        createElement(Harness, {
+          card: true,
+          editable,
+          formattingActive: true,
+          allowReaderSort: true,
+        }),
       ),
     );
   await render(false);
@@ -520,18 +564,218 @@ it("restores rename, type and sort controls when a read-only table becomes edita
   await render(true);
   expect(host.querySelector(".ag-root-wrapper")).toBe(grid);
   expect(host.querySelector(".sql-table-column-name")?.tagName).toBe("BUTTON");
-  expect(button(`Тип столбца ${name}`)).toBeDefined();
+  expect(button(`Тип столбца ${name}`)).toBeUndefined();
   expect(button(`Сортировка: ${name}`)).toBeDefined();
+  showFormattingLayer(host);
   await act(async () => button(`Переименовать столбец ${name}`).click());
+  expect(button(`Тип столбца ${name}`).closest(".table-format-bar")).not.toBeNull();
   const input = host.querySelector<HTMLSpanElement>(".table-column-rename")!;
   await act(async () => {
     input.textContent = "Переименован";
     input.blur();
   });
   expect(current.columns[0].name).toBe("Переименован");
+  expect(button("Тип столбца Переименован")).toBeDefined();
   await render(false);
+  expect(host.querySelector(".table-format-bar")).toBeNull();
   expect(host.querySelector(".sql-table-column-name")?.tagName).toBe("SPAN");
   expect(host.querySelector(".sql-table-column-formula")).toBeNull();
+});
+async function hoverTableGrips() {
+  showFormattingLayer(host);
+  const cell = host.querySelector<HTMLElement>(
+    `.ag-row[row-index="0"] .ag-cell[col-id="${current.columns[1].id}"]`,
+  )!;
+  vi.spyOn(host.querySelector(".ag-header")!, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(100, 100, 600, 30));
+  // AG Grid virtualizes the third column in jsdom. Both drag endpoints
+  // must be present, but only rendered headers have screen coordinates.
+  const headers = host.querySelectorAll(".ag-header-cell[col-id]");
+  const mounted = Array.from(headers, header => header.getAttribute("col-id"));
+  expect(mounted).toEqual(expect.arrayContaining(current.columns.slice(0, 2).map(({ id }) => id)));
+  headers.forEach((header) => {
+    const index = current.columns.findIndex(({ id }) => id === header.getAttribute("col-id"));
+    vi.spyOn(header, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(100 + index * 200, 100, 200, 30));
+  });
+  host.querySelectorAll(".ag-row[row-index]").forEach((row) => {
+    const y = 130 + Number(row.getAttribute("row-index")) * 30;
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(100, y, 600, 30));
+  });
+  const viewport = host.querySelector(".ag-grid-viewport");
+  if (viewport) {
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(100, 130, 600, 270),
+    );
+  }
+  await act(async () => {
+    cell.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        pointerType: "mouse",
+        clientX: 400,
+        clientY: 145,
+      }),
+    );
+  });
+}
+function tablePointer(type: string, clientX: number, clientY: number) {
+  return new PointerEvent(type, {
+    bubbles: true, cancelable: true, pointerId: 7, isPrimary: true,
+    pointerType: "mouse", button: 0, buttons: type === "pointerup" ? 0 : 1,
+    clientX, clientY,
+  });
+}
+it("shows the effective alignment on the trigger and keeps Auto selected in its menu", async () => {
+  const initialSpec = createEmptyVisualTable();
+  const [text, number] = initialSpec.columns;
+  initialSpec.rows![0].values = { [text.id]: "Москва", [number.id]: 12 };
+  await act(async () => root.render(createElement(Harness, { initialSpec, formattingActive: true })));
+  showFormattingLayer(host);
+  const select = async (id: string, row = 0) => {
+    const cell = host.querySelector<HTMLElement>(`.ag-row[row-index="${row}"] .ag-cell[col-id="${id}"]`)!;
+    await act(async () => cell.click());
+    const trigger = button("Выравнивание текста по горизонтали");
+    expect(trigger.textContent).not.toContain("Авто");
+    return trigger.getAttribute("aria-description");
+  };
+  expect(await select(text.id)).toBe("Авто · Текст по левому краю");
+  expect(await select(number.id, 1)).toBe("Авто · Текст по центру");
+  expect(await select(number.id)).toBe("Авто · Текст по правому краю");
+  await act(async () => {
+    button("Выравнивание текста по горизонтали").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+  });
+  const selected = document.querySelector('[role="menuitemradio"][aria-checked="true"]');
+  expect(selected?.getAttribute("aria-label")).toBe("Авто");
+  expect(current.formatting).toBeUndefined();
+});
+it("previews only the range outline during a drag and shows the controls on release", async () => {
+  await act(async () => root.render(createElement(Harness, { formattingActive: true })));
+  await hoverTableGrips();
+  const first = host.querySelector<HTMLElement>(
+    `.ag-row[row-index="0"] .ag-cell[col-id="${current.columns[0].id}"]`,
+  )!;
+  const last = host.querySelector<HTMLElement>(
+    `.ag-row[row-index="2"] .ag-cell[col-id="${current.columns[1].id}"]`,
+  )!;
+  const before = current;
+  const drag = () => act(async () => {
+    first.dispatchEvent(tablePointer("pointerdown", 200, 145));
+    last.dispatchEvent(tablePointer("pointermove", 400, 205));
+    await new Promise(requestAnimationFrame);
+  });
+  await drag();
+  const outline = () => host.querySelector<HTMLElement>('.table-format-outline[data-selection="range"]');
+  expect(outline()?.style.width).toBe("400px");
+  expect(outline()?.style.height).toBe("90px");
+  expect(host.querySelector(".table-format-bar")).toBeNull();
+  await act(async () => last.dispatchEvent(tablePointer("pointerup", 400, 205)));
+  expect(outline()).not.toBeNull();
+  expect(host.querySelector('[aria-label="Форматирование диапазона"]')).not.toBeNull();
+  await drag();
+  await act(async () => last.dispatchEvent(tablePointer("pointercancel", 400, 205)));
+  expect(host.querySelector(".table-format-outline")).toBeNull();
+  expect(host.querySelector(".table-format-bar")).toBeNull();
+  expect(current).toBe(before);
+});
+it("formats a backwards rectangular selection in one undo step, then returns to a single cell", async () => {
+  await act(async () => root.render(createElement(Harness, { formattingActive: true })));
+  await hoverTableGrips();
+  const before = current;
+  const cell = (row: number, col: number) => host.querySelector<HTMLElement>(
+    `.ag-row[row-index="${row}"] .ag-cell[col-id="${before.columns[col].id}"]`,
+  )!;
+  await act(async () => {
+    cell(2, 1).dispatchEvent(tablePointer("pointerdown", 400, 205));
+    cell(0, 0).dispatchEvent(tablePointer("pointermove", 200, 145));
+    cell(0, 0).dispatchEvent(tablePointer("pointerup", 200, 145));
+  });
+  expect(host.querySelector('[aria-label="Форматирование диапазона"]')).not.toBeNull();
+  expect(host.querySelector('button[aria-label^="Тип столбца "]')).toBeNull();
+  await act(async () => button("Жирный").click());
+  const expected = before.rows!.slice(0, 3).flatMap(({ id: rowId }) =>
+    before.columns.slice(0, 2).map(({ id: columnId }) => ({
+      target: { kind: "cell", rowId, columnId },
+      style: { bold: true },
+    })),
+  );
+  expect(current.formatting).toHaveLength(expected.length);
+  expect(current.formatting).toEqual(expect.arrayContaining(expected));
+  await act(async () => button("Отменить изменение таблицы").click());
+  expect(current).toEqual(before);
+  const grid = host.querySelector<HTMLElement>(".sql-table-grid")!;
+  await act(async () => {
+    grid.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Escape", bubbles: true, cancelable: true,
+    }));
+  });
+  expect(host.querySelector(".table-format-bar")).toBeNull();
+  expect(document.activeElement).toBe(grid);
+  await act(async () => {
+    const first = cell(0, 0);
+    first.dispatchEvent(tablePointer("pointerdown", 200, 145));
+    first.dispatchEvent(tablePointer("pointerup", 200, 145));
+    first.click();
+  });
+  expect(host.querySelector('[aria-label="Форматирование ячейки"]')).not.toBeNull();
+  expect(button(`Тип столбца ${current.columns[0].name}`)).toBeDefined();
+});
+async function dragTableGrip(axis: "строку" | "столбец") {
+  await hoverTableGrips();
+  const column = axis === "столбец";
+  await act(async () => {
+    button(`Форматировать ${axis}`).dispatchEvent(
+      tablePointer("pointerdown", column ? 400 : 100, column ? 100 : 145),
+    );
+    for (const type of ["pointermove", "pointerup"])
+      document.dispatchEvent(tablePointer(type, column ? 125 : 100, column ? 100 : 185));
+  });
+}
+it("moves a column by its formatting grip without changing its identity", async () => {
+  await act(async () =>
+    root.render(createElement(Harness, { card: true, formattingActive: true })),
+  );
+  const [first, second, third] = current.columns;
+  await dragTableGrip("столбец");
+  expect(current.columns).toEqual([second, first, third]);
+});
+it("resets row moves on sort and keeps the sorted row grip available for formatting", async () => {
+  await act(async () =>
+    root.render(createElement(Harness, { card: true, formattingActive: true })),
+  );
+  const [first, second, ...rest] = current.rows!.map(({ id }) => id);
+  await dragTableGrip("строку");
+  expect(current.rowOrder).toEqual([second, first, ...rest]);
+  await act(async () => button(`Сортировка: ${current.columns[0].name}`).click());
+  expect(current.sort?.direction).toBe("asc");
+  expect(current.rowOrder).toBeUndefined();
+  const sorted = current;
+  await dragTableGrip("строку");
+  expect(current).toBe(sorted);
+  await selectManualColumn(current.columns[0]);
+  await hoverTableGrips();
+  await act(async () => button("Форматировать строку").click());
+  expect(host.querySelector('[aria-label="Форматирование строки"]')).not.toBeNull();
+});
+it("offers the type of the selected column, but never a whole row", async () => {
+  await act(async () =>
+    root.render(createElement(Harness, { card: true, formattingActive: true })),
+  );
+  const [first, second] = current.columns;
+  await selectManualColumn(first);
+  await hoverTableGrips();
+  expect(button(`Тип столбца ${first.name}`)).toBeDefined();
+  await act(async () => button("Форматировать столбец").click());
+  expect(button("Форматировать столбец").getAttribute("aria-pressed")).toBe("true");
+  expect(button(`Тип столбца ${first.name}`)).toBeUndefined();
+  expect(button(`Тип столбца ${second.name}`).closest(".table-format-bar")).not.toBeNull();
+  await act(async () => button("Форматировать строку").click());
+  expect(button("Форматировать строку").getAttribute("aria-pressed")).toBe("true");
+  expect(button("Форматировать столбец").getAttribute("aria-pressed")).toBe("false");
+  expect(host.querySelector('[aria-label="Форматирование строки"]')).not.toBeNull();
+  expect(host.querySelector('button[aria-label^="Тип столбца "]')).toBeNull();
 });
 it("keeps slide column weights and cell nodes intact when selecting and deselecting a table", async () => {
   const initialSpec = createEmptyVisualTable();
@@ -545,6 +789,7 @@ it("keeps slide column weights and cell nodes intact when selecting and deselect
           initialSpec,
           card: true,
           editable,
+          formattingActive: editable,
           presentationBackground: "#ffffff",
           layout: { version: 1, sourceSchema: "slide", wrap: true },
         }),
@@ -571,14 +816,16 @@ it("keeps slide column weights and cell nodes intact when selecting and deselect
     expect(api.getColumn(text.id)?.getFlex()).toBe(3);
     expect(cell.isConnected).toBe(true);
     expect(header.isConnected).toBe(true);
-    expect(header.querySelectorAll(".sql-table-column-action")).toHaveLength(2);
-    expect(header.querySelectorAll("button")).toHaveLength(editable ? 3 : 0);
+    expect(header.querySelectorAll(".sql-table-column-action")).toHaveLength(1);
+    expect(header.querySelectorAll("button")).toHaveLength(editable ? 2 : 0);
     expect(header.querySelectorAll('[aria-hidden="true"]')).toHaveLength(
-      editable ? 0 : 2,
+      editable ? 0 : 1,
     );
     expect(Boolean(button(`Переименовать столбец ${text.name}`))).toBe(
       editable,
     );
+    expect(header.querySelector(".sql-table-column-formula")).toBeNull();
+    if (editable) await selectManualColumn(text);
     expect(Boolean(button(`Тип столбца ${text.name}`))).toBe(editable);
     expect(Boolean(button(`Сортировка: ${text.name}`))).toBe(editable);
     expect(
@@ -617,11 +864,11 @@ it("opens the same inspector from Alt-click and filters and reserves the formula
   expect(host.querySelector('[aria-label="Название столбца"]')).toBeNull();
   expect(host.querySelector('[aria-label="Итог столбца"]')).toBeNull();
 });
-it("deletes the manual row under the pointer and protects SQL source rows", async () => {
+it("offers row deletion only for a selected manual cell and protects SQL source rows", async () => {
   const spec = sqlSpec();
   spec.rows!.push({ id: "second", values: { price: "50" } });
   await act(async () =>
-    root.render(createElement(Harness, { card: true, initialSpec: spec })),
+    root.render(createElement(Harness, { card: true, formattingActive: true, initialSpec: spec })),
   );
   const clickRow = (index: number) =>
     openCardMenu(
@@ -630,7 +877,7 @@ it("deletes the manual row under the pointer and protects SQL source rows", asyn
       )!,
     );
   const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
-  await act(async () => api.setFocusedCell(1, "price"));
+  await act(async () => api.setFocusedCell(2, "price"));
   await clickRow(2);
   await vi.waitFor(() =>
     expect(
@@ -639,14 +886,20 @@ it("deletes the manual row under the pointer and protects SQL source rows", asyn
   );
   await act(async () => menuItem("Удалить выбранную строку")!.click());
   expect(current.rows?.map((row) => row.id)).toEqual(["manual"]);
+  await act(async () => api.setFocusedCell(1, "price"));
   await clickRow(0);
+  // Delayed focus events must not retarget the menu to the editable row.
+  await act(async () => {
+    api.dispatchEvent({ type: "cellFocused", ...api.getFocusedCell()! });
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
   await vi.waitFor(() => {
     expect(menuItem("Фильтры таблицы")).toBeDefined();
     expect(menuItem("Удалить выбранную строку")).toBeUndefined();
   });
   expect(current.rows?.map((row) => row.id)).toEqual(["manual"]);
 });
-it("restores only the formula cell under the pointer and supports undo", async () => {
+it("restores only the selected formula cell and supports undo", async () => {
   const initialSpec = createEmptyVisualTable();
   const [label, subtotal] = initialSpec.columns;
   subtotal.formula = "10 + 5";
@@ -658,7 +911,7 @@ it("restores only the formula cell under the pointer and supports undo", async (
   ];
   initialSpec.edits = edits;
   await act(async () =>
-    root.render(createElement(Harness, { card: true, initialSpec })),
+    root.render(createElement(Harness, { card: true, formattingActive: true, initialSpec })),
   );
   const cell = (index: number, id: string) =>
     host.querySelector<HTMLElement>(
@@ -671,7 +924,7 @@ it("restores only the formula cell under the pointer and supports undo", async (
     true,
   );
   const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
-  await act(async () => api.setFocusedCell(0, subtotal.id));
+  await act(async () => api.setFocusedCell(1, subtotal.id));
   await openCardMenu(cell(1, subtotal.id));
   await vi.waitFor(() => expect(menuItem("Вернуть формулу")).toBeDefined());
   await act(async () => menuItem("Вернуть формулу")!.click());
@@ -769,17 +1022,20 @@ it("keeps insertion controls available in the expanded editor", async () => {
   expect(reopened.isConnected).toBe(false);
   expect(current).toEqual(before);
   const added = await addEmptyColumn("Текст", addColumn);
-  const reopen = button("Тип столбца Столбец 4");
-  expect(reopen.closest('[role="columnheader"]')?.getAttribute("col-id")).toBe(
-    added.id,
-  );
+  const reopen = await selectManualColumn(added);
+  expect(reopen.closest(".board-table-surface-expanded")).not.toBeNull();
+  expect(reopen.getAttribute("aria-expanded")).toBe("false");
   await act(async () => reopen.click());
   await columnTypeMenu();
+  expect(reopen.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(menuItem("Текст"));
   expect(menuItem("Текст")!.getAttribute("role")).toBe("menuitemradio");
   expect(menuItem("Текст")!.getAttribute("aria-checked")).toBe("true");
   await act(async () => menuItem("Число")!.click());
   expect(current.columns[3]).toEqual({ ...added, type: "number" });
   expect(host.querySelector('[role="menu"]')).toBeNull();
+  expect(button(`Тип столбца ${added.name}`).getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(button(`Тип столбца ${added.name}`));
 });
 
 it("leaves empty text and number cells blank and respects a configured placeholder", async () => {
@@ -801,6 +1057,33 @@ it("leaves empty text and number cells blank and respects a configured placehold
   expect(first(number.id)).toBe("");
   expect(first(custom.id)).toBe("Нет данных");
   expect(first((await addEmptyColumn("Число")).id)).toBe("");
+});
+
+it("wraps saved manual text without widening the column unless wrapping is disabled", async ({ onTestFinished }) => {
+  vi.stubGlobal("CanvasRenderingContext2D", class {});
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    measureText: (text: string) => ({ width: text.length * 10 }),
+  } as unknown as CanvasRenderingContext2D);
+  onTestFinished(() => { canvas.mockRestore(); });
+
+  const initialSpec = createEmptyVisualTable();
+  const { id } = initialSpec.columns[0];
+  initialSpec.rows![0].values[id] = "Длинный текст, который не должен раздвигать столбцы";
+  const render = (layout: TableSpec) => act(async () =>
+    root.render(createElement(Harness, { initialSpec, layout })),
+  );
+  const layout = visualTableLayout(initialSpec);
+  await render(layout);
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  const column = () => api.getColumn(id)!;
+  expect(column().getColDef()).toMatchObject({ wrapText: true, autoHeight: true });
+  await vi.waitFor(() =>
+    expect(preferredColumnWidth(column())).toBe(minimumColumnWidth(column())),
+  );
+
+  await render({ ...layout, wrap: false });
+  expect(column().getColDef().wrapText).toBe(false);
+  await vi.waitFor(() => expect(preferredColumnWidth(column())).toBeGreaterThan(300));
 });
 
 it("edits multiline text inside the cell and restores its height on Escape", async () => {
@@ -842,11 +1125,16 @@ it("edits multiline text inside the cell and restores its height on Escape", asy
         bubbles: true,
       }),
     );
+    let lines = 3;
+    Object.defineProperty(editor, "offsetHeight", { get: () => originalHeight * lines });
     enterFormula(input, draft);
-    Object.defineProperty(editor, "offsetHeight", {
-      value: originalHeight * 3,
-    });
+    // input must move the next row even before ResizeObserver delivers.
+    expect(row.rowHeight).toBeGreaterThanOrEqual(originalHeight * lines);
+    expect(api.getDisplayedRowAtIndex(1)?.rowTop).toBe(row.rowHeight);
+    lines = 4;
     measure();
+    expect(row.rowHeight).toBeGreaterThanOrEqual(originalHeight * lines);
+    expect(document.activeElement).toBe(input);
   });
   expect(editor.dataset.text).toBe(draft);
   expect(row.rowHeight).toBeGreaterThan(originalHeight);
@@ -873,6 +1161,36 @@ it("edits multiline text inside the cell and restores its height on Escape", asy
     { rowId: initialSpec.rows![0].id, columnId: id, value: draft },
   ]);
 });
+it("keeps the submitted text visible as the editor closes and rolls back only on failure", async () => {
+  const initialSpec = createEmptyVisualTable();
+  const { id } = initialSpec.columns[0];
+  const original = "До правки";
+  const next = "Длинный текст, который занимает несколько строк внутри одной ячейки";
+  initialSpec.rows![0].values[id] = original;
+  await act(async () => root.render(createElement(Harness, {
+    initialSpec, layout: visualTableLayout(initialSpec),
+  })));
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  const cell = () => host.querySelector<HTMLElement>(
+    `.ag-row[row-index="0"] [col-id="${id}"]`,
+  )!;
+  const refresh = Promise.withResolvers<VisualTableResult>();
+  evaluate.mockReturnValueOnce(refresh.promise);
+  await act(async () => api.startEditingCell({ rowIndex: 0, colKey: id }));
+  await act(async () => {
+    enterFormula(cell().querySelector("textarea")!, next);
+    api.stopEditing();
+    // The grid must see the new value even before React updates the page.
+    expect(api.getDisplayedRowAtIndex(0)?.data.values[id]).toBe(next);
+  });
+  expect(host.querySelector(".sql-table-grid")?.getAttribute("aria-busy")).toBe("true");
+  expect(cell().textContent).toBe(next);
+  expect(initialSpec.rows![0].values[id]).toBe(original);
+  await act(async () => refresh.reject(new Error("Не удалось пересчитать таблицу")));
+  expect(host.querySelector('[role="alert"]')).not.toBeNull();
+  expect(cell().textContent).toBe(original);
+});
+
 it("toggles an empty checkbox with one click and can undo the edit separately", async () => {
   await act(async () => root.render(createElement(Harness)));
   const { id } = await addEmptyColumn("Да / нет");
@@ -944,7 +1262,7 @@ it("undoes and redoes adding a typed column in one step in the expanded table", 
   expect(current).toEqual(typed);
 });
 it("keeps a manually entered value when an incompatible type is selected", async () => {
-  await act(async () => root.render(createElement(Harness)));
+  await act(async () => root.render(createElement(Harness, { formattingActive: true })));
   const added = await addEmptyColumn("Текст");
   const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
   await act(async () => api.setFocusedCell(0, added.id));
@@ -959,7 +1277,8 @@ it("keeps a manually entered value when an incompatible type is selected", async
     { rowId: current.rows![0].id, columnId: added.id, value: "Комментарий" },
   ]);
   const filled = current;
-  await act(async () => button("Тип столбца Столбец 4").click());
+  const trigger = await selectManualColumn(added);
+  await act(async () => trigger.click());
   await act(async () => menuItem("Число")!.click());
   expect(current).toEqual(filled);
   expect(host.querySelector(".sql-table-row-notice")?.textContent).toContain(
@@ -969,11 +1288,14 @@ it("keeps a manually entered value when an incompatible type is selected", async
 it("creates a distinct column name even if the default differs only in case", async () => {
   const initialSpec = createEmptyVisualTable();
   initialSpec.columns[0].name = "СТОЛБЕЦ 4";
-  await act(async () => root.render(createElement(Harness, { initialSpec })));
+  await act(async () =>
+    root.render(createElement(Harness, { initialSpec, formattingActive: true })),
+  );
   await openNewColumnMenu();
   await act(async () => menuItem("Число")!.click());
   expect(current.columns.at(-1)?.name).toBe("Столбец 5");
-  await act(async () => button("Тип столбца Столбец 5").click());
+  const trigger = await selectManualColumn(current.columns.at(-1)!);
+  await act(async () => trigger.click());
   expect((await columnTypeMenu()).getAttribute("aria-label")).toBe(
     "Тип столбца Столбец 5",
   );
@@ -1027,10 +1349,11 @@ it("keeps the expression when a manual column takes a pending formula's name", a
 it.each(["new", "existing"])(
   "commits a formula only on save and undoes it in one step (%s column)",
   async (mode) => {
-    await act(async () => root.render(createElement(Harness)));
+    await act(async () => root.render(createElement(Harness, { formattingActive: true })));
     if (mode === "existing") {
-      await addEmptyColumn("Число");
-      await act(async () => button("Тип столбца Столбец 4").click());
+      const added = await addEmptyColumn("Число");
+      const trigger = await selectManualColumn(added);
+      await act(async () => trigger.click());
       await columnTypeMenu();
     } else await openNewColumnMenu();
     const before = current;
@@ -1062,10 +1385,10 @@ it.each(["new", "existing"])(
       formula,
     });
     expect(button("Формула столбца Столбец 4")).toBeDefined();
+    expect(button("Тип столбца Столбец 4")).toBeUndefined();
     await act(async () => button("Отменить изменение таблицы").click());
     expect(current).toEqual(before);
-    if (mode === "existing")
-      expect(button("Тип столбца Столбец 4")).toBeDefined();
+    if (mode === "existing") await selectManualColumn(current.columns[3]);
   },
 );
 it("saves fractional user resizes as whole pixels in one undo step", async () => {
@@ -1311,13 +1634,18 @@ it("keeps one column editor per board and preserves drafts when switching tables
       createElement(
         "div",
         { className: "board-workspace" },
-        ...tables.map((spec, key) =>
-          createElement(SqlTableView, {
-            key,
-            spec,
-            editable: true,
-            onChange: vi.fn(),
-          }),
+        createElement(
+          "div",
+          { className: "board-canvas" },
+          ...tables.map((spec, key) =>
+            createElement(SqlTableView, {
+              key,
+              spec,
+              editable: true,
+              formattingActive: key === 1,
+              onChange: vi.fn(),
+            }),
+          ),
         ),
       ),
     ),
@@ -1354,11 +1682,8 @@ it("keeps one column editor per board and preserves drafts when switching tables
     host.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!
       .value,
   ).toBe("Черновик первой таблицы");
-  await act(async () =>
-    grids[1]
-      .querySelector<HTMLButtonElement>('[aria-label="Тип столбца Столбец 1"]')!
-      .click(),
-  );
+  const trigger = await selectManualColumn(tables[1].columns[0], grids[1]);
+  await act(async () => trigger.click());
   await columnTypeMenu();
   await act(async () => menuItem("Формула")!.click());
   const editors = host.querySelectorAll(".sql-column-editor");
@@ -1428,17 +1753,36 @@ const sqlSpec = (): VisualTableSpec => ({
   rows: [{ id: "manual", values: { price: "30" } }],
   edits: [],
 });
+it("keeps formula actions in the header for SQL and calculated columns", async () => {
+  const initialSpec = sqlSpec();
+  await act(async () =>
+    root.render(createElement(Harness, { initialSpec, formattingActive: true })),
+  );
+  showFormattingLayer(host);
+  for (const { id, name } of initialSpec.columns) {
+    const cell = host.querySelector<HTMLElement>(
+      `.ag-row[row-index="0"] .ag-cell[col-id="${id}"]`,
+    )!;
+    await act(async () => cell.click());
+    expect(host.querySelector(".table-format-bar")).not.toBeNull();
+    expect(button(`Тип столбца ${name}`)).toBeUndefined();
+    const formula = button(`Формула столбца ${name}`);
+    expect(formula.closest(".ag-header-cell")?.getAttribute("col-id")).toBe(id);
+    expect(formula.textContent).toBe("ƒ");
+  }
+});
 it("adds a manual column from the SQL card menu and keeps it when formula editing is cancelled", async () => {
   const initialSpec = sqlSpec();
   await act(async () =>
-    root.render(createElement(Harness, { card: true, initialSpec })),
+    root.render(createElement(Harness, { card: true, initialSpec, formattingActive: true })),
   );
   await openCardColumnTypes();
   await act(async () => menuItem("Число")!.click());
   const added = current.columns.at(-1)!;
   expect(added).toMatchObject({ type: "number", name: "Столбец 3" });
   expect(current.sourceResultSetId).toBe(initialSpec.sourceResultSetId);
-  await act(async () => button("Тип столбца Столбец 3").click());
+  const trigger = await selectManualColumn(added);
+  await act(async () => trigger.click());
   const menu = await columnTypeMenu();
   const formula = menuItem("Формула")!;
   expect(formula.getAttribute("role")).toBe("menuitem");
@@ -1459,7 +1803,9 @@ it("adds a manual column from the SQL card menu and keeps it when formula editin
   expect(expression.value).toBe("");
   await act(async () => enterFormula(expression, "Цена * 3"));
   await cancelFormula(editor);
-  expect(document.activeElement).toBe(button("Тип столбца Столбец 3"));
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(button("Тип столбца Столбец 3")),
+  );
   expect(current.columns).toEqual([...initialSpec.columns, added]);
   await openCardMenu();
   await act(async () => menuItem("Отменить изменение таблицы")!.click());

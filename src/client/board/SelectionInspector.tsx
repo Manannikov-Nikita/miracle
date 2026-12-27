@@ -59,9 +59,8 @@ export default function SelectionInspector({
       : data.kind === "shape" && data.shape?.fill !== "transparent"
         ? undefined
         : data.kind === "note" ? noteInk(data.color, roles, node.slideId ? canvas : undefined) : canvas;
-    const inherited = data.kind === "shape"
-      ? !data.shape?.textColor
-      : !data.textStyle?.textColor && !data.textRuns?.some((run) => run.textColor);
+    const inherited = !(data.kind === "shape" ? data.shape?.textColor : data.textStyle?.textColor) &&
+      !data.textRuns?.some((run) => run.textColor);
     return [{ kind: data.kind, value, automatic, inherited }];
   });
   const textInk = commonValues(texts).automatic;

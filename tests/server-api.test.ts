@@ -105,7 +105,7 @@ it("rejects unauthenticated reads, CSRF and cross-origin writes", async () => {
     ).statusCode,
   ).toBe(403);
 });
-it("rejects malicious SQL before execution, saves queries optimistically and persists real results", async () => {
+it("rejects multiple statements, saves queries optimistically and persists real results", async () => {
   const c = await request("POST", "/api/connections", {
     name: "CH",
     engine: "clickhouse",
@@ -154,6 +154,22 @@ it("rejects malicious SQL before execution, saves queries optimistically and per
     (await request("GET", "/api/result-sets/" + resultId + "/chart"))
       .statusCode,
   ).toBe(200);
+});
+it("accepts a write and records success without a result table", async () => {
+  const { source } = (await request("GET", "/api/result-sets/" + resultId)).json();
+  const run = await request("POST", "/api/query-runs", {
+    connectionId: source.connectionId,
+    sql: "INSERT INTO demo.sales SELECT * FROM demo.sales WHERE 0",
+  });
+  expect(run.statusCode).toBe(202);
+  let state = run.json();
+  for (let i = 0; i < 100 && state.status === "running"; i++) {
+    await new Promise((r) => setTimeout(r, 40));
+    state = (await request("GET", "/api/query-runs/" + state.id)).json();
+  }
+  expect(state.status, JSON.stringify(state)).toBe("completed");
+  expect((await request("GET", "/api/result-sets/" + state.resultSetId)).json())
+    .toMatchObject({ columns: [], rowCount: 0 });
 });
 it("validates graph and result references, rejects stale revisions, retains referenced snapshots", async () => {
   const source = (await request("GET", "/api/result-sets/" + resultId)).json()

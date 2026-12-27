@@ -1,5 +1,6 @@
 import {
-  Fragment,
+  memo,
+  type ReactElement,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -33,7 +34,7 @@ import {
 import { createMetadataStore } from "./metadata-store";
 import { workspaceStorageId } from "./workspace-storage";
 import { closedDocuments, type ClosedDocument } from "./closed-documents";
-import { Brand, ErrorBox, Spinner, Toasts } from "./components/UI";
+import { Brand, ErrorBox, Spinner, Toasts, type ToastItem } from "./components/UI";
 import { deferredDocument } from "./components/DeferredContent";
 import { prepareSqlEditor } from "./components/DeferredEditor";
 import Connections from "./components/Connections";
@@ -153,6 +154,50 @@ function usePaneHosts() {
   return { hosts, refs };
 }
 
+function tabHost() {
+  const node = document.createElement("span");
+  node.className = "sql-tab-host";
+  return node;
+}
+
+const TabSlot = memo(function TabSlot({ host }: { host: HTMLElement }) {
+  return <span className="sql-tab-host" ref={node => {
+    if (node && host.parentNode !== node) node.appendChild(host);
+  }} />;
+});
+
+// Different panes can own the same strip as selection changes. Keep the order
+// with the entire group and append newly seen keys after its surviving tabs.
+function OrderedTabs({ panes, history, tabs }: {
+  panes: Pane[];
+  history: Map<Pane, Map<string, number>>;
+  tabs: ReactElement[];
+}) {
+  const previous = history.get(panes[0]);
+  // Header updates for dirty state, query progress and focus do not change
+  // tab order. Place existing tabs directly at their saved positions.
+  let ordered = tabs;
+  let positions = previous;
+  if (previous) {
+    ordered = new Array<ReactElement>(previous.size);
+    for (const tab of tabs) {
+      const index = previous.get(tab.key!);
+      if (index === undefined) ordered.push(tab);
+      else ordered[index] = tab;
+    }
+    // Closed tabs leave holes. Compact only when some keys disappeared.
+    if (ordered.length !== tabs.length) {
+      ordered = ordered.filter(Boolean);
+      positions = undefined;
+    } else if (tabs.length !== previous.size) positions = undefined;
+  }
+  useLayoutEffect(() => {
+    const next = positions ?? new Map(ordered.map((tab, index) => [tab.key!, index]));
+    for (const pane of panes) if (history.get(pane) !== next) history.set(pane, next);
+  });
+  return ordered;
+}
+
 type WorkspaceFileTarget =
   | SqlExplorerTarget
   | { canvas: BoardKind; id: string }
@@ -214,14 +259,18 @@ export default function App() {
     setSqlCounts(next);
   }, []);
   const documentHosts = editorPanes.map(pane => hosts[pane] ?? null);
-  const [tabHosts] = useState(() => {
-    const host = () => {
-      const node = document.createElement("span");
-      node.className = "sql-tab-host";
-      return node;
-    };
-    return sqlColumnValues(host);
-  });
+  const tabHistory = useMemo(() => new Map<Pane, Map<string, number>>(), [workspaceId]);
+  const [tabHosts] = useState(() => sqlColumnValues(tabHost));
+  const [tabSlots, setTabSlots] = useState(() => sqlColumnValues(() => new Map<string, HTMLElement>()));
+  const reportTabIds = useCallback((column: EditorGroup, ids: string[]) => {
+    setTabSlots(previous => {
+      const current = previous[column];
+      if (current.size === ids.length && ids.every(id => current.has(id))) return previous;
+      const next: typeof previous = [...previous];
+      next[column] = new Map(ids.map(id => [id, current.get(id) ?? tabHost()]));
+      return next;
+    });
+  }, []);
   const remote = useJupyterFileTabs(workspaceId, jupyter.connection);
   const [activeRemote, setActiveRemote] = useState(() => sqlColumnValues<string | null>(() => null));
   const [terminals, setTerminals] = useState<{ id: string; name: string; column: EditorGroup }[]>([]);
@@ -667,14 +716,22 @@ export default function App() {
   const maximizedEditor = useRef<{ view: PaneView; previous: PaneView } | null>(
     null,
   );
-  const [toasts, setToasts] = useState<
-    { id: number; message: string; tone: string }[]
-  >([]);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const dismissQueryError = useCallback((tabId: string) => {
+    setToasts((items) => items.some(item => item.queryTabId === tabId)
+      ? items.filter(item => item.queryTabId !== tabId)
+      : items);
+  }, []);
   const notify = useCallback(
-    (message: string, tone: "error" | "success" | "info" = "info") => {
+    (
+      message: string,
+      tone: "error" | "success" | "info" = "info",
+      context?: ToastItem["context"],
+      queryTabId?: string,
+    ) => {
       const id = Date.now() + Math.random();
-      setToasts((s) => [...s.slice(-3), { id, message, tone }]);
+      setToasts((s) => [...s.slice(-3), { id, message, tone, context, queryTabId }]);
       const timer = setTimeout(
         () => {
           setToasts((s) => s.filter((t) => t.id !== id));
@@ -720,6 +777,7 @@ export default function App() {
     }
     if (next !== workspaceId) {
       setActiveRemote(sqlColumnValues(() => null));
+      setTabSlots(sqlColumnValues(() => new Map()));
       latestSqlCounts.current = sqlColumnValues(() => null);
       setSqlCounts(latestSqlCounts.current);
       setCreateQueryRequest(undefined);
@@ -1770,13 +1828,13 @@ export default function App() {
 
   function columnTabs(pane: Pane) {
     const tabs = panesInTabGroup(paneView, pane);
-    return tabs.map((tab) => {
+    const headers = tabs.flatMap((tab) => {
       if (isCanvasSlot(tab))
         return canvases.layout.tabs
           .filter((doc) => doc.slot === tab)
           .map((doc) => (
             <WorkspaceCanvasTab
-              key={doc.id}
+              key={"canvas:" + doc.id}
               boardId={doc.id}
               onError={(message) => notify(message, "error")}
               canvasKind={doc.kind}
@@ -1804,7 +1862,7 @@ export default function App() {
           ));
       if (isChatPane(tab))
         return agents.tabs.filter(item => item.slot === tab).map(item => (
-          <WorkspaceFileTab key={item.key} chat chatId={item.chatId} path={agents.title(item)}
+          <WorkspaceFileTab key={"chat:" + item.key} chat chatId={item.chatId} path={agents.title(item)}
             chatStatus={agents.status(item)}
             name={agents.title(item)} dirty={false}
             active={pane === tab && agents.selected[tab] === item.key}
@@ -1829,27 +1887,20 @@ export default function App() {
         );
         event.dataTransfer.effectAllowed = "move";
       }
-      return (
-        <Fragment key={tab}>
-          <span
-            className="sql-tab-host"
-            ref={(node) => {
-              if (node && tabHosts[column].parentNode !== node)
-                node.appendChild(tabHosts[column]);
-            }}
-          />
-          {terminals.filter(item => item.column === column).map(item => (
-            <WorkspaceFileTab key={item.id} path={item.name} name={item.name} terminal dirty={false}
+      return [
+          ...Array.from(tabSlots[column], ([id, host]) => <TabSlot key={"editor:" + id} host={host} />),
+          ...terminals.filter(item => item.column === column).map(item => (
+            <WorkspaceFileTab key={"terminal:" + item.id} path={item.name} name={item.name} terminal dirty={false}
               active={pane === tab && selectedTerminal[column] === item.id}
               onSelect={() => activateTerminal(column, item.id)}
               onClose={() => closeTerminal(column, item.id)}
               onDragStart={event => dragFile(event, item.id, "terminal")} />
-          ))}
-          {notebookTabs
+          )),
+          ...notebookTabs
             .filter((item) => item.column === column)
             .map((item) => (
               <WorkspaceFileTab
-                key={item.key}
+                key={"notebook:" + item.key}
                 notebook
                 notebookStatus={item.status}
                 path={item.path}
@@ -1866,13 +1917,13 @@ export default function App() {
                 onClose={() => void closeNotebook(item.id)}
                 onDragStart={(event) => dragFile(event, item.id, "notebook")}
               />
-            ))}
-          {remote.tabs
+            )),
+          ...remote.tabs
             .filter((item) => item.column === column)
             .map((item) => (
               <WorkspaceFileTab
                 work={item.work}
-                key={item.id}
+                key={"remote:" + item.windowKey}
                 path={item.path}
                 name={item.path.split("/").pop() || item.path}
                 dirty={item.dirty}
@@ -1881,10 +1932,14 @@ export default function App() {
                 onClose={() => void closeRemoteFile(item.id, column, true)}
                 onDragStart={(event) => dragFile(event, item.id, "remote")}
               />
-            ))}
-        </Fragment>
-      );
+            )),
+      ];
     });
+    const editor = tabs.find(isEditorPane);
+    return <>
+      <OrderedTabs panes={tabs} history={tabHistory} tabs={headers} />
+      {editor && <TabSlot key={"new:" + editor} host={tabHosts[editorIndex(editor)]} />}
+    </>;
   }
   function renderCanvas(
     slot: CanvasSlot,
@@ -2351,8 +2406,8 @@ export default function App() {
                       return openSearchFile(target, true, signal);
                     },
                     create: kind => createInColumn(kind, launcher?.pane ?? "sql", launcher?.trigger),
-                    onFileCreated: projectFilesChanged,
                   } : undefined}
+                  onFileCreated={projectFilesChanged}
                   onNavigate={() => setExplorerDrawer(false)}
                   notebookContext={notebookContext}
                   onOpenNotebook={async (navigation, append) => {
@@ -2460,6 +2515,8 @@ export default function App() {
                                   columns={{
                                     hosts: editorPanes.map(slot => sqlHosts[slot] ?? null),
                                     tabHosts,
+                                    tabSlots,
+                                    onTabIdsChange: reportTabIds,
                                     hiddenTabHeaders: closingSqlHeaders.filter((entry) => entry.workspaceId === workspaceId),
                                     onDocumentCountChange: reportSqlCount,
                                     onSelectFile: (group) =>
@@ -2482,6 +2539,7 @@ export default function App() {
                                   metadata={metadata}
                                   sourceToOpen={sourceToOpen}
                                   onExplorerEditorChange={registerSqlExplorer}
+                                  onQueryVisible={dismissQueryError}
                                   fileWikiLinks={(path, column) => fileWikiLinks({
                                     scope: "project", path, connectionId: jupyter.connection?.id,
                                   }, column)}

@@ -15,8 +15,9 @@ import {
 } from "../../shared/presentation";
 import {
   isRectangularShape,
-  rectangleCornerRadius,
+  rectangleCornerRadii,
   resolveShape,
+  type ShapeCornerRadii,
 } from "../../shared/shapes";
 import { textSegments } from "../../shared/text-runs";
 import { isLocalFont, resolveTextStyle, type TextFont, type TextStyleRun } from "../../shared/text-style";
@@ -30,6 +31,10 @@ import type {
   ResultSet,
 } from "../../shared/types";
 import type { TableViewColumn } from "../../shared/tableTypes";
+import {
+  createTableFormatLookup,
+  type TableFormatStyle,
+} from "../../shared/visual-table-format";
 import { tableCellDisplay } from "./table-cell-display";
 import { api } from "../api";
 import { readFonts } from "../font-preferences";
@@ -85,6 +90,35 @@ const box = (node: BoardNode) => ({
   h: (node.height ?? 300) / units,
   objectName: node.data.title || node.id,
 });
+
+function officeRectangle(
+  w: number,
+  h: number,
+  radius: number | ShapeCornerRadii,
+): Pick<pptxgen.ShapeProps, "rectRadius" | "points"> {
+  const { topLeft: tl, topRight: tr, bottomRight: br, bottomLeft: bl } =
+    rectangleCornerRadii(w, h, radius);
+  if (tl === tr && tl === br && tl === bl) return { rectRadius: tl };
+
+  // DrawingML arcs start at the current point and sweep clockwise.
+  const points: NonNullable<pptxgen.ShapeProps["points"]> = [{ x: tl, y: 0 }];
+  function arc(x: number, y: number, r: number, stAng: number) {
+    if (r > 0) points.push({
+      x, y, curve: { type: "arc", hR: r, wR: r, stAng, swAng: 90 },
+    });
+  }
+  points.push({ x: w - tr, y: 0 });
+  arc(w, tr, tr, 270);
+  points.push({ x: w, y: h - br });
+  arc(w - br, h, br, 0);
+  points.push({ x: bl, y: h });
+  arc(0, h - bl, bl, 90);
+  points.push({ x: 0, y: tl });
+  arc(tl, 0, tl, 180);
+  points.push({ close: true });
+  return { points };
+}
+
 // A PowerPoint text run names one installed face; CSS fallback lists and web fonts
 // do not travel with the file. Use common Office faces for the five base roles.
 const officeFonts = {
@@ -104,10 +138,37 @@ const officeFonts = {
 } as const;
 
 function officeFont(family?: TextFont, size?: number) {
+  // A local cell rule can override just one of the inherited font properties.
   return {
-    fontFace: family ? (isLocalFont(family) ? fontLabel(family) : officeFonts[family]) : undefined,
-    fontSize: size === undefined ? undefined : (size * 72) / units,
+    ...(family && { fontFace: isLocalFont(family) ? fontLabel(family) : officeFonts[family] }),
+    ...(size !== undefined && { fontSize: (size * 72) / units }),
   };
+}
+
+function officeCellFormat(
+  style?: TableFormatStyle,
+): pptxgen.TableCellProps | undefined {
+  if (!style) return;
+  const color =
+    style.textColor ?? (style.background && presentationColors(style.background).text);
+  return {
+    ...(style.background && { fill: { color: hex(style.background) } }),
+    ...(color && { color: hex(color) }),
+    ...(style.textAlign && { align: style.textAlign }),
+    ...(style.verticalAlign && { valign: style.verticalAlign }),
+    ...officeFont(style.fontFamily, style.fontSize),
+    ...(style.bold !== undefined && { bold: style.bold }),
+    ...(style.italic && { italic: true }),
+    ...(style.underline && { underline: { style: "sng" as const } }),
+  };
+}
+
+function officeRowHeight(fontSize?: number, styles?: TableFormatStyle[]) {
+  let height = tableTextHeight(fontSize, 28);
+  for (const style of styles ?? []) {
+    if (style.fontSize) height = tableTextHeight(style.fontSize, height);
+  }
+  return height;
 }
 
 function textOptions(
@@ -448,8 +509,16 @@ async function addDataset(
     : undefined;
   const grid = savedBoardSqlTable(data, result, data.kind === "result");
   if (!grid && !result) throw new Error("Нет данных таблицы.");
+  // Pivoted and grouped views have their own rows, unrelated to sheet ids.
+  const formatting =
+    data.view === "chart" || data.table?.pivot || data.table?.reshape || data.table?.nesting
+      ? undefined
+      : grid?.formatting;
+  const formatCell = formatting && createTableFormatLookup(formatting);
   const read = grid
-    ? acquireVisualTableSnapshot(grid)
+    ? acquireVisualTableSnapshot(grid, {
+        includeRowIds: formatting?.some(({ target }) => "rowId" in target),
+      })
     : acquireTableSnapshot(result!.id);
   const snapshot = await read.promise.finally(() => read.release());
   const table = chartTableData(
@@ -717,7 +786,10 @@ async function addDataset(
     appearance?.rowFontFamily ?? tableFont,
     appearance?.rowFontSize,
   );
-  const header: pptxgen.TableRow = table.columns.map((col) => ({
+  const headerFormats = formatCell && table.columns.map(({ id }) =>
+    formatCell({ kind: "headerCell", columnId: id }),
+  );
+  const header: pptxgen.TableRow = table.columns.map((col, index) => ({
     text: col.name,
     options: {
       ...headerFont,
@@ -725,46 +797,64 @@ async function addDataset(
       bold: true,
       fill: { color: hex(headerBackground) },
       color: hex(ink.header ?? colors?.muted ?? "#182033"),
+      ...officeCellFormat(headerFormats?.[index]),
     },
   }));
   // A board table scrolls within its card. Export the rows visible at the initial scroll position.
   const cardHeight = (node.height ?? 300) - padding.top - padding.bottom;
   const headerHeight = Math.min(
     cardHeight,
-    tableTextHeight(appearance?.headerFontSize, 28),
+    officeRowHeight(appearance?.headerFontSize, headerFormats),
   );
-  const rowHeight = tableTextHeight(appearance?.rowFontSize, 28);
   // Keep the full filtered ranges for the scale even when exporting a slide slice.
   const offset = data.slideTable?.offset ?? 0;
-  const rowCount = Math.min(
-    Math.floor((cardHeight - headerHeight) / rowHeight),
-    data.slideTable?.limit ?? table.rows.length,
+  const end = Math.min(
+    table.rows.length,
+    offset + (data.slideTable?.limit ?? table.rows.length),
   );
   const stripe = appearance?.striped
     ? (appearance.alternateBackground ??
       mixTableColors(rowBackground, rowColor, 0.08))
     : undefined;
-  const rows = table.rows.slice(offset, offset + rowCount).map((row, index) => {
-    const fill = index % 2 === 1 && stripe ? stripe : rowBackground;
-    return row.map((cell, i) => {
-      const column = table.columns[i];
-      const tint = tableScaleTint(cell, column.options, table.ranges[column.id]);
-      const color = tint ? mixTableColors(fill, tint.color, tint.amount) : fill;
-      return {
-        text: tableCellDisplay(cell, column).text,
-        options: {
-          ...rowFont,
-          ...(index % 2 === 1 && ink.alternate && { color: hex(ink.alternate) }),
-          align: column.options.align ?? appearance?.rowAlign,
-          fill: appearance || tint ? { color: hex(color) } : undefined,
-        },
-      };
-    });
-  });
-  const renderedRowHeight =
+  const rows: pptxgen.TableRow[] = [];
+  const heights: number[] = [];
+  const columnFormats = formatCell && !snapshot.rowIds
+    ? table.columns.map(({ id }) => formatCell({ kind: "column", columnId: id }))
+    : undefined;
+  let contentHeight = headerHeight;
+  for (let index = offset; index < end; index++) {
+    const rowId = snapshot.rowIds?.[index];
+    const formats = formatCell && rowId !== undefined
+      ? table.columns.map(({ id }) => formatCell({ kind: "cell", columnId: id, rowId }))
+      : columnFormats;
+    const height = officeRowHeight(appearance?.rowFontSize, formats);
+    if (contentHeight + height > cardHeight) break;
+    contentHeight += height;
+    heights.push(height);
+    const alternate = (index - offset) % 2 === 1;
+    const fill = alternate && stripe ? stripe : rowBackground;
+    rows.push(
+      table.rows[index].map((cell, i) => {
+        const column = table.columns[i];
+        const tint = tableScaleTint(cell, column.options, table.ranges[column.id]);
+        const color = tint ? mixTableColors(fill, tint.color, tint.amount) : fill;
+        return {
+          text: tableCellDisplay(cell, column).text,
+          options: {
+            ...rowFont,
+            ...(alternate && ink.alternate && { color: hex(ink.alternate) }),
+            align: column.options.align ?? appearance?.rowAlign,
+            fill: appearance || tint ? { color: hex(color) } : undefined,
+            ...officeCellFormat(formats?.[i]),
+          },
+        };
+      }),
+    );
+  }
+  const extraHeight =
     data.tableFillHeight && rows.length
-      ? (cardHeight - headerHeight) / rows.length
-      : rowHeight;
+      ? (cardHeight - contentHeight) / rows.length
+      : 0;
   const widths = table.columns.map((c) => c.options.width ?? 120);
   const total = widths.reduce((a, b) => a + b, 0);
   const line = { color: hex(colors?.grid ?? "#CFD8E3"), pt: 0.5 };
@@ -776,10 +866,10 @@ async function addDataset(
     x: bounds.x + padding.left / units,
     y: bounds.y + padding.top / units,
     w: tableWidth,
-    h: (headerHeight + rows.length * renderedRowHeight) / units,
+    h: (contentHeight + rows.length * extraHeight) / units,
     colW: widths.map((w) => (tableWidth * w) / total),
     autoPage: false,
-    rowH: [headerHeight / units, ...rows.map(() => renderedRowHeight / units)],
+    rowH: [headerHeight / units, ...heights.map((height) => (height + extraHeight) / units)],
     margin: 0.02,
     fontSize: 8,
     color: hex(rowColor),
@@ -819,6 +909,22 @@ async function buildPowerPointDeck(board: Board) {
       const { data } = node,
         bounds = box(node);
       const surface = surfaces.get(node.id) ?? source.background;
+      function addText(style: ReturnType<typeof resolveTextStyle>, options: pptxgen.TextPropsOptions) {
+        const text = data.text ?? "";
+        const formatted = data.textRuns?.length
+          ? powerPointTextRuns(text, data.textRuns, style)
+          : undefined;
+        const runs = formatted?.length ? formatted : undefined;
+        if (runs) richSlides.add(slideIndex + 1);
+        slide.addText(runs ?? text, {
+          ...bounds,
+          ...textOptions(style),
+          // PptxGenJS inherits box flags even when a run explicitly clears
+          // them. Rich text already resolves the defaults for each run.
+          ...(runs && { bold: undefined, italic: undefined, underline: undefined }),
+          ...options,
+        });
+      }
       try {
         if (data.kind === "image") await addImage(slide, node);
         else if (data.view === "custom")
@@ -889,11 +995,15 @@ async function buildPowerPointDeck(board: Board) {
               line: "line",
             } as const;
             const type = types[shape.type];
-            const rectRadius = isRectangularShape(shape.type)
-              ? rectangleCornerRadius(bounds.w, bounds.h, shape.cornerRadius)
+            const rectangle = isRectangularShape(shape.type)
+              ? officeRectangle(bounds.w, bounds.h, shape.cornerRadius)
               : undefined;
-            slide.addShape(deck.ShapeType[rectRadius ? "roundRect" : type], {
-              rectRadius,
+            // PptxGenJS 4.0.1 supports custGeom but omits it from SHAPE_NAME.
+            const geometry = rectangle?.points
+              ? ("custGeom" as pptxgen.SHAPE_NAME)
+              : deck.ShapeType[rectangle?.rectRadius ? "roundRect" : type];
+            slide.addShape(geometry, {
+              ...rectangle,
               ...bounds,
               rotate: shape.rotation,
               line,
@@ -905,12 +1015,7 @@ async function buildPowerPointDeck(board: Board) {
                       transparency: (1 - shape.opacity) * 100,
                     },
             });
-            if (data.text)
-              slide.addText(data.text, {
-                ...bounds,
-                ...textOptions(shape),
-                rotate: shape.rotation,
-              });
+            if (data.text) addText(shape, { rotate: shape.rotation });
           }
         } else {
           const style = resolveTextStyle({
@@ -920,23 +1025,7 @@ async function buildPowerPointDeck(board: Board) {
               data.textStyle?.fontFamily ??
               (data.kind === "text" ? fonts.text : undefined),
           });
-          const text = data.text ?? "";
-          const formatted =
-            (data.kind === "text" || data.kind === "note") && data.textRuns?.length
-              ? powerPointTextRuns(text, data.textRuns, style)
-              : undefined;
-          const runs = formatted?.length ? formatted : undefined;
-          if (runs) richSlides.add(slideIndex + 1);
-          slide.addText(runs ?? text, {
-            ...bounds,
-            ...textOptions(style),
-            // PptxGenJS inherits box flags even when a run explicitly clears
-            // them. Rich text already resolves the defaults for each run.
-            ...(runs && {
-              bold: undefined,
-              italic: undefined,
-              underline: undefined,
-            }),
+          addText(style, {
             ...(data.kind === "note" && {
               fill: { color: hex(data.color ?? "#fff2ad") },
             }),
