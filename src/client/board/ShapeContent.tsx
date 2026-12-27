@@ -1,18 +1,14 @@
-import {
-  useLayoutEffect,
-  useRef,
-  type CSSProperties,
-  type SVGAttributes,
-  type SyntheticEvent,
-} from "react";
+import { useMemo, useRef, type SVGAttributes } from "react";
+import TextBlockContent, { type TextFormatTarget, type TextEdit } from "./TextBlockContent";
+import TextFormatBar from "./TextFormatBar";
+import ShapeFormatControls from "./ShapeFormatControls";
 import {
   isRectangularShape,
-  rectangleCornerRadius,
+  rectangleCornerRadii,
   resolveShape,
   type ShapeKind,
   type ShapeSpec,
 } from "../../shared/shapes";
-import { fontStack } from "./text-fonts";
 import { useBoardFont } from "../font-preferences";
 import "./shapes.css";
 import LineShapeContent from "./LineShapeContent";
@@ -29,6 +25,7 @@ function Geometry({
     return <line x1="5" y1="50" x2="95" y2="50" {...appearance} />;
   if (type === "ellipse")
     return <ellipse cx="50" cy="50" rx="50" ry="50" {...appearance} />;
+  if (appearance.d) return <path {...appearance} />;
   if (isRectangularShape(type))
     return <rect width="100" height="100" {...appearance} />;
   return <polygon points={polygonPoints(type)} {...appearance} />;
@@ -64,16 +61,67 @@ export function ShapeGlyph({
   );
 }
 
-function clipPath(type: ShapeKind, cornerRadius: number) {
+// Fit whole periods between the midpoints of adjacent corners, including
+// half of each circular arc. One closed stroke keeps the miter at every turn.
+function rectangleDashes(
+  width: number, height: number, radii: number[],
+  { strokeStyle, strokeWidth }: Required<ShapeSpec>,
+) {
+  if (strokeStyle === "solid" || !strokeWidth || !width || !height) return;
+  const dotted = strokeStyle === "dotted";
+  const period = strokeWidth * (dotted ? 2.5 : 6);
+  const sides = [width, height, width, height].map((length, i) => {
+    const corners = radii[i] + radii[(i + 1) % 4];
+    const span = length - corners + corners * Math.PI / 4;
+    // Bound the SVG attribute size for hairlines on very large boards.
+    const count = Math.max(1, Math.min(1024, Math.round(span / period)));
+    const step = span / count;
+    const half = dotted ? 0 : step / 3;
+    return { count, half, gap: step - 2 * half };
+  });
+  return {
+    strokeDasharray: sides.map(({ count, half, gap }, i) => {
+      const corner = sides[(i + 3) % 4].half + half;
+      return `${corner} ${gap}` + ` ${2 * half} ${gap}`.repeat(count - 1);
+    }).join(" "),
+    // SVG starts at the end of the top-left arc, not its midpoint.
+    strokeDashoffset: sides[3].half + radii[0] * Math.PI / 4,
+  };
+}
+
+function rectangleOutline(width: number, height: number, spec: Required<ShapeSpec>) {
+  const { cornerRadius, strokeWidth } = spec;
+  const radii = rectangleCornerRadii(width, height, cornerRadius);
+  const outer = [radii.topLeft, radii.topRight, radii.bottomRight, radii.bottomLeft];
+  const uniform = outer.every(radius => radius === outer[0]);
+  const corners = (uniform ? [outer[0]] : outer).map(radius => `${radius}px`).join(" ");
+  const half = strokeWidth / 2;
+  const centerline = outer.map(radius => Math.max(0, radius - half));
+  const [tl, tr, br, bl] = centerline;
+  const w = Math.max(0, width - strokeWidth);
+  const h = Math.max(0, height - strokeWidth);
+  const arc = (radius: number, x: number, y: number) =>
+    radius ? ` A${radius} ${radius} 0 0 1 ${x} ${y}` : "";
+  return {
+    silhouette: `inset(0 round ${corners})`,
+    dashes: rectangleDashes(w, h, centerline, spec),
+    // Clip square miter joins when the stroke is wider than a rounded corner.
+    clipStroke: outer.some(radius => radius > 0 && radius <= half),
+    geometry: uniform ? { width: "100%", height: "100%", rx: tl } : {
+      d: `M${tl} 0 H${w - tr}${arc(tr, w, tr)}` +
+        ` V${h - br}${arc(br, w - br, h)}` +
+        ` H${bl}${arc(bl, 0, h - bl)}` +
+        ` V${tl}${arc(tl, tl, 0)} Z`,
+    },
+  };
+}
+
+function clipPath(type: ShapeKind) {
   if (type === "ellipse") return "ellipse(50% 50% at 50% 50%)";
-  if (isRectangularShape(type))
-    return `inset(0 round ${cornerRadius}px)`;
   return `polygon(${SHAPE_POLYGON_POINTS[type]!.map(
     ({ x, y }) => `${x}% ${y}%`,
   ).join(", ")})`;
 }
-
-const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
 
 type ShapeContentProps = {
   width: number;
@@ -82,14 +130,35 @@ type ShapeContentProps = {
   shape?: ShapeSpec;
   ink?: string;
   editable: boolean;
-  onChange: (text: string) => void;
+  block?: TextFormatTarget;
+  onChange: (patch: TextEdit) => void;
+  onFinishEditing?: () => void;
+  onHistory?: (redo: boolean) => void;
 };
 
 export default function ShapeContent(props: ShapeContentProps) {
-  return props.shape?.type === "line" ? (
-    <LineShapeContent shape={props.shape} ink={props.ink} />
-  ) : (
-    <TextShapeContent {...props} />
+  const anchor = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
+  if (props.shape?.type !== "line") return <TextShapeContent {...props} />;
+  return (
+    <>
+      <LineShapeContent shape={props.shape} ink={props.ink} anchor={anchor} />
+      {props.block?.selected && (
+        <TextFormatBar
+          anchor={anchor}
+          toolbar={toolbar}
+          label="Форматирование линии"
+          onFinish={() => anchor.current?.closest<HTMLElement>(".board-workspace")?.focus({ preventScroll: true })}
+        >
+          <ShapeFormatControls
+            shape={props.block.data.shape ?? props.shape}
+            ink={props.ink}
+            toolbar={toolbar}
+            onChange={(shape) => props.onChange({ shape })}
+          />
+        </TextFormatBar>
+      )}
+    </>
   );
 }
 
@@ -100,45 +169,21 @@ function TextShapeContent({
   shape,
   ink,
   editable: isEditing,
+  block,
   onChange,
+  onFinishEditing,
+  onHistory,
 }: ShapeContentProps) {
   const fontFamily = useBoardFont("shape", shape?.fontFamily);
   const spec = { ...resolveShape(shape, ink), fontFamily };
-  const rectangular = isRectangularShape(spec.type);
-  const outerRadius = rectangular
-    ? rectangleCornerRadius(width, height, spec.cornerRadius)
-    : 0;
+  // A large dashed rectangle may have thousands of stroke segments. Their
+  // positions stay identical while typing, dragging or changing the color.
+  const rectangle = useMemo(
+    () => isRectangularShape(spec.type) ? rectangleOutline(width, height, spec) : undefined,
+    [width, height, spec.type, spec.cornerRadius, spec.strokeWidth, spec.strokeStyle],
+  );
   const halfStroke = spec.strokeWidth / 2;
-  const silhouette = clipPath(spec.type, outerRadius);
-  const editor = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const input = editor.current;
-    if (!isEditing || !input) return;
-    const fit = () => {
-      input.style.height = "0px";
-      input.style.height = `${input.scrollHeight}px`;
-    };
-    fit();
-    const observer = new ResizeObserver(fit);
-    if (input.parentElement) observer.observe(input.parentElement);
-    return () => observer.disconnect();
-  }, [isEditing, text, spec.fontSize, spec.fontFamily]);
-
-  const textStyle: CSSProperties = {
-    color: spec.textColor,
-    fontSize: spec.fontSize,
-    fontFamily: fontStack(spec.fontFamily),
-    fontWeight: spec.bold ? 700 : 400,
-    fontStyle: spec.italic ? "italic" : "normal",
-    textDecoration: spec.underline ? "underline" : "none",
-    textAlign: spec.textAlign,
-    justifyContent:
-      spec.verticalAlign === "top"
-        ? "flex-start"
-        : spec.verticalAlign === "bottom"
-          ? "flex-end"
-          : "center",
-  };
+  const silhouette = rectangle?.silhouette ?? clipPath(spec.type);
   const dash =
     spec.strokeStyle === "dashed"
       ? `${spec.strokeWidth * 4} ${spec.strokeWidth * 2}`
@@ -151,15 +196,13 @@ function TextShapeContent({
       className={`board-shape-content board-shape-${spec.type}${isEditing ? " board-shape-editing" : ""}`}
       style={{
         opacity: spec.opacity,
-        // A stroke wider than the corner has a square outer join. Clip just that case.
-        clipPath:
-          outerRadius > 0 && outerRadius < halfStroke ? silhouette : undefined,
+        clipPath: rectangle?.clipStroke ? silhouette : undefined,
       }}
     >
       <svg
         className="board-shape-outline"
-        viewBox={rectangular ? undefined : "0 0 100 100"}
-        preserveAspectRatio={rectangular ? undefined : "none"}
+        viewBox={rectangle ? undefined : "0 0 100 100"}
+        preserveAspectRatio={rectangle ? undefined : "none"}
         aria-hidden="true"
         focusable="false"
         style={{
@@ -170,17 +213,14 @@ function TextShapeContent({
       >
         <Geometry
           type={spec.type}
-          {...(rectangular && {
-            width: "100%",
-            height: "100%",
-            rx: Math.max(0, outerRadius - halfStroke),
-          })}
+          {...rectangle?.geometry}
           fill={spec.fill}
           stroke={spec.stroke}
           strokeWidth={spec.strokeWidth}
-          strokeDasharray={dash}
+          strokeDasharray={rectangle?.dashes?.strokeDasharray ?? dash}
+          strokeDashoffset={rectangle?.dashes?.strokeDashoffset}
           strokeLinecap={spec.strokeStyle === "dotted" ? "round" : "butt"}
-          strokeLinejoin={rectangular ? "miter" : "round"}
+          strokeLinejoin={rectangle ? "miter" : "round"}
           vectorEffect="non-scaling-stroke"
         />
       </svg>
@@ -188,35 +228,20 @@ function TextShapeContent({
         className="board-shape-text-clip"
         style={{ clipPath: silhouette }}
       >
-        <div className="board-shape-text-area" style={textStyle}>
-          {isEditing ? (
-            <textarea
-              ref={editor}
-              className="board-shape-editor nodrag nopan nowheel nokey"
-              aria-label="Текст фигуры"
-              value={text}
-              rows={1}
-              maxLength={200000}
-              onChange={(event) => {
-                event.stopPropagation();
-                onChange(event.target.value);
-              }}
-              onKeyDown={stopPropagation}
-              onKeyUp={stopPropagation}
-              onPointerDown={stopPropagation}
-              onPointerUp={stopPropagation}
-              onMouseDown={stopPropagation}
-              onMouseUp={stopPropagation}
-              onClick={stopPropagation}
-              onDoubleClick={stopPropagation}
-              onCopy={stopPropagation}
-              onCut={stopPropagation}
-              onPaste={stopPropagation}
-            />
-          ) : (
-            <div className="board-shape-text">{text}</div>
-          )}
-        </div>
+        <TextBlockContent
+          shapeText={spec}
+          shapeShortSide={Math.min(width, height)}
+          label="Текст фигуры"
+          block={block}
+          text={text}
+          textStyle={spec}
+          textRuns={block?.data.textRuns}
+          editable={!!block && (isEditing || block.selected)}
+          active={isEditing}
+          onChange={onChange}
+          onFinishEditing={onFinishEditing}
+          onHistory={onHistory}
+        />
       </div>
     </div>
   );

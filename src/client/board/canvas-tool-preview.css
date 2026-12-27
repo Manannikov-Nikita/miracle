@@ -9,6 +9,7 @@
   background: transparent;
   transform-origin: center;
   user-select: none;
+  opacity: 0.8;
 }
 .canvas-tool-preview,
 .canvas-tool-preview * {

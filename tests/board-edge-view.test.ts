@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act, createElement, useState } from "react";
+import { act, createElement, useContext, useState, type ContextType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Position } from "@xyflow/react";
 import BoardEdgeView, {
   type BoardEdgeViewData,
 } from "../src/client/board/BoardEdgeView";
+import { BoardActions } from "../src/client/board/board-actions";
 import type { BoardEdge } from "../src/shared/types";
 import { chatWorkColor } from "../src/shared/agent-work";
 
@@ -59,8 +60,13 @@ describe("inline board edge editing", () => {
     host.remove();
     vi.unstubAllGlobals();
   });
-  async function render(editable = true, work?: BoardEdgeViewData["work"]) {
+  async function render(
+    editable = true,
+    work?: BoardEdgeViewData["work"],
+    layerMove?: ContextType<typeof BoardActions>["layerMove"],
+  ) {
     function Harness() {
+      const actions = { ...useContext(BoardActions), editable, layerMove };
       const [edge, setEdge] = useState(initial);
       const [editing, setEditing] = useState(false);
       const [selected, setSelected] = useState(true);
@@ -70,6 +76,7 @@ describe("inline board edge editing", () => {
         editable,
         editing,
         work,
+        onSelect: () => setSelected(true),
         onGeometryChange: () => {},
         onEdit: () => setEditing(true),
         onFinishEdit: () => setEditing(false),
@@ -87,10 +94,10 @@ describe("inline board edge editing", () => {
           }));
         },
       };
-      return createElement(
+      const svg = createElement(
         "svg",
         // A React portal still bubbles through the owning XYFlow edge.
-        { onClick: () => setSelected(true) },
+        { className: "react-flow__edge", tabIndex: 0, onClick: () => setSelected(true) },
         createElement(BoardEdgeView, {
           id: edge.id,
           source: edge.source,
@@ -105,6 +112,7 @@ describe("inline board edge editing", () => {
           data,
         }),
       );
+      return createElement(BoardActions.Provider, { value: actions }, svg);
     }
     await act(async () => root.render(createElement(Harness)));
   }
@@ -122,6 +130,15 @@ describe("inline board edge editing", () => {
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
       );
     });
+  }
+  async function rightClick(selector: string) {
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+    });
+    await act(async () => host.querySelector(selector)!.dispatchEvent(event));
+    return event.defaultPrevented;
   }
   async function fill(value: string) {
     const input = document.querySelector<HTMLInputElement>(
@@ -261,8 +278,48 @@ describe("inline board edge editing", () => {
     expect(changes).toEqual([]);
     expect(document.body.textContent).toContain("Новая удалённая подпись");
   });
+  it.each([".react-flow__edge-interaction", ".board-edge-label"])(
+    "selects and reorders an edge from the context menu on %s",
+    async (selector) => {
+      const move = vi.fn();
+      await render(true, undefined, (kind, id, direction) =>
+        kind === "edge" && id === initial.id && direction === "up" ? move : undefined,
+      );
+      await dismissToolbar();
+      expect(await rightClick(selector)).toBe(true);
+      expect(host.querySelector('[role="toolbar"]')).not.toBeNull();
+      expect(host.querySelector(".board-edge-input")).toBeNull();
+      const items = document.querySelectorAll<HTMLElement>('[role="menuitem"]');
+      expect(items).toHaveLength(1);
+      const [up] = items;
+      expect(up.textContent).toContain("На слой вперёд");
+      await act(async () => up.click());
+      await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+      expect(move).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(
+        host.querySelector(selector)!.closest("button, .react-flow__edge"),
+      );
+      expect(changes).toEqual([]);
+    },
+  );
+  it("selects a lone edge without opening an empty menu", async () => {
+    await render(true, undefined, () => undefined);
+    await dismissToolbar();
+    expect(await rightClick(".react-flow__edge-interaction")).toBe(true);
+    expect(host.querySelector('[role="toolbar"]')).not.toBeNull();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(changes).toEqual([]);
+  });
+  it("preserves native context menus while editing an edge label", async () => {
+    await render(true, undefined, () => vi.fn());
+    await click("Изменить подпись стрелки");
+    expect(await rightClick(".board-edge-input")).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
   it("keeps read-only edges free of mutation controls", async () => {
-    await render(false);
+    await render(false, undefined, () => vi.fn());
+    expect(await rightClick(".react-flow__edge-interaction")).toBe(false);
+    expect(await rightClick(".board-edge-label")).toBe(false);
     expect(
       document.querySelector('button[aria-label="Изменить подпись стрелки"]'),
     ).toBeNull();

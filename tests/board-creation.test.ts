@@ -173,7 +173,8 @@ describe("board creation echoes", () => {
       await creating;
     });
 
-    expect(store.list).toEqual([newer, existing]);
+    const { document: _document, ...summary } = newer;
+    expect(store.list).toEqual([{ ...summary, kind: "board" }, existing]);
     expect(store.board).toEqual(newer);
     expect(store.current.current).toEqual(newer);
     expect(host.querySelector('[role="combobox"]')?.textContent).toBe(

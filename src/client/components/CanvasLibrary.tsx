@@ -23,7 +23,8 @@ export function CanvasLibrary({ workspaceId, kind, onLoad, onError }: {
       if (controller.signal.aborted) return;
       let preferred: string | null = null;
       try { preferred = localStorage.getItem(selectedCanvasKey(workspaceId, kind)); } catch {}
-      loaded(items, items.find(item => item.id === preferred) ?? items[0]);
+      const documents = items.filter(item => !item.isTemplate);
+      loaded(documents, documents.find(item => item.id === preferred) ?? documents[0]);
     }).catch((error: Error) => {
       if (controller.signal.aborted) return;
       setFailure(error);

@@ -22,6 +22,7 @@ export function useHistoryRecorder<T>(
   history: RefObject<Step<T>[]>,
   future: RefObject<Step<T>[]>,
   same: (left: T, right: T) => boolean,
+  limit = HISTORY_LIMIT,
 ) {
   const scope = useContext(ColorEditContext);
   const pending = useRef(new WeakMap<object, {
@@ -50,10 +51,10 @@ export function useHistoryRecorder<T>(
       history.current = history.current.slice();
     }
     history.current.push(step);
-    if (history.current.length > HISTORY_LIMIT) history.current.shift();
+    if (history.current.length > limit) history.current.shift();
     future.current = [];
     return step;
-  }, [scope, history, future, same]);
+  }, [scope, history, future, same, limit]);
 }
 
 // Settings and unsubmitted form fields have no board document to travel through.

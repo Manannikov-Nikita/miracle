@@ -260,6 +260,8 @@ function displayBundle(data: Record<string, unknown>): DisplayOutput | DisplayOu
 // IOPub splits writes at arbitrary points, even between CR and LF. Resolve
 // carriage returns only after adjacent chunks from the same stream are joined.
 function streamText(text: string) {
+  // SGR color sequences can span multiple IOPub writes, just like CRLF.
+  text = text.replace(/\u001b\[[0-9;:]*m/g, "");
   if (!text.includes("\r") && !text.includes("[Stage ")) return text;
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const visible: string[] = [];
@@ -276,6 +278,33 @@ function streamText(text: string) {
   return visible.join("\n");
 }
 
+// tqdm uses stderr even for successful work. Match the bar, counters and
+// elapsed time together so a warning containing a percentage stays a warning.
+const tqdmBar = /\d{1,3}%\|[^|\n]*\| \d[\w.]*\/\d[\w.]* \[\d+:\d\d(?::\d\d)?[<,]/;
+
+function appendStream(result: DisplayOutput[], text: string, stderr: boolean) {
+  if (!text.trim()) return;
+  if (!stderr || !text.includes("%|")) {
+    result.push({ type: "text", text, ...(stderr && { error: true }) });
+    return;
+  }
+  // A single bar may be buried in a long log. Emit contiguous blocks without
+  // allocating an array of every line and joining them back together.
+  let start = 0, error = true;
+  for (let i = 0; i < text.length;) {
+    const newline = text.indexOf("\n", i);
+    const end = newline < 0 ? text.length : newline + 1;
+    const nextError = !tqdmBar.test(text.slice(i, end));
+    if (error !== nextError) {
+      if (i > start) result.push({ type: "text", text: text.slice(start, i), ...(error && { error: true }) });
+      start = i;
+      error = nextError;
+    }
+    i = end;
+  }
+  result.push({ type: "text", text: text.slice(start), ...(error && { error: true }) });
+}
+
 export function normalizeOutputs(outputs: readonly unknown[]): DisplayOutput[] {
   const result: DisplayOutput[] = [];
   for (let index = 0; index < outputs.length; index++) {
@@ -289,8 +318,7 @@ export function normalizeOutputs(outputs: readonly unknown[]): DisplayOutput[] {
         chunks.push(multiline(next.text));
         index++;
       }
-      const text = streamText(chunks.join(""));
-      if (text.trim()) result.push({ type: "text", text, ...(out.name === "stderr" && { error: true }) });
+      appendStream(result, streamText(chunks.join("")), out.name === "stderr");
       continue;
     }
     if (out.output_type === "error") {

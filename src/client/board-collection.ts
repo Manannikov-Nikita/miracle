@@ -10,6 +10,14 @@ type Read = {
 };
 const batch = new Map<string, Read>();
 
+export function boardSummary(board: Board): BoardSummary {
+  const { id, name, revision, updatedAt, document } = board;
+  return {
+    id, name, revision, updatedAt, kind: boardKind(document),
+    ...(document.isTemplate ? { isTemplate: true } : {}),
+  };
+}
+
 async function fetchCollection(
   kind: BoardKind,
   signal: AbortSignal,
@@ -20,9 +28,9 @@ async function fetchCollection(
     if (event.type === "board.updated") {
       const board = event.data as Board;
       if (boardKind(board.document) === kind) {
-        const { id, name, revision, updatedAt } = board;
+        const { id, revision } = board;
         if (revision > (updates.get(id)?.revision ?? -1))
-          updates.set(id, { id, kind, name, revision, updatedAt });
+          updates.set(id, boardSummary(board));
       }
     } else if (event.type === "board.deleted") {
       updates.set(event.entityId || (event.data as { id: string }).id, null);

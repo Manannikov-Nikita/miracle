@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { boardDocumentSchema } from "../src/shared/board-schema";
-import { resolveShape, shapeSpecSchema } from "../src/shared/shapes";
+import {
+  expandCornerRadii,
+  rectangleCornerRadii,
+  resolveShape,
+  shapeSpecSchema,
+} from "../src/shared/shapes";
 import { Database, migrate } from "../src/server/db";
 import { SecretBox } from "../src/server/secrets";
 import { ProjectStore } from "../src/server/project-store";
@@ -67,6 +72,19 @@ describe("saved shapes", () => {
     ).toEqual(input);
   });
 
+  it("preserves four independent percentages and derives radii from the shorter side", () => {
+    const cornerRadius = { topLeft: 0, topRight: 12.5, bottomLeft: 25, bottomRight: 50 };
+    const shape = { ...styledShape, cornerRadius };
+    const input = shapeDocument(shape);
+    expect(boardDocumentSchema.parse(JSON.parse(JSON.stringify(input)))).toEqual(input);
+    expect(resolveShape(shape).cornerRadius).toEqual(cornerRadius);
+    expect(rectangleCornerRadii(240, 160, cornerRadius)).toEqual({
+      topLeft: 0, topRight: 20, bottomLeft: 40, bottomRight: 80,
+    });
+    expect(rectangleCornerRadii(80, 120, 25)).toEqual(expandCornerRadii(20));
+    expect(resolveShape(styledShape).cornerRadius).toBe(22);
+  });
+
   it.each([
     "rectangle",
     "rounded-rectangle",
@@ -126,6 +144,11 @@ describe("saved shapes", () => {
     { opacity: NaN },
     { cornerRadius: -1 },
     { cornerRadius: 51 },
+    { cornerRadius: { topLeft: 15, topRight: 10, bottomLeft: 5 } },
+    { cornerRadius: { ...expandCornerRadii(16), bottomLeft: -1 } },
+    { cornerRadius: { ...expandCornerRadii(16), bottomRight: 50.1 } },
+    { cornerRadius: { ...expandCornerRadii(16), topLeft: "10" } },
+    { cornerRadius: { ...expandCornerRadii(16), extra: 0 } },
     { fontSize: 7.9 },
     { fontSize: 145 },
     { fontSize: "24" },

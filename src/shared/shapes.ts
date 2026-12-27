@@ -21,12 +21,49 @@ export function isRectangularShape(
   return type === "rectangle" || type === "rounded-rectangle";
 }
 
+// Both forms store percentages of the shorter side, so resizing keeps the proportions.
+const cornerPercent = z.number().finite().min(0).max(50);
+const cornerRadiiSchema = z.strictObject({
+  topLeft: cornerPercent,
+  topRight: cornerPercent,
+  bottomLeft: cornerPercent,
+  bottomRight: cornerPercent,
+});
+export type ShapeCornerRadii = z.infer<typeof cornerRadiiSchema>;
+
+export function expandCornerRadii(value: number | ShapeCornerRadii): ShapeCornerRadii {
+  return typeof value === "number"
+    ? { topLeft: value, topRight: value, bottomLeft: value, bottomRight: value }
+    : value;
+}
+
+export function commonCornerRadius(value: number | ShapeCornerRadii | undefined) {
+  if (typeof value !== "object") return value;
+  const { topLeft, topRight, bottomLeft, bottomRight } = value;
+  return topLeft === topRight && topLeft === bottomLeft && topLeft === bottomRight ? topLeft : undefined;
+}
+
 export function rectangleCornerRadius(
   width: number,
   height: number,
   percent: number,
 ): number {
   return Math.min(width, height) * (Math.max(0, Math.min(50, percent)) / 100);
+}
+
+export function rectangleCornerRadii(
+  width: number,
+  height: number,
+  value: number | ShapeCornerRadii,
+): ShapeCornerRadii {
+  if (typeof value === "number")
+    return expandCornerRadii(rectangleCornerRadius(width, height, value));
+  return {
+    topLeft: rectangleCornerRadius(width, height, value.topLeft),
+    topRight: rectangleCornerRadius(width, height, value.topRight),
+    bottomLeft: rectangleCornerRadius(width, height, value.bottomLeft),
+    bottomRight: rectangleCornerRadius(width, height, value.bottomRight),
+  };
 }
 
 const paint = z.union([roleColorSchema, z.literal("transparent")]);
@@ -44,7 +81,7 @@ export const shapeSpecSchema = z
     lineStart: z.enum(["none", "arrow"]).optional(),
     lineEnd: z.enum(["none", "arrow"]).optional(),
     opacity: z.number().finite().min(0).max(1).optional(),
-    cornerRadius: z.number().finite().min(0).max(50).optional(),
+    cornerRadius: z.union([cornerPercent, cornerRadiiSchema]).optional(),
     textColor: roleColorSchema.optional(),
     fontSize: z.number().finite().min(8).max(144).optional(),
     fontFamily: textStyleSchema.shape.fontFamily,

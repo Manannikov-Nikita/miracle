@@ -621,6 +621,27 @@ it("keeps terminal sessions in the invoking column across document switches", as
   expect(tabNames(0)).toEqual(["исходный.sql"]);
 });
 
+it("appends mixed tabs at the right edge even when the first tab is selected", async () => {
+  await choose(1, "Открыть терминал");
+  await choose(1, "SQL-файл");
+  await click(named(columns()[1], '[role="tab"]', initialBoard.name));
+  await choose(1, "Открыть терминал");
+  const expected = [initialBoard.name, "Терминал", "query_2.sql", "Терминал 2"];
+  expect(tabNames(1)).toEqual(expected);
+  expect(selectedTabName(1)).toBe("Терминал 2");
+  await pressTabShortcut(named(columns()[1], '[role="tab"]', initialBoard.name), "3", "Digit3", "ctrlKey");
+  expect(selectedTabName(1)).toBe("query_2.sql");
+  expect(tabNames(1)).toEqual(expected);
+  const active = named(columns()[1], '[role="tab"]', "query_2.sql");
+  await click(named(columns()[1], "button", "Закрыть вкладку Терминал"));
+  expect(tabNames(1)).toEqual([initialBoard.name, "query_2.sql", "Терминал 2"]);
+  expect(named(columns()[1], '[role="tab"]', "query_2.sql")).toBe(active);
+  await choose(1, "Открыть терминал");
+  expect(tabNames(1)).toEqual([initialBoard.name, "query_2.sql", "Терминал 2", "Терминал 3"]);
+  expect(named(columns()[1], '[role="tab"]', "query_2.sql")).toBe(active);
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+});
+
 it("offers the terminal, agent chat and document actions without empty search results", async () => {
   const menu = await openMenu(1);
   const actions = menu.querySelector('[role="group"]')!;
@@ -1323,7 +1344,7 @@ it("routes notebook saves from output, tabs and workspace focus to the owning co
 });
 
 it.each([
-  { run: "Выполнить ячейку 1", finishBeforeRead: false },
+  { run: "Выполнить выбранную ячейку", finishBeforeRead: false },
   { run: "Выполнить все ячейки", finishBeforeRead: true },
 ])(
   "opens another notebook from the tree without replacing a running tab ($run)",
@@ -1391,7 +1412,7 @@ it.each([
       expect(tabStatus(paths[0])).toBe("running");
       expect(tabStatus(paths[1])).toBeUndefined();
       const second = host.querySelector<HTMLElement>('.jupyter-notebook[aria-label="second.ipynb"]')!;
-      await click(named(second, "button", "Выполнить ячейку 1"));
+      await click(named(second, "button", "Выполнить выбранную ячейку"));
       expect(tabStatus(paths[1])).toBe("preparing");
       expect(second.textContent).toContain("Подготовка запуска");
       expect(second.textContent).not.toContain("В очереди");

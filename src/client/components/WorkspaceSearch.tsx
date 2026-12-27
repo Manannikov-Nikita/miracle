@@ -60,7 +60,6 @@ type Launcher = {
   recent: ClosedDocument[];
   reopen: (document: ClosedDocument, signal: AbortSignal) => Promise<boolean>;
   create: (kind: NewDocumentKind | "terminal" | "chat") => void;
-  onFileCreated: () => void;
 };
 type LauncherItem = Omit<SearchResult, "target"> & { document: ClosedDocument };
 const launcherActions = [
@@ -130,6 +129,7 @@ export default function WorkspaceSearch({
   inlineHost,
   open,
   onOpenChange,
+  onFileCreated,
   onOpenFile,
   onOpenQuery,
   notebookContext,
@@ -141,6 +141,7 @@ export default function WorkspaceSearch({
   inlineHost?: HTMLElement | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onFileCreated?: () => void;
   onOpenFile: (
     file: ProjectTextFile,
     navigation: SearchNavigation,
@@ -231,6 +232,8 @@ export default function WorkspaceSearch({
   // Keep the last list in place while typing, but never let it handle input.
   const [previous, setPrevious] = useState<{
     groups: typeof matches;
+    choices: NewFileChoice[];
+    createFirst: boolean;
     type: typeof activeType;
     key: typeof activeKey;
     connectionId: typeof connectionId;
@@ -244,17 +247,18 @@ export default function WorkspaceSearch({
   const recent = launcher && !trimmed ? launcher.recent : undefined;
   const suggested = launcher && trimmed ? findLauncherAction(trimmed) : -1;
   const waiting = awaitingMatches && !preview;
-  const offerCreation = launcher && suggested < 0 && !searching && !error &&
+  const offerCreation = !!onFileCreated && suggested < 0 && !searching && !error &&
     !!trimmed && response?.query === trimmed &&
     !matches.some(group => group.items.some(item => matchesFileName(trimmed, item)));
   // Keep normal search results first for partial names. An explicit path
   // takes precedence over unrelated hits on individual words.
-  const createFirst = offerCreation && (!matches.length || trimmed.includes("/"));
-  const choices = offerCreation && (createFirst || activeType === "all") ? newFileChoices(trimmed) : [];
+  const createFirst = preview?.createFirst ?? (offerCreation && (!matches.length || trimmed.includes("/")));
+  const choices = preview?.choices ??
+    (offerCreation && (createFirst || activeType === "all") ? newFileChoices(trimmed) : []);
   const showResults = inline && !launcher ? inlineExpanded
     : recent ? recent.length > 0
     : !(suggested >= 0 && noMatches) && !(launcher && waiting);
-  const currentItems = recent ? recent.length > 0 : matches.length > 0 || choices.length > 0;
+  const currentItems = recent ? recent.length > 0 : !preview && (matches.length > 0 || choices.length > 0);
   const displayItems = currentItems || Boolean(preview);
   const tabs = [
     {
@@ -293,6 +297,7 @@ export default function WorkspaceSearch({
     0,
     items.findIndex((item) => item.key === (preview?.key ?? activeKey)),
   );
+  const creating = items[active] && "newFile" in items[active];
   const setActive = (index: number) => setActiveKey(items[index]?.key);
   const chooseAction = (index: number) => setActiveKey(`action:${launcherActions[index].kind}`);
 
@@ -487,8 +492,8 @@ export default function WorkspaceSearch({
 
   async function select(result: SearchResult | LauncherItem | NewFileChoice, altKey: boolean) {
     if (!currentItems || opening) return;
-    // The plus always adds a tab. Regular project search still uses Alt to append.
-    const append = Boolean(launcher) || altKey;
+    // Both entry points create in a new tab. Alt appends existing search results.
+    const append = "newFile" in result || Boolean(launcher) || altKey;
     navigation.current?.abort();
     const controller = new AbortController();
     navigation.current = controller;
@@ -499,11 +504,11 @@ export default function WorkspaceSearch({
       if ("newFile" in result) {
         const file = await createNamedFile(result, controller.signal);
         controller.signal.throwIfAborted();
-        launcher?.onFileCreated();
+        onFileCreated?.();
         const target = { kind: "file", path: file.path, revision: file.revision } as const;
-        if (projectDocumentFileKind(file.path)) await openMatch(target, true, controller);
+        if (projectDocumentFileKind(file.path)) await openMatch(target, append, controller);
         else pendingOpen.current = () => {
-          if (!controller.signal.aborted) onOpenFile(file, { requestId: crypto.randomUUID(), target }, true);
+          if (!controller.signal.aborted) onOpenFile(file, { requestId: crypto.randomUUID(), target }, append);
         };
       } else if ("document" in result) {
         const opened = await launcher?.reopen(result.document, controller.signal);
@@ -631,6 +636,8 @@ export default function WorkspaceSearch({
             if ((matches.length || noMatches) && next && next !== trimmed) {
               setPrevious({
                 groups: matches,
+                choices,
+                createFirst,
                 type: activeType,
                 key: activeKey,
                 connectionId,
@@ -673,7 +680,7 @@ export default function WorkspaceSearch({
               !event.ctrlKey &&
               !event.altKey &&
               !event.shiftKey &&
-              tabs.length > 1
+              showTabs
             ) {
               event.preventDefault();
               stepType(event.key === "ArrowRight" ? 1 : -1);
@@ -864,7 +871,7 @@ export default function WorkspaceSearch({
                 <Fragment key={result.key}>
                   {result === choices[0] && (
                     <div className="workspace-create-caption" role="status">
-                      Создать файл <span>↑ ↓ выбор · Enter создать</span>
+                      Создать файл {launcher && <span>↑ ↓ выбор · Enter создать</span>}
                     </div>
                   )}
                   <div
@@ -932,7 +939,8 @@ export default function WorkspaceSearch({
             : "Поиск по сохранённым документам"}
         </span>
         <span>
-          <kbd>← →</kbd> тип <kbd>↑ ↓</kbd> выбор <kbd>Enter</kbd> открыть{" "}
+          {showTabs && <><kbd>← →</kbd> тип{" "}</>}
+          <kbd>↑ ↓</kbd> выбор <kbd>Enter</kbd> {creating ? "создать" : "открыть"}{" "}
           <kbd>Esc</kbd> закрыть
         </span>
       </div>

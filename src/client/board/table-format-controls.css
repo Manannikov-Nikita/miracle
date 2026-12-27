@@ -1,0 +1,98 @@
+.table-format-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font: 12px/1.2 var(--font-sans, system-ui);
+}
+.table-format-controls .board-number-with-unit input {
+  width: 52px;
+  height: 28px;
+  padding: 0 25px 0 4px;
+  border-radius: 5px;
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  appearance: textfield;
+}
+.table-format-controls input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.table-format-controls button[type="button"] {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+}
+.table-format-controls button:is(:hover, [data-state="open"], [aria-pressed="true"]) {
+  background: var(--hover);
+}
+.table-format-controls button[aria-pressed="true"] {
+  color: var(--accent);
+}
+.table-format-color {
+  position: relative;
+}
+.table-format-color > svg {
+  position: absolute;
+  left: 50%;
+  top: 3px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.table-format-color .miracle-color-chip {
+  width: 16px;
+  height: 3px;
+  align-self: end;
+  margin-bottom: 4px;
+  border-radius: 1px;
+}
+.table-format-controls button.board-text-alignment[type="button"] {
+  display: flex;
+  justify-content: center;
+  gap: 3px;
+  width: 38px;
+}
+.board-text-alignment > svg:last-child {
+  color: var(--board-muted);
+}
+.menu-surface.board-text-alignment-menu {
+  z-index: 1551;
+  padding: 4px;
+  box-shadow: 0 5px 18px #0003, 0 1px 3px #0002;
+}
+.board-text-alignment-menu [role="group"] {
+  display: flex;
+  gap: 2px;
+}
+.board-text-alignment-menu [role="menuitemradio"] {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 30px;
+  border-radius: 6px;
+  outline: none;
+  cursor: pointer;
+}
+.board-text-alignment-menu [data-highlighted] {
+  background: var(--menu-highlight);
+}
+.board-text-alignment-menu [aria-checked="true"] {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent);
+}
+.board-text-alignment-menu [role="menuitemradio"]:focus-visible {
+  box-shadow: var(--control-focus);
+}
+.board-text-alignment-menu [role="menuitemradio"]:has(span) {
+  width: auto;
+  padding: 0 6px;
+  font-size: 12px;
+}

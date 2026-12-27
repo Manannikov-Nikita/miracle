@@ -83,7 +83,7 @@ import { createSortedResultPage } from "./sorted-result-page.js";
 import { compactRunRow, hydrateDateRun } from "./date-batch-progress.js";
 import { exportQueryFile } from "./query-export.js";
 import { getQueryExportSettings } from "./query-export-settings.js";
-import { assertReadOnly } from "./sql.js";
+import { validateSql } from "./sql.js";
 import { TrinoAuthManager, type TrinoAuthContext } from "./trinoAuth.js";
 import { registerMetadataRoutes, readPage } from "./metadata.js";
 import { clickHouseSettingNameError } from "../shared/clickhouse-setting-validation.js";
@@ -1285,7 +1285,7 @@ export async function buildApp(
         if (source.dateRange)
           throw err(400, "Экспорт поддерживает один SQL-запрос без запуска по датам");
         try {
-          assertReadOnly(source.sql, engine.engine);
+          validateSql(source.sql, engine.engine);
         } catch (error) {
           throw err(400, (error as Error).message);
         }

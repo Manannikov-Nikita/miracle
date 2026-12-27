@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createToolNode } from "../src/client/board/canvas-tools";
 import {
+  fitShapeText,
   fitTextBlock,
   resizeTextBlock,
   runAppearance,
@@ -28,7 +29,7 @@ it("centers a new block on its insertion point and grows and shrinks with rich t
   expect(node.data.textStyle?.sizing).toBe("auto");
   const bounds = vi
     .spyOn(Element.prototype, "getBoundingClientRect")
-    .mockReturnValueOnce(new DOMRect(0, 0, 83.3, 40))
+    .mockReturnValueOnce(new DOMRect(0, 0, 43.3, 20))
     .mockImplementationOnce(function (this: HTMLElement) {
       expect(this.style.width).toBe("max-content");
       expect(this.style.fontFamily).toContain("Inter");
@@ -36,12 +37,12 @@ it("centers a new block on its insertion point and grows and shrinks with rich t
       expect(this.querySelector("br")).not.toBeNull();
       return new DOMRect(0, 0, 312, 140.6);
     })
-    .mockReturnValueOnce(new DOMRect(0, 0, 0, 40));
+    .mockReturnValueOnce(new DOMRect(0, 0, 0, 20));
   const initial = fitTextBlock(node, center);
   expect(initial).toMatchObject({
-    width: 84,
-    height: 40,
-    position: { x: 258, y: 180 },
+    width: 44,
+    height: 20,
+    position: { x: 278, y: 190 },
   });
   const longer = fitTextBlock({
     ...initial,
@@ -59,8 +60,8 @@ it("centers a new block on its insertion point and grows and shrinks with rich t
   expect(
     fitTextBlock({ ...longer, data: { ...node.data, text: "" } }),
   ).toMatchObject({
-    width: 40,
-    height: 40,
+    width: 20,
+    height: 20,
     position: initial.position,
   });
   expect(document.body.children).toHaveLength(0);
@@ -73,7 +74,7 @@ it("includes padding in automatic width and height even on an empty line", () =>
       const value = this.querySelector<HTMLElement>(".board-text-value")!;
       expect(value.style.padding).toBe("28px");
       expect(value.style.minHeight).toContain("56px");
-      return new DOMRect(0, 0, 56, 96);
+      return new DOMRect(0, 0, 56, 76);
     },
   );
   const fitted = fitTextBlock({
@@ -84,7 +85,23 @@ it("includes padding in automatic width and height even on an empty line", () =>
       textStyle: { ...node.data.textStyle, padding: 28 },
     },
   });
-  expect(fitted).toMatchObject({ width: 56, height: 96 });
+  expect(fitted).toMatchObject({ width: 56, height: 76 });
+});
+
+it("fits a small line at the slide edge even when the original font is large", () => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    expect(this.style.maxWidth).toBe("18px");
+    return new DOMRect(0, 0, 9.5, 17.5);
+  });
+  const fitted = fitTextBlock({
+    ...node, slideId: "slide", position: { x: 1582, y: 882 },
+    data: {
+      ...node.data, text: "Я",
+      textStyle: { fontSize: 96, sizing: "auto" },
+      textRuns: [{ start: 0, end: 1, fontSize: 14 }],
+    },
+  });
+  expect(fitted).toMatchObject({ width: 18, height: 18, position: { x: 1582, y: 882 } });
 });
 
 it("does not reserve the large block font on wrapped lines of smaller text", () => {
@@ -142,4 +159,47 @@ it("limits text to the remaining space on a slide", () => {
   expect(
     fitTextBlock({ ...node, slideId: "slide", position: { x: 1300, y: 740 } }),
   ).toMatchObject({ width: 300, height: 160 });
+});
+
+it("grows a shape around rich text using its own inset area and keeps the new size", () => {
+  const shape = createToolNode({ kind: "shape", shape: "ellipse" }, center, { id: "shape" });
+  shape.data.text = "Итоги\n";
+  shape.data.textRuns = [{ start: 0, end: 5, fontSize: 64 }];
+  const bounds = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      if (this.classList.contains("board-shape-text-area")) {
+        expect(this.parentElement?.classList.contains("board-shape-ellipse")).toBe(true);
+        expect(this.parentElement?.style.width).toBe("180px");
+        return new DOMRect(0, 0, 126, 70);
+      }
+      expect(this.querySelector("span")?.style.fontSize).toBe("64px");
+      expect(this.querySelector("br")).not.toBeNull();
+      return new DOMRect(0, 0, 126, 168);
+    },
+  );
+  const fitted = fitTextBlock(shape);
+  expect(fitted).toMatchObject({ width: 180, height: 240, position: shape.position });
+  expect(fitShapeText(shape, { top: true }).position.y).toBe(shape.position.y - 60);
+  bounds.mockReturnValue(new DOMRect(0, 0, 126, 70));
+  const shorter = { ...fitted, data: { ...shape.data, text: "А", textRuns: undefined } };
+  expect(fitTextBlock(shorter)).toBe(shorter);
+  expect(document.body.children).toHaveLength(0);
+});
+
+it("moves a growing label up at the slide edge and leaves lines and empty shapes alone", () => {
+  const shape = createToolNode({ kind: "shape", shape: "rectangle" }, { x: 300, y: 820 }, {
+    id: "shape", slideId: "slide",
+  });
+  const bounds = vi.spyOn(Element.prototype, "getBoundingClientRect")
+    .mockReturnValueOnce(new DOMRect(0, 0, 216, 90))
+    .mockReturnValueOnce(new DOMRect(0, 0, 216, 216));
+  expect(fitTextBlock(shape)).toBe(shape);
+  const line = createToolNode({ kind: "shape", shape: "line" }, center, { id: "line" });
+  line.data.text = "Подпись";
+  expect(fitTextBlock(line)).toBe(line);
+  expect(bounds).not.toHaveBeenCalled();
+  shape.data.text = "Длинная подпись";
+  expect(fitTextBlock(shape)).toMatchObject({
+    width: 240, height: 240, position: { x: shape.position.x, y: 660 },
+  });
 });

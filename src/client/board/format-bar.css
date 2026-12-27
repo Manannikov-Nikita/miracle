@@ -1,0 +1,26 @@
+.canvas-format-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: 8;
+  pointer-events: none;
+}
+/* Keep measuring the moving block so the bar returns at the drop position. */
+.board-canvas[data-dragging-nodes] > .canvas-format-layer {
+  visibility: hidden;
+}
+.canvas-format-bar {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: max-content;
+  max-width: calc(100% - 12px);
+  padding: 4px;
+  color: var(--board-text);
+  background: var(--board-surface);
+  border: 1px solid var(--board-border);
+  border-radius: 9px;
+  box-shadow: 0 5px 18px #0003, 0 1px 3px #0002;
+  pointer-events: auto;
+}

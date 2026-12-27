@@ -88,6 +88,18 @@ const initial: DateRangeOptions = {
 };
 
 describe("date batch configuration", () => {
+  it("does not automatically repeat SQL in a new date range", async () => {
+    await act(async () =>
+      root.render(createElement(DateBatchDialog, {
+        open: true,
+        onOpenChange() {},
+        onSubmit: vi.fn(),
+      })),
+    );
+    expect(rangeInput("Повторы при ошибке").value).toBe("0");
+    await setInput("Повторы при ошибке", "1");
+    expect(document.body.textContent).toContain("записать данные дважды");
+  });
   it("previews inclusive date count and submits additional retries once", async () => {
     let resolve!: () => void;
     const onSubmit = vi.fn(
@@ -107,6 +119,7 @@ describe("date batch configuration", () => {
       ),
     );
     expect(document.body.textContent).toContain("15 запросов");
+    expect(rangeInput("Повторы при ошибке").value).toBe(String(initial.retries));
     await setInput("Повторы при ошибке", "3");
     await act(async () => {
       button("Запустить").click();
@@ -371,7 +384,19 @@ describe("batch progress and growing result", () => {
     ).toBe("3");
     expect(container.textContent).toContain("2026-10-06");
     expect(container.textContent).toContain("2 из 3");
+    const details = container.querySelector("details.batch-failures")!;
+    expect(details.textContent).toContain("Ошибки по датам · 1");
+    expect(details.querySelector(".sql-error-text")).toBeNull();
+    await act(async () => {
+      details.querySelector("summary")!.click();
+      details.dispatchEvent(new Event("toggle"));
+    });
     expect(container.textContent).toContain("source unavailable");
+    await act(async () => {
+      details.querySelector("summary")!.click();
+      details.dispatchEvent(new Event("toggle"));
+    });
+    expect(details.querySelector(".sql-error-text")).toBeNull();
   });
   it("refreshes same-id result rows on growth without blanking the visible page", async () => {
     let resolve!: (value: Response) => void;

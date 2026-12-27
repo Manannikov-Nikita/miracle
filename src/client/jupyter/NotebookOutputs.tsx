@@ -39,7 +39,7 @@ export function useStreamPreview(url?: string) {
       pending = true;
       try {
         const { preview, status } = await api<{ preview?: Preview; status: string }>(currentUrl, { signal });
-        if (signal.aborted || (status !== "running" && status !== "queued")) {
+        if (signal.aborted || !["preparing", "queued", "running"].includes(status)) {
           completed = true;
           return;
         }
@@ -184,34 +184,32 @@ export const NotebookOutputs = memo(function NotebookOutputs({
   if (items.length === 0) return null;
   return (
     <section className="notebook-output-cell" aria-label={`Вывод: ${title}`}>
-      <div className="notebook-output-heading">
-        <div
-          draggable
-          className="notebook-output-grip"
-          title="Перетащите вывод ячейки на доску"
-          onDragStart={(event) =>
-            startOutputDrag(event.dataTransfer, { title, items })
-          }
-          onDragEnd={endOutputDrag}
-        >
-          <DotsSixVertical size={17} aria-hidden="true" /> Вывод
-        </div>
-        {(isLong || collapsed) && (
-          <button
-            type="button"
-            className="notebook-output-toggle"
-            aria-controls={contentId}
-            aria-expanded={!collapsed}
-            aria-label={collapsed ? "Развернуть вывод" : "Свернуть вывод"}
-            onClick={() => setCollapsed((value) => !value)}
-          >
-            {collapsed
-              ? <CaretRight size={12} aria-hidden="true" />
-              : <CaretDown size={12} aria-hidden="true" />}
-            {collapsed ? "Развернуть" : "Свернуть"}
-          </button>
-        )}
+      <div
+        draggable
+        className="notebook-output-grip"
+        title="Перетащите вывод ячейки на доску"
+        onDragStart={(event) =>
+          startOutputDrag(event.dataTransfer, { title, items })
+        }
+        onDragEnd={endOutputDrag}
+      >
+        <DotsSixVertical size={17} aria-hidden="true" />
       </div>
+      {(isLong || collapsed) && (
+        <button
+          type="button"
+          className="notebook-output-toggle"
+          aria-controls={contentId}
+          aria-expanded={!collapsed}
+          aria-label={collapsed ? "Развернуть вывод" : "Свернуть вывод"}
+          onClick={() => setCollapsed((value) => !value)}
+        >
+          {collapsed
+            ? <CaretRight size={12} aria-hidden="true" />
+            : <CaretDown size={12} aria-hidden="true" />}
+          {collapsed ? "Развернуть" : "Свернуть"}
+        </button>
+      )}
       <div
         id={contentId}
         className="notebook-output-content"

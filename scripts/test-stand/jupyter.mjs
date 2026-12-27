@@ -27,7 +27,10 @@ async function pythonEnvironment(root, signal) {
   const localPython = join(root, "venv", "bin", "python");
   const python = process.env.MIRACLE_STAND_PYTHON || localPython;
   try {
-    await run(python, ["-Ic", "import jupyter_server, ipykernel"], { signal });
+    const packages = process.env.MIRACLE_STAND_PYTHON
+      ? "jupyter_server, ipykernel"
+      : "jupyter_server, ipykernel, tqdm, ipywidgets";
+    await run(python, ["-Ic", "import " + packages], { signal });
     return python;
   } catch {
     signal.throwIfAborted();
@@ -48,6 +51,8 @@ async function pythonEnvironment(root, signal) {
       "--quiet",
       "jupyter-server==2.21.1",
       "ipykernel==7.3.0",
+      "tqdm==4.70.2",
+      "ipywidgets==8.1.9",
     ],
     { signal },
   );

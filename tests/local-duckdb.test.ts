@@ -79,6 +79,17 @@ it("queries the local engine before any exports and enforces result limits", asy
     "лимит",
   );
 });
+it("executes DDL in the per-query database and keeps external file access disabled", async () => {
+  const { c, exec } = await workspace();
+  expect(await exec("CREATE TABLE scratch (n INTEGER)")).toEqual({
+    columns: [], rows: [], byteCount: 0,
+  });
+  const result = await exec("CREATE TABLE scratch AS SELECT * FROM range(3)");
+  expect(result.rows).toEqual([["3"]]);
+  expect((await exec("FROM range(2)")).rows).toEqual([["0"], ["1"]]);
+  const path = join(c.projectRoot, "outside.csv");
+  await expect(exec("COPY (SELECT 1) TO " + literal(path))).rejects.toThrow();
+});
 it("discovers project schemas, columns and files with literal punctuation and leaves other files isolated", async () => {
   const { c, exec } = await workspace();
   const dir = join(c.projectRoot, "exports", "sales", "2026.Q1");

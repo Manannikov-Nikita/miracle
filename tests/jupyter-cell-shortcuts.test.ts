@@ -226,10 +226,13 @@ it("keeps output while editing and queued, then clears only the executing cell u
   await act(async () => { run = workspace.runAllCells(); });
   expect(workspace.runningCell).toBe(0);
   expect(workspace.queuedCells).toEqual([1]);
+  expect(cells()[0].querySelector(".jupyter-cell-corner .spin")).not.toBeNull();
+  expect(cells()[1].querySelector(".jupyter-cell-corner .spin")).toBeNull();
   expect(output(0)).toBeUndefined();
   expect(output(1)).toBe("beta");
   expect(saves.at(-1)?.cells[0].outputs).toMatchObject([{ text: "alpha" }]);
   await act(async () => { pending.resolve(); await run; });
+  expect(host.querySelector(".jupyter-cell-corner .spin")).toBeNull();
   expect(output(0)).toBe("alpha edited");
   expect(output(1)).toBe("beta");
   expect(workspace.dirty).toBe(false);
@@ -251,6 +254,7 @@ it.each(["preparing", "queued"] as const)("illuminates only the executing agent 
   expect(cells()[0].matches(".agent-work-active")).toBe(false);
   expect(cells()[0].textContent).toContain(status === "preparing" ? "Агент готовит запуск" : "Запуск агента в очереди");
   expect(cells()[1].matches(".agent-work-active")).toBe(true);
+  expect(cells()[1].querySelector(".jupyter-cell-corner .spin")).not.toBeNull();
   expect(output(0)).toBe("alpha");
   expect(output(1)).toBeUndefined();
   expect(host.querySelector('.jupyter-cell[data-selected="true"]')).toBe(
@@ -363,12 +367,14 @@ it("interrupts a running notebook from the toolbar without asking to shut down t
 });
 
 it("enables kernel actions according to execution state and confirms loss of variables", async () => {
+  expect(toolbarButton("Выполнить выбранную ячейку").disabled).toBe(false);
   expect(toolbarButton("Остановить ядро").disabled).toBe(true);
   expect(toolbarButton("Перезапустить ядро").disabled).toBe(true);
   const pending = Promise.withResolvers<void>();
   executionGate = pending.promise;
   await act(async () => toolbarButton("Выполнить все ячейки").click());
   expect(toolbarButton("Выполнить все ячейки").disabled).toBe(true);
+  expect(toolbarButton("Выполнить выбранную ячейку").disabled).toBe(true);
   expect(toolbarButton("Прервать выполнение").disabled).toBe(false);
   expect(toolbarButton("Перезапустить ядро").disabled).toBe(false);
   expect(toolbarButton("Сохранить ноутбук").disabled).toBe(true);
@@ -626,9 +632,9 @@ it("completes imports from the selected environment on typing before a cell runs
 
 it("navigates in command mode and returns keyboard focus to the selected editor", async () => {
   await commandMode();
-  const heading = () => host.querySelector('.jupyter-cell[data-selected="true"] .jupyter-cell-heading');
   expect(cells()[0].dataset.mode).toBe("command");
-  expect(heading()?.textContent).not.toMatch(/Команды|Enter/);
+  expect(cells()[0].textContent).not.toMatch(/Python|Команды|Enter/);
+  expect(cells()[0].querySelector('[aria-label="Номер выполнения"], [aria-label^="Выполнить ячейку"]')).toBeNull();
   for (const [key, index] of [
     ["j", 1],
     ["k", 0],
@@ -645,7 +651,7 @@ it("navigates in command mode and returns keyboard focus to the selected editor"
   await press("Enter");
   expect(document.activeElement).toBe(editor(0).contentDOM);
   expect(cells()[0].dataset.mode).toBe("edit");
-  expect(heading()?.textContent).not.toMatch(/Правка|Esc/);
+  expect(cells()[0].textContent).not.toMatch(/Python|Правка|Esc/);
   await press("Escape");
   expect(cells()[0].dataset.mode).toBe("command");
   expect(executions).toEqual([]);
@@ -654,7 +660,11 @@ it("navigates in command mode and returns keyboard focus to the selected editor"
 it("keeps cell commands out of controls, IME composition and inactive notebooks", async () => {
   await commandMode();
   expect((await press("b", { isComposing: true })).defaultPrevented).toBe(false);
-  await act(async () => cells()[0].querySelector("button")!.focus());
+  await press("Enter", { ctrlKey: true });
+  await press("o");
+  const toggle = cells()[0].querySelector<HTMLButtonElement>(".notebook-output-toggle")!;
+  await act(async () => toggle.focus());
+  expect(document.activeElement).toBe(toggle);
   expect((await press("a")).defaultPrevented).toBe(false);
   await commandMode();
   await act(async () => root.render(createElement(Pane, { visible: false })));
@@ -992,6 +1002,9 @@ it("converts cell types in command mode", async () => {
     cell_type: "markdown",
     source: "beta",
   });
+  expect(cells()[1].querySelector(".jupyter-markdown")?.textContent).toBe("beta");
+  expect(cells()[1].textContent).not.toContain("Markdown");
+  expect(toolbarButton("Выполнить выбранную ячейку").disabled).toBe(true);
   await press("Enter");
   expect(document.activeElement).toBe(cells()[1].querySelector("textarea"));
   expect(cells()[1].dataset.mode).toBe("edit");

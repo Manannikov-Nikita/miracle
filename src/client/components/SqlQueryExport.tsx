@@ -2,7 +2,7 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { X } from "@phosphor-icons/react";
 import { DEFAULT_EXPORT_FOLDER } from "../../shared/query-exports";
 import type { QuerySource } from "../../shared/types";
-import { api, json } from "../api";
+import { api, ApiRequestError, json } from "../api";
 import { ErrorBox, IconButton, Spinner } from "./UI";
 import { Select } from "./Select";
 import "./sql-query-export.css";
@@ -91,8 +91,8 @@ export default function SqlQueryExport({
           {saved
             ? `Все строки снимка «${name}» (${saved.rowCount.toLocaleString("ru-RU")}) в исходном порядке. Без повторного запроса.`
             : snapshot
-              ? `Исходный SQL для результата «${name}» выполнится повторно. Данные могут измениться.`
-              : `SQL из вкладки «${name}»`}
+              ? `Исходный SQL для результата «${name}» выполнится повторно. Это может повторно изменить данные в базе.`
+              : `Miracle выполнит SQL из вкладки «${name}» с правами выбранного подключения.`}
         </p>
       )}
       {receipt ? (
@@ -147,13 +147,15 @@ export default function SqlQueryExport({
           </button>
         </form>
       )}
-      {error && (
+      {error && (!saved && error instanceof ApiRequestError && error.status === 400 ? (
+        <ErrorBox context="query" error={error.details || error.message} />
+      ) : (
         <ErrorBox
           error={error}
           title="Не удалось сохранить Parquet"
           hint={error.message}
         />
-      )}
+      ))}
     </section>
   );
 }

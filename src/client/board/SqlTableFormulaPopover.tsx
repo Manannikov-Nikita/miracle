@@ -23,14 +23,15 @@ export default function SqlTableFormulaPopover({
     const doc = anchor.ownerDocument;
     const view = doc.defaultView;
     if (!element || !view) return;
+    const toolbar = anchor.closest(".table-format-layer");
 
     const position = () => {
-      if (!anchor.isConnected) {
+      if (!anchor.isConnected || (toolbar instanceof HTMLElement && toolbar.style.visibility === "hidden")) {
         onDismiss(anchor);
         return;
       }
       const rect = anchor.getBoundingClientRect();
-      const bounds = host.getBoundingClientRect();
+      const bounds = (toolbar ?? host).getBoundingClientRect();
       const margin = 8;
       const gap = 6;
       const left = Math.max(0, bounds.left) + margin;
@@ -81,6 +82,8 @@ export default function SqlTableFormulaPopover({
       ".react-flow__viewport",
       ".react-flow__node",
       ".ag-header-cell",
+      ".table-format-bar",
+      ".table-format-layer",
     ]) {
       const element = anchor.closest(selector);
       if (element) movement.observe(element, { attributeFilter: ["style"] });

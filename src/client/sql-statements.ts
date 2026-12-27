@@ -1,4 +1,5 @@
 import type { Engine } from "../shared/types";
+import { afterBlockComment, afterLineComment, dollarQuoteTag, usesBackslashEscapes } from "../shared/sql-quoting";
 
 /** Locate a statement using the same UTF-16 offsets as Monaco's text model. */
 export function sqlStatementAt(
@@ -10,7 +11,6 @@ export function sqlStatementAt(
     0,
     Math.min(sql.length, Number.isNaN(offset) ? 0 : Math.trunc(offset)),
   );
-  const backslashEscapes = engine === "clickhouse";
   let start = 0;
   let i = 0;
   let hasCode = false;
@@ -24,23 +24,13 @@ export function sqlStatementAt(
       continue;
     }
     if (sql.startsWith("--", i) || (engine === "clickhouse" && c === "#")) {
-      const end = sql.indexOf("\n", i);
-      i = end < 0 ? sql.length : end + 1;
+      i = afterLineComment(sql, i);
       continue;
     }
     if (sql.startsWith("/*", i)) {
-      let depth = 1;
-      i += 2;
-      while (i < sql.length && depth) {
-        if (sql.startsWith("/*", i)) {
-          depth++;
-          i += 2;
-        } else if (sql.startsWith("*/", i)) {
-          depth--;
-          i += 2;
-        } else i++;
-      }
-      malformedComment = depth > 0;
+      const end = afterBlockComment(sql, i);
+      malformedComment = end < 0;
+      i = malformedComment ? sql.length : end;
       continue;
     }
     if (c === ";") {
@@ -60,6 +50,7 @@ export function sqlStatementAt(
     hasCode = true;
     if (c === "'" || c === '"' || c === "`") {
       const quote = c;
+      const backslashEscapes = usesBackslashEscapes(sql, i, engine);
       i++;
       while (i < sql.length) {
         if (backslashEscapes && sql[i] === "\\") {
@@ -74,9 +65,8 @@ export function sqlStatementAt(
       }
       continue;
     }
-    if ((engine === "clickhouse" || engine === "jdbc") && c === "$") {
-      // Match server-side dollar-quoted strings, including PostgreSQL via JDBC.
-      const tag = sql.slice(i).match(/^\$(?:[A-Za-z_][\w]*)?\$/)?.[0];
+    if (c === "$") {
+      const tag = dollarQuoteTag(sql, i, engine);
       if (tag) {
         const end = sql.indexOf(tag, i + tag.length);
         i = end < 0 ? sql.length : end + tag.length;

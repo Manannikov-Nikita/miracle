@@ -524,6 +524,38 @@ it.each(["text", "shape", "frame", "image", "note", "markdown"] as const)(
   },
 );
 
+it.each([false, true])("moves the right-clicked object one step (presentation=%s)", async presentation => {
+  const move = vi.fn();
+  const layerMove = vi.fn((_kind: string, _id: string, direction: string) =>
+    direction === "up" ? move : undefined);
+  const items = await open({ presentation, layerMove, data: { kind: "text", title: "" } });
+  const forward = items.find(item => item.textContent === "На слой вперёд")!;
+  expect(layerMove).toHaveBeenCalledWith("node", id, "up");
+  expect(items.map(item => item.textContent)).not.toContain("На слой назад");
+  await act(async () => forward.click());
+  expect(move).toHaveBeenCalledOnce();
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+});
+
+it("offers only a backward step for the frontmost object", async () => {
+  const items = await open({ layerMove: (_kind, _id, direction) =>
+    direction === "down" ? vi.fn() : undefined });
+  expect(items.map(item => item.textContent).filter(label => label?.startsWith("На слой")))
+    .toEqual(["На слой назад"]);
+});
+
+it("omits both moves when a note is the only object", async () => {
+  const items = await open({ data: { kind: "note", title: "" }, layerMove: () => undefined });
+  expect(items.map(item => item.textContent)).toEqual(["Удалить блок"]);
+});
+
+it("offers ordering without a properties command for board notes", async () => {
+  const items = await open({ data: { kind: "note", title: "" }, layerMove: () => vi.fn() });
+  expect(items.map(item => item.textContent)).toEqual([
+    "На слой вперёд", "На слой назад", "Удалить блок",
+  ]);
+});
+
 it("requests slide text editing after dismissing the menu", async () => {
   const items = await open({
     presentation: true,

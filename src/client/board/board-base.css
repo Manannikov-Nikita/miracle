@@ -124,3 +124,49 @@
   background: var(--board-danger);
   color: var(--board-bg);
 }
+.board-dialog:has(.template-mode) {
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+.board-dialog .template-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 6px;
+  background: var(--board-bg);
+}
+.board-dialog .template-mode button {
+  color: var(--board-muted);
+}
+.board-dialog .template-mode button[aria-pressed="true"] {
+  background: var(--board-raised);
+  color: var(--board-text);
+  box-shadow: 0 1px 3px #0002;
+}
+.board-dialog .select-trigger {
+  justify-content: space-between;
+  border-color: var(--board-border);
+  background: var(--board-control);
+}
+.template-info {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--board-muted);
+}
+.template-preview .presentation-thumbnail-frame {
+  position: relative;
+  inset: auto;
+  border-radius: 4px;
+  outline: 1px solid var(--board-border-subtle);
+}
+.template-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 6px;
+  color: var(--board-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

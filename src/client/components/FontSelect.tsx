@@ -1,7 +1,6 @@
-import { useMemo } from "react";
 import type { TextFont } from "../../shared/text-style";
-import { fontOption, textFontOptions } from "../board/text-fonts";
-import { useSystemFonts, useMissingFont } from "../local-fonts";
+import { textFontOptions } from "../board/text-fonts";
+import { useFontChoices } from "../local-fonts";
 import { Select } from "./Select";
 
 type Props = {
@@ -23,15 +22,7 @@ export default function FontSelect({
   onValueChange,
   ...props
 }: Props) {
-  const { options } = useSystemFonts();
-  const missing = useMissingFont(value);
-  const fonts = useMemo(() => {
-    const all = [...choices, ...options];
-    // A project may name a font even before local discovery is authorized.
-    if (value && !all.some((item) => item.value === value))
-      all.push(fontOption(value));
-    return all;
-  }, [value, choices, options]);
+  const { fonts, missing } = useFontChoices(value, choices);
   const items = missing
     ? fonts.map((item) =>
         item.value === value

@@ -1,14 +1,9 @@
 import { memo, type CSSProperties, type ReactNode } from "react";
-import { DotsSixVertical, Play } from "@phosphor-icons/react";
-import { AgentWorkIndicator } from "../src/client/agents/AgentWorkIndicator";
-import { IconButton, Spinner } from "../src/client/components/UI";
-import {
-  NotebookKernelToolbar,
-  NotebookSaveStatus,
-} from "../src/client/jupyter/NotebookKernelToolbar";
+import { DotsSixVertical } from "@phosphor-icons/react";
+import { NotebookCellCorner } from "../src/client/jupyter/NotebookCellCorner";
+import { NotebookKernelToolbar, type KernelToolbarWorkspace } from "../src/client/jupyter/NotebookKernelToolbar";
 import { NotebookTable } from "../src/client/jupyter/NotebookTable";
 import { PythonCellEditor } from "../src/client/jupyter/PythonCellEditor";
-import type { NotebookWorkspace } from "../src/client/jupyter/useJupyterNotebook";
 import { districts as sales, ease, roomRows, unit } from "./data";
 import "../src/client/jupyter/notebook.css";
 import "../src/client/jupyter/outputs.css";
@@ -51,6 +46,7 @@ plt.axvline(city, ls="--"); plt.hlines(rank.Район, city, rank.доля)
 plt.scatter(rank.доля, rank.Район, c=rank.доля - city, cmap="cool");`;
 
 const noop = () => {};
+const inactive = async () => false;
 const progress = (t: number, from: number, to: number) =>
   unit((t - from) / (to - from));
 
@@ -71,7 +67,7 @@ function Output({ children }: { children: ReactNode }) {
   return (
     <section className="notebook-output-cell">
       <div className="notebook-output-grip">
-        <DotsSixVertical size={17} /> Вывод
+        <DotsSixVertical size={17} aria-hidden="true" />
       </div>
       <div className="notebook-output-list">{children}</div>
     </section>
@@ -95,12 +91,6 @@ const Preview = memo(function Preview({ pipeline }: { pipeline: boolean }) {
         ]);
   return (
     <article className="jupyter-cell">
-      <div className="jupyter-cell-heading">
-        Python <code>[1]</code>
-        <IconButton label="Выполнить ячейку 1">
-          <Play size={14} weight="fill" />
-        </IconButton>
-      </div>
       <Python code={previewCode(pipeline)} />
       <Output>
         <div className="notebook-output-table">
@@ -391,29 +381,55 @@ export function Notebook({
   const executed = time >= 0.41;
   const scroll = ease(time, 0.32, 0.42);
   // Only render state is needed. The inert scene cannot call workspace actions.
-  const workspace = {
+  const workspace: KernelToolbarWorkspace = {
     connection: {
+      id: "demo",
+      fileScope: "demo",
       kernels: [{ name: "python3", displayName: "Python 3 (ipykernel)" }],
       host: "localhost",
     },
     document: {
       path: filename,
+      name: filename,
+      type: "notebook",
+      last_modified: "",
       content: {
+        nbformat: 4,
+        nbformat_minor: 5,
+        metadata: {},
         cells: [
-          { cell_type: "code", source: previewCode(pipeline) },
-          { cell_type: "code", source: code },
+          { cell_type: "code", source: previewCode(pipeline), metadata: {} },
+          { cell_type: "code", source: code, metadata: {} },
         ],
       },
     },
     kernelName: "python3",
+    getCellReference: () => ({ index: 1, id: "2" }),
+    queuedCells: [],
     hasKernel: true,
     hasCellWork: !executed,
-    busy: running ? "execute" : undefined,
+    busy: running ? "execute" : "",
+    preparingCell: null,
+    interrupting: false,
+    agentRuns: [],
+    agentWork: undefined,
+    error: "",
+    errorKind: undefined,
+    localHints: false,
+    setLocalHints: noop,
+    chooseKernel: inactive,
+    runCell: inactive,
+    runAllCells: inactive,
+    interrupt: inactive,
+    restartKernel: inactive,
+    shutdownKernel: inactive,
+    save: inactive,
+    autosaveInterval: 1000,
     runningCell: running ? 1 : null,
     canSave: true,
     dirty: time < 0.56,
     saveStatus: time < 0.41 ? "pending" : time < 0.56 ? "saving" : "saved",
-  } as NotebookWorkspace;
+  };
   return (
     <section
       className="demo-notebook jupyter-notebook"
@@ -428,7 +444,7 @@ export function Notebook({
       <div className="jupyter-cells">
         <div
           className="demo-notebook-preview"
-          style={{ height: 275 - 128 * scroll }}
+          style={{ height: 246 - 128 * scroll }}
         >
           <Preview pipeline={pipeline} />
         </div>
@@ -437,29 +453,15 @@ export function Notebook({
           data-selected="true"
           data-mode={executed ? "command" : "edit"}
         >
-          <div className="jupyter-cell-heading">
-            Python
-            {!executed && !running && (
-              <AgentWorkIndicator
-                work={{
-                  target: {
-                    kind: "notebook-cell",
-                    connectionId: "demo",
-                    path: filename,
-                    id: "2",
-                  },
-                  turnId: "demo",
-                  chatId: "demo",
-                  startedAt: "",
-                }}
-              />
-            )}
-            <code>[{running ? "*" : executed ? "2" : " "}]</code>
-            {running && <span>Выполняет агент</span>}
-            <IconButton label="Выполнить ячейку 2">
-              {running ? <Spinner /> : <Play size={14} weight="fill" />}
-            </IconButton>
-          </div>
+          <NotebookCellCorner
+            agentRun={running ? "running" : undefined}
+            work={executed ? undefined : {
+              target: { kind: "notebook-cell", connectionId: "demo", path: filename, id: "2" },
+              turnId: "demo",
+              chatId: "demo",
+              startedAt: "",
+            }}
+          />
           <Python code={code} />
           {executed && (
             <Output>
@@ -468,7 +470,6 @@ export function Notebook({
           )}
         </article>
       </div>
-      <NotebookSaveStatus workspace={workspace} />
     </section>
   );
 }

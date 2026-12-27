@@ -9,7 +9,7 @@ import { DEFAULT_EXPORT_FOLDER } from "../shared/query-exports.js";
 import { LOCAL_DUCKDB_ID } from "../shared/local-duckdb.js";
 import type { EngineConnection, QueryLimits } from "./connectors.js";
 import { quoteIdentifier, quoteLiteral } from "./connectors.js";
-import { normalizeTrinoSql } from "./sql.js";
+import { validateSql } from "./sql.js";
 
 export const localDuckDBConnection = {
   id: LOCAL_DUCKDB_ID,
@@ -143,7 +143,7 @@ export async function streamLocalDuckDB(
   onRow: (row: Cell[], json: string) => void | Promise<void>,
 ) {
   if (!engine.projectRoot) throw new Error("Не задана папка проекта DuckDB");
-  const sql = normalizeTrinoSql(source.sql);
+  validateSql(source.sql, "duckdb");
   const deadline = AbortSignal.any([
     signal,
     AbortSignal.timeout(limits.timeoutMs),
@@ -164,7 +164,7 @@ export async function streamLocalDuckDB(
     allow_unsigned_extensions: "false",
   });
   try {
-    const { StatementType } = await import("@duckdb/node-api");
+    const { ResultReturnType } = await import("@duckdb/node-api");
     const con = await db.connect();
     const opened: { file: ProjectTable; handle: FileHandle; path: string }[] =
       [];
@@ -221,17 +221,19 @@ export async function streamLocalDuckDB(
       if (source.schema)
         await con.run("SET schema=" + literal(quoteIdentifier(source.schema)));
       await con.run("SET lock_configuration=true");
-      const statements = await con.extractStatements(sql);
+      const statements = await con.extractStatements(source.sql);
       if (statements.count !== 1)
         throw new Error("Разрешён только один SQL запрос");
       const statement = await statements.prepare(0);
-      if (
-        statement.statementType !== StatementType.SELECT &&
-        statement.statementType !== StatementType.EXPLAIN
-      )
-        throw new Error("Разрешены только запросы чтения");
+      deadline.throwIfAborted();
       const result = await statement.stream();
       try {
+        // DDL may expose an internal Success column despite returning no data.
+        // Keep DuckDB's native Count for changes and result sets for RETURNING.
+        if (result.returnType === ResultReturnType.NOTHING) {
+          await onColumns([]);
+          return 0;
+        }
         await onColumns(
           result.columnNames().map((name, i) => ({
             id: String(i),

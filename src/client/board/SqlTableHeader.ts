@@ -1,6 +1,8 @@
 import type { IHeaderParams } from "ag-grid-community";
+import type { TableFormatStyle } from "../../shared/visual-table-format";
+import { formatInk, tableVerticalAlign } from "./table-format-view";
+import { fontStack } from "./text-fonts";
 import { bindScaledColumnResize } from "./board-table-grid";
-import { columnTypes } from "./sql-column-types";
 import { editTableColumnName } from "./table-column-rename";
 
 export type SqlTableHeaderOptions = {
@@ -11,10 +13,10 @@ export type SqlTableHeaderOptions = {
   reserveActions?: boolean;
   selected?: boolean;
   actionSelected?: boolean;
-  manualType?: keyof typeof columnTypes;
   formulaDisabled?: boolean;
   referenced?: boolean;
   align?: "left" | "center" | "right";
+  format?: TableFormatStyle;
   direction?: "asc" | "desc";
   openEditor?: () => void;
   rename?: (name: string) => boolean;
@@ -64,10 +66,14 @@ export class SqlTableHeader {
       this.name.type = "button";
       const button = this.name;
       button.addEventListener("click", (event) => {
-        event.stopPropagation();
         const { definition, rename, openEditor } = this.params;
-        if (!rename || (event.altKey && openEditor)) openEditor?.();
-        else editTableColumnName(button, event, definition.name, rename);
+        if (!rename || (event.altKey && openEditor)) {
+          event.stopPropagation();
+          openEditor?.();
+        } else {
+          // Let the first click activate the table just like a body cell.
+          editTableColumnName(button, event, definition.name, rename);
+        }
       });
     }
     title.append(this.name);
@@ -91,7 +97,7 @@ export class SqlTableHeader {
         this.params.openAction?.(action);
       });
       title.append(action);
-    } else reserve("formula");
+    } else if (params.openAction) reserve("formula");
     if (params.sortable ?? params.editable) {
       const sort = (this.sort = document.createElement("button"));
       sort.type = "button";
@@ -118,7 +124,18 @@ export class SqlTableHeader {
     )
       this.caption.textContent = column.name;
     this.name.title = column.name;
+    const format = this.params.format ?? {};
+    const cell = this.params.eGridHeader.style;
+    cell.backgroundColor = format.background ?? "";
+    cell.setProperty("--table-header-color", formatInk(format) ?? "");
+    cell.setProperty("--table-header-font-family", format.fontFamily ? fontStack(format.fontFamily) : "");
+    cell.setProperty("--table-header-font-size", format.fontSize ? `${format.fontSize}px` : "");
+    cell.setProperty("--table-header-weight", format.bold ? "700" : "");
+    this.name.style.fontStyle = format.italic ? "italic" : "";
+    this.name.style.textDecoration = format.underline ? "underline" : "";
     this.name.style.textAlign = this.params.align ?? "";
+    this.name.style.alignSelf = tableVerticalAlign(format.verticalAlign);
+    this.name.style.marginBlock = format.verticalAlign ? "4px" : "";
     this.element.classList.toggle(
       "is-right-aligned",
       this.params.align === "right",
@@ -151,12 +168,10 @@ export class SqlTableHeader {
       );
     }
     if (this.action) {
-      const type = this.params.manualType;
-      const label = `${type ? "Тип" : "Формула"} столбца ${column.name}`;
-      this.action.textContent = type ? columnTypes[type].symbol : "ƒ";
-      this.action.classList.toggle("sql-table-column-type", Boolean(type));
+      const label = `Формула столбца ${column.name}`;
+      this.action.textContent = "ƒ";
       this.action.setAttribute("aria-label", label);
-      this.action.setAttribute("aria-haspopup", type ? "menu" : "dialog");
+      this.action.setAttribute("aria-haspopup", "dialog");
       this.action.setAttribute(
         "aria-expanded",
         String(Boolean(this.params.actionSelected)),
@@ -164,9 +179,7 @@ export class SqlTableHeader {
       this.action.disabled = Boolean(this.params.formulaDisabled);
       this.action.title = this.params.formulaDisabled
         ? "Достигнут предел столбцов таблицы"
-        : type
-          ? `${columnTypes[type].label} · Изменить тип или задать формулу`
-          : label;
+        : label;
     }
     if (this.sort) {
       this.sort.classList.toggle("is-sorted", Boolean(this.params.direction));
@@ -195,16 +208,7 @@ export class SqlTableHeader {
       this.name.click();
   }
   handleKeyboard(event: KeyboardEvent) {
-    if (!this.action) return false;
-    if (
-      event.target === this.action &&
-      this.params.manualType &&
-      event.key === "ArrowDown"
-    ) {
-      event.preventDefault();
-      this.params.openAction?.(this.action);
-      return true;
-    }
+    if (!this.action && !this.sort) return false;
     const buttons = Array.from(
       this.element.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
     );

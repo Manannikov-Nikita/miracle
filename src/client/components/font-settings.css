@@ -76,3 +76,84 @@
   line-height: 1.4;
   color: var(--muted);
 }
+.font-styles {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+.font-styles h3 {
+  margin: 0;
+}
+.font-style-actions, .font-style-scopes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.font-style-scopes {
+  padding: 3px;
+  gap: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.font-style-scopes button {
+  padding: 6px 12px;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  color: var(--muted);
+}
+.font-style-scopes button:hover {
+  background: var(--hover);
+}
+.font-style-scopes button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--surface-raised);
+}
+.font-style-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px minmax(0, 1fr);
+  align-items: center;
+  padding: 7px 12px;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.font-style-heading {
+  color: var(--muted);
+  font-size: 12px;
+  padding-block: 10px;
+}
+.font-style-row > span {
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.font-style-row + .font-style-row {
+  border-top: 1px solid var(--border);
+}
+.font-style-row :is(input, .select-trigger) {
+  min-height: 32px;
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.font-style-row [aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.font-styles .color-settings-note[data-error] {
+  color: var(--danger);
+}
+@container (max-width: 460px) {
+  .font-style-row {
+    grid-template-columns: minmax(0, 1fr) 81px;
+    gap: 6px;
+  }
+  .font-style-row > :last-child {
+    grid-column: 1 / -1;
+  }
+  .font-style-heading > :last-child {
+    display: none;
+  }
+}

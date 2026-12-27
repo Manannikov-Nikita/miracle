@@ -167,6 +167,9 @@ function updateGrid(grid: VisualTableSpec, args: Patch) {
     }),
     ...(args.appendRows && {
       rows: [...(grid.rows ?? []), ...args.appendRows],
+      ...(grid.rowOrder && {
+        rowOrder: [...grid.rowOrder, ...args.appendRows.map(({ id }) => id)],
+      }),
     }),
   };
   if (args.cells) {

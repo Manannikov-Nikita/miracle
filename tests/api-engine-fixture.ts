@@ -9,6 +9,7 @@ export async function apiEngineFixture() {
         [names, types, ...rows].map((v) => JSON.stringify(v)).join("\n") + "\n",
       );
     if (sql.startsWith("KILL")) return res.end("");
+    if (sql.startsWith("INSERT INTO demo.sales")) return res.end("");
     if (sql.includes("sleepEachRow")) {
       setTimeout(() => compact(["n"], ["UInt8"], [[1]]), 1500).unref();
       return;

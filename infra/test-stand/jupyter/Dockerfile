@@ -7,6 +7,7 @@ RUN apt-get update \
  && install -d -m 0755 /run/sshd /opt/miracle \
  && install -d -m 0700 /run/miracle-input
 RUN python -m pip install --no-cache-dir --disable-pip-version-check jupyter-server==2.21.1 ipykernel==7.3.0
+RUN python -m pip install --no-cache-dir --disable-pip-version-check tqdm==4.70.2 ipywidgets==8.1.9
 
 COPY sshd_config server.py /opt/miracle/
 WORKDIR /project

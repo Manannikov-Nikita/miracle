@@ -373,6 +373,89 @@ it.each([
   },
 );
 
+it("keeps local cell and axis styles attached to evaluated ids across pages and slide slices", async () => {
+  const rows = [
+    { id: "a", values: { city: "Омск", count: 3 } },
+    { id: "b", values: { city: "Тула", count: 1 } },
+    { id: "c", values: { city: "Самара", count: 2 } },
+  ];
+  const sorted = [rows[1], rows[2], rows[0]];
+  vi.stubGlobal("fetch", async (_path: string, init: RequestInit) => {
+    const { offset, snapshot } = JSON.parse(String(init.body));
+    expect(snapshot).toBeUndefined();
+    return Response.json({
+      offset,
+      rows: sorted.slice(offset, offset + 2),
+      totalRowCount: sorted.length,
+    });
+  });
+  const table = node("local-styles", {
+    kind: "table",
+    title: "Города",
+    slideTable: { offset: 1, limit: 2 },
+    visualTable: {
+      version: 1,
+      columns: [
+        { id: "city", name: "Город", type: "text" },
+        { id: "count", name: "Всего", type: "number" },
+      ],
+      rows,
+      edits: [],
+      sort: { columnId: "count", direction: "asc" },
+      formatting: [
+        {
+          target: { kind: "column", columnId: "count" },
+          style: { textAlign: "right", verticalAlign: "top", fontFamily: "mono" },
+        },
+        { target: { kind: "row", rowId: "c" }, style: { background: "#123456", bold: true } },
+        {
+          target: { kind: "cell", columnId: "city", rowId: "c" },
+          style: {
+            textColor: "#abcdef", fontSize: 30, italic: true, underline: true,
+            fontFamily: "local:Моя гарнитура", verticalAlign: "bottom",
+          },
+        },
+        {
+          target: { kind: "cell", columnId: "count", rowId: "a" },
+          style: { fontSize: 144, verticalAlign: "middle" },
+        },
+      ],
+    },
+  });
+  table.height = 360;
+  const deck = await buildPresentationPowerPoint({
+    ...board,
+    document: { ...board.document, nodes: [table] },
+  });
+  const zip = await JSZip.loadAsync(await deck.write({ outputType: "nodebuffer" }));
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const dom = new JSDOM(xml, { contentType: "text/xml" });
+  try {
+    const output = [...dom.window.document.getElementsByTagNameNS("*", "tr")];
+    expect(output.map((row) => row.getElementsByTagNameNS("*", "t")[0].textContent))
+      .toEqual(["Город", "Самара", "Омск"]);
+    for (const [index, row] of output.entries()) {
+      const count = row.getElementsByTagNameNS("*", "tc")[1];
+      expect(count.getElementsByTagNameNS("*", "pPr")[0].getAttribute("algn")).toBe("r");
+      expect(count.getElementsByTagNameNS("*", "latin")[0].getAttribute("typeface")).toBe("Courier New");
+      expect(count.getElementsByTagNameNS("*", "tcPr")[0].getAttribute("anchor")).toBe(index === 2 ? "ctr" : "t");
+    }
+    const run = output[1].getElementsByTagNameNS("*", "rPr")[0];
+    expect(run.getElementsByTagNameNS("*", "latin")[0].getAttribute("typeface")).toBe("Моя гарнитура");
+    expect(output[1].getElementsByTagNameNS("*", "tcPr")[0].getAttribute("anchor")).toBe("b");
+    expect(["b", "i", "u", "sz"].map((key) => run.getAttribute(key))).toEqual(["1", "1", "sng", "1800"]);
+    expect(run.getElementsByTagNameNS("*", "srgbClr")[0].getAttribute("val")).toBe("ABCDEF");
+    expect(Number(output[1].getAttribute("h")) / emuPerPixel).toBe(52);
+    expect(Number(output[2].getAttribute("h")) / emuPerPixel).toBe(212);
+    const largest = output[2].getElementsByTagNameNS("*", "tc")[1];
+    expect(largest.getElementsByTagNameNS("*", "rPr")[0].getAttribute("sz")).toBe("8640");
+    expect(output[1].outerHTML.match(/val="123456"/g)).toHaveLength(2);
+    expect(output[2].outerHTML).not.toContain('val="123456"');
+  } finally {
+    dom.window.close();
+  }
+});
+
 it("exports a slide slice using a full-column scale on its own surface", async () => {
   const columns = [{ id: "n", name: "Значение", type: "Int32" }];
   const id = "scale-slice";
@@ -675,7 +758,54 @@ it("preserves every native shape kind and the endpoint orientation of a line", a
   expect(xml).toContain('type="triangle"');
 });
 
+it("exports independent rectangle corners as editable arcs and keeps the text editable", async () => {
+  const shape = node("shape", {
+    kind: "shape",
+    title: "Карточка",
+    text: "Отчёт",
+    shape: {
+      type: "rectangle",
+      rotation: 30,
+      cornerRadius: { topLeft: 25, topRight: 0, bottomRight: 50, bottomLeft: 10 },
+    },
+  });
+  const deck = await buildPresentationPowerPoint({
+    ...board,
+    document: { ...board.document, nodes: [shape] },
+  });
+  const zip = await JSZip.loadAsync(await deck.write({ outputType: "nodebuffer" }));
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const dom = new JSDOM(xml, { contentType: "text/xml" });
+  try {
+    const doc = dom.window.document;
+    const [path] = doc.getElementsByTagNameNS("*", "path");
+    const radii = Array.from(path.getElementsByTagNameNS("*", "arcTo"), arc =>
+      ["stAng", "swAng", "wR", "hR"].map(key => Number(arc.getAttribute(key))),
+    );
+    // The top-right corner is square. The remaining arcs follow clockwise.
+    const emu = 914400 / 120;
+    expect(radii).toEqual([
+      [0, 90 * 60000, 90 * emu, 90 * emu],
+      [90 * 60000, 90 * 60000, 18 * emu, 18 * emu],
+      [180 * 60000, 90 * 60000, 45 * emu, 45 * emu],
+    ]);
+    expect(path.lastElementChild?.localName).toBe("close");
+    expect(doc.getElementsByTagNameNS("*", "t")[0].textContent).toBe("Отчёт");
+    expect(xml).toContain('rot="1800000"');
+  } finally {
+    dom.window.close();
+  }
+});
+
 it.each([
+  {
+    type: "rectangle",
+    width: 360,
+    height: 180,
+    radius: { topLeft: 20, topRight: 20, bottomRight: 20, bottomLeft: 20 },
+    preset: "roundRect",
+    adjustment: "val 20000",
+  },
   {
     type: "rectangle",
     width: 360,

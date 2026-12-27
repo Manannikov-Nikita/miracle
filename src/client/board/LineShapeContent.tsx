@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { resolveShape, type ShapeSpec } from "../../shared/shapes";
 import { getLineGeometry, type Point } from "./shape-geometry";
 import "./LineShapeContent.css";
@@ -6,9 +6,14 @@ import "./LineShapeContent.css";
 const pointsAttribute = (points: Point[]) =>
   points.map(({ x, y }) => `${x},${y}`).join(" ");
 
-export default function LineShapeContent({ shape, ink }: { shape: ShapeSpec; ink?: string }) {
+export default function LineShapeContent({ shape, ink, anchor }: {
+  shape: ShapeSpec;
+  ink?: string;
+  anchor?: RefObject<HTMLDivElement | null>;
+}) {
   const spec = resolveShape(shape, ink);
-  const content = useRef<HTMLDivElement>(null);
+  const local = useRef<HTMLDivElement>(null);
+  const content = anchor ?? local;
   const [size, setSize] = useState({ width: 260, height: 40 });
   useLayoutEffect(() => {
     const element = content.current;
@@ -29,7 +34,7 @@ export default function LineShapeContent({ shape, ink }: { shape: ShapeSpec; ink
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [content]);
 
   const { start, end, shaftStart, shaftEnd, startHead, endHead } =
     getLineGeometry(spec, size.width, size.height);

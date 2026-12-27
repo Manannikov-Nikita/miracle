@@ -86,13 +86,23 @@ public final class MiracleJdbc {
     }
 
     private void query(Connection db) throws Exception {
-        // Some drivers support these hints only as connection properties.
-        try { db.setReadOnly(true); } catch (SQLException | AbstractMethodError ignored) {}
         try (Statement statement = db.createStatement()) {
             running = statement;
+            // Some drivers support these hints only as connection properties.
             try { statement.setQueryTimeout(timeout); } catch (SQLException | AbstractMethodError ignored) {}
             try { statement.setFetchSize(500); } catch (SQLException | AbstractMethodError ignored) {}
-            try (ResultSet rs = statement.executeQuery(sql)) {
+            // Execute exactly once: a write may itself return a result set.
+            if (!statement.execute(sql)) {
+                long count = updateCount(statement);
+                if (count < 0) {
+                    line("[\"columns\"]");
+                } else {
+                    line("[\"columns\",[\"affected_rows\",\"BIGINT\"]]");
+                    row(count > 9007199254740991L ? Long.toString(count) : count);
+                }
+                return;
+            }
+            try (ResultSet rs = statement.getResultSet()) {
                 ResultSetMetaData meta = rs.getMetaData();
                 int count = meta.getColumnCount();
                 int[] types = new int[count];
@@ -113,6 +123,19 @@ public final class MiracleJdbc {
             }
         } finally {
             running = null;
+        }
+    }
+
+    private static long updateCount(Statement statement) throws SQLException {
+        try {
+            return statement.getLargeUpdateCount();
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException | AbstractMethodError ignored) {
+            // JDBC versions before 4.2 expose only the 32-bit counter.
+        }
+        try {
+            return statement.getUpdateCount();
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException | AbstractMethodError ignored) {
+            return -1;
         }
     }
 

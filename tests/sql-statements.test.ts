@@ -2,9 +2,15 @@ import { describe, expect, it } from "vitest";
 import { sqlStatementAt } from "../src/client/sql-statements";
 
 describe("sqlStatementAt", () => {
-  it("keeps semicolons inside dollar-quoted JDBC strings", () => {
+  it("keeps statements after CR-only comments separate", () => {
+    const sql = "-- heading\rSELECT 1;\rSELECT 2;";
+    expect(sqlStatementAt(sql, sql.length, "jdbc")).toBe("SELECT 2;");
+  });
+  it.each(["jdbc", "duckdb"] as const)("keeps semicolons inside quoted %s strings", (engine) => {
     const first = "SELECT $test$a;b$test$;";
-    expect(sqlStatementAt(first + "\nSELECT 2", 16, "jdbc")).toBe(first);
+    expect(sqlStatementAt(first + "\nSELECT 2", 16, engine)).toBe(first);
+    const update = "UPDATE t SET v = E'\\';x';";
+    expect(sqlStatementAt(update + "\nSELECT 2", update.indexOf("x"), engine)).toBe(update);
   });
   it("selects the statement containing the caret, including its delimiter", () => {
     const sql = "SELECT 1;\nSELECT 2;";

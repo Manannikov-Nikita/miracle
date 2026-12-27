@@ -2,16 +2,16 @@ import { hasBoardCardHeading, isBoardTableCard } from "../../shared/board-card-h
 import type { BoardFrame } from "../../shared/board-frames";
 import { resolveShape, type ShapeSpec } from "../../shared/shapes";
 import { resolveRoleColor, themeRoleColors, type RoleColors } from "../../shared/color-roles";
-import { applyTextRunStyle, type TextRunPatch } from "../../shared/text-runs";
+import { applyTextRunStyle } from "../../shared/text-runs";
 import {
   resolveTextStyle,
-  textRunStyleKeys,
   type TextFont,
   type TextStyleSpec,
 } from "../../shared/text-style";
 import type { BoardNode, BoardNodeData } from "../../shared/types";
 import { chartSurfaceColors } from "./chart-surface";
 import { fitTextBlock } from "./text-block-layout";
+import { formatShapeText, formatTextBlock } from "./text-format";
 import { defaultTableHeight } from "./canvas-tools";
 import { TABLE_RESIZE_MAXIMUM } from "./resize-snapping";
 
@@ -47,6 +47,13 @@ export function hasSelectionStyle({ data, slideId }: BoardNode) {
   );
 }
 
+function commonTextStyle(data: BoardNodeData, base: TextValues): TextValues {
+  if (!data.textRuns?.length) return base;
+  const styles = data.textRuns.map((run) => ({ ...base, ...run }));
+  const covered = data.textRuns.reduce((length, run) => length + run.end - run.start, 0);
+  return commonValues<TextValues>(covered === data.text?.length ? styles : [base, ...styles]);
+}
+
 export function selectionText(
   { data, slideId }: BoardNode,
   ink: string,
@@ -55,7 +62,10 @@ export function selectionText(
 ): TextValues | undefined {
   if (data.kind === "shape") {
     if (data.shape?.type === "line") return;
-    return { ...resolveShape(data.shape, ink), fontFamily: data.shape?.fontFamily ?? fonts.shape };
+    return commonTextStyle(data, {
+      ...resolveShape(data.shape, ink),
+      fontFamily: data.shape?.fontFamily ?? fonts.shape,
+    });
   }
   const style = data.textStyle;
   if (!slideId && data.kind === "markdown") {
@@ -74,19 +84,16 @@ export function selectionText(
   const note = data.kind === "note";
   const base: TextValues = resolveTextStyle(
     note
-      ? { fontFamily: fonts.text, textColor: style?.textColor ?? noteInk(data.color, colors, slideId ? ink : undefined) }
+      ? { ...style, fontFamily: style?.fontFamily ?? fonts.text, textColor: style?.textColor ?? noteInk(data.color, colors, slideId ? ink : undefined) }
       : { textColor: ink, ...style, fontFamily: style?.fontFamily ?? fonts.text },
   );
   if (note) {
     // Sticky notes fit their own size until explicitly formatted.
-    delete base.fontSize;
+    if (style?.fontSize === undefined) delete base.fontSize;
     delete base.textAlign;
     delete base.verticalAlign;
   }
-  if (!data.textRuns?.length) return base;
-  const styles = data.textRuns.map((run) => ({ ...base, ...run }));
-  const covered = data.textRuns.reduce((length, run) => length + run.end - run.start, 0);
-  return commonValues<TextValues>(covered === data.text?.length ? styles : [base, ...styles]);
+  return commonTextStyle(data, base);
 }
 
 export function noteInk(value: string | undefined, colors: RoleColors, fallback = "#382f16") {
@@ -146,9 +153,7 @@ export function applySelectionStyle(node: BoardNode, edit: SelectionStyle, ink: 
       return { ...node, data: { ...data, textStyle: { ...data.textStyle, ...edit.patch } } };
     case "text": {
       const patch = edit.patch;
-      if (data.kind === "shape" && data.shape?.type !== "line") {
-        return { ...node, data: { ...data, shape: { type: "rectangle", ...data.shape, ...patch } } };
-      }
+      const shape = data.kind === "shape" && data.shape?.type !== "line";
       if (markdown) {
         if (
           patch.bold !== undefined ||
@@ -163,18 +168,8 @@ export function applySelectionStyle(node: BoardNode, edit: SelectionStyle, ink: 
         const textRuns = applyTextRunStyle(data.text, data.textRuns, 0, data.text.length, patch);
         return { ...node, data: { ...data, textRuns } };
       }
-      if (data.kind !== "text") return node;
-      const next = { ...data, textStyle: { ...data.textStyle, ...patch } };
-      if ("textColor" in patch && patch.textColor === undefined) delete next.textStyle.textColor;
-      if (data.textRuns?.length && data.text) {
-        // Only clear overrides of the changed field. Preserve all other inline styles.
-        const clear: TextRunPatch = {};
-        for (const key of textRunStyleKeys) if (key !== "strikethrough" && key in patch) clear[key] = null;
-        if (Object.keys(clear).length) {
-          const runs = applyTextRunStyle(data.text, data.textRuns, 0, data.text.length, clear);
-          next.textRuns = runs.length ? runs : undefined;
-        }
-      }
+      if (data.kind !== "text" && !shape) return node;
+      const next = { ...data, ...(shape ? formatShapeText(data, patch) : formatTextBlock(data, patch)) };
       const updated = { ...node, data: next };
       return patch.fontFamily || patch.fontSize || patch.bold !== undefined || patch.italic !== undefined
         ? fitTextBlock(updated)

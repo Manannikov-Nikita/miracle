@@ -72,9 +72,9 @@ export function copyPresentationSlide(
   source: PresentationSlide,
   suffix: string,
 ) {
-  const title = source.title
-    .slice(0, 200 - suffix.length)
-    .replace(/[\uD800-\uDBFF]$/, "");
+  const title = suffix
+    ? source.title.slice(0, 200 - suffix.length).replace(/[\uD800-\uDBFF]$/, "")
+    : source.title;
   const slide: PresentationSlide = {
     ...structuredClone(source),
     id: crypto.randomUUID(),
@@ -85,6 +85,10 @@ export function copyPresentationSlide(
     content.nodes.map((node) => [node.id, crypto.randomUUID()]),
   );
   const groupIds = new Map<string, string>();
+  // A group of free arrows can have no node to allocate its new group ID.
+  for (const { groupId } of content.edges)
+    if (groupId && !groupIds.has(groupId))
+      groupIds.set(groupId, crypto.randomUUID());
   return {
     slide,
     ids,
@@ -99,27 +103,46 @@ export function copyPresentationSlide(
   };
 }
 
-export function duplicatePresentationSlide(
+function insertSlideCopy(
   document: BoardDocument,
+  afterId: string,
+  source: BoardDocument,
   slideId: string,
+  suffix: string,
 ) {
   const slides = document.slides ?? [];
-  const index = slides.findIndex((slide) => slide.id === slideId);
+  const index = slides.findIndex((slide) => slide.id === afterId);
   if (index < 0) throw new Error("Слайд удалён.");
+  const original = source.slides?.find((slide) => slide.id === slideId);
+  if (!original) throw new Error("Слайд шаблона больше недоступен.");
   checkSlideCapacity(document);
-  const { slide, nodes, edges } = copyPresentationSlide(
-    document,
-    slides[index],
-    " — копия",
-  );
-  const duplicate: BoardDocument = {
+  const { slide, nodes, edges } = copyPresentationSlide(source, original, suffix);
+  const next: BoardDocument = {
     ...document,
     slides: [...slides.slice(0, index + 1), slide, ...slides.slice(index + 1)],
     nodes: [...document.nodes, ...nodes],
     edges: [...document.edges, ...edges],
   };
-  validateCanvasInsertion(duplicate);
-  return { slide, document: duplicate };
+  validateCanvasInsertion(next);
+  return { slide, document: next };
+}
+
+export function duplicatePresentationSlide(
+  document: BoardDocument,
+  slideId: string,
+) {
+  return insertSlideCopy(document, slideId, document, slideId, " — копия");
+}
+
+export function insertTemplateSlide(
+  document: BoardDocument,
+  afterId: string,
+  template: BoardDocument,
+  slideId: string,
+): { document: BoardDocument; slide: PresentationSlide } {
+  if (template.kind !== "presentation" || !template.isTemplate)
+    throw new Error("Шаблон презентации больше недоступен.");
+  return insertSlideCopy(document, afterId, template, slideId, "");
 }
 
 export function removePresentationSlide(

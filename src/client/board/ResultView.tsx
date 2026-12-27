@@ -1085,6 +1085,7 @@ function ChartSettingsFields({
 export default function ResultView({
   boardId,
   nodeId,
+  formattingActive,
   id,
   view,
   chart,
@@ -1104,6 +1105,7 @@ export default function ResultView({
 }: {
   boardId?: string;
   nodeId?: string;
+  formattingActive?: boolean;
   id: string;
   view: "table" | "chart" | "custom";
   chart?: ChartSpec;
@@ -1252,6 +1254,7 @@ export default function ResultView({
   ) : gridSpec ? (
     <BoardVisualTable
       key={`${boardId}:${nodeId}`}
+      formattingActive={formattingActive}
       spec={gridSpec}
       table={table}
       visibleColumns={visibleColumns}

@@ -73,17 +73,20 @@ it("updates only the active cell's preview and cancels outstanding reads on comp
   const render = (url?: string) => act(async () => root.render(createElement(Probe, { url })));
   const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(500); });
   try {
-    api.mockResolvedValueOnce({ status: "running", preview: { output_type: "stream", name: "stderr", text: "25%" } })
+    api.mockResolvedValueOnce({ status: "preparing" })
+      .mockResolvedValueOnce({ status: "running", preview: { output_type: "stream", name: "stderr", text: "25%" } })
       .mockReturnValueOnce(latest.promise)
       .mockRejectedValueOnce(new Error("network"))
       .mockResolvedValueOnce({ status: "running", preview: { output_type: "stream", name: "stderr", text: "75%" } });
     await render("job1");
     expect(api).not.toHaveBeenCalled();
     await poll();
+    expect(host.textContent).toBe("");
+    await poll();
     expect(host.textContent).toBe("25%");
     await poll();
     await render("job2");
-    expect(api.mock.calls[1][1]?.signal?.aborted).toBe(true);
+    expect(api.mock.calls[2][1]?.signal?.aborted).toBe(true);
     await act(async () => latest.resolve({ status: "running", preview: { text: "stale" } }));
     await poll();
     expect(host.textContent).toBe("");
@@ -91,7 +94,7 @@ it("updates only the active cell's preview and cancels outstanding reads on comp
     expect(host.textContent).toBe("75%");
     await render();
     await poll();
-    expect(api).toHaveBeenCalledTimes(4);
+    expect(api).toHaveBeenCalledTimes(5);
     expect(host.textContent).toBe("");
   } finally {
     await act(async () => root.unmount());
@@ -116,6 +119,33 @@ it("replaces progress updates across stream chunks without swallowing logs, CRLF
   expect(normalizeOutputs([stream("[Stage 2:=> (12 + 8) / 20]\n[Stage 2:==> (17 + 3) / 20]\n")]))
     .toEqual([{ type: "text", error: true, text: "[Stage 2:==> (17 + 3) / 20]\n" }]);
 });
+it("keeps live and finished tqdm bars neutral alongside stderr warnings", () => {
+  const stream = (text: string) => ({ output_type: "stream", name: "stderr", text });
+  const live = [
+    stream("Warning: 10% remaining\n\r  0%|    | 0/4 [00:00<?, ?it/s]"),
+    stream("\rСделки:  50%|\u001b[3"),
+    stream("2m██  \u001b[0m| 2/4 [00:01<00:01,  2.00it/s]"),
+  ];
+  const warning = { type: "text", error: true, text: "Warning: 10% remaining\n" };
+  expect(normalizeOutputs(live)).toEqual([
+    warning,
+    { type: "text", text: "Сделки:  50%|██  | 2/4 [00:01<00:01,  2.00it/s]" },
+  ]);
+  const done = "Сделки: 100%|####| 4/4 [00:02<00:00,  2.00it/s]\n";
+  expect(normalizeOutputs([...live, stream("\r" + done), stream("\u001b[31mWarning\u001b[0m\n")])).toEqual([
+    warning,
+    { type: "text", text: done },
+    { type: "text", error: true, text: "Warning\n" },
+  ]);
+  expect(normalizeOutputs([stream("\r" + done.trimEnd()), stream("\r     \r")])).toEqual([]);
+  const log = "warning\n".repeat(10_000);
+  expect(normalizeOutputs([stream(log), stream(done + done), stream(log)])).toEqual([
+    { type: "text", error: true, text: log },
+    { type: "text", text: done + done },
+    { type: "text", error: true, text: log },
+  ]);
+});
+
 it("renders an IPython Markdown display in preference to its plain object repr", () => {
   const outputs = [
     {

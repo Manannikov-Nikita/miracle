@@ -40,6 +40,9 @@
   max-width: calc(100vw - 16px);
   overflow: auto;
 }
+.board-card-menu > [role="separator"]:first-child {
+  display: none;
+}
 .dropdown-menu .board-menu-danger {
   color: var(--danger, #e6a0a5);
 }
@@ -112,6 +115,10 @@
   position: relative;
   min-height: 0;
   overflow: hidden;
+}
+.board-canvas[data-placing-tool] .react-flow__renderer,
+.board-canvas[data-placing-tool] .react-flow__renderer * {
+  cursor: crosshair;
 }
 .board-canvas[data-custom-background] :is(.react-flow__viewport, .board-canvas-empty) {
   --board-text: var(--canvas-text);
@@ -287,6 +294,7 @@
   box-shadow: 0 3px 12px #0002;
 }
 .react-flow__node:has(> [data-canvas-table]) {
+  min-height: var(--board-table-wrapped-height, 0);
   max-height: var(--board-table-content-height, none);
 }
 .board-artifact[data-board-surface] {
@@ -469,7 +477,7 @@
 }
 .board-artifact-shape.agent-work-active
   .board-shape-outline
-  > :is(rect, ellipse, polygon) {
+  > :is(rect, ellipse, polygon, path) {
   stroke: var(--board-work-accent);
 }
 .board-node-header {
@@ -633,13 +641,14 @@
   height: 100%;
   padding: 20px;
   overflow: hidden;
+  /* Resolve em once so the measuring copy and the editor wrap at the same width. */
+  letter-spacing: -0.02em;
 }
 .board-note-text,
 .board-note-measure {
   font-family: inherit;
   font-weight: 400;
   line-height: 1.25;
-  letter-spacing: -0.02em;
   text-align: center;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -648,7 +657,7 @@
 .board-note-measure {
   position: absolute;
   top: 0;
-  left: 20px;
+  inset-inline: 20px;
   visibility: hidden;
   pointer-events: none;
 }
@@ -656,8 +665,12 @@
   width: 100%;
   min-height: 0;
   max-height: 100%;
-  overflow: auto;
+  overflow: hidden;
   flex-shrink: 0;
+}
+/* A scrollbar during fitting would reduce the width and add another line. */
+.board-note-text[data-overflow] {
+  overflow: auto;
 }
 .board-note-text .board-text-content {
   height: auto;
@@ -846,7 +859,10 @@
   border-bottom: 1px solid var(--board-border-subtle);
   font-family: var(--font-mono, "JetBrains Mono", monospace);
 }
-.board-table-scroll tr:hover td {
+.board-table-scroll:not(:where(
+  .board-canvas[data-dragging-nodes] *,
+  [data-canvas-table]:not(.board-artifact-selected) *
+)) tr:hover td {
   background: var(--board-raised);
 }
 .board-null {
@@ -1623,14 +1639,21 @@
   /* Preserve handle geometry for attached edges and connection snapping. */
   visibility: hidden;
   z-index: 6;
-  background: var(--board-muted);
-  border: 2px solid var(--board-surface);
+  background: transparent;
+  border: 2px solid transparent;
   width: 12px;
   height: 12px;
 }
 .presentation-workspace.board-has-selection .react-flow__handle,
 .board-workspace .react-flow__handle[data-connection-role] {
   visibility: visible;
+}
+.board-workspace .react-flow__handle::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid var(--board-surface);
   background: var(--board-accent);
 }
 .board-workspace .react-flow__handle::after {
@@ -1639,9 +1662,8 @@
   inset: -5px;
   border-radius: 50%;
 }
-.board-workspace .react-flow__handle.connectionindicator:hover,
-.board-workspace .react-flow__handle.valid {
-  background: var(--board-accent);
+.board-workspace .react-flow__handle.connectionindicator:hover::before,
+.board-workspace .react-flow__handle.valid::before {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--board-accent) 25%, transparent);
 }
 .board-workspace .react-flow__attribution {
@@ -1651,10 +1673,11 @@
   border: 0;
   z-index: 4;
 }
-.board-artifact:not(.board-artifact-shape):has(> .board-resize-line)::before {
+.board-artifact:not(.board-artifact-shape):has(> .board-resize-line)::before,
+.board-artifact[data-text-draft]::before {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: var(--board-resize-inset, 0);
   pointer-events: none;
   border: var(--board-resize-unit) solid var(--board-accent);
   border-radius: max(var(--block-radius), calc(5 * var(--board-resize-unit)));
@@ -1876,7 +1899,7 @@
   color: var(--board-muted);
   font-variant-numeric: tabular-nums;
 }
-.board-workspace .presentation-readonly-flow {
+:is(.board-workspace, .template-preview) .presentation-readonly-flow {
   background: transparent;
 }
 .presentation-readonly-flow .react-flow__handle,
@@ -1940,7 +1963,7 @@
   padding: 4px;
 }
 
-/* The first click selects the block. The active editor owns pointer gestures. */
+/* Keep the preview draggable until the editor takes over text gestures. */
 .board-node-body[data-editable-text]:not([data-text-editing]) :is(.board-sticky-editor, .board-markdown-editor),
 .board-node-body[data-editable-text]:not([data-text-editing]) :is(.board-sticky-editor, .board-markdown-editor) * {
   pointer-events: none;

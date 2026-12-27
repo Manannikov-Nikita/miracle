@@ -39,7 +39,7 @@ import {
   PRESENTATION_LAYOUTS,
 } from "../shared/presentation-layouts.js";
 import { getNodeVisualBounds } from "../shared/board-geometry.js";
-import { updateTextRuns } from "../shared/text-runs.js";
+import { supportsTextRuns, updateTextRuns } from "../shared/text-runs.js";
 import type { AgentWorkTarget } from "../shared/agent-work.js";
 import {
   boardKind,
@@ -396,13 +396,17 @@ export class WorkspaceOperations {
   boards(kind?: BoardKind): BoardSummary[] {
     return this.db
       .query(
-        "SELECT id,name,revision,updated_at,COALESCE(json_extract(document,'$.kind'),'board') AS kind FROM boards WHERE ?1 IS NULL OR COALESCE(json_extract(document,'$.kind'),'board')=?1 ORDER BY updated_at DESC",
+        `SELECT id,name,revision,updated_at,COALESCE(json_extract(document,'$.kind'),'board') AS kind,
+                json_extract(document,'$.isTemplate') AS is_template
+           FROM boards WHERE ?1 IS NULL OR COALESCE(json_extract(document,'$.kind'),'board')=?1
+           ORDER BY updated_at DESC`,
         [kind ?? null],
       )
       .rows.map((r) => ({
         id: r.id,
         name: r.name,
         kind: r.kind,
+        ...(r.is_template ? { isTemplate: true as const } : {}),
         revision: r.revision,
         updatedAt: new Date(r.updated_at).toISOString(),
       }));
@@ -710,7 +714,8 @@ export class WorkspaceOperations {
       b,
       () => {
         const current = this.board(id);
-        if (boardKind(current.document) !== boardKind(b.document))
+        if (boardKind(current.document) !== boardKind(b.document) ||
+            current.document.isTemplate !== b.document.isTemplate)
           throw problem(
             400,
             "Вид документа нельзя изменить",
@@ -1064,10 +1069,10 @@ export class WorkspaceOperations {
             if (
               patch.data &&
               !Object.hasOwn(patch.data, "textRuns") &&
-              (node.data?.kind === "text" || node.data?.kind === "note") &&
-              node.data.textRuns?.length
+              node.data?.textRuns?.length &&
+              supportsTextRuns(node.data)
             ) {
-              if (data.kind !== "text" && data.kind !== "note") delete data.textRuns;
+              if (!supportsTextRuns(data)) delete data.textRuns;
               else if (
                 typeof node.data.text === "string" &&
                 typeof data.text === "string" &&

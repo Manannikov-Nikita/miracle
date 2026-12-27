@@ -128,6 +128,8 @@ export async function exportQueryFile(
             append(columns, row);
           },
         );
+        if (!result.columns.length)
+          throw problem(400, "Команда выполнена без таблицы. Файл Parquet не создан.");
         return result.columns;
       } catch (error) {
         // ClickHouse rejects excessive HTTP settings before returning any rows.

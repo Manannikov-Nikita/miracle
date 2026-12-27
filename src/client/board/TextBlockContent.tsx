@@ -22,7 +22,9 @@ import {
   updateTextRuns,
   type TextRunPatch,
 } from "../../shared/text-runs";
-import type { BoardArtifactEdit } from "../../shared/types";
+import type { BoardArtifactEdit, BoardNodeData } from "../../shared/types";
+import { resolveShape } from "../../shared/shapes";
+import { formatShapeText, formatTextBlock, resetBlockText } from "./text-format";
 import { rgbToHex } from "../colors/color-values";
 import { resolveRoleColor } from "../../shared/color-roles";
 import { BoardActions } from "./board-actions";
@@ -30,15 +32,17 @@ import {
   blockFont,
   renderTextSegments,
   runAppearance,
+  shapeTextInset,
   styled,
   textInsets,
   textLineLayout,
 } from "./text-block-layout";
-import { useBoardFont } from "../font-preferences";
+import { bodyTextStyle, useFonts } from "../font-preferences";
 import {
   editorOffset,
   readTextSelection,
   restoreTextSelection,
+  textSelectionRange,
   type TextEditorSelection,
 } from "./text-editor-selection";
 import TextSelectionToolbar, { selectionMarks } from "./TextSelectionToolbar";
@@ -60,7 +64,17 @@ function computedTextColor(editor: HTMLElement) {
   );
 }
 
+export type TextFormatTarget = {
+  data: BoardNodeData;
+  selected: boolean;
+  ink?: string;
+};
+export type TextEdit = Pick<BoardArtifactEdit, "text" | "textRuns" | "textStyle" | "shape" | "color">;
+
 export default function TextBlockContent({
+  block,
+  shapeText,
+  shapeShortSide,
   text,
   label = "Текст блока",
   textStyle,
@@ -71,17 +85,21 @@ export default function TextBlockContent({
   onFinishEditing,
   onHistory,
 }: {
+  block?: TextFormatTarget;
+  shapeText?: ReturnType<typeof resolveShape>;
+  shapeShortSide?: number;
   text: string;
   label?: string;
   textStyle?: TextStyleSpec;
   textRuns?: TextStyleRun[];
   editable: boolean;
   active?: boolean;
-  onChange: (patch: Pick<BoardArtifactEdit, "text" | "textRuns">) => void;
+  onChange: (patch: TextEdit) => void;
   onFinishEditing?: () => void;
   onHistory?: (redo: boolean) => void;
 }) {
-  const fontFamily = useBoardFont("text", textStyle?.fontFamily);
+  const fonts = useFonts();
+  const fontFamily = textStyle?.fontFamily ?? fonts.text;
   const spec = resolveTextStyle({ ...textStyle, fontFamily });
   const [editing, setEditing] = useState(false);
   const isEditing = editable && (editing || active);
@@ -92,11 +110,12 @@ export default function TextBlockContent({
   const beforeEdit = useRef<TextEditorSelection | undefined>(undefined);
   const pendingSelection = useRef<TextEditorSelection | undefined>(undefined);
   const [selection, setSelection] = useState<TextEditorSelection>();
+  const lastSelection = useRef<TextEditorSelection | undefined>(undefined);
   const segments = useMemo(
     () => textSegments(text, textRuns),
     [text, textRuns],
   );
-  const { roleColors } = useContext(BoardActions);
+  const { roleColors, presentation } = useContext(BoardActions);
   const layout = useMemo(() => {
     // Both the contenteditable DOM and preview use this layout. Selection
     // changes and edits still operate on the original role-valued segments.
@@ -122,6 +141,7 @@ export default function TextBlockContent({
       setSelection(undefined);
       composing.current = false;
       pendingSelection.current = undefined;
+      lastSelection.current = undefined;
       beforeEdit.current = undefined;
     }
   }, [isEditing]);
@@ -130,12 +150,26 @@ export default function TextBlockContent({
     const input = editor.current;
     if (!isEditing || !input || composing.current) return;
     const offsets = pendingSelection.current ??
-      readTextSelection(input) ?? { start: text.length, end: text.length };
+      readTextSelection(input) ?? lastSelection.current ?? { start: text.length, end: text.length };
+    lastSelection.current = offsets;
     pendingSelection.current = undefined;
     renderTextSegments(input, layout, inlineUnderline);
     if (input.ownerDocument.activeElement === input)
       restoreTextSelection(input, offsets);
   }, [isEditing, text, layout, inlineUnderline]);
+
+  // Native selection disappears while focus is in a font or color popup.
+  useLayoutEffect(() => {
+    const input = editor.current;
+    const highlights = input?.ownerDocument.defaultView?.CSS?.highlights;
+    if (!input || !selection || !highlights || typeof Highlight !== "function") return;
+    const highlight = new Highlight(textSelectionRange(input, selection));
+    const name = "miracle-board-text-selection";
+    highlights.set(name, highlight);
+    return () => {
+      if (highlights.get(name) === highlight) highlights.delete(name);
+    };
+  }, [selection, layout, inlineUnderline, isEditing]);
 
   function syncSelection() {
     const input = editor.current;
@@ -146,6 +180,7 @@ export default function TextBlockContent({
     )
       return;
     const current = readTextSelection(input);
+    if (current) lastSelection.current = current;
     setSelection((previous) => {
       if (!current || current.start === current.end) return undefined;
       return previous?.start === current.start &&
@@ -177,11 +212,12 @@ export default function TextBlockContent({
   function focusEditor(collapse = false) {
     const input = editor.current;
     if (!input) return;
+    const offsets = selection ?? lastSelection.current;
     input.focus({ preventScroll: true });
-    if (selection) {
+    if (offsets) {
       restoreTextSelection(
         input,
-        collapse ? { start: selection.end, end: selection.end } : selection,
+        collapse ? { start: offsets.end, end: offsets.end } : offsets,
       );
       syncSelection();
     }
@@ -296,6 +332,7 @@ export default function TextBlockContent({
   });
 
   const appearance: CSSProperties = {
+    inset: shapeText && shapeTextInset(shapeText),
     color: textStyle?.textColor ?? "var(--board-text)",
     ...blockFont(spec),
     backgroundColor: textStyle?.background,
@@ -308,13 +345,20 @@ export default function TextBlockContent({
           ? "flex-end"
           : "center",
   };
-  const selectedSegments = selection
-    ? segments.filter(
-        ({ start, end }) => start < selection.end && end > selection.start,
-      )
-    : [];
-  const baseColor = textStyle?.textColor ??
-    ((selection && editor.current && computedTextColor(editor.current)) || spec.textColor);
+  const range = isEditing ? selection : undefined;
+  const showBar = editable && (block ? (block.selected || isEditing) : !!range);
+  const selectedSegments = range
+    ? segments.filter(({ start, end }) => start < range.end && end > range.start)
+    : showBar ? segments : [];
+  const shape = block?.data.kind === "shape" ? block.data.shape ?? { type: "rectangle" as const } : undefined;
+  const note = block?.data.kind === "note" ? block.data : undefined;
+  const partialSelection = !!range && (range.start > 0 || range.end < text.length);
+  const rawStyle = shape ?? block?.data.textStyle;
+  const baseColor = range
+    ? textStyle?.textColor ?? ((editor.current && computedTextColor(editor.current)) || spec.textColor)
+    : shape ? resolveShape({ ...shape, textColor: undefined }, block?.ink).textColor
+    : block?.ink ?? spec.textColor;
+  const firstColor = selectedSegments[0]?.textColor ?? (range ? undefined : rawStyle?.textColor);
   function common<K extends keyof InlineStyle>(
     key: K,
     base: Required<InlineStyle>[K],
@@ -330,15 +374,37 @@ export default function TextBlockContent({
     underline: common("underline", spec.underline),
     strikethrough: common("strikethrough", false),
   };
-  const canReset = selectedSegments.some(styled);
+  const body = bodyTextStyle(fonts, shape ? "shape" : "text", presentation);
+  const canReset = range ? selectedSegments.some(styled)
+    : note ? !!textRuns?.length || !!note.textStyle
+    : !!textRuns?.length ||
+    spec.fontSize !== body.fontSize || spec.fontFamily !== body.fontFamily ||
+    spec.bold || spec.italic || spec.underline || !!rawStyle?.textColor ||
+    spec.textAlign !== (shape ? "center" : "left") ||
+    spec.verticalAlign !== (shape ? "middle" : "top") || !!block?.data.textStyle?.background;
+
+  function changeBlock(patch: TextStyleSpec) {
+    if (!editable || !block) return;
+    onChange(shape ? formatShapeText(block.data, patch) : formatTextBlock(block.data, patch));
+  }
+  function changeFormat(patch: TextStyleSpec & { strikethrough?: boolean }) {
+    if (note && "fontSize" in patch && patch.fontSize === undefined) {
+      // A fragment inherits the note size. Selecting all also releases the note's size limit.
+      if (partialSelection) applyStyle({ fontSize: null });
+      else changeBlock(patch);
+    } else if (range) applyStyle("textColor" in patch ? { textColor: patch.textColor ?? null } : patch);
+    else changeBlock(patch);
+  }
   function resetStyle() {
-    if (canReset) applyStyle(resetPatch);
+    if (!canReset) return;
+    if (range) applyStyle(resetPatch);
+    else if (editable && block) onChange(resetBlockText(block.data, body));
   }
 
   return (
     <div
       ref={root}
-      className={`board-text-content${isEditing ? " board-text-editing" : ""}`}
+      className={`board-text-content${shapeText ? " board-shape-text-area" : ""}${isEditing ? " board-text-editing" : ""}`}
       style={appearance}
       onDoubleClick={(event) => {
         if (!editable || onFinishEditing || event.button !== 0 || event.ctrlKey)
@@ -367,16 +433,16 @@ export default function TextBlockContent({
           event.preventDefault();
           event.stopPropagation();
           onHistory(key === "KeyY" || event.shiftKey);
-        } else if (selection) {
+        } else if (showBar) {
           const shortcut =
             (event.shiftKey ? "Shift+" : "") + key.replace(/^Key/, "");
           const mark = selectionMarks.find(
             (item) => item.key === shortcut,
           )?.style;
-          if (mark || shortcut === "Backslash") {
+          if ((mark && (range || mark !== "strikethrough")) || shortcut === "Backslash") {
             event.preventDefault();
             event.stopPropagation();
-            if (mark) applyStyle({ [mark]: marks[mark] !== true });
+            if (mark) changeFormat({ [mark]: marks[mark] !== true });
             else resetStyle();
           }
         }
@@ -413,7 +479,7 @@ export default function TextBlockContent({
         <div
           key="editor"
           ref={editor}
-          className="board-text-editor nodrag nopan nowheel nokey"
+          className={`board-text-editor nodrag nopan nowheel nokey${shapeText ? " board-shape-editor" : ""}`}
           style={contentStyle}
           role="textbox"
           aria-label={label}
@@ -469,7 +535,7 @@ export default function TextBlockContent({
           }}
         />
       ) : (
-        <div key="preview" className="board-text-value" style={contentStyle}>
+        <div key="preview" className={shapeText ? "board-text-value board-shape-text" : "board-text-value"} style={contentStyle}>
           {layout.runs.map((segment) =>
             inlineUnderline || styled(segment) ? (
               <span
@@ -485,29 +551,38 @@ export default function TextBlockContent({
           {layout.trailingSize !== undefined && <br style={{ fontSize: layout.trailingSize }} />}
         </div>
       )}
-      {isEditing &&
-        editor.current &&
-        selection &&
-        selectedSegments.length > 0 && (
-          <TextSelectionToolbar
-            editor={editor.current}
-            toolbar={toolbar}
-            selection={selection}
-            baseColor={baseColor}
-            color={selectedSegments[0].textColor}
-            mixedColor={selectedSegments.some(
-              (run) => run.textColor !== selectedSegments[0].textColor,
-            )}
-            fontSize={common("fontSize", spec.fontSize)}
-            fontFamily={common("fontFamily", spec.fontFamily)}
-            marks={marks}
-            canReset={canReset}
-            onReset={resetStyle}
-            onChange={applyStyle}
-            onReturnToEditor={focusEditor}
-            onFinish={() => finishEditing(true)}
-          />
-        )}
+      {showBar && (
+        <TextSelectionToolbar
+          anchor={root}
+          toolbar={toolbar}
+          selection={range}
+          baseColor={baseColor}
+          color={firstColor}
+          mixedColor={selectedSegments.some(run =>
+            (run.textColor ?? (range ? undefined : rawStyle?.textColor)) !== firstColor)}
+          fontSize={common("fontSize", note?.textStyle?.fontSize ?? spec.fontSize)}
+          fontFamily={common("fontFamily", spec.fontFamily)}
+          alignment={spec}
+          background={block?.data.textStyle?.background}
+          note={note && {
+            color: note.color,
+            presentation,
+            autoSize: (partialSelection || note.textStyle?.fontSize === undefined) &&
+              !selectedSegments.some(run => run.fontSize !== undefined),
+            onChange: color => onChange({ color }),
+          }}
+          shape={shape}
+          shapeShortSide={shapeShortSide}
+          ink={block?.ink}
+          onShapeChange={(shape) => onChange({ shape })}
+          marks={marks}
+          canReset={canReset}
+          onReset={resetStyle}
+          onChange={changeFormat}
+          onReturnToEditor={isEditing ? focusEditor : undefined}
+          onFinish={() => finishEditing(true)}
+        />
+      )}
     </div>
   );
 }

@@ -1,6 +1,29 @@
+import { useState } from "react";
+import type { DateBatchItem } from "../../shared/date-batch";
 import type { QueryRun } from "../../shared/types";
 import { Spinner } from "./UI";
+import { QueryErrorText } from "./QueryErrorText";
 import { BatchRemainingTime } from "./QueryTiming";
+
+// Only mount and measure error previews while the list is visible.
+function BatchFailures({ items }: { items: DateBatchItem[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="batch-failures" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>Ошибки по датам · {items.length}</summary>
+      {open && (
+        <ul>
+          {items.map(item => (
+            <li key={item.date}>
+              <strong>{item.date}</strong>
+              <QueryErrorText error={item.error || "Запрос не завершён"} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
+  );
+}
 
 export default function DateBatchProgress({
   run,
@@ -20,6 +43,7 @@ export default function DateBatchProgress({
   const running = run.status === "running" || run.status === "cancelling";
   const paused = run.status === "paused";
   const current = batch.items.find((item) => item.date === batch.currentDate);
+  const currentError = current?.error || run.error;
   const failures = batch.items.filter(
     (item) => item.status === "failed" || item.status === "interrupted",
   );
@@ -80,14 +104,7 @@ export default function DateBatchProgress({
         <div className="batch-pause">
           <div className="batch-pause-message" role="status">
             <strong>Ошибка · {batch.currentDate}</strong>
-            {(current?.error || run.error) && (
-              <details className="batch-pause-diagnostic">
-                <summary>Подробнее</summary>
-                <p className="batch-pause-error">
-                  {current?.error || run.error}
-                </p>
-              </details>
-            )}
+            {currentError && <QueryErrorText key={batch.currentDate} error={currentError} />}
           </div>
           <div className="batch-pause-actions">
             {onResume && (
@@ -119,17 +136,7 @@ export default function DateBatchProgress({
         </div>
       )}
       {!paused && failures.length > 0 && (
-        <details className="batch-failures">
-          <summary>Ошибки по датам · {failures.length}</summary>
-          <ul>
-            {failures.map((item) => (
-              <li key={item.date}>
-                <strong>{item.date}</strong>
-                <span>{item.error || "Запрос не завершён"}</span>
-              </li>
-            ))}
-          </ul>
-        </details>
+        <BatchFailures key={run.id} items={failures} />
       )}
       {!running &&
         !paused &&

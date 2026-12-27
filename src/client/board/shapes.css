@@ -15,7 +15,7 @@
 .board-artifact-shape .board-shape-content {
   pointer-events: none;
 }
-.board-artifact-shape .board-shape-outline > :is(rect, ellipse, polygon),
+.board-artifact-shape .board-shape-outline > :is(rect, ellipse, polygon, path),
 .board-artifact-shape .react-flow__handle,
 .board-artifact-shape .react-flow__resize-control {
   pointer-events: auto;
@@ -47,8 +47,10 @@
   inset: 0;
   overflow: hidden;
 }
-.board-shape-text-area {
+.board-text-content.board-shape-text-area {
   position: absolute;
+  width: auto;
+  height: auto;
   inset: 5%;
   display: flex;
   flex-direction: column;
@@ -62,10 +64,10 @@
   inset: 15%;
 }
 .board-shape-triangle .board-shape-text-area {
-  inset: 36% 25% 12%;
+  inset: 44% 30% 10%;
 }
 .board-shape-diamond .board-shape-text-area {
-  inset: 24%;
+  inset: 26%;
 }
 .board-shape-hexagon .board-shape-text-area {
   inset: 12% 22%;
@@ -80,29 +82,7 @@
   user-select: none;
 }
 .board-shape-text-area .board-shape-editor {
-  --control-focus: none;
-  box-sizing: border-box;
-  width: 100%;
-  max-height: 100%;
-  min-height: 1.2em;
-  flex-shrink: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  outline: none;
-  box-shadow: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: inherit;
-  text-decoration: inherit;
-  line-height: inherit;
-  resize: none;
-  overflow-wrap: anywhere;
-  cursor: text;
   pointer-events: auto;
-  user-select: text;
 }
 .board-shape-editing {
   cursor: text;

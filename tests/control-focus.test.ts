@@ -12,6 +12,7 @@ beforeAll(() => {
     "styles.css",
     "agents/agents.css",
     "board/text-block.css",
+    "board/text-style-menu.css",
     "colors/color-picker.css",
     "jupyter/notebook.css",
     "agents/agent-window-focus.css",
@@ -61,10 +62,10 @@ it.each(["", "workspace-launcher"])(
   },
 );
 
-it("keeps the font selector quiet when focused and when its menu opens", () => {
+it("keeps the text style selector quiet when focused and when its menu opens", () => {
   document.body.innerHTML = `
     <div class="board-text-format">
-      <button class="select-trigger board-text-format-font">Inter</button>
+      <button type="button" class="text-style-trigger">Body 16</button>
     </div>`;
   const trigger = document.querySelector("button")!;
   trigger.focus();
@@ -75,25 +76,24 @@ it("keeps the font selector quiet when focused and when its menu opens", () => {
   const rules = Array.from(style.sheet!.cssRules).filter(
     (rule) =>
       rule instanceof CSSStyleRule &&
-      rule.selectorText.includes(".select-trigger"),
+      rule.selectorText.includes(".text-style-trigger"),
   );
   expect(
     rules.some((rule) => rule.cssText.includes("border-color: var(--accent)")),
   ).toBe(false);
 });
 
-it("shows a single focus fill on the text size field including its unit", () => {
+it("shows a single focus fill on the custom text size field", () => {
   document.body.innerHTML = `
-    <div class="board-text-format">
-      <label class="board-text-format-size">
-        <input type="number" value="32"><span>px</span>
+    <div class="text-style-menu text-size-submenu">
+      <label class="text-size-search">
+        <input inputmode="decimal" value="32">
       </label>
     </div>`;
   const input = document.querySelector("input")!;
   input.focus();
-  expect(getComputedStyle(input.parentElement!).boxShadow).toBe("var(--control-focus)");
-  expect(getComputedStyle(input).boxShadow).toBe("none");
-  expect(getComputedStyle(input).borderRadius).toMatch(/^0(px)?$/);
+  expect(getComputedStyle(input.parentElement!).boxShadow).not.toContain("var(--control-focus)");
+  expect(getComputedStyle(input).boxShadow).toBe("var(--control-focus)");
 });
 
 it("keeps the composer border steady while typing and switching tools", () => {

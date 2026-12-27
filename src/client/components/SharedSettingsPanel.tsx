@@ -157,7 +157,9 @@ export default function SharedSettingsPanel({ matches }: { matches?: SettingsFil
       `Текст — ${fontLabel(fonts.text)}`,
       `Фигуры — ${fontLabel(fonts.shape)}`,
       `Таблицы — ${fontLabel(fonts.table)}`,
-    ].join(" · "),
+      fonts.textStyles?.board && `Стили доски — ${fonts.textStyles.board.map(style => style.fontSize).join(", ")} px`,
+      fonts.textStyles?.presentation && `Стили презентации — ${fonts.textStyles.presentation.map(style => style.fontSize).join(", ")} px`,
+    ].filter(Boolean).join(" · "),
   };
 
   async function openFile(file: File) {

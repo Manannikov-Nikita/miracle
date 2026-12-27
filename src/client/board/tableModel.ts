@@ -61,6 +61,10 @@ export function tableCellBackground(
     return `color-mix(in srgb, ${mix.color} ${mix.amount * 100}%, var(--table-cell-background, var(--sql-table-bg, var(--table-surface, var(--board-bg, #202329)))))`;
 }
 
+export function tableValueAlignment(value: Cell, numeric: boolean) {
+  return value === null ? "center" : numeric ? "right" : "left";
+}
+
 export function tableGridCellStyle(
   value: Cell,
   column: Column,
@@ -70,7 +74,7 @@ export function tableGridCellStyle(
 ) {
   const { color } = formatTableCell(value, column, options);
   const tint = color && tablePalette[color];
-  const autoAlign = value === null ? "center" : numeric ? "right" : "left";
+  const autoAlign = tableValueAlignment(value, numeric);
   const bar =
     options.display === "bar" && range && value !== null
       ? tableBarPercent(value, range)

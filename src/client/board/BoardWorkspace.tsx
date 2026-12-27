@@ -9,6 +9,7 @@ import { unavailableBoardFonts } from "../local-fonts";
 import { Modal } from "../components/UI";
 import { chartNodes, chartPosition, compactChart, dependents, detachChart, hiddenSource, isChartSource, resolveChart } from "../../shared/linked-charts";
 import { boardValuesEqual } from "../../shared/board-merge";
+import { moveBoardLayers, moveEdgeLayer, type LayerMove } from "./board-layers";
 import { parseAgentObjectLink } from "../../shared/agent-object-link";
 import { openAgentObjectLink } from "../agents/AgentWindowBridge";
 import { convertLegacyNotebookTable } from "../../shared/notebook-snapshot";
@@ -19,8 +20,10 @@ import {
   type DroppedOutput,
 } from "../jupyter/output";
 import { requestCanvasTextEdit } from "./canvas-text-edit";
-import { fitTextBlock, resizeTextBlock } from "./text-block-layout";
-import { wrapInFrame, updateFrameNode } from "./frame-tools";
+import { fitShapeText, fitTextBlock, resizeTextBlock } from "./text-block-layout";
+import {
+  startFrameDrag, frameGestureIds, resizeFrameContents, wrapInFrame, updateFrameNode,
+} from "./frame-tools";
 import CanvasDragOverlay from "./CanvasDragOverlay";
 import type { TableSettingsTarget } from "./TableSettings";
 import { withBoardResultView } from "./board-result-view";
@@ -66,6 +69,8 @@ import {
   type ResizeParams,
 } from "@xyflow/react";
 import { BoardDocumentDialog, type BoardDialogAction } from "./BoardDocumentDialog";
+import { createCanvasDocument } from "./create-canvas-document";
+import { boardSummary } from "../board-collection";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   CornersOut,
@@ -165,6 +170,7 @@ import { readBoardViewport, saveBoardViewport } from "./viewport";
 import {
   applyBoardNodeChanges,
   tableHeaderDragSelector,
+  toArtifactFlowNode,
   updateTableMeasurements,
   visibleTableHeight,
   type TableMeasurements,
@@ -214,6 +220,7 @@ import {
   addPresentationSlide,
   duplicatePresentationSlide,
   fitPresentationSlide,
+  insertTemplateSlide,
   presentationSlideContent,
   removePresentationSlide,
   validateCanvasInsertion,
@@ -243,10 +250,6 @@ export interface BoardWorkspaceProps {
   onOpenSource: (source: QuerySource, title: string, target: import("../../shared/agents").BoardSqlSource) => void;
   onNotify: (message: string, tone?: "error" | "success" | "info") => void;
 }
-function summary(board: BoardSummary | Board, kind: BoardKind): BoardSummary {
-  const { id, name, revision, updatedAt } = board;
-  return { id, name, revision, updatedAt, kind };
-}
 function downloadDraft(filename: string, value: unknown) {
   const blob = new Blob([JSON.stringify(value, null, 2)], {
     type: "application/json",
@@ -266,9 +269,26 @@ function canvasFocusTarget(target: EventTarget | null): target is Element {
   return (
     target instanceof Element &&
     !target.closest(
-      "a[href],button,input,select,textarea,[contenteditable=true],[role=textbox],.cm-editor,.monaco-editor,.board-sql-table",
+      "a[href],button,input,select,textarea,[contenteditable=true],[role=textbox],.cm-editor,.monaco-editor,.board-sql-table,.board-text-format",
     )
   );
+}
+function createTextDraft(point: CanvasPoint, slide?: PresentationSlide): BoardNode {
+  const node = createToolNode({ kind: "text" }, point, {
+    id: crypto.randomUUID(),
+    slideId: slide?.id,
+    textColor: slide && presentationColors(slide.background).text,
+  });
+  node.data.text = "";
+  const draft = fitTextBlock(node, point);
+  // Place the caret at the click, allowing for the first line at slide edges.
+  const lineHeight = (node.data.textStyle?.fontSize ?? 32) * 1.25;
+  const position = { x: point.x, y: point.y - lineHeight / 2 };
+  if (slide) {
+    position.x = Math.min(position.x, PRESENTATION_WIDTH - (draft.width ?? node.width));
+    position.y = Math.max(0, Math.min(position.y, PRESENTATION_HEIGHT - (draft.height ?? node.height)));
+  }
+  return { ...draft, position };
 }
 function Workspace({
   workspaceId,
@@ -334,7 +354,7 @@ function Workspace({
   textHistory.current = { undo: store.undo, redo: store.redo };
   useEffect(() => {
     if (board && !store.missing && (!documentId || board.id === documentId))
-      tabCallbacks.current.onDocumentChange?.(summary(board, kind));
+      tabCallbacks.current.onDocumentChange?.(boardSummary(board));
   }, [board?.id, board?.name, documentId, kind, store.missing]);
   useEffect(() => {
     if (store.removed && documentId)
@@ -343,14 +363,14 @@ function Workspace({
   useEffect(() => {
     if (!store.loading && (store.list.length || store.ready))
       tabCallbacks.current.onDocumentsChanged?.(
-        store.list.map((item) => summary(item, kind)),
+        store.list,
       );
   }, [store.list, store.loading, store.ready, kind]);
   const openCreated = (created: Board) => {
-    tabCallbacks.current.onOpenDocument?.(summary(created, kind));
+    tabCallbacks.current.onOpenDocument?.(boardSummary(created));
     return created;
   };
-  const emptyCollection = store.ready && !board && store.list.length === 0;
+  const emptyCollection = store.ready && !board && !store.list.some(item => !item.isTemplate);
   const agentLocks = useAgentWorkLocks();
   const workIndex = store.getWorkIndex(board);
   const presentation = kind === "presentation";
@@ -410,6 +430,8 @@ function Workspace({
   const [groupPreview, setGroupPreview] = useState<BoardDocument | null>(null);
   const [tableMeasurements, setTableMeasurements] = useState<TableMeasurements>();
   const tableHeights = tableMeasurements?.scope === cameraId ? tableMeasurements?.heights : undefined;
+  const tableHeightsRef = useRef(tableHeights);
+  tableHeightsRef.current = tableHeights;
   const displayedDocument = groupPreview ?? board?.document;
   const visibleContent = useMemo(
     () =>
@@ -465,6 +487,10 @@ function Workspace({
     new Set(),
   );
   const [selectedEdge, setSelectedEdgeId] = useState<string | null>(null);
+  const [textDraft, setTextDraft] = useState<BoardNode | null>(null);
+  useEffect(() => {
+    setTextDraft(null);
+  }, [cameraId, active, editable, store.conflict]);
   const marqueeStart = useRef<CanvasPoint | null>(null);
   const looseArrows = useRef(new Set<string>());
   const highlightSources = visible && !presentation && !selectedEdge && selectedIds.size > 0;
@@ -480,6 +506,16 @@ function Workspace({
               },
               selectedIds,
             );
+            // Keep the editor mounted under the same id when its first text
+            // turns the temporary flow node into a saved board object.
+            if (textDraft && textDraft.slideId === slideId) {
+              rendered.nodes.push({
+                ...toArtifactFlowNode(textDraft, null),
+                draggable: false,
+                selectable: false,
+                connectable: false,
+              });
+            }
             const related = highlightSources ? relatedSourceNodeIds(rendered.nodes) : undefined;
             return {
               ...rendered,
@@ -525,6 +561,8 @@ function Workspace({
       visibleContent,
       tableHeights,
       previewNodes,
+      textDraft,
+      slideId,
       selectedIds,
       highlightSources,
       workIndex,
@@ -624,10 +662,14 @@ function Workspace({
       node => node.slideId === slideRef.current,
     ) ?? [];
     const selection = groupSelectionIds(nodes, ids);
+    const previous = selectionRef.current;
+    // XYFlow may emit both a selection change and a click on the same node.
+    // Keep an explicitly opened inspector and avoid rebuilding its flow nodes.
+    if (selection.size === previous.size && [...selection].every(id => previous.has(id))) return;
     selectionRef.current = selection;
     setSelectedIds(selection);
-    if (selection.size > 1 || (!presentation &&
-        nodes.some(node => node.data.kind === "text" && selection.has(node.id)))) {
+    if (selection.size > 1 || nodes.some(node =>
+        (node.data.kind === "text" || node.data.kind === "shape" || node.data.kind === "note") && selection.has(node.id))) {
       setInspecting(false);
     }
   };
@@ -639,6 +681,7 @@ function Workspace({
   };
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const movingIds = useRef<ReadonlySet<string> | null>(null);
+  const frameDrag = useRef<ReturnType<typeof startFrameDrag>>(undefined);
   const altPressed = useRef(false);
   const shiftPressed = useRef(false);
   const duplicateDrag = useRef<{
@@ -648,7 +691,7 @@ function Workspace({
     edgeIds: Set<string>;
     cancelled: boolean;
   } | null>(null);
-  const [copyDragging, setCopyDragging] = useState(false);
+  const [nodeDrag, setNodeDrag] = useState<"move" | "copy" | null>(null);
   const lastPaste = useRef<{
     copyId: string;
     boardId: string;
@@ -657,6 +700,10 @@ function Workspace({
   } | null>(null);
   const snapCancelled = useRef(false);
   const suppressDragClick = useRef(false);
+  const pendingNoteEdit = useRef<string | null>(null);
+  const noteEditorPress = useRef<Element | null>(null);
+  const inactiveTablePress = useRef<{ id: string; grid: HTMLElement | null } | null>(null);
+  const clearTableSelection = useRef<(() => void) | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const [tableTarget, setTableTarget] = useState<
     TableSettingsTarget & { nodeId: string }
@@ -698,6 +745,7 @@ function Workspace({
   conflictRef.current = store.conflict;
   const [dialog, setDialog] = useState<BoardDialogAction | null>(null);
   const dialogTrigger = useRef<HTMLElement | null>(null);
+  const exportTrigger = useRef<HTMLButtonElement>(null);
   const gesture = useRef<BoardDocument | null>(null);
   const pointer = useRef({ x: 0, y: 0 });
   const restoreDragViewport = useCallback(
@@ -724,6 +772,11 @@ function Workspace({
     ellipse: boolean;
     canPreserveAspect: boolean;
     minimum?: { width: number; height: number };
+    frame?: {
+      members: Set<string>;
+      edges: Set<string>;
+      heights?: Map<string, number>;
+    };
     table?: {
       originalHeight?: number;
       originalFill?: boolean;
@@ -745,6 +798,14 @@ function Workspace({
       if (!editableRef.current || !current || !store.canEditNode(id)) return;
       const node = current.document.nodes.find((item) => item.id === id);
       const ellipse = node?.data.kind === "shape" && node.data.shape?.type === "ellipse";
+      const heights = tableHeightsRef.current;
+      const members = node?.data.kind === "frame"
+        ? frameGestureIds(current.document.nodes, new Set([id]), heights)
+        : undefined;
+      const frame = members && members.size > 1 ? {
+        members, heights,
+        edges: new Set(selectionEdges(current.document.nodes, current.document.edges, members).map(edge => edge.id)),
+      } : undefined;
       const corner =
         Boolean(sides.left) !== Boolean(sides.right) &&
         Boolean(sides.top) !== Boolean(sides.bottom);
@@ -756,9 +817,11 @@ function Workspace({
         raw,
         moved: false,
         ellipse,
+        frame,
         canPreserveAspect: ellipse ||
           corner &&
-          (node?.data.kind === "shape" ||
+          (node?.data.kind === "frame" ||
+            node?.data.kind === "shape" ||
             node?.data.kind === "image" ||
             (!!node &&
               (isBoardChartCard(node.data) || node.data.view === "custom"))),
@@ -782,8 +845,8 @@ function Workspace({
         proportional: false,
       };
       gesture.current = current.document;
-      gestureNodes.current = new Set([id]);
-      gestureEdges.current.clear();
+      gestureNodes.current = new Set(frame?.members ?? [id]);
+      gestureEdges.current = new Set(frame?.edges);
       movingIds.current = null;
       snapCancelled.current = false;
       setGuides([]);
@@ -855,6 +918,7 @@ function Workspace({
     rotation: boolean;
     direction: boolean;
     rectangle: boolean;
+    sides?: ResizeSides;
   } | null>(null);
   const shapeTransformStart = useCallback(
     (id: string) => {
@@ -942,6 +1006,7 @@ function Workspace({
           height <= 10_000
         ) {
           active.rectangle = true;
+          active.sides = patch.sides;
           next.position = { x, y };
           next.width = width;
           next.height = height;
@@ -1010,7 +1075,17 @@ function Workspace({
         }),
       };
       if (cancelled) change(restored, false);
-      else store.recordHistory(restored);
+      else {
+        const resized = active.rectangle && current.document.nodes.find(node => node.id === id);
+        if (resized) {
+          const fitted = fitShapeText(resized, active.sides);
+          if (fitted !== resized) change({
+            ...current.document,
+            nodes: current.document.nodes.map(node => node === resized ? fitted : node),
+          }, false);
+        }
+        store.recordHistory(restored);
+      }
       flushDraft();
       setGuides([]);
     },
@@ -1038,7 +1113,7 @@ function Workspace({
     setSelected(active.sourceSelection[0] ?? null);
     gesture.current = null;
     movingIds.current = null;
-    setCopyDragging(false);
+    setNodeDrag(null);
   }, [change, store.current]);
   useEffect(() => {
     if (
@@ -1053,7 +1128,7 @@ function Workspace({
     movingIds.current = null;
     gestureNodes.current.clear();
     gestureEdges.current.clear();
-    setCopyDragging(false);
+    setNodeDrag(null);
     setGuides([]);
   }, [agentLocks, board?.id]);
   const processing = useRef(false);
@@ -1065,6 +1140,8 @@ function Workspace({
     const modifier = (event: MouseEvent | PointerEvent | KeyboardEvent) => {
       if ("clientX" in event)
         pointer.current = { x: event.clientX, y: event.clientY };
+      // XYFlow may skip drag stop if the dragged node disappears.
+      if (event.type === "mouseup" || event.type === "pointerup") setNodeDrag(null);
       altPressed.current = event.altKey;
       shiftPressed.current = event.shiftKey;
       if (event.altKey) setGuides([]);
@@ -1075,6 +1152,7 @@ function Workspace({
       altPressed.current = false;
       shiftPressed.current = false;
       snapCancelled.current = true;
+      setNodeDrag(null);
       cancelDuplicateDrag();
       if (transferDrag.current) {
         transferDrag.current.cancelled = true;
@@ -1163,7 +1241,7 @@ function Workspace({
     duplicateDrag.current = null;
     transferDrag.current = null;
     setPreviewNodes(null);
-    setCopyDragging(false);
+    setNodeDrag(null);
     snapCancelled.current = false;
     setInspecting(false);
     setEditingEdge(null);
@@ -2064,7 +2142,7 @@ function Workspace({
               ? compactChart(fitTextBlock({ ...n, data: { ...n.data, ...patch } }))
               : n,
           ),
-        }, true, { editedTextId: "text" in patch || "textRuns" in patch ? id : undefined });
+        }, true, { editedTextId: "text" in patch || "textRuns" in patch || "textStyle" in patch || "shape" in patch ? id : undefined });
     },
     [change],
   );
@@ -2210,13 +2288,14 @@ function Workspace({
     }
   };
   const toolTemplate = useRef<{ tool: CanvasTool; node: BoardNode } | null>(null);
+  const toolPointer = useRef<Parameters<NonNullable<CanvasHandle["previewTool"]>>[0]>(null);
   const [toolPreview, setToolPreview] = useState<{
     point: CanvasPoint;
     node: BoardNode;
     guides: AlignmentGuide[];
   } | null>(null);
-  // Both the preview and pointer-up run in the receiving pane. Measure auto-sized
-  // text once, and keep the same node geometry until this drag leaves the pane.
+  // Both preview and placement run in the receiving pane. Measure auto-sized
+  // text once and keep the same node geometry until the tool leaves the pane.
   const placeTool = (tool: CanvasTool, center: CanvasPoint, snap: boolean) => {
     let template = toolTemplate.current;
     if (template?.tool !== tool || template.node.slideId !== slideId) {
@@ -2250,6 +2329,7 @@ function Workspace({
     return { node: result.nodes.at(-1)!, guides: result.guides };
   };
   const previewTool: NonNullable<CanvasHandle["previewTool"]> = (drag) => {
+    toolPointer.current = drag;
     if (!drag) {
       toolTemplate.current = null;
       setToolPreview(null);
@@ -2302,7 +2382,7 @@ function Workspace({
     setSelected(placed.id);
     selectNodes(new Set([placed.id]));
     setSelectedEdge(null);
-    if (!presentation) setInspecting(true);
+    setInspecting(false);
   };
   const addImages = async (files: File[], point?: { x: number; y: number }) => {
     const captured = store.current.current;
@@ -2384,6 +2464,7 @@ function Workspace({
   const addText = (
     kind: "note" | "markdown" | "text" | "table" | "frame",
     placedNode?: BoardNode,
+    editNote = kind === "note" && !placedNode,
   ) => {
     const current = store.current.current;
     if (
@@ -2430,6 +2511,7 @@ function Workspace({
       notify((error as Error).message, "error");
       return;
     }
+    if (editNote) pendingNoteEdit.current = node.id;
     setSelected(node.id);
     selectNodes(new Set([node.id]));
     if (plainText || kind === "frame") {
@@ -2458,7 +2540,7 @@ function Workspace({
     const { node } = placeTool(tool, point, snap);
     toolTemplate.current = null;
     if (tool.kind === "shape") addShape(tool.shape, node);
-    else addText(tool.kind, node);
+    else addText(tool.kind, node, tool.kind === "note" && !!tool.editOnPlace);
     if (
       store.current.current?.document.nodes.length !== current.document.nodes.length ||
       store.current.current?.document.edges.length !== current.document.edges.length
@@ -2468,18 +2550,23 @@ function Workspace({
     }
   };
   const previewTarget = useRef<CanvasHandle | undefined>(undefined);
+  const toolTarget = (point: CanvasPoint) => {
+    if (registry) return registry.toolTarget(point);
+    const local = registryHandle.current!;
+    return local.containsPoint(point) && local.acceptsToolPoint?.(point) !== false ? local : undefined;
+  };
   const toolDrag = useToolDrag<CanvasTool>({
-    disabled: !editable || !!store.conflict,
+    disabled: !editable || !visible || !!store.conflict || !!dialog || !!show,
     resetKey: `${board?.id}:${slideId}`,
     onStart: () => setShapePickerOpen(false),
-    onMove: (tool, point) => {
-      const local = registryHandle.current!;
-      const target = registry ? registry.toolTarget(point) :
-        local.containsPoint(point) && local.acceptsToolPoint?.(point) !== false ? local : undefined;
-      if (registry && target !== previewTarget.current)
-        (previewTarget.current ?? local).previewTool?.(null);
+    canPlace: (point) => !!toolTarget(point),
+    onMove: (tool, point, picked) => {
+      const target = toolTarget(point);
+      if (target !== previewTarget.current && (registry || !target))
+        (previewTarget.current ?? registryHandle.current)?.previewTool?.(null);
       previewTarget.current = target;
-      (target ?? local).previewTool?.({ tool, point, snap: !!target && !point.altKey });
+      if (!target && picked) return;
+      (target ?? registryHandle.current)?.previewTool?.({ tool, point, snap: !!target && !point.altKey });
     },
     onEnd: () => {
       (previewTarget.current ?? registryHandle.current)?.previewTool?.(null);
@@ -2488,15 +2575,26 @@ function Workspace({
     onDrop: (tool, point) => {
       if (registry) registry.createToolAt(tool, point, !point.altKey);
       else {
-        const handle = registryHandle.current;
+        const handle = toolTarget(point);
         const destination = handle?.destination();
-        if (
-          destination &&
-          handle?.containsPoint(point) &&
-          handle.acceptsToolPoint?.(point) !== false
-        )
+        if (handle && destination)
           handle.createTool?.(tool, destination, handle.screenToCanvas(point), !point.altKey);
       }
+    },
+  });
+  const chooseTool = (tool: CanvasTool, pointer: boolean) => {
+    // Wrapping a selection already has an anchor. Keyboard activation also
+    // keeps its previous insertion point without requiring a mouse.
+    if (pointer && !(tool.kind === "frame" && selectionRef.current.size)) {
+      toolDrag.pick(tool.kind === "note" ? { kind: "note", editOnPlace: true } : tool);
+    } else if (tool.kind === "shape") addShape(tool.shape);
+    else addText(tool.kind);
+  };
+  const toolButton = (kind: Exclude<CanvasTool["kind"], "shape">) => ({
+    "aria-pressed": toolDrag.picked?.kind === kind,
+    onPointerDown: (event: React.PointerEvent) => toolDrag.begin(event, { kind }),
+    onClick: (event: React.MouseEvent) => {
+      if (!toolDrag.suppressClick(event)) chooseTool({ kind }, event.detail > 0);
     },
   });
   const onNodesChange = (incoming: NodeChange<BoardCanvasNode>[]) => {
@@ -2546,9 +2644,17 @@ function Workspace({
         store.canEditNode(c.id),
     );
     if (!meaningful.length) return;
-    if (!resizing.current)
-      meaningful = groupDragChanges(slideNodes, meaningful, store.canEditNode);
-    if (!meaningful.length) return;
+    const directChanges = resizing.current
+      ? meaningful
+      : groupDragChanges(slideNodes, meaningful, store.canEditNode);
+    if (!directChanges.length) return;
+    if (!resizing.current) {
+      if (!gesture.current && !transferDrag.current)
+        frameDrag.current = startFrameDrag(slideNodes, directChanges, tableHeights);
+      meaningful = frameDrag.current?.(directChanges) ?? directChanges;
+      if (meaningful !== directChanges && meaningful.some(item => item.type === "position" &&
+        (!store.canEditNode(item.id) || pinnedGroups.has(nodeIds.get(item.id) ?? "")))) return;
+    }
     const positions = meaningful.flatMap((item) =>
       item.type === "position" && item.dragging !== undefined ? [item] : [],
     );
@@ -2653,10 +2759,8 @@ function Workspace({
     ) {
       // XYFlow keeps the original drag IDs for the complete gesture. Redirect
       // their position changes to copies rather than replacing original IDs.
-      const members = frameSelectionIds(
-        current.document.nodes,
-        new Set(dragging),
-      );
+      const members = new Set(dragging);
+      const sourceSelection = directChanges.flatMap(c => c.type === "position" && c.dragging ? [c.id] : []);
       const ids = new Map([...members].map((id) => [id, crypto.randomUUID()]));
       const groupIds = new Map<string, string>();
       const copies = current.document.nodes
@@ -2669,7 +2773,7 @@ function Workspace({
       duplicateDrag.current = {
         boardId: current.id,
         ids,
-        sourceSelection: dragging,
+        sourceSelection,
         edgeIds: new Set(edges.map((edge) => edge.id)),
         cancelled: false,
       };
@@ -2692,11 +2796,11 @@ function Workspace({
         notify((error as Error).message, "error");
         return;
       }
-      const selectedCopies = dragging.map((id) => ids.get(id)!);
+      const selectedCopies = sourceSelection.map((id) => ids.get(id)!);
       selectNodes(new Set(selectedCopies));
       setSelected(selectedCopies[0] ?? null);
       setSelectedEdge(null);
-      setCopyDragging(true);
+      setNodeDrag("copy");
     }
     const duplication = duplicateDrag.current;
     if (duplication?.boardId === current.id) {
@@ -2721,6 +2825,7 @@ function Workspace({
       movingIds.current = new Set(dragging);
     }
     let next = applyBoardNodeChanges(meaningful, workingDocument.nodes);
+    let resizedEdges: BoardEdge[] | undefined;
     const activeResize = resizing.current;
     const resizeChanges =
       activeResize?.boardId === current.id &&
@@ -2773,7 +2878,8 @@ function Workspace({
         !snapCancelled.current
       ) {
         const snapped = snapResizedNode(
-          next.filter((node) => node.slideId === slideId),
+          next.filter((node) => node.slideId === slideId &&
+            (node.id === activeResize.id || !activeResize.frame?.members.has(node.id))),
           activeResize.id,
           tableResize?.snapSides ?? activeResize.sides,
           flow.getZoom(),
@@ -2786,12 +2892,28 @@ function Workspace({
         next = next.map((node) => visible.get(node.id) ?? node);
         setGuides(completed ? [] : snapped.guides);
       } else setGuides([]);
+      const frame = activeResize.frame;
+      if (frame && gesture.current) {
+        const blocked = [...frame.members].some(id =>
+          !store.canEditNode(id) || pinnedGroups.has(nodeIds.get(id) ?? "")) ||
+          [...frame.edges].some(id => !store.canEditEdge(id));
+        if (blocked) {
+          next = workingDocument.nodes;
+        } else {
+          const target = next.find(node => node.id === activeResize.id)!;
+          const scaled = resizeFrameContents(gesture.current, target, frame.members, frame.heights);
+          const members = new Map(scaled.nodes.map(node => [node.id, node]));
+          next = next.map(node => frame.members.has(node.id) ? members.get(node.id) ?? node : node);
+          const edges = new Map(scaled.edges.map(edge => [edge.id, edge]));
+          resizedEdges = workingDocument.edges.map(edge => frame.edges.has(edge.id) ? edges.get(edge.id) ?? edge : edge);
+        }
+      }
       if (completed) {
-        next = next.map((node) =>
-          node.id === activeResize.id && node.data.kind === "text"
-            ? resizeTextBlock(node, !!(activeResize.sides.top || activeResize.sides.bottom))
-            : node,
-        );
+        next = next.map((node) => {
+          if (node.id !== activeResize.id) return node;
+          if (node.data.kind === "shape") return fitShapeText(node, activeResize.sides);
+          return resizeTextBlock(node, !!(activeResize.sides.top || activeResize.sides.bottom));
+        });
       }
       if (table) {
         // A width-only gesture (or snapping back to the starting edge) must
@@ -2821,14 +2943,10 @@ function Workspace({
       !snapCancelled.current
     ) {
       const moving = movingIds.current;
-      const movesFrame = next.some(
-        (node) => moving.has(node.id) && node.data.kind === "frame",
-      );
-      if (movesFrame) next = reconcileFrameNodes(workingDocument.nodes, next);
       const slideNodes = next.filter((node) => node.slideId === slideId);
       const snapped = snapBoardNodes(
         slideNodes,
-        movesFrame ? frameSelectionIds(slideNodes, moving) : moving,
+        moving,
         flow.getZoom(),
         presentation ? slideSnapFrame : undefined,
         current.document.slides?.find((slide) => slide.id === slideId)?.grid,
@@ -2842,7 +2960,7 @@ function Workspace({
     );
     if (removed.size && askFamilyRemoval(current, removed)) return;
     const nodes = reconcileFrameNodes(workingDocument.nodes, next);
-    const edges = moveGroupEdges(workingDocument.nodes, nodes, workingDocument.edges, gestureEdges.current, slideId);
+    const edges = resizedEdges ?? moveGroupEdges(workingDocument.nodes, nodes, workingDocument.edges, gestureEdges.current, slideId);
     const document = {
       ...workingDocument,
       nodes,
@@ -2877,9 +2995,25 @@ function Workspace({
     if (completed && movingIds.current) movingIds.current = null;
     if (completed && duplicateDrag.current) {
       duplicateDrag.current = null;
-      setCopyDragging(false);
+      setNodeDrag(null);
     }
     if (completed && resizeChanges) resizing.current = null;
+  };
+  const startNodeDrag = () => {
+    suppressDragClick.current = true;
+    duplicateDrag.current = null;
+    movingIds.current = null;
+    snapCancelled.current = false;
+    setNodeDrag(current => current ?? "move");
+  };
+  const finishNodeDrag = () => {
+    transferDrag.current = null;
+    frameDrag.current = undefined;
+    setPreviewNodes(null);
+    movingIds.current = null;
+    duplicateDrag.current = null;
+    setNodeDrag(null);
+    setGuides([]);
   };
   const multipleSelection = selectedIds.size > 1;
   const selection = multipleSelection
@@ -2890,7 +3024,7 @@ function Workspace({
   const selectionLocked = !!store.conflict || selection.some(node =>
     !store.canEditNode(node.id) || (node.groupId && pinnedGroups.has(node.groupId)));
   const resizeIds = multipleSelection
-    ? frameSelectionIds(visibleContent?.nodes ?? [], selectedIds)
+    ? frameGestureIds(visibleContent?.nodes ?? [], selectedIds, tableHeights)
     : new Set<string>();
   const resizeMembers = multipleSelection
     ? visibleContent?.nodes.filter(node => resizeIds.has(node.id)).map(node => {
@@ -2991,6 +3125,33 @@ function Workspace({
   const canInspectSelected = multipleSelection
     ? selection.length > 1 && selection.some(hasSelectionStyle)
     : !!selectedNode && (presentation || selectedNode.data.kind !== "note");
+  const layerMove = useCallback((kind: "node" | "edge", id: string, direction: LayerMove) => {
+    const ids = selectionRef.current.has(id) ? selectionRef.current : new Set([id]);
+    // The target may be right-clicked without a preceding selection. Recheck
+    // the document and both sides of the swap when the menu command runs.
+    const reorder = (): BoardDocument | undefined => {
+      const current = store.current.current;
+      if (!current || current.id !== board?.id || slideRef.current !== slideId ||
+          !editableRef.current || conflictRef.current || gesture.current || transferDrag.current) return;
+      const { document } = current;
+      if (kind === "edge") {
+        const edges = moveEdgeLayer(document.edges, slideId, id, direction);
+        if (edges === document.edges ||
+            edges.some((edge, i) => edge !== document.edges[i] && !store.canEditEdge(edge.id))) return;
+        return { ...document, edges };
+      }
+      if (!document.nodes.some(node => node.slideId === slideId && node.id === id)) return;
+      const nodes = moveBoardLayers(document.nodes, slideId, ids, direction);
+      if (nodes === document.nodes ||
+          nodes.some((node, i) => node !== document.nodes[i] && !store.canEditNode(node.id))) return;
+      return { ...document, nodes };
+    };
+    if (!reorder()) return;
+    return () => {
+      const next = reorder();
+      if (next) change(next);
+    };
+  }, [board?.id, slideId, store.current, store.canEditNode, store.canEditEdge, change]);
   const updateEdge = (
     boardId: string,
     id: string,
@@ -3343,7 +3504,8 @@ function Workspace({
     const nodes = current.document.nodes.map(node => {
       if (!selectedIds.has(node.id) || node.slideId !== slideId || node.data.sourceOnly) return node;
       const next = applySelectionStyle(node, edit, selectionInk(node));
-      if (next !== node && node.data.kind === "text" && edit.kind === "text" && edit.patch.fontFamily)
+      if (next !== node && (node.data.kind === "text" || node.data.kind === "shape") &&
+          edit.kind === "text" && edit.patch.fontFamily)
         editedTextIds.add(node.id);
       return next;
     });
@@ -3355,6 +3517,8 @@ function Workspace({
       boardId: board?.id ?? "",
       editable,
       multipleSelection,
+      pendingNoteEdit,
+      clearTableSelection,
       presentation,
       canvasBackground,
       canvasInk,
@@ -3364,6 +3528,7 @@ function Workspace({
       frameSurfaces,
       canEditNode: store.canEditNode,
       canRemoveNode: store.canRemoveNode,
+      layerMove,
       nodeWork: (id: string) => workIndex?.nodes.get(id),
       resizeStart,
       resize,
@@ -3373,6 +3538,19 @@ function Workspace({
       shapeTransform,
       shapeTransformEnd,
       update,
+      textDraft: textDraft && {
+        id: textDraft.id,
+        onChange: (patch: Pick<BoardArtifactEdit, "text" | "textRuns" | "textStyle">) => {
+          const node = fitTextBlock({ ...textDraft, data: { ...textDraft.data, ...patch } });
+          if (!node.data.text?.trim()) {
+            setTextDraft(node);
+            return;
+          }
+          setTextDraft(null);
+          addText("text", node);
+        },
+        discard: () => setTextDraft(null),
+      },
       textHistory: (redo: boolean) => (redo ? textHistory.current.redo() : textHistory.current.undo()),
       convertNotebookTable,
       remove,
@@ -3401,6 +3579,7 @@ function Workspace({
     [
       board?.id,
       workIndex,
+      layerMove,
       visible,
       editable,
       multipleSelection,
@@ -3419,6 +3598,7 @@ function Workspace({
       shapeTransform,
       shapeTransformEnd,
       update,
+      textDraft,
       convertNotebookTable,
       remove,
       duplicate,
@@ -3565,15 +3745,53 @@ function Workspace({
     } else reveal();
     return true;
   };
+  const clearCanvasSelection = () => {
+    workspaceRef.current?.focus({ preventScroll: true });
+    setSelected(null);
+    selectNodes(new Set());
+    setSelectedEdge(null);
+    setInspecting(false);
+  };
   return (
     <section
       ref={workspaceRef}
       tabIndex={-1}
-      onPointerDownCapture={() => {
+      onPointerDownCapture={(event) => {
         suppressDragClick.current = false;
+        noteEditorPress.current = event.button === 0 && event.target instanceof Element
+          ? event.target.closest(".board-note-text [contenteditable=true]")
+          : null;
+        inactiveTablePress.current = null;
         onActivate?.();
+        // A tab switched out while Shift/Cmd/Ctrl was held misses keyup.
+        // Reconcile before XYFlow can toggle the node on drag start or click.
+        const multiSelectionActive = event.shiftKey || event.metaKey || event.ctrlKey;
+        if (flowStore.getState().multiSelectionActive !== multiSelectionActive)
+          flowStore.setState({ multiSelectionActive });
+        if (!editable || !(event.target instanceof Element)) return;
+        const id = event.target.closest<HTMLElement>("[data-canvas-table]")?.dataset.boardCardMenu;
+        if (!id) return;
+        const grid = event.target.closest<HTMLElement>(".sql-table-grid");
+        // AG Grid focuses cells on pointerdown, before the context menu opens.
+        if (event.button === 2 && grid &&
+            !event.target.closest(".ag-cell-inline-editing, textarea, [contenteditable=true]")) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        if (event.button || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey ||
+            (selectionRef.current.has(id) && selectionRef.current.size === 1)) return;
+        // XYFlow selects the node before onNodeDragStart. Remember the state
+        // at press time, leaving mousedown available for the whole-card drag.
+        inactiveTablePress.current = { id, grid };
+        if (grid) event.stopPropagation();
       }}
       onMouseDownCapture={(event) => {
+        if (event.button === 0 && inactiveTablePress.current?.grid?.contains(event.target as Node)) {
+          event.preventDefault();
+          workspaceRef.current?.focus({ preventScroll: true });
+          return;
+        }
         if (event.button === 0 && sourceLink(event.target)) {
           // Keep the link visible until click. Focusing CodeMirror would
           // immediately switch the line to editable Markdown source.
@@ -3596,6 +3814,33 @@ function Workspace({
         workspaceRef.current?.focus({ preventScroll: true });
       }}
       onClickCapture={(event) => {
+        const table = inactiveTablePress.current;
+        inactiveTablePress.current = null;
+        const editor = noteEditorPress.current;
+        noteEditorPress.current = null;
+        // A selection released beyond the last glyph can click the common
+        // ancestor of the press and release. Keep focus in the note.
+        if (editor && event.detail && event.target instanceof Element &&
+            event.target !== editor && event.target.contains(editor)) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        if (suppressDragClick.current && event.detail && event.target instanceof Element &&
+            event.target.closest("[data-canvas-table], .board-artifact-note")) {
+          suppressDragClick.current = false;
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        if (table?.grid?.contains(event.target as Node) && event.detail) {
+          event.preventDefault();
+          event.stopPropagation();
+          selectNodes(new Set([table.id]));
+          setSelected(table.id);
+          setSelectedEdge(null);
+          return;
+        }
         if (followSource(event)) return;
         if (
           canvasFocusTarget(event.target) &&
@@ -3604,6 +3849,24 @@ function Workspace({
           workspaceRef.current?.focus({ preventScroll: true });
       }}
       onKeyDownCapture={(event) => {
+        // The grid, its floating toolbar and the canvas can all own focus.
+        // Handle Escape before XYFlow can deselect the node on the same key.
+        const target = event.target;
+        if (
+          event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing &&
+          active && !show && !dialog && !gesture.current && !multipleSelection &&
+          selectedNode && isBoardTableCard(selectedNode.data) &&
+          target instanceof Element &&
+          (target === workspaceRef.current || (canvasRef.current?.contains(target) &&
+            (target.matches(".react-flow__node.selected") ||
+              target.closest(".board-artifact-selected[data-canvas-table], .table-format-layer")))) &&
+          !target.closest("input,textarea,select,[role=combobox],[contenteditable],.ag-cell-inline-editing,[role=dialog],[role=menu]")
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) (clearTableSelection.current ?? clearCanvasSelection)();
+          return;
+        }
         const history = colorHistoryShortcut(event);
         if (
           history && active && !show && !dialog &&
@@ -3681,7 +3944,8 @@ function Workspace({
           const node = target.closest(".react-flow__node");
           const card =
             node?.querySelector<HTMLElement>("[data-board-card-menu]") ??
-            (target === workspaceRef.current && selectionRef.current.size === 1
+            ((target === workspaceRef.current || target.closest(".react-flow__nodesselection-rect")) &&
+              selectionRef.current.size
               ? canvasRef.current?.querySelector<HTMLElement>(
                   ".board-artifact-selected[data-board-card-menu]",
                 )
@@ -3798,7 +4062,7 @@ function Workspace({
           }
         }
       }}
-      className={`board-workspace${presentation ? " presentation-workspace" : ""}${hasSelection ? " board-has-selection" : ""}${copyDragging ? " board-copy-dragging" : ""}`}
+      className={`board-workspace${presentation ? " presentation-workspace" : ""}${hasSelection ? " board-has-selection" : ""}${nodeDrag === "copy" ? " board-copy-dragging" : ""}`}
       style={{ "--board-card-surface": canvasBackground ?? boardSurface(theme) } as CSSProperties}
       aria-label={
         documentId && board
@@ -3894,6 +4158,9 @@ function Workspace({
             key={board.id}
             boardId={board.id}
             document={board.document}
+            onUseTemplate={board.document.isTemplate && editable && !store.conflict
+              ? trigger => openDialog("new", trigger)
+              : undefined}
             presentationActions={
               <>
                 <button
@@ -3918,6 +4185,7 @@ function Workspace({
                 <DropdownMenu.Root>
                   <DropdownMenu.Trigger asChild>
                     <button
+                      ref={exportTrigger}
                       className="board-header-icon"
                       aria-label="Экспорт презентации"
                       title={exporting ? "Подготовка файла…" : "Экспорт презентации"}
@@ -3944,6 +4212,16 @@ function Workspace({
                           {label}
                         </DropdownMenu.Item>
                       ))}
+                      {editable && !store.conflict && (
+                        <>
+                          <DropdownMenu.Separator />
+                          <DropdownMenu.Item
+                            onSelect={() => openDialog("template", exportTrigger.current)}
+                          >
+                            Сохранить как шаблон
+                          </DropdownMenu.Item>
+                        </>
+                      )}
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
                 </DropdownMenu.Root>
@@ -3962,6 +4240,13 @@ function Workspace({
             agentLocks={agentLocks}
             onSelect={selectSlide}
             onAdd={() => createSlide()}
+            templates={store.list.filter(item => item.isTemplate)}
+            onInsertTemplateSlide={(template, id) => {
+              slideMutation(document => {
+                const result = insertTemplateSlide(document, slide.id, template, id);
+                return { document: result.document, selection: result.slide.id };
+              });
+            }}
             onDuplicate={createSlide}
             onUpdate={updateSlide}
             onRemove={deleteSlide}
@@ -3971,6 +4256,8 @@ function Workspace({
         <div
           ref={canvasRef}
           className="board-canvas"
+          data-dragging-nodes={!!nodeDrag || toolDrag.dragging || !!toolDrag.picked || !!toolPreview || undefined}
+          data-placing-tool={!!toolPreview || undefined}
           data-custom-background={canvasColors ? roleColors.background : undefined}
           style={canvasColors ? {
             "--xy-background-color": canvasBackground,
@@ -4184,21 +4471,38 @@ function Workspace({
                   store.canEditNode(connection.source) &&
                   store.canEditNode(connection.target)
                 }
+                onSelectionContextMenu={(event, nodes) => {
+                  // XYFlow puts a transparent drag surface above marquee selections.
+                  // Forward the click to the selected card underneath it.
+                  const canvas = canvasRef.current;
+                  if (!canvas || !editable || !nodes.length) return;
+                  const { clientX, clientY } = event;
+                  const card = canvas.ownerDocument.elementsFromPoint(clientX, clientY)
+                    .find(element => canvas.contains(element) &&
+                      element.matches(".board-artifact-selected[data-board-card-menu]"))
+                    ?? canvas.querySelector(".board-artifact-selected[data-board-card-menu]");
+                  if (!card) return;
+                  event.preventDefault();
+                  card.dispatchEvent(new MouseEvent("contextmenu", {
+                    bubbles: true, cancelable: true, button: 2, clientX, clientY,
+                  }));
+                }}
                 onNodeContextMenu={(event, node) => {
                   if (
+                    (node.type === "artifact" && isBoardTableCard(node.data)) ||
                     !(event.target instanceof Element) ||
                     !event.target.closest("[data-board-card-menu]")
                   )
                     return;
                   setSelected(node.id);
-                  selectNodes(new Set([node.id]));
+                  if (!selectionRef.current.has(node.id)) selectNodes(new Set([node.id]));
                   setSelectedEdge(null);
                 }}
                 onNodeClick={(event, node) => {
                   if (node.type !== "artifact") return;
                   if (selectionRef.current.has(node.id)) setSelected(node.id);
                   setSelectedEdge(null);
-                  if (!presentation && node.data.kind === "text") {
+                  if (!presentation && (node.data.kind === "text" || node.data.kind === "shape")) {
                     if (canvasFocusTarget(event.target)) {
                       setInspecting(false);
                       workspaceRef.current?.focus({ preventScroll: true });
@@ -4207,7 +4511,6 @@ function Workspace({
                   }
                   if (
                     presentation ||
-                    node.data.kind === "shape" ||
                     node.data.kind === "image" ||
                     node.data.kind === "frame"
                   ) {
@@ -4245,13 +4548,21 @@ function Workspace({
                     } else inspectNode(node.id);
                   }
                 }}
-                onNodeDragStart={(event) => {
-                  suppressDragClick.current = true;
-                  if (canvasFocusTarget(event.target))
+                onNodeDragStart={(event, node) => {
+                  startNodeDrag();
+                  // XYFlow has already collected its drag items. Drop the
+                  // temporary selection before it can activate the grid or
+                  // paint resize handles. Keep existing and group selections.
+                  if (inactiveTablePress.current?.id === node.id &&
+                      selectionRef.current.size === 1 && selectionRef.current.has(node.id)) {
+                    selectNodes(new Set());
+                    setSelected(null);
+                  }
+                  // A header button can have focus when the drag starts.
+                  // Undo should move the card back, not change a cell.
+                  if (canvasFocusTarget(event.target) ||
+                      (node.type === "artifact" && isBoardTableCard(node.data)))
                     workspaceRef.current?.focus({ preventScroll: true });
-                  duplicateDrag.current = null;
-                  movingIds.current = null;
-                  snapCancelled.current = false;
                 }}
                 onSelectionStart={() => {
                   const rect = flowStore.getState().userSelectionRect;
@@ -4272,28 +4583,12 @@ function Workspace({
                       looseArrows.current.add(edge.id);
                   }
                 }}
-                onSelectionDragStart={() => {
-                  suppressDragClick.current = true;
-                  duplicateDrag.current = null;
-                  movingIds.current = null;
-                  snapCancelled.current = false;
-                }}
+                onSelectionDragStart={startNodeDrag}
                 onNodeDragStop={() => {
-                  transferDrag.current = null;
-                  setPreviewNodes(null);
-                  movingIds.current = null;
-                  duplicateDrag.current = null;
-                  setCopyDragging(false);
-                  setGuides([]);
+                  inactiveTablePress.current = null;
+                  finishNodeDrag();
                 }}
-                onSelectionDragStop={() => {
-                  transferDrag.current = null;
-                  setPreviewNodes(null);
-                  movingIds.current = null;
-                  duplicateDrag.current = null;
-                  setCopyDragging(false);
-                  setGuides([]);
-                }}
+                onSelectionDragStop={finishNodeDrag}
                 onEdgeClick={(_, edge) => {
                   const group = edge.data && arrowGroup(edge.data.edge);
                   const member = group && visibleContent?.nodes.find(node => node.groupId === group);
@@ -4302,12 +4597,27 @@ function Workspace({
                   setSelected(member.id);
                   selectNodes(new Set([member.id]));
                 }}
-                onPaneClick={() => {
-                  workspaceRef.current?.focus({ preventScroll: true });
-                  setSelected(null);
-                  selectNodes(new Set());
-                  setSelectedEdge(null);
-                  setInspecting(false);
+                onPaneClick={clearCanvasSelection}
+                onDoubleClick={(event) => {
+                  if (
+                    !editable || !store.ready || store.conflict || dialog ||
+                    event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+                    !(event.target instanceof Element) ||
+                    !event.target.matches(".react-flow__pane:not(.draggable):not(.dragging)") ||
+                    flowStore.getState().connection.inProgress
+                  ) return;
+                  const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+                  if (presentation && (
+                    !slide || point.x < 0 || point.x >= PRESENTATION_WIDTH ||
+                    point.y < 0 || point.y >= PRESENTATION_HEIGHT
+                  )) return;
+                  event.preventDefault();
+                  if (flowStore.getState().connectionClickStartHandle)
+                    flowStore.setState({ connectionClickStartHandle: null });
+                  setTextDraft(createTextDraft(point, slide));
+                }}
+                onMove={() => {
+                  if (toolPointer.current) previewTool(toolPointer.current);
                 }}
                 onMoveEnd={(_, viewport) => {
                   if (
@@ -4320,6 +4630,8 @@ function Workspace({
                 nodesDraggable={editable}
                 autoPanOnNodeDrag={!transferDrag.current}
                 nodesConnectable={editable}
+                elevateNodesOnSelect={false}
+                elevateEdgesOnSelect={false}
                 elementsSelectable
                 selectionOnDrag
                 selectionKeyCode={null}
@@ -4388,8 +4700,12 @@ function Workspace({
                       if (store.current.current?.document !== board.document ||
                           gesture.current || conflictRef.current) return;
                       try {
-                        validateCanvasInsertion(next);
-                        change(next);
+                        const fitted = {
+                          ...next,
+                          nodes: next.nodes.map(node => resizeIds.has(node.id) ? fitShapeText(node) : node),
+                        };
+                        validateCanvasInsertion(fitted);
+                        change(fitted);
                       } catch (error) {
                         notify((error as Error).message, "error");
                       }
@@ -4420,6 +4736,7 @@ function Workspace({
                   />
                 )}
                 {!presentation &&
+                  !textDraft &&
                   !board.document.nodes.length &&
                   !board.document.edges.length && (
                     <div className="board-canvas-empty">
@@ -4530,12 +4847,7 @@ function Workspace({
                   }
                   aria-label="Добавить фрейм"
                   className="board-tools-icon"
-                  onPointerDown={(event) =>
-                    toolDrag.begin(event, { kind: "frame" })
-                  }
-                  onClick={(event) => {
-                    if (!toolDrag.suppressClick(event)) addText("frame");
-                  }}
+                  {...toolButton("frame")}
                 >
                   <FrameCorners size={18} aria-hidden="true" />
                 </button>
@@ -4544,20 +4856,16 @@ function Workspace({
                   open={shapePickerOpen}
                   onOpenChange={setShapePickerOpen}
                   dragging={toolDrag.dragging}
+                  picked={toolDrag.picked?.kind === "shape"}
                   onPointerDown={(event, shape) =>
                     toolDrag.begin(event, { kind: "shape", shape })
                   }
                   suppressClick={toolDrag.suppressClick}
-                  onSelect={addShape}
+                  onSelect={(shape, pointer) => chooseTool({ kind: "shape", shape }, pointer)}
                 />
                 <button
                   disabled={!editable}
-                  onPointerDown={(event) =>
-                    toolDrag.begin(event, { kind: "text" })
-                  }
-                  onClick={(event) => {
-                    if (!toolDrag.suppressClick(event)) addText("text");
-                  }}
+                  {...toolButton("text")}
                   title="Добавить текст"
                   aria-label="Добавить текст"
                   className="board-tools-icon"
@@ -4566,12 +4874,7 @@ function Workspace({
                 </button>
                 <button
                   disabled={!editable}
-                  onPointerDown={(event) =>
-                    toolDrag.begin(event, { kind: "note" })
-                  }
-                  onClick={(event) => {
-                    if (!toolDrag.suppressClick(event)) addText("note");
-                  }}
+                  {...toolButton("note")}
                   title="Добавить заметку"
                   aria-label="Добавить заметку"
                   className="board-tools-icon"
@@ -4580,12 +4883,7 @@ function Workspace({
                 </button>
                 <button
                   disabled={!editable}
-                  onPointerDown={(event) =>
-                    toolDrag.begin(event, { kind: "markdown" })
-                  }
-                  onClick={(event) => {
-                    if (!toolDrag.suppressClick(event)) addText("markdown");
-                  }}
+                  {...toolButton("markdown")}
                   title="Добавить Markdown"
                   aria-label="Добавить Markdown"
                   className="board-tools-icon"
@@ -4594,12 +4892,7 @@ function Workspace({
                 </button>
                 <button
                   disabled={!editable}
-                  onPointerDown={(event) =>
-                    toolDrag.begin(event, { kind: "table" })
-                  }
-                  onClick={(event) => {
-                    if (!toolDrag.suppressClick(event)) addText("table");
-                  }}
+                  {...toolButton("table")}
                   title="Добавить таблицу"
                   aria-label="Добавить таблицу"
                   className="board-tools-icon"
@@ -4731,7 +5024,7 @@ function Workspace({
                 change({
                   ...current.document,
                   nodes: updateFrameNode(current.document.nodes, compactChart(fitTextBlock(node)), tableHeights),
-                }, true, { editedTextId: node.data.kind === "text" ? node.id : undefined });
+                }, true, { editedTextId: node.data.kind === "text" || node.data.kind === "shape" ? node.id : undefined });
               }}
               openSource={() => actionContext.openSource(selectedNode.id)}
             />
@@ -4763,16 +5056,23 @@ function Workspace({
           kind={kind}
           dialog={dialog}
           boardName={board?.name}
+          source={dialog === "template" || (dialog === "new" && board?.document.isTemplate)
+            ? board ?? undefined : undefined}
           trigger={dialogTrigger.current}
           onClose={() => setDialog(null)}
-          onSubmit={async (name, mutationId) => {
+          onSubmit={async (name, mutationId, document) => {
             if (dialog === "delete") await store.remove();
+            else if (dialog === "template") {
+              if (!document?.isTemplate) throw new Error("Презентация больше недоступна.");
+              await createCanvasDocument("presentation", name, document, mutationId);
+              notify(`Шаблон «${name}» сохранён`, "success");
+            }
             else {
               const snapshot = dialog === "copy" ? store.current.current : null;
               if (dialog === "copy" && !snapshot)
                 throw new Error("Черновик больше недоступен.");
               const created = await store.create(
-                name, snapshot?.document, false, mutationId,
+                name, snapshot?.document ?? document, false, mutationId,
               );
               if (!mounted.current) return;
               openCreated(created);

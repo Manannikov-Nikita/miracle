@@ -142,6 +142,13 @@ describe("calendar date ranges", () => {
 });
 
 describe("SQL date parameter", () => {
+  it("replaces only executable placeholders in CR-separated SQL", () => {
+    const sql = "-- {{date}}\rSELECT {{date}}, '{{date}}' /* {{date}}";
+    expect(hasDatePlaceholder(sql)).toBe(true);
+    expect(substituteDate(sql, "2026-10-01")).toBe(
+      "-- {{date}}\rSELECT '2026-10-01', '2026-10-01' /* {{date}}",
+    );
+  });
   it("quotes a bare parameter and replaces dates inside existing literals", () => {
     const sql =
       "SELECT {{date}}, '{{date}}', DATE '{{date}}', '{{date}} 00:00:00'";
@@ -169,12 +176,12 @@ describe("SQL date parameter", () => {
       substituteDate("SELECT 'a\\'{{date}}'", "2026-10-01", "clickhouse"),
     ).toBe("SELECT 'a\\'2026-10-01'");
   });
-  it("handles ClickHouse heredocs as string values", () => {
+  it.each(["clickhouse", "duckdb", "jdbc"] as const)("handles dollar strings in %s", (engine) => {
     expect(
       substituteDate(
         "SELECT $tag${{date}}$tag$, {{date}}",
         "2026-10-01",
-        "clickhouse",
+        engine,
       ),
     ).toBe("SELECT $tag$2026-10-01$tag$, '2026-10-01'");
   });

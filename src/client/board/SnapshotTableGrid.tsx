@@ -13,7 +13,7 @@ import {
   userResizedColumnWidths,
 } from "./board-table-grid";
 import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
-import { registerBoardTableGrid } from "./table-content-size";
+import { liveTableRowHeight, observeWrappedRows, registerBoardTableGrid } from "./table-content-size";
 import { observeTableColumnWidths } from "./board-table-column-sizing";
 import { tableHeaderHeight, tableRowHeight } from "./table-appearance";
 import { isNumericColumn } from "./model";
@@ -163,13 +163,18 @@ export default function SnapshotTableGrid({
     grid.current?.updateGridOptions({
       columnDefs: columns,
       rowHeight,
+      getRowHeight: spec.wrap ? ({ node }) => liveTableRowHeight(node, rowHeight, true) : undefined,
       headerHeight,
       rowData: rows,
       pinnedBottomRowData: Object.keys(data.summaries).length
         ? [data.columns.map((c) => data.summaries[c.id] ?? null)]
         : [],
     });
-  }, [columns, rows, data.summaries, headerHeight, rowHeight]);
+  }, [columns, rows, data.summaries, headerHeight, rowHeight, spec.wrap]);
+  useLayoutEffect(() => {
+    if (spec.wrap && host.current && grid.current)
+      return observeWrappedRows(host.current, grid.current, () => rowHeight);
+  }, [spec.wrap, rowHeight]);
   useEffect(() => {
     if (host.current && grid.current)
       return observeTableColumnWidths(

@@ -65,8 +65,10 @@
       },
       { cell_type: "raw", source: lines + "\n" + word },
     ];
+    const cellKeys = ["code", "md", "raw"];
     function Fixture() {
       const [cells, setCells] = useState(initial);
+      const [selectedCellKey, selectCellKey] = useState(cellKeys[0]);
       const workspace = {
         document: {
           path: "layout.ipynb",
@@ -74,7 +76,13 @@
           content: { cells },
         },
         connection: { id: "fixture", host: "local", kernels: [] },
-        cellKeys: ["code", "md", "raw"],
+        cellKeys,
+        selectedCellKey,
+        selectCellKey,
+        getCellReference: () => ({ index: cellKeys.indexOf(selectedCellKey), id: selectedCellKey }),
+        isCellOrderCurrent: (keys) => keys === cellKeys,
+        cellWorkAt: () => undefined,
+        queuedCells: [],
         editCell: (index, source) =>
           setCells((items) =>
             items.map((cell, i) => (i === index ? { ...cell, source } : cell)),
@@ -180,7 +188,9 @@
           1200,
       );
       for (const width of [840, 322]) await layout(width, "preview");
-      host.querySelector('[aria-label="Редактировать Markdown 2"]').click();
+      host.querySelector('[data-cell-index="1"] .jupyter-markdown').dispatchEvent(
+        new MouseEvent("dblclick", { bubbles: true }),
+      );
       await waitFor(() => host.querySelector('[data-cell-index="1"] textarea'));
       await layout(322, "edit");
       const editor = host.querySelector('[data-cell-index="1"] textarea');

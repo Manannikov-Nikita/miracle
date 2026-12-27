@@ -425,8 +425,9 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const textFiles = files.filter(
     (file) => !isSqlProjectFile(file.path) && isTabVisible(file),
   );
+  const textFileIds = new Set(textFiles.map(file => file.id));
   const sqlTabs = tabs.filter(
-    (tab) => isTabVisible(tab) && !textFiles.some((file) => file.id === tab.id),
+    (tab) => isTabVisible(tab) && !textFileIds.has(tab.id),
   );
   const [searchReveal, setSearchReveal] = useState<
     (TextSearchNavigationRequest & { documentId: string }) | null
@@ -460,6 +461,8 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   // Restoring a finished run is not a new failure. Arm notifications only for
   // work launched here or observed in progress, and consume them once per run.
   const pendingRunErrors = useRef(new Set<string>());
+  // Polls outlive tab switches. Each mounted column reports the query it shows.
+  const visibleQueries = useRef(new Set<string>());
   // Only an explicit full-source execution in this window can replace the
   // snapshot. Restored runs, history tabs and selected snippets are previews.
   const sourceRuns = useRef(new Map<string, BoardSqlSource>());
@@ -771,7 +774,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
                 "runId",
               ]);
               const target = sourceRuns.current.get(id);
-              if (target && update.status === "completed") {
+              if (target && update.status === "completed" && saved.columns.length) {
                 sourceRuns.current.delete(id);
                 await applySourceRun(requested, id, target, saved.source.sql);
               }
@@ -784,9 +787,10 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
             const notifyError = pendingRunErrors.current.delete(id);
             if (
               notifyError &&
+              !visibleQueries.current.has(tabId) &&
               (update.status === "failed" || update.status === "interrupted")
             )
-              p.onNotify(update.error || "Запрос не завершён", "error");
+              p.onNotify(update.error || "Запрос не завершён", "error", "query", tabId);
             return;
           }
         } catch (error) {
@@ -822,6 +826,14 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   }
   const trackingKey = JSON.stringify(tabs.map(t => [t.id, t.resultSetId, t.runId, t.boardSource?.resultSetId]));
   const openTabs = useMemo(() => new Map(tabs.map(t => [t.id, t])), [tabs]);
+  // All columns render from the same snapshot. Event handlers still check
+  // current locks and pending local edits through workForId at action time.
+  const filesById = useMemo(() => new Map(files.map(file => [file.id, file])), [files]);
+  function headerWorkForId(id: string) {
+    if (!locks.length) return;
+    const file = filesById.get(id);
+    return editorAgentWork(locks, openTabs.get(id) ?? { id }, file?.deleted ? undefined : file?.path);
+  }
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -2227,6 +2239,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   }
   return {
     explorerEditor,
+    visibleQueries,
     editTextFile,
     insertResultIntoFile,
     editorOverlays,
@@ -2237,6 +2250,8 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     resultReveal,
     setResultReveal,
     files,
+    filesById,
+    headerWorkForId,
     readOnlyFiles,
     pathMutating,
     fileSaving,

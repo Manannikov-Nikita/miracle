@@ -149,6 +149,13 @@ export function createMetadataStore(
     }
     return value;
   }
+  // Autocomplete and individual tree items fetch on demand. Only a catalog
+  // scan should show the shared progress row above all schemas.
+  function hasBackgroundJob(entry: Entry) {
+    for (const job of entry.jobs.values())
+      if (job.priority === "background") return true;
+    return false;
+  }
   function publish(entry: Entry) {
     if (!current(entry)) return;
     const previous = entry.snapshot;
@@ -190,7 +197,7 @@ export function createMetadataStore(
         : next;
     if (tablesChanged || schemas.length !== previous.schemas.length)
       entry.tables = undefined;
-    const background = entry.jobs.size > 0;
+    const background = hasBackgroundJob(entry);
     const complete =
       entry.schemasComplete &&
       schemas.every((s) => s.complete && s.columnsComplete);
@@ -266,8 +273,9 @@ export function createMetadataStore(
   ) {
     const existing = entry.jobs.get(key);
     if (existing) {
-      if (priority === "foreground" && !existing.started) {
+      if (priority === "foreground" && existing.priority === "background" && !existing.started) {
         existing.priority = priority;
+        publish(entry);
         drain();
       }
       return existing.promise;
@@ -477,8 +485,7 @@ export function createMetadataStore(
     if (backgroundPaused || !entry.warm || !current(entry)) return;
     // Keep at most one background request per connection. Building a queued job
     // and publishing a new catalog for every unopened schema is quadratic.
-    if ([...entry.jobs.values()].some((job) => job.priority === "background"))
-      return;
+    if (hasBackgroundJob(entry)) return;
     if (
       !entry.schemasComplete &&
       entry.status !== "error" &&

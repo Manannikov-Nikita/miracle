@@ -14,6 +14,7 @@ import {
 import { defaultSqlFormat } from "../src/shared/sql-format/preferences";
 import {
   defaultFonts,
+  defaultTextStyles,
   fontPreferencesSchema,
 } from "../src/shared/font-preferences";
 
@@ -126,6 +127,39 @@ describe("shared settings files", () => {
     expect(fontPreferencesSchema.shape.text.parse("local:Text 2")).toBe(
       "local:Text 2",
     );
+  });
+
+  it("round-trips separate board and presentation text styles in the fonts section", () => {
+    const board = defaultTextStyles.map((style, index) =>
+      index === 1 ? { name: "Подпись", fontSize: 18, fontFamily: "local:PT Sans" as const } : style,
+    );
+    const presentation = defaultTextStyles.map(style => ({ ...style, fontSize: style.fontSize + 4 }));
+    for (const textStyles of [{ board }, { presentation }, { board, presentation }]) {
+      const settings: SharedSettings = { version: 1, fonts: { ...defaultFonts, textStyles } };
+      expect(parseSharedSettings(stringifySharedSettings(settings))).toStrictEqual(settings);
+    }
+  });
+
+  it("rejects malformed, ambiguous or incomplete text scales without importing other sections", () => {
+    const replaceBody = (patch: Record<string, unknown>) => defaultTextStyles.map((style, index) =>
+      index === 1 ? { ...style, ...patch } : style,
+    );
+    for (const board of [
+      defaultTextStyles.slice(1),
+      [...defaultTextStyles, { name: "Extra", fontSize: 120 }],
+      replaceBody({ name: " " }),
+      replaceBody({ name: "A".repeat(33) }),
+      replaceBody({ name: "Две\nстроки" }),
+      replaceBody({ name: " SMALL " }),
+      replaceBody({ fontSize: 14 }),
+      replaceBody({ fontSize: 7 }),
+      replaceBody({ fontSize: 145 }),
+      replaceBody({ fontFamily: "unknown" }),
+      replaceBody({ unrelated: true }),
+    ]) {
+      expectInvalid({ version: 1, palettes, fonts: { textStyles: { board } } }, /fonts/);
+    }
+    expectInvalid({ version: 1, fonts: { textStyles: { other: defaultTextStyles } } }, /fonts/);
   });
 
   it.each([

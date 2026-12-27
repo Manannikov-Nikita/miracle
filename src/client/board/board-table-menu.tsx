@@ -92,7 +92,7 @@ export function preserveTableTextMenu(event: MouseEvent<HTMLElement>) {
   if (
     !event.currentTarget.contains(target) ||
     target.closest(
-      "input,textarea,select,[role=combobox],[contenteditable=true],[contenteditable=plaintext-only]",
+      "input:not([type=checkbox]),textarea,select,[role=combobox],[contenteditable=true],[contenteditable=plaintext-only]",
     ) ||
     (selection &&
       !selection.isCollapsed &&

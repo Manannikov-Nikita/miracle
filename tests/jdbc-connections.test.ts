@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildApp } from "../src/server/app";
 import { jdbcUrlError } from "../src/shared/jdbc";
-import { assertReadOnly, normalizeJdbcSql } from "../src/server/sql";
+import { normalizeJdbcSql, validateSql } from "../src/server/sql";
 import {
   certificates,
   closeTls,
@@ -273,8 +273,8 @@ it("rejects malformed or mixed settings and does not accept a path as a JAR ID",
   ])
     expect(jdbcUrlError(url)).toBeTruthy();
   expect(normalizeJdbcSql("SELECT ';'; -- hello")).toBe("SELECT ';' -- hello");
-  expect(() => assertReadOnly("SELECT 'x\\'", "jdbc")).not.toThrow();
-  expect(() => assertReadOnly("SELECT 'x\\'", "clickhouse")).toThrow();
+  expect(() => validateSql("SELECT 'x\\'", "jdbc")).not.toThrow();
+  expect(() => validateSql("SELECT 'x\\'", "clickhouse")).toThrow();
   expect(() => normalizeJdbcSql("SELECT 1; SELECT 2")).toThrow();
-  expect(() => normalizeJdbcSql("UPDATE accounts SET status=1")).toThrow();
+  expect(normalizeJdbcSql("UPDATE accounts SET status=1;")).toBe("UPDATE accounts SET status=1");
 });

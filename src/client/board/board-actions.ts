@@ -1,4 +1,4 @@
-import { createContext, type MouseEvent, type PointerEvent } from "react";
+import { createContext, type MouseEvent, type PointerEvent, type RefObject } from "react";
 import type { ResizeParams } from "@xyflow/react";
 import type { AgentEntityWork } from "../../shared/agent-work";
 import type { RoleColors } from "../../shared/color-roles";
@@ -6,6 +6,7 @@ import type { BoardArtifactEdit, BoardNodeData, ResultSet } from "../../shared/t
 import type { ResizeSides, ResizeSize } from "./resize-snapping";
 import type { SlideTablePage } from "./slide-table-layout";
 import type { ShapeTransformPatch } from "./ShapeTransformControls";
+import type { LayerMove } from "./board-layers";
 
 export type CardPlacementKind = "chart" | "filtered-table";
 export type StartCardPlacement = (
@@ -43,6 +44,8 @@ export const BoardActions = createContext<{
   editable: boolean;
   visible?: boolean;
   multipleSelection?: boolean;
+  pendingNoteEdit?: RefObject<string | null>;
+  clearTableSelection?: RefObject<(() => void) | null>;
   presentation?: boolean;
   inspectPresentationCharts?: boolean;
   slideBackground?: string;
@@ -54,8 +57,14 @@ export const BoardActions = createContext<{
   reportChartStatus?: boolean;
   canEditNode?: (id: string) => boolean;
   canRemoveNode?: (id: string) => boolean;
+  layerMove?: (kind: "node" | "edge", id: string, direction: LayerMove) => (() => void) | undefined;
   nodeWork?: (id: string) => AgentEntityWork | undefined;
   update: (id: string, patch: BoardArtifactEdit) => void;
+  textDraft?: {
+    id: string;
+    onChange: (patch: Pick<BoardArtifactEdit, "text" | "textRuns" | "textStyle">) => void;
+    discard: () => void;
+  } | null;
   textHistory?: (redo: boolean) => void;
   remove: (id: string) => void;
   duplicate?: (id: string) => void;

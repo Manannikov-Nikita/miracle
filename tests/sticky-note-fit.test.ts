@@ -49,6 +49,11 @@ it("fits notes together after a gesture and recomputes for new dimensions or tex
     resized();
     await Promise.resolve();
     expect(firstFit).toHaveBeenLastCalledWith({ fontSize: 20, height: 60, overflow: false });
+    // At 56px the line still fits vertically but spans 224px of a 200px text area.
+    Object.defineProperty(b, "scrollWidth", { get: () => 4 * parseInt(b.style.fontSize) });
+    resize([{ target: second } as ResizeObserverEntry], {} as ResizeObserver);
+    await Promise.resolve();
+    expect(secondFit).toHaveBeenLastCalledWith({ fontSize: 50, height: 52, overflow: false });
     camera.classList.add("board-camera-moving");
     stopFirst();
     lines = 10;

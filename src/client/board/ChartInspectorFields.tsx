@@ -18,7 +18,7 @@ import { Select } from "../components/Select";
 import SurfaceColorPicker from "./SurfaceColorPicker";
 import ChartPaletteColorPicker from "./ChartPaletteColorPicker";
 import { focusMetricAxis } from "./ChartYColumnPicker";
-import { NumberField, SurfacePaddingField } from "./ShapeSettings";
+import { NumberField, SurfaceIcon, SurfacePaddingField } from "./ShapeSettings";
 import { resolveChartSurface, type SeriesInk } from "./chart-surface";
 import { useRoleColors } from "../colors/role-colors";
 import { resolveChartColors } from "../../shared/board-role-colors";
@@ -259,34 +259,6 @@ function contrastMessage(result: ReturnType<typeof resolveChartSurface>) {
   if (result.axes < 4.5)
     return `Подписи и ряд${name} плохо видны на этом фоне.`;
   return `Ряд${name} сливается с фоном.`;
-}
-
-function SurfaceIcon({ field }: { field: "padding" | "radius" }) {
-  return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {field === "padding" ? (
-        <>
-          <rect x="2" y="2" width="16" height="16" rx="2" />
-          <rect x="6" y="6" width="8" height="8" strokeDasharray="2 2" />
-        </>
-      ) : (
-        <>
-          <path d="M3 17v-5a9 9 0 0 1 9-9h5" />
-          <path d="M3 7V3h4" strokeDasharray="1 3" />
-        </>
-      )}
-    </svg>
-  );
 }
 
 export function ChartSurfaceFields({

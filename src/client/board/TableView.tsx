@@ -499,14 +499,14 @@ export default function TableView({
     if (table.tHead) elements.push(table.tHead);
     if (table.tFoot) elements.push(table.tFoot);
     if (empty) elements.push(empty);
-    const stop = observeBoardTableHeight(
+    const sizing = observeBoardTableHeight(
       host,
       elements,
       (article) => measureHtmlTableContent(article)?.height,
       (_, fill) => stretchHtmlRows(table, viewport, fill && pageRendered),
     );
     return () => {
-      stop();
+      sizing?.disconnect();
       stretchHtmlRows(table, viewport, false);
     };
   }, [host, pageRows, boardGrid, busy, failure, rowsReady, pageRendered]);

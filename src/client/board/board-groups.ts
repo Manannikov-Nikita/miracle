@@ -198,8 +198,25 @@ export function resizeGroup(
   }
   const scale = Math.max(lower, Math.min(factor, upper));
   if (scale === 1) return document;
+  return scaleGroup(document, ids, anchor, anchor, scale, scale);
+}
+
+/** Free frames can stretch on one axis. Keep type and strokes undistorted. */
+export function scaleGroup(
+  document: BoardDocument,
+  ids: ReadonlySet<string>,
+  from: Point,
+  to: Point,
+  scaleX: number,
+  scaleY: number,
+): BoardDocument {
+  const scale = Math.min(scaleX, scaleY);
   const font = (size: number) => Math.min(144, Math.max(8, size * scale));
-  const offset = (point: Point) => ({ x: point.x * scale, y: point.y * scale });
+  const offset = (point: Point) => ({ x: point.x * scaleX, y: point.y * scaleY });
+  const point = (p: Point) => ({
+    x: to.x + (p.x - from.x) * scaleX,
+    y: to.y + (p.y - from.y) * scaleY,
+  });
   const nodes = document.nodes.map((node) => {
     if (!ids.has(node.id)) return node;
     let data = node.data;
@@ -225,14 +242,11 @@ export function resizeGroup(
             padding: mapPadding(style.padding, value => Math.min(64, Math.round(value * scale))),
           }),
         },
-        textRuns: data.textRuns?.map((run) =>
-          run.fontSize ? { ...run, fontSize: font(run.fontSize) } : run,
-        ),
       };
-    } else if (data.kind === "note" && data.textRuns?.length) {
+    } else if (data.kind === "note" && data.textStyle?.fontSize !== undefined) {
       data = {
         ...data,
-        textRuns: data.textRuns.map(run => run.fontSize ? { ...run, fontSize: font(run.fontSize) } : run),
+        textStyle: { ...data.textStyle, fontSize: font(data.textStyle.fontSize) },
       };
     } else if (data.kind === "shape" && data.shape) {
       const style = resolveShape(data.shape);
@@ -245,22 +259,20 @@ export function resizeGroup(
         },
       };
     }
+    if (scale !== 1 && data.textRuns?.some(run => run.fontSize !== undefined))
+      data = {
+        ...data,
+        textRuns: data.textRuns.map(run => run.fontSize ? { ...run, fontSize: font(run.fontSize) } : run),
+      };
     return {
       ...node,
       data,
-      position: {
-        x: anchor.x + (node.position.x - anchor.x) * scale,
-        y: anchor.y + (node.position.y - anchor.y) * scale,
-      },
-      width: (node.width ?? 480) * scale,
-      height: (node.height ?? 300) * scale,
+      position: point(node.position),
+      width: (node.width ?? 480) * scaleX,
+      height: (node.height ?? 300) * scaleY,
     };
   });
   const selected = new Set(selectionEdges(document.nodes, document.edges, ids));
-  const point = (p: Point) => ({
-    x: anchor.x + (p.x - anchor.x) * scale,
-    y: anchor.y + (p.y - anchor.y) * scale,
-  });
   const edges = document.edges.map((edge) =>
     selected.has(edge) && (edge.bend || edge.labelOffset || edge.sourcePoint || edge.targetPoint)
       ? {

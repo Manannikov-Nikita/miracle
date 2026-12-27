@@ -84,7 +84,7 @@
 .presentation-artifact .board-sql-table .sql-table-column-name,
 .presentation-artifact .board-sql-table .sql-table-column-header::before,
 .presentation-artifact .table-view .table-header-sort {
-  font-weight: 600;
+  font-weight: var(--table-header-weight, 600);
 }
 .presentation-artifact .table-view .table-cell-text > svg {
   vertical-align: middle;

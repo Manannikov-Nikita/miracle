@@ -51,10 +51,10 @@ import {
 } from "../board-agent.js";
 
 const shapeGuide =
-  "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill/stroke (#RRGGBB or transparent), textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (0-50 percent of the shorter side for rectangles), fontSize (8-144), fontFamily, bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For new shapes use fill:'transparent' and omit stroke for automatic contrast unless a color was requested. Use equal width and height for circles. Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum. " +
+  "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill/stroke (#RRGGBB or transparent), textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (rectangles, 0–50% of the shorter side as a number or {topLeft,topRight,bottomLeft,bottomRight}), fontSize (8-144), fontFamily, bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For new shapes use fill:'transparent' and omit stroke for automatic contrast unless a color was requested. Use equal width and height for circles. Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum. " +
   fontGuide;
 const textGuide =
-  "Text blocks use {title,kind:'text',text,textStyle:{...}}. Only text is visible, title is metadata. Text is plain multiline text, up to 200000 characters. Optional textStyle: background (#RRGGBB or transparent), padding (one integer or {top,right,bottom,left}, each 0-64 px), sizing (auto fits both dimensions on interactive edits, height preserves width, fixed preserves both), textColor (#RRGGBB), fontSize (8-144), fontFamily, bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For inline emphasis in text and note blocks add data.textRuns, a sorted array of non-overlapping {start,end,textColor?,fontSize?,fontFamily?,bold?,italic?,underline?,strikethrough?} ranges. Offsets count UTF-16 code units and exclude end. Each range needs a style override. Omit a field to inherit the block style, use false to disable a flag and [] to clear all ranges. Use strikethrough only in textRuns. Omit textColor on theme-dependent boards unless requested or matched by a saved color. On fixed slide backgrounds use high contrast. " +
+  "Text blocks use {title,kind:'text',text,textStyle:{...}}. Only text is visible, title is metadata. Text is plain multiline text, up to 200000 characters. Optional textStyle: background (#RRGGBB or transparent), padding (one integer or {top,right,bottom,left}, each 0-64 px), sizing (auto fits both dimensions on interactive edits, height preserves width, fixed preserves both), textColor (#RRGGBB), fontSize (8-144), fontFamily, bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For inline emphasis in text, notes and non-line shapes add data.textRuns, a sorted array of non-overlapping {start,end,textColor?,fontSize?,fontFamily?,bold?,italic?,underline?,strikethrough?} ranges. Offsets count UTF-16 code units and exclude end. Each range needs a style override. Omit a field to inherit the block style, use false to disable a flag and [] to clear all ranges. Use strikethrough only in textRuns. Omit textColor on theme-dependent boards unless requested or matched by a saved color. On fixed slide backgrounds use high contrast. " +
   fontGuide;
 
 const boardAuthoringGuide = {
@@ -427,10 +427,10 @@ export const miracleTools = [
   ),
   tool(
     "run_query",
-    "Start read-only SQL on a connectionId from list_connections. For a dateRange batch use {{date}} or the configured alias in SQL. Poll running or cancelling with query_status({id,waitMs:10000}) using the run id. Use resultSetId for read_result, charts or materialize_result. Reuse mutationId only on identical retries.",
+    "Run one SQL statement on a connectionId from list_connections. The database role determines permissions. Commands can modify data or schema. For a dateRange batch use {{date}} or the configured alias in SQL. Poll running or cancelling with query_status({id,waitMs:10000}) using the run id. Use resultSetId for read_result, charts or materialize_result. Reuse mutationId only on identical retries.",
     { ...sourceProperties, mutationId: id },
     ["sql", "connectionId", "mutationId"],
-    "write",
+    "destructive",
   ),
   tool(
     "query_status",
@@ -443,7 +443,7 @@ export const miracleTools = [
   ),
   tool(
     "export_query_file",
-    "Run one read-only SQL query and save a new Parquet file in the project DuckDB export folder. Supply a path relative to that folder, such as sales/orders.parquet. Existing files are never overwritten. Use list_connections to select a source, including the built-in project DuckDB and its exportFolder for querying existing exports. Returns the project-relative path and rowCount.",
+    "Execute one SQL statement with the connection’s database privileges and save its result as a new Parquet file in the project DuckDB export folder. Supply a path relative to that folder, such as sales/orders.parquet. SQL may change data or schema even if no file is created. Existing files are never overwritten. Use list_connections to select a source, including the built-in project DuckDB and its exportFolder for querying existing exports. Returns the project-relative path and rowCount.",
     {
       sql: string,
       connectionId: id,
@@ -453,7 +453,7 @@ export const miracleTools = [
       schema: string,
     },
     ["sql", "connectionId", "path"],
-    "write",
+    "destructive",
   ),
   tool(
     "cancel_query",

@@ -74,6 +74,46 @@ it("waits for shell and IOPub after restart, replaying only the readiness probe"
   }
 });
 
+it("reconnects a stalled handshake once without resending the cell", async () => {
+  vi.useFakeTimers();
+  const sockets = [new EventEmitter(), new EventEmitter()];
+  const sent: { header: { msg_type: string; msg_id: string } }[] = [];
+  const paths: string[] = [];
+  const channels = (path: string) => {
+    const socket = sockets[paths.length];
+    paths.push(path);
+    return {
+      addEventListener: socket.on.bind(socket),
+      send: (data: string) => sent.push(JSON.parse(data)),
+      close: () => socket.emit("close"),
+    };
+  };
+  try {
+    const run = executeRemoteCell(
+      { channels } as unknown as JupyterTunnel, "remote", "count += 1", "first", undefined, true,
+    );
+    sockets[0].emit("open");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(paths).toHaveLength(2);
+    expect(paths[1]).not.toBe(paths[0]);
+    expect(sent.every(({ header }) => header.msg_type === "kernel_info_request")).toBe(true);
+    sockets[1].emit("open");
+    const parent_header = { msg_id: sent.at(-1)!.header.msg_id };
+    for (const [channel, msg_type] of [["shell", "kernel_info_reply"], ["iopub", "status"]]) {
+      sockets[1].emit("message", { data: JSON.stringify({
+        channel, header: { msg_type }, parent_header, content: { execution_state: "idle" },
+      }) });
+    }
+    await vi.advanceTimersByTimeAsync(16000);
+    sockets[1].emit("close");
+    await expect(run).rejects.toThrow("после отправки кода");
+    expect(paths).toHaveLength(2);
+    expect(sent.filter(({ header }) => header.msg_type === "execute_request")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe("remote Jupyter transport", () => {
   it("uses a private socket forwarding to the Hub origin and preserves its prefix", () => {
     const input = connectionInput.parse({
@@ -152,6 +192,42 @@ describe("remote Jupyter transport", () => {
   });
 });
 describe("Jupyter execution replies", () => {
+  it("tracks a notebook tqdm meter, preserves its MIME bundle and respects leave=False", () => {
+    const run = new CellExecution("meter");
+    const feed = (msg_type: string, content: Record<string, unknown>) => run.consume({
+      channel: "iopub", header: { msg_type }, parent_header: { msg_id: "meter" }, content,
+    });
+    const open = (comm_id: string, _model_name: string, props: object) => feed("comm_open", {
+      comm_id, target_name: "jupyter.widget",
+      data: { state: { _model_module: "@jupyter-widgets/controls", _model_name, ...props } },
+    });
+    const update = (comm_id: string, value: string | number) =>
+      feed("comm_msg", { comm_id, data: { method: "update", state: { value } } });
+    open("left", "HTMLModel", { value: "" });
+    open("progress", "FloatProgressModel", { max: 2, value: 0 });
+    open("right", "HTMLModel", { value: "" });
+    open("box", "HBoxModel", { children: ["IPY_MODEL_left", "IPY_MODEL_progress", "IPY_MODEL_right"] });
+    const widget = { "application/vnd.jupyter.widget-view+json": { model_id: "box" } };
+    const plain = { ...widget, "text/plain": "HBox(children=...)" };
+    feed("display_data", { data: plain });
+    const long = { ...widget, "text/plain": "data ".repeat(1000) + "0%|   | 0/2 [00:00<?, ?it/s]" };
+    feed("display_data", { data: long });
+    feed("display_data", { data: { ...widget, "text/plain": "  0%|          | 0/2 [00:00<?, ?it/s]" } });
+    update("left", "A\u2007&amp;\u2007B:\u200750%");
+    update("progress", 1);
+    update("right", " 1/2 [00:01&lt;00:01, 1it/s]");
+    expect(run.streamPreview()?.text).toBe("A & B: 50%|██████████          | 1/2 [00:01<00:01, 1it/s]");
+    update("progress", 2);
+    update("left", "100%");
+    update("right", " 2/2 [00:02&lt;00:00, 1it/s]");
+    expect(run.result().outputs[2]).toMatchObject({
+      data: { ...widget, "text/plain": "100%|████████████████████| 2/2 [00:02<00:00, 1it/s]" },
+    });
+    feed("comm_close", { comm_id: "box" });
+    expect(run.streamPreview()).toBeUndefined();
+    expect(run.result().outputs).toMatchObject([{ data: plain }, { data: long }]);
+  });
+
   it("keeps rich outputs, handles display updates, and requires both shell reply and IOPub idle", () => {
     const run = new CellExecution("wanted");
     const feed = (

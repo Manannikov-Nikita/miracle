@@ -119,7 +119,6 @@ describe("tool pointer dragging", () => {
     expect([down, move, up].every((event) => !event.defaultPrevented)).toBe(
       true,
     );
-    expect(drag.preview).toBeNull();
     expect(drag.dragging).toBe(false);
     expect(onStart).not.toHaveBeenCalled();
     expect(onMove).not.toHaveBeenCalled();
@@ -155,10 +154,8 @@ describe("tool pointer dragging", () => {
     await render();
     await startDragging();
     expect(order).toEqual(["start", "move"]);
-    expect(drag.preview).toEqual({
-      tool: "rectangle",
-      point: { x: 16, y: 20 },
-    });
+    expect(onMove).toHaveBeenLastCalledWith("rectangle", { x: 16, y: 20 });
+    const activeDrag = drag;
     await pointer("pointermove", { x: 999, y: 999, pointerId: 2 });
     await pointer("pointercancel", { pointerId: 2 });
     await pointer("pointerup", { pointerId: 2 });
@@ -166,10 +163,9 @@ describe("tool pointer dragging", () => {
     expect(drag.dragging).toBe(true);
     expect(onDrop).not.toHaveBeenCalled();
     await pointer("pointermove", { x: 30, y: 50 });
-    expect(drag.preview).toEqual({
-      tool: "rectangle",
-      point: { x: 30, y: 50 },
-    });
+    expect(onMove).toHaveBeenLastCalledWith("rectangle", { x: 30, y: 50 });
+    // The target owns the preview. The source does not re-render at pointer frequency.
+    expect(drag).toBe(activeDrag);
     await act(async () => {
       window.dispatchEvent(pointerEvent("pointerup", { x: 90, y: 110 }));
       expect(onDrop).toHaveBeenCalledExactlyOnceWith("rectangle", {
@@ -179,7 +175,6 @@ describe("tool pointer dragging", () => {
       expect(onEnd).toHaveBeenCalledOnce();
     });
     expect(order).toEqual(["start", "move", "move", "drop", "end"]);
-    expect(drag.preview).toBeNull();
     expect(drag.dragging).toBe(false);
     await pointer("pointerup");
     expect(onDrop).toHaveBeenCalledOnce();
@@ -218,7 +213,7 @@ describe("tool pointer dragging", () => {
     await act(async () => {
       window.dispatchEvent(new FocusEvent("blur"));
     });
-    expect(drag.preview).toBeNull();
+    expect(drag.dragging).toBe(false);
     expect(onEnd).toHaveBeenCalledOnce();
     await pointer("pointerup");
     expect(onDrop).not.toHaveBeenCalled();
@@ -278,7 +273,7 @@ describe("tool pointer dragging", () => {
       });
       await pointer("pointermove", { x: 100, y: 100 });
       await pointer("pointerup");
-      expect(drag.preview).toBeNull();
+      expect(drag.dragging).toBe(false);
       expect(onStart).not.toHaveBeenCalled();
       expect(onDrop).not.toHaveBeenCalled();
       expect(onEnd).not.toHaveBeenCalled();
@@ -337,7 +332,7 @@ describe("tool pointer dragging", () => {
       expect(heldDrag.suppressClick(clickEvent)).toBe(true);
       expect(clickEvent.preventDefault).toHaveBeenCalledOnce();
       expect(clickEvent.stopPropagation).toHaveBeenCalledOnce();
-      if (reason !== "unmount") expect(drag.preview).toBeNull();
+      if (reason !== "unmount") expect(drag.dragging).toBe(false);
       await pointer("pointermove", { x: 200, y: 200 });
       await pointer("pointerup");
       const idleEscape = new KeyboardEvent("keydown", {

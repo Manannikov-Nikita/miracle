@@ -1,15 +1,18 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useRef, useState } from "react";
-import type { BoardKind } from "../../shared/types";
+import type { Board, BoardDocument, BoardKind } from "../../shared/types";
+import { type CanvasCreation, prepareCanvasCreation } from "./create-canvas-document";
 import { ErrorBox } from "../components/UI";
+import PresentationTemplatePicker from "./PresentationTemplatePicker";
 import "./board-base.css";
 
-export type BoardDialogAction = "new" | "delete" | "copy";
+export type BoardDialogAction = "new" | "delete" | "copy" | "template";
 
 export function BoardDocumentDialog({
   kind,
   dialog,
   boardName,
+  source,
   trigger,
   onClose,
   onSubmit,
@@ -17,35 +20,44 @@ export function BoardDocumentDialog({
   kind: BoardKind;
   dialog: BoardDialogAction;
   boardName?: string;
+  source?: Board;
   trigger?: HTMLElement | null;
   onClose(): void;
   onSubmit(
     name: string,
     mutationId: string,
+    document?: BoardDocument,
   ): Promise<unknown>;
 }) {
   const presentation = kind === "presentation";
+  const savingTemplate = dialog === "template";
+  const choosingTemplate = presentation && dialog === "new" && !source;
+  const [fromTemplate, setFromTemplate] = useState(false);
+  const [template, setTemplate] = useState<Board>();
+  const waitingForTemplate = fromTemplate && !template;
   const canvasName = presentation ? "Презентация" : "Доска";
-  const [name, setName] = useState(() =>
-    dialog === "copy"
-      ? `${boardName ?? canvasName} — копия`
-      : presentation
-        ? "Новая презентация"
-        : "Новая доска",
-  );
+  const defaultName = presentation ? "Новая презентация" : "Новая доска";
+  const [name, setName] = useState(() => {
+    if (savingTemplate) return source?.name ?? "";
+    if (dialog === "copy") return `${boardName ?? canvasName} — копия`;
+    return defaultName;
+  });
   const [dialogError, setDialogError] = useState<Error | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
-  const [mutationId] = useState(() => crypto.randomUUID());
+  const request = useRef<CanvasCreation | null>(null);
   const pending = useRef(false);
   async function submit() {
-    if (pending.current) return;
+    if (pending.current || waitingForTemplate) return;
     pending.current = true;
     setDialogBusy(true);
     setDialogError(null);
     try {
       if (dialog !== "delete" && !name.trim())
         throw new Error("Введите название.");
-      await onSubmit(name.trim(), mutationId);
+      request.current = prepareCanvasCreation(
+        request.current, name.trim(), source ?? template, savingTemplate,
+      );
+      await onSubmit(request.current.name, request.current.mutationId, request.current.document);
       onClose();
     } catch (error) {
       setDialogError(error instanceof Error ? error : new Error(String(error)));
@@ -73,22 +85,18 @@ export function BoardDocumentDialog({
           }}
         >
           <Dialog.Title>
-            {dialog === "delete"
-              ? presentation
-                ? "Удалить презентацию?"
-                : "Удалить доску?"
-              : dialog === "copy"
-                ? "Копия вашего черновика"
-                : presentation
-                  ? "Новая презентация"
-                  : "Новая доска"}
+            {savingTemplate ? "Сохранить как шаблон"
+              : dialog === "delete" ? (presentation ? "Удалить презентацию?" : "Удалить доску?")
+              : dialog === "copy" ? "Копия вашего черновика"
+              : defaultName}
           </Dialog.Title>
           <Dialog.Description>
-            {dialog === "delete"
-              ? `${canvasName} «${boardName}» будет удалена.`
-              : dialog === "copy"
-                ? "Копия сохранит ваши блоки и закреплённые снимки."
-                : `${canvasName} сохранится в вашей рабочей области.`}
+            {savingTemplate
+              ? "Все слайды, заметки и данные сохранятся отдельным файлом в папке templates этого проекта."
+              : source ? `Будет создана копия шаблона «${source.name}».`
+              : dialog === "delete" ? `${canvasName} «${boardName}» будет удалена.`
+              : dialog === "copy" ? "Копия сохранит ваши блоки и закреплённые снимки."
+              : `${canvasName} сохранится в вашей рабочей области.`}
           </Dialog.Description>
           <form
             onSubmit={(e) => {
@@ -96,9 +104,29 @@ export function BoardDocumentDialog({
               void submit();
             }}
           >
+            {choosingTemplate && (
+              <div className="template-mode" role="group" aria-label="Основа презентации">
+                {[false, true].map(useTemplate => (
+                  <button
+                    key={String(useTemplate)}
+                    type="button"
+                    aria-pressed={fromTemplate === useTemplate}
+                    disabled={dialogBusy}
+                    onClick={() => {
+                      if (fromTemplate === useTemplate) return;
+                      setTemplate(undefined);
+                      setDialogError(null);
+                      setFromTemplate(useTemplate);
+                    }}
+                  >
+                    {useTemplate ? "Из шаблона" : "Пустая"}
+                  </button>
+                ))}
+              </div>
+            )}
             {dialog !== "delete" && (
               <label>
-                Название
+                {savingTemplate ? "Название шаблона" : "Название"}
                 <input
                   autoFocus
                   disabled={dialogBusy}
@@ -108,11 +136,18 @@ export function BoardDocumentDialog({
                 />
               </label>
             )}
+            {fromTemplate && (
+              <PresentationTemplatePicker
+                value={template}
+                onChange={setTemplate}
+                disabled={dialogBusy}
+              />
+            )}
             {dialogError && (
               <ErrorBox
                 error={dialogError}
                 title={
-                  dialog === "delete"
+                  savingTemplate ? "Не удалось сохранить шаблон." : dialog === "delete"
                     ? presentation
                       ? "Не удалось удалить презентацию."
                       : "Не удалось удалить доску."
@@ -137,7 +172,7 @@ export function BoardDocumentDialog({
               </button>
               <button
                 type="submit"
-                disabled={dialogBusy}
+                disabled={dialogBusy || waitingForTemplate}
                 className={
                   dialog === "delete" ? "board-danger" : "board-primary"
                 }
@@ -146,7 +181,9 @@ export function BoardDocumentDialog({
                   ? "Сохранение…"
                   : dialog === "delete"
                     ? "Удалить"
-                    : "Сохранить"}
+                    : savingTemplate
+                      ? "Сохранить шаблон"
+                      : fromTemplate || source ? "Создать" : "Сохранить"}
               </button>
             </div>
           </form>

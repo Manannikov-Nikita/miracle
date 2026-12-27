@@ -6,18 +6,19 @@ import { paddingSides } from "../../shared/board-padding";
 import { boardTableGridDimensions } from "./table-content-size";
 import { tableTextHeight } from "./table-appearance";
 import { slideTableDefaults } from "./presentation-table-style";
-import { readFonts } from "../font-preferences";
+import { bodyTextStyle, readFonts } from "../font-preferences";
 
 export type ShapeTool = ShapeKind | "connector";
 export type CanvasTool =
   | { kind: "shape"; shape: ShapeTool }
-  | { kind: "text" | "note" | "markdown" | "table" | "frame" };
+  | { kind: "note"; editOnPlace?: boolean }
+  | { kind: "text" | "markdown" | "table" | "frame" };
 export type CanvasPoint = { x: number; y: number };
 
 const textBlockSizes = {
   text: { width: 360, height: 120 },
   markdown: { width: 360, height: 260 },
-  note: { width: 300, height: 300 },
+  note: { width: 225, height: 225 },
 };
 
 /** Initial grid plus the border and one line per visible board caption. */
@@ -101,7 +102,6 @@ export function createToolNode(
   const shape = tool.kind === "shape"
     ? tool.shape === "connector" ? "line" : tool.shape
     : undefined;
-  const fonts = readFonts();
   const square = shape === "triangle" || shape === "diamond" || shape === "ellipse";
   const { width, height } = tool.kind === "shape"
     ? {
@@ -135,9 +135,11 @@ export function createToolNode(
         shape: {
           type: shape,
           // Store the new default explicitly so legacy drawings keep their fill.
-          ...(shape !== "line" && { fill: "transparent" }),
+          ...(shape !== "line" && {
+            fill: "transparent",
+            ...bodyTextStyle(readFonts(), "shape", !!options.slideId),
+          }),
           ...(connector && { lineEnd: "arrow" as const }),
-          ...(shape !== "line" && fonts.shape !== "sans" && { fontFamily: fonts.shape }),
         },
       }),
       ...(tool.kind === "markdown" && !options.slideId && {
@@ -146,8 +148,7 @@ export function createToolNode(
       ...(tool.kind === "text" && {
         textStyle: {
           sizing: "auto",
-          fontFamily: fonts.text,
-          fontSize: 32,
+          ...bodyTextStyle(readFonts(), "text", !!options.slideId),
           textAlign: "left" as const,
           verticalAlign: "top" as const,
           ...(options.slideId && { textColor: options.textColor }),

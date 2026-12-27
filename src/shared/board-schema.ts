@@ -25,7 +25,7 @@ import {
   textStyleRunSchema,
   textStyleSchema,
 } from "./text-style.js";
-import { isTextRunBoundary } from "./text-runs.js";
+import { isTextRunBoundary, supportsTextRuns } from "./text-runs.js";
 import { BOARD_CARD_HEADING_SIZES, BOARD_CARD_SUBTITLE_LIMIT } from "./board-card-heading.js";
 import {
   CHART_LABEL_ANGLES,
@@ -296,7 +296,7 @@ const artifactDataFields = z
       .max(BOARD_TEXT_LIMIT)
       .optional()
       .describe(
-        "Sorted, non-overlapping style ranges for text blocks and sticky notes. An empty array clears them.",
+        "Sorted, non-overlapping style ranges for text blocks, sticky notes and non-line shapes. An empty array clears them.",
       ),
     shape: shapeSpecSchema.optional(),
     // Older notes can have a named CSS color. Only role references are reserved.
@@ -349,6 +349,7 @@ export const boardDocumentSchema = z
   .object({
     schemaVersion: z.literal(1),
     kind: boardKindSchema.optional(),
+    isTemplate: z.literal(true).optional(),
     slides: z
       .array(presentationSlideSchema)
       .min(1)
@@ -366,12 +367,12 @@ export const boardDocumentSchema = z
           height: dimension.optional(),
           data: artifactDataSchema.superRefine((data, context) => {
             if (data.textRuns?.length) {
-              if (data.kind !== "text" && data.kind !== "note")
+              if (!supportsTextRuns(data))
                 context.addIssue({
                   ...publicBoardRule,
                   path: ["textRuns"],
                   message:
-                    "Форматировать фрагменты можно в текстовых блоках и стикерах",
+                    "Форматировать фрагменты можно в текстовых блоках, стикерах и фигурах, кроме линий",
                 });
               const text = data.text ?? "";
               let previousEnd = 0;
@@ -546,15 +547,22 @@ export const boardDocumentSchema = z
             });
         }
       });
-    } else if (
-      d.slides !== undefined ||
-      d.nodes.some((node) => node.slideId !== undefined) ||
-      d.edges.some((edge) => edge.slideId !== undefined)
-    ) {
-      ctx.addIssue({
-        ...publicBoardRule,
-        message: "Слайды и slideId доступны только в презентациях",
-      });
+    } else {
+      if (d.isTemplate)
+        ctx.addIssue({
+          ...publicBoardRule,
+          path: ["isTemplate"],
+          message: "Сохранить как шаблон можно только презентацию",
+        });
+      if (
+        d.slides !== undefined ||
+        d.nodes.some((node) => node.slideId !== undefined) ||
+        d.edges.some((edge) => edge.slideId !== undefined)
+      )
+        ctx.addIssue({
+          ...publicBoardRule,
+          message: "Слайды и slideId доступны только в презентациях",
+        });
     }
     const referenced = new Set(d.nodes.map(n => n.data.linkedTableId));
     for (const [index, n] of d.nodes.entries()) {

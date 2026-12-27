@@ -4,7 +4,13 @@ import {
 } from "../src/shared/board-frames";
 import { toBoardFlow } from "../src/client/board/edge-flow";
 import { createToolNode } from "../src/client/board/canvas-tools";
-import { updateFrameNode, wrapInFrame } from "../src/client/board/frame-tools";
+import {
+  frameGestureIds,
+  resizeFrameContents,
+  startFrameDrag,
+  updateFrameNode,
+  wrapInFrame,
+} from "../src/client/board/frame-tools";
 import { protectBoardChanges } from "../src/client/board/agent-work";
 
 import { mergeBoardDocuments } from "../src/shared/board-merge";
@@ -181,6 +187,98 @@ describe("board frame membership", () => {
     expect(copy.document.nodes[2].data.frame?.childIds).toEqual([
       copy.document.nodes[3].id,
     ]);
+  });
+});
+
+describe("free frame gestures", () => {
+  it("keeps the original set on mouseup and moves directly selected members only once", () => {
+    const root = { ...frame("outer", []), width: 200, height: 120 };
+    const nodes = [root, note("inside"), note("direct"), note("across", 250, 80)];
+    const start = startFrameDrag(nodes, [
+      { type: "position", id: root.id, position: root.position, dragging: true },
+      { type: "position", id: "direct", position: nodes[2].position, dragging: true },
+    ])!;
+    const changes = start([
+      { type: "position", id: root.id, position: { x: 220, y: 30 }, dragging: false },
+      { type: "position", id: "direct", position: { x: 270, y: 90 }, dragging: false },
+    ]);
+    expect(changes).toHaveLength(3);
+    expect(changes[2]).toEqual({
+      type: "position", id: "inside", position: { x: 270, y: 90 }, dragging: false,
+    });
+  });
+
+  it("includes only fully contained visible peers on the same slide and respects explicit owners", () => {
+    const root = { ...frame("outer", []), width: 200, height: 120 };
+    const nodes = [
+      root,
+      note("flush", 140, 110),
+      note("partial", 141, 110),
+      { ...frame("other", ["claimed"]), position: { x: 0, y: 0 }, width: 160, height: 140 },
+      note("claimed"),
+      { ...note("source"), data: { kind: "table" as const, title: "Source", sourceOnly: true } },
+      note("other-slide"),
+    ].map(node => ({ ...node, slideId: node.id === "other-slide" ? "b" : "a" }));
+    expect(frameGestureIds(nodes, new Set(["outer"]))).toEqual(new Set(["outer", "flush"]));
+    expect(root.data.frame?.childIds).toEqual([]);
+  });
+
+  it("uses the painted bounds of rotated shapes and short tables", () => {
+    const root = { ...frame("outer", []), width: 400, height: 150 };
+    const table = createToolNode({ kind: "table" }, { x: 0, y: 0 }, { id: "table" });
+    const nodes: BoardNode[] = [
+      root,
+      { ...table, position: { x: 30, y: 40 }, width: 360, height: 1000 },
+      {
+        ...note("rotated", 60, 40),
+        data: { kind: "shape", title: "Rotated", shape: { type: "rectangle", rotation: 90 } },
+      },
+    ];
+    const selected = new Set(["outer"]);
+    expect(frameGestureIds(nodes, selected)).toEqual(selected);
+    expect(frameGestureIds(nodes, selected, new Map([["table", 106]]))).toEqual(
+      new Set(["outer", "table"]),
+    );
+  });
+
+  it("scales explicitly sized notes and fragments together while preserving automatic sizing", () => {
+    const root = { ...frame("outer", []), width: 200, height: 120 };
+    const fixed = note("fixed");
+    fixed.data.text = "Ab";
+    fixed.data.textStyle = { fontSize: 16, bold: true };
+    fixed.data.textRuns = [{ start: 0, end: 1, fontSize: 20 }];
+    const auto = note("auto");
+    auto.data.textStyle = { italic: true };
+    const source = doc(root, fixed, auto);
+    const ids = frameGestureIds(source.nodes, new Set([root.id]));
+    const target = { ...root, width: 400, height: 300 };
+    const { nodes } = resizeFrameContents(source, target, ids);
+    expect(nodes[1].data.textStyle).toEqual({ fontSize: 32, bold: true });
+    expect(nodes[1].data.textRuns).toEqual([{ start: 0, end: 1, fontSize: 40 }]);
+    expect(nodes[2].data.textStyle).toEqual({ italic: true });
+    expect(fixed.data.textStyle.fontSize).toBe(16);
+  });
+
+  it("scales nested and loose members once from the starting bounds without picking up new overlaps", () => {
+    const root = { ...frame("outer", ["inner"]), width: 200, height: 120 };
+    const source = doc(
+      root,
+      { ...frame("inner", ["child"]), position: { x: 30, y: 40 }, width: 160, height: 90 },
+      note("child", 70, 80),
+      note("loose", 130, 100),
+      note("outside", 250, 80),
+    );
+    const ids = frameGestureIds(source.nodes, new Set([root.id]));
+    const target = { ...root, position: { x: 40, y: 60 }, width: 400, height: 180 };
+    const resized = resizeFrameContents(source, target, ids);
+    expect(reconcileFrameNodes(source.nodes, resized.nodes)).toMatchObject([
+      { position: target.position, width: 400, height: 180 },
+      { position: { x: 60, y: 75 }, width: 320, height: 135 },
+      { position: { x: 140, y: 135 }, width: 160, height: 60 },
+      { position: { x: 260, y: 165 }, width: 160, height: 60 },
+      note("outside", 250, 80),
+    ]);
+    expect(source.nodes[2]).toEqual(note("child", 70, 80));
   });
 });
 

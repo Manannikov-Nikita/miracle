@@ -1,15 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
-import {
-  AlignBottom,
-  AlignCenterHorizontal,
-  AlignTop,
-  ArrowElbowRight,
-  FrameCorners,
-  TextAlignCenter,
-  TextAlignLeft,
-  TextAlignRight,
-} from "@phosphor-icons/react";
-import { resolveShape, type ShapeSpec } from "../../shared/shapes";
+import { ArrowElbowRight, FrameCorners } from "@phosphor-icons/react";
+import { textAlignments } from "./text-alignment";
+import { commonCornerRadius, resolveShape, type ShapeSpec } from "../../shared/shapes";
 import { paddingSides, type BoardPadding } from "../../shared/board-padding";
 import { Select } from "../components/Select";
 import ColorPicker from "../colors/ColorPicker";
@@ -94,6 +86,31 @@ export function ColorField({
         />
       </div>
     </div>
+  );
+}
+
+export function SurfaceIcon({ field, size = 18 }: { field: "padding" | "radius"; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {field === "padding" ? (
+        <>
+          <rect x="2" y="2" width="16" height="16" rx="2" />
+          <rect x="6" y="6" width="8" height="8" strokeDasharray="2 2" />
+        </>
+      ) : (
+        <path d="M3 17v-5a9 9 0 0 1 9-9h5" />
+      )}
+    </svg>
   );
 }
 
@@ -365,66 +382,24 @@ export function TextSettings({
         />
       )}
       {(showHorizontal || showVertical) && <div className="shape-settings-grid shape-settings-alignment">
-        {showHorizontal && <div
-          className="shape-settings-segments"
-          role="group"
-          aria-label="Выравнивание текста по горизонтали"
-        >
-          <Toggle
-            label="Текст по левому краю"
-            active={value.textAlign === "left"}
-            disabled={disabled}
-            onClick={() => update({ textAlign: "left" })}
-          >
-            <TextAlignLeft size={16} aria-hidden="true" />
-          </Toggle>
-          <Toggle
-            label="Текст по центру"
-            active={value.textAlign === "center"}
-            disabled={disabled}
-            onClick={() => update({ textAlign: "center" })}
-          >
-            <TextAlignCenter size={16} aria-hidden="true" />
-          </Toggle>
-          <Toggle
-            label="Текст по правому краю"
-            active={value.textAlign === "right"}
-            disabled={disabled}
-            onClick={() => update({ textAlign: "right" })}
-          >
-            <TextAlignRight size={16} aria-hidden="true" />
-          </Toggle>
-        </div>}
-        {showVertical && <div
-          className="shape-settings-segments"
-          role="group"
-          aria-label="Выравнивание текста по вертикали"
-        >
-          <Toggle
-            label="Текст сверху"
-            active={value.verticalAlign === "top"}
-            disabled={disabled}
-            onClick={() => update({ verticalAlign: "top" })}
-          >
-            <AlignTop size={16} aria-hidden="true" />
-          </Toggle>
-          <Toggle
-            label="Текст посередине"
-            active={value.verticalAlign === "middle"}
-            disabled={disabled}
-            onClick={() => update({ verticalAlign: "middle" })}
-          >
-            <AlignCenterHorizontal size={16} aria-hidden="true" />
-          </Toggle>
-          <Toggle
-            label="Текст снизу"
-            active={value.verticalAlign === "bottom"}
-            disabled={disabled}
-            onClick={() => update({ verticalAlign: "bottom" })}
-          >
-            <AlignBottom size={16} aria-hidden="true" />
-          </Toggle>
-        </div>}
+        {textAlignments.map(({ field, label, options }) => {
+          if (!(field === "textAlign" ? showHorizontal : showVertical)) return null;
+          return (
+            <div key={field} className="shape-settings-segments" role="group" aria-label={label}>
+              {options.map(({ value: alignment, label, Icon }) => (
+                <Toggle
+                  key={alignment}
+                  label={label}
+                  active={value[field] === alignment}
+                  disabled={disabled}
+                  onClick={() => update({ [field]: alignment })}
+                >
+                  <Icon size={16} aria-hidden="true" />
+                </Toggle>
+              ))}
+            </div>
+          );
+        })}
       </div>}
     </fieldset>
   );
@@ -478,7 +453,7 @@ export function ShapeAppearanceFields({ value, disabled, update, rounded }: {
       {rounded && (
         <NumberField
           label="Скругление, %"
-          value={value.cornerRadius}
+          value={commonCornerRadius(value.cornerRadius)}
           min={0}
           max={50}
           disabled={disabled}
