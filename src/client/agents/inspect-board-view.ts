@@ -223,8 +223,9 @@ export function inspectBoardView(
     if (!bounds) return unseen(nodeId);
     const table = inspectTable(body, bounds);
     const chart = inspectChart(body, bounds);
+    // On sticky notes the inner text grows freely. The outer note clips it.
     const area = body.querySelector<HTMLElement>(
-      ".board-text-content, .board-shape-text-area",
+      ".board-note-text, .board-text-content, .board-shape-text-area",
     );
     const text = area?.querySelector<HTMLElement>(
       ".board-text-value, .board-shape-text",

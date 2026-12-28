@@ -138,8 +138,6 @@ it("preserves Claude custom settings and keeps exclusive mode independent", asyn
   expect(strictArgs).not.toContain("--settings");
   expect(discoverMcpSources).not.toHaveBeenCalled();
   const args = claudeMcpOverrides("http://localhost", settings);
-  expect(args[0]).toBe("--settings");
-  expect(JSON.parse(args[1])).toEqual({
-    deniedMcpServers: [{ serverName: "legacy" }, { serverName: "stale" }],
-  });
+  expect(args).not.toContain("--settings");
+  expect(args).not.toContain("--strict-mcp-config");
 });

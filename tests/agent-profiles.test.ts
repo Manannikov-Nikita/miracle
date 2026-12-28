@@ -4,9 +4,27 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import AgentProfiles from "../src/client/agents/AgentProfiles";
-import type { AgentProfile } from "../src/shared/agents";
-vi.mock("../src/client/api", () => ({ api: vi.fn(), json: JSON.stringify }));
-import { api } from "../src/client/api";
+import type { AgentProfile, ClaudeProjectTrust } from "../src/shared/agents";
+
+type Api = typeof import("../src/client/api").api;
+const { api, loadProject } = vi.hoisted(() => ({
+  api: vi.fn<Api>(),
+  loadProject: vi.fn<() => Promise<ClaudeProjectTrust>>(),
+}));
+vi.mock("../src/client/api", () => ({
+  api: (...args: Parameters<Api>) =>
+    args[0] === "/api/agent-profiles/claude-project"
+      ? loadProject()
+      : api(...args),
+  json: JSON.stringify,
+}));
+
+const project: ClaudeProjectTrust = {
+  revision: "project-v1",
+  root: "/demo/analysis",
+  files: [],
+  trusted: true,
+};
 
 const profiles: AgentProfile[] = [
   {
@@ -34,6 +52,7 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   vi.mocked(api).mockReset();
+  loadProject.mockReset().mockResolvedValue(project);
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -77,6 +96,14 @@ const edit = (name: string) => click(`Изменить профиль · ${name}
 const current = () => host.querySelector('li[aria-current="true"]');
 const nameInput = () => host.querySelector("input")!;
 const commandInput = () => host.querySelector("textarea")!;
+const argsInput = () => host.querySelectorAll("textarea")[1]!;
+const invocation = () =>
+  host.querySelector('pre[aria-label="Команда чата с аргументами Miracle"]')
+    ?.textContent;
+const hooksInput = () =>
+  host.querySelector<HTMLInputElement>(
+    '.agent-profile-hooks input[type="checkbox"]',
+  );
 async function fill(
   field: HTMLInputElement | HTMLTextAreaElement,
   value: string,
@@ -189,6 +216,99 @@ it("invalidates a successful validation when the command changes", async () => {
   expect(button("Готово")).toBeTruthy();
 });
 
+it("opts out of Claude hooks explicitly and invalidates the previous validation", async () => {
+  const updated = { ...profiles[1], allowClaudeHooks: false };
+  vi.mocked(api)
+    .mockResolvedValueOnce(validation)
+    .mockResolvedValueOnce(updated)
+    .mockResolvedValueOnce(validation);
+  await render();
+  await edit("Analysis Claude");
+  const checkbox = hooksInput()!;
+  expect(checkbox.checked).toBe(true);
+  expect(checkbox.labels![0].textContent).toContain(
+    "Разрешить хуки Claude Code",
+  );
+  const hint = document.getElementById(
+    checkbox.getAttribute("aria-describedby")!,
+  );
+  expect(hint?.textContent).toContain("выполнять команды");
+  await click("Проверить");
+  expect(ready()).toBe(true);
+  await act(async () => checkbox.click());
+  expect(ready()).toBe(false);
+  expect(button("Проверить")).toBeUndefined();
+  await click("Сохранить и проверить");
+  expect(api).toHaveBeenNthCalledWith(2, "/api/agent-profiles/claude", {
+    method: "PATCH",
+    body: JSON.stringify({
+      name: updated.name,
+      provider: "claude",
+      command: updated.command,
+      allowClaudeHooks: false,
+      claudeProjectRevision: project.revision,
+    }),
+  });
+  await render("claude", [updated]);
+  expect(hooksInput()!.checked).toBe(false);
+  expect(button("Готово")).toBeTruthy();
+  expect(ready()).toBe(true);
+});
+
+it("lets users turn off hooks before trusting a transferred Claude profile", async () => {
+  const imported = { ...profiles[1], trusted: false, allowClaudeHooks: true };
+  await render("claude", [imported]);
+  await edit("Analysis Claude");
+  expect(hooksInput()!.checked).toBe(true);
+  expect(button("Доверять и проверить")).toBeTruthy();
+  await act(async () => hooksInput()!.click());
+  expect(button("Доверять и проверить")).toBeUndefined();
+  vi.mocked(api)
+    .mockResolvedValueOnce({ ...profiles[1], allowClaudeHooks: false })
+    .mockResolvedValueOnce(validation);
+  await click("Сохранить и доверять");
+  expect(api).toHaveBeenNthCalledWith(1, "/api/agent-profiles/claude", {
+    method: "PATCH",
+    body: JSON.stringify({
+      name: imported.name,
+      provider: "claude",
+      command: imported.command,
+      allowClaudeHooks: false,
+      claudeProjectRevision: project.revision,
+    }),
+  });
+  await render("claude", [{ ...profiles[1], allowClaudeHooks: false }]);
+  expect(hooksInput()!.checked).toBe(false);
+  expect(button("Готово")).toBeTruthy();
+});
+
+it("keeps the Claude hooks draft separate when creating a Codex profile", async () => {
+  await render("", []);
+  await fill(nameInput(), "Local Codex");
+  expect(hooksInput()).toBeNull();
+  await click("Claude CLI");
+  expect(hooksInput()!.checked).toBe(true);
+  expect(invocation()).not.toContain("disableAllHooks");
+  await act(async () => hooksInput()!.click());
+  await click("Codex CLI");
+  expect(hooksInput()).toBeNull();
+  await click("Claude CLI");
+  expect(hooksInput()!.checked).toBe(false);
+  await click("Codex CLI");
+  vi.mocked(api)
+    .mockResolvedValueOnce(profiles[0])
+    .mockResolvedValueOnce(validation);
+  await click("Создать и проверить");
+  expect(api).toHaveBeenNthCalledWith(1, "/api/agent-profiles", {
+    method: "POST",
+    body: JSON.stringify({
+      name: "Local Codex",
+      provider: "codex",
+      command: "codex",
+    }),
+  });
+});
+
 it("requires a save for MCP changes until the previous settings are restored", async () => {
   const server = {
     name: "docs",
@@ -258,7 +378,8 @@ it("edits a different profile without implicitly switching the active chat", asy
   expect(current()?.textContent).toContain("Analysis Claude");
   await edit("Analysis Claude");
   expect(nameInput().value).toBe("Analysis Claude");
-  expect(commandInput().value).toBe("claude --model sonnet");
+  expect(commandInput().value).toBe("claude");
+  expect(argsInput().value).toBe("--model sonnet");
   expect(onChanged).not.toHaveBeenCalled();
   expect(api).not.toHaveBeenCalled();
 });
@@ -306,12 +427,15 @@ it("keeps a suggested launcher in the draft until the user saves and checks it",
   const command = "MODE='two words' launcher agent codex --model example";
   const profile = { ...profiles[0], command };
   const path = "/Users/demo/Agent Tools/launcher";
-  vi.mocked(api)
-    .mockRejectedValueOnce(missingProgram([path, "/Users/demo/bin/launcher"]));
+  vi.mocked(api).mockRejectedValueOnce(
+    missingProgram([path, "/Users/demo/bin/launcher"]),
+  );
   await render("codex", [profile]);
   await edit(profile.name);
   await click("Проверить");
-  expect(commandInput().value).toBe(command);
+  expect(commandInput().value).toBe("launcher agent codex");
+  expect(argsInput().value).toBe("--model example");
+  expect(invocation()).not.toContain("two words");
   expect(ready()).toBe(false);
   const suggested = [...host.querySelectorAll("button")].find((item) =>
     item.textContent?.includes(path),
@@ -319,7 +443,10 @@ it("keeps a suggested launcher in the draft until the user saves and checks it",
   await act(async () => suggested.click());
   const updated =
     "MODE='two words' '/Users/demo/Agent Tools/launcher' agent codex --model example";
-  expect(commandInput().value).toBe(updated);
+  expect(commandInput().value).toBe(
+    "'/Users/demo/Agent Tools/launcher' agent codex",
+  );
+  expect(argsInput().value).toBe("--model example");
   expect(api).toHaveBeenCalledOnce();
   expect(host.textContent).not.toContain("Программа не найдена");
   vi.mocked(api)
@@ -393,6 +520,8 @@ it("creates and validates a separate profile without overwriting or selecting it
     name: "Research",
     provider: "claude",
     command: "claude --model opus",
+    allowClaudeHooks: true,
+    claudeProjectRevision: project.revision,
   } as const;
   await fill(nameInput(), fields.name);
   await fill(commandInput(), fields.command);
@@ -492,4 +621,236 @@ it("locks profile navigation and editing through both PATCH and validation", asy
   expect(nameInput().matches(":disabled")).toBe(false);
   await click("К списку профилей");
   expect(current()?.textContent).toContain("Analysis Claude");
+});
+
+it("previews Claude launch flags as hooks and arguments change, without running a process", async () => {
+  const profile = {
+    ...profiles[1],
+    allowClaudeHooks: false,
+    command:
+      "MODE='two words' o3 agent claude --permission-mode auto --token private",
+  };
+  await render("claude", [profile]);
+  expect(host.querySelector(".agent-profile-command")?.textContent).toContain(
+    "o3 agent claude --permission-mode auto",
+  );
+  expect(host.textContent).not.toMatch(/two words|private/);
+  await edit(profile.name);
+  expect(commandInput().value).toBe("o3 agent claude");
+  expect(argsInput().value).toBe("--permission-mode auto --token private");
+  expect(invocation()).toContain("disableAllHooks");
+  expect(invocation()).not.toMatch(/two words|private/);
+  await act(async () => hooksInput()!.click());
+  await fill(argsInput(), "--permission-mode auto --model sonnet");
+  expect(invocation()).toContain(
+    "o3 agent claude --permission-mode auto --model sonnet -p",
+  );
+  expect(invocation()).not.toContain("disableAllHooks");
+  expect(invocation()).toContain("--setting-sources 'user,project,local'");
+  expect(invocation()).toContain("--mcp-config");
+  expect(api).not.toHaveBeenCalled();
+  await click("Сбросить");
+  expect(commandInput().value).toBe("claude");
+  expect(argsInput().value).toBe("--permission-mode auto --model sonnet");
+});
+
+it("edits profile variables as literal values, blocks invalid names, and hides secrets", async () => {
+  await render("codex");
+  await edit("Local Codex");
+  await click("Добавить переменную окружения");
+  const input = (label: string) =>
+    host.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+  await fill(input("Имя переменной 1"), "NOT VALID");
+  expect(button("Сохранить и проверить").disabled).toBe(true);
+  await fill(input("Имя переменной 1"), "MODE");
+  expect(input("Значение переменной 1").type).toBe("password");
+  await fill(input("Значение переменной 1"), "two words");
+  await fill(argsInput(), "--model demo");
+  expect(invocation()).toContain("MODE=<redacted> codex app-server");
+  expect(invocation()).toContain('model="demo"');
+  expect(invocation()).toContain('sandbox_mode="read-only"');
+  expect(invocation()).not.toContain("two words");
+  const command = "MODE='two words' codex --model demo";
+  vi.mocked(api)
+    .mockResolvedValueOnce({ ...profiles[0], command })
+    .mockResolvedValueOnce(validation);
+  await click("Сохранить и проверить");
+  expect(
+    JSON.parse(vi.mocked(api).mock.calls[0][1]!.body as string),
+  ).toMatchObject({ command });
+  await click("Удалить переменную MODE");
+  expect(invocation()).not.toContain("MODE=");
+  expect(ready()).toBe(false);
+});
+
+it("keeps a working profile unchanged while quotes in a draft are incomplete", async () => {
+  await render();
+  await edit("Analysis Claude");
+  await fill(argsInput(), "--model 'unfinished");
+  expect(button("Сохранить и проверить").disabled).toBe(true);
+  expect(invocation()).toBeUndefined();
+  expect(api).not.toHaveBeenCalled();
+  await fill(argsInput(), "--model sonnet");
+  expect(button("Готово")).toBeTruthy();
+});
+
+it("replaces old arguments when a complete command is pasted into the launcher", async () => {
+  await render();
+  await edit("Analysis Claude");
+  const field = commandInput();
+  await act(async () => {
+    field.select();
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", {
+      value: { getData: () => "MODE=test o3 agent claude --model opus" },
+    });
+    field.dispatchEvent(paste);
+  });
+  expect(commandInput().value).toBe("o3 agent claude");
+  expect(argsInput().value).toBe("--model opus");
+  expect(invocation()).not.toContain("sonnet");
+  expect(invocation()).toContain("MODE=<redacted>");
+});
+
+it("requests one trust confirmation for an older Claude profile before checking the CLI", async () => {
+  const profile = { ...profiles[1], allowClaudeHooks: true };
+  await render("claude", [{ ...profile, trusted: false }]);
+  expect(host.textContent).toContain("Нужно подтверждение");
+  await edit(profile.name);
+  expect(host.textContent).toContain("Один раз подтвердите");
+  expect(hooksInput()!.checked).toBe(true);
+  expect(invocation()).not.toContain("disableAllHooks");
+  expect(api).not.toHaveBeenCalled();
+  vi.mocked(api)
+    .mockResolvedValueOnce(profile)
+    .mockResolvedValueOnce(validation);
+  await click("Доверять и проверить");
+  expect(api).toHaveBeenNthCalledWith(1, "/api/agent-profiles/claude/trust", {
+    method: "POST",
+    body: JSON.stringify({ claudeProjectRevision: project.revision }),
+  });
+  expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+    "/api/agent-profiles/claude/trust",
+    "/api/agent-profiles/claude/validate",
+  ]);
+  await render("claude", [profile]);
+  expect(button("Доверять и проверить")).toBeUndefined();
+  expect(button("Готово")).toBeTruthy();
+});
+
+it("reviews Claude project settings on each provider switch before the first save", async () => {
+  const review = {
+    ...project,
+    trusted: false,
+    files: [
+      { path: ".claude/settings.json", hooks: ["PreToolUse", "SessionStart"] },
+      { path: ".claude/settings.local.json", hooks: [] },
+      { path: ".claude/hooks/", hooks: [] },
+    ],
+  };
+  loadProject.mockResolvedValueOnce(project).mockResolvedValueOnce(review);
+  await render("", []);
+  await fill(nameInput(), "Research");
+  expect(loadProject).not.toHaveBeenCalled();
+  await click("Claude CLI");
+  await click("Codex CLI");
+  expect(host.textContent).not.toContain(project.root);
+  await click("Claude CLI");
+  expect(loadProject).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toContain(project.root);
+  for (const file of review.files) {
+    expect(host.textContent).toContain(file.path);
+    for (const event of file.hooks) expect(host.textContent).toContain(event);
+  }
+  expect(host.textContent).toContain("Подтверждая доверие");
+  expect(api).not.toHaveBeenCalled();
+  api
+    .mockResolvedValueOnce({
+      ...profiles[1],
+      name: "Research",
+      command: "claude",
+    })
+    .mockResolvedValueOnce(validation);
+  await click("Создать и доверять");
+  expect(api).toHaveBeenNthCalledWith(1, "/api/agent-profiles", {
+    method: "POST",
+    body: JSON.stringify({
+      name: "Research",
+      provider: "claude",
+      command: "claude",
+      allowClaudeHooks: true,
+      claudeProjectRevision: review.revision,
+    }),
+  });
+  expect(button("Готово")).toBeTruthy();
+  expect(host.textContent).not.toContain("Подтверждая доверие");
+});
+
+it("blocks checks and saves until a failed Claude project review succeeds", async () => {
+  let reject!: (e: Error) => void;
+  loadProject
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+    )
+    .mockResolvedValueOnce({
+      ...project,
+      error: "Исправьте .claude/settings.json",
+    });
+  await render();
+  await edit("Analysis Claude");
+  expect(button("Проверить").disabled).toBe(true);
+  await click("Проверить");
+  await fill(nameInput(), "New name");
+  expect(button("Сохранить и проверить").disabled).toBe(true);
+  await act(async () => reject(new Error("offline")));
+  expect(button("Сохранить и проверить").disabled).toBe(true);
+  await click("Обновить");
+  expect(host.textContent).toContain("Исправьте .claude/settings.json");
+  await click("Сохранить и проверить");
+  expect(api).not.toHaveBeenCalled();
+  await click("Обновить");
+  expect(button("Сохранить и проверить").disabled).toBe(false);
+});
+
+it("rechecks a changed Claude project and requires a fresh click even for a cached trusted profile", async () => {
+  const next = {
+    ...project,
+    revision: "project-v2",
+    trusted: false,
+    files: [{ path: ".claude/settings.json", hooks: ["PostToolUse"] }],
+  };
+  loadProject
+    .mockResolvedValueOnce({ ...project, trusted: false })
+    .mockResolvedValueOnce(next);
+  api
+    .mockRejectedValueOnce(
+      Object.assign(new Error("Changed"), {
+        code: "AGENT_CLAUDE_PROJECT_CHANGED",
+        status: 409,
+      }),
+    )
+    .mockResolvedValueOnce(profiles[1])
+    .mockResolvedValueOnce(validation);
+  await render();
+  await edit("Analysis Claude");
+  expect(button("Проверить")).toBeUndefined();
+  await click("Доверять и проверить");
+  expect(loadProject).toHaveBeenCalledTimes(2);
+  expect(host.querySelector('.agent-project-access [role="alert"]')?.textContent)
+    .toContain("Настройки проекта изменились");
+  expect(host.textContent).toContain("PostToolUse");
+  expect(api).toHaveBeenCalledOnce();
+  await click("Доверять и проверить");
+  expect(api).toHaveBeenNthCalledWith(2, "/api/agent-profiles/claude/trust", {
+    method: "POST",
+    body: JSON.stringify({ claudeProjectRevision: next.revision }),
+  });
+  expect(api).toHaveBeenLastCalledWith("/api/agent-profiles/claude/validate", {
+    method: "POST",
+  });
+  expect(host.textContent).not.toContain("Настройки проекта изменились");
+  expect(button("Готово")).toBeTruthy();
 });

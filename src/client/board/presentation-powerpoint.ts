@@ -1030,6 +1030,7 @@ async function buildPowerPointDeck(board: Board) {
               fill: { color: hex(data.color ?? "#fff2ad") },
             }),
             ...(data.kind === "text" && {
+              rotate: data.rotation,
               margin: officeMargins(data.textStyle?.padding),
             }),
             ...(data.kind === "text" && data.textStyle?.background &&

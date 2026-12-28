@@ -34,7 +34,7 @@ describe("shape transform controls", () => {
     vi.unstubAllGlobals();
   });
 
-  async function render(rotation = 0, zoom = 1) {
+  async function render(rotation = 0, zoom = 1, text = false) {
     function Harness() {
       const [value, setValue] = useState({
         rotation,
@@ -47,6 +47,7 @@ describe("shape transform controls", () => {
         createElement(ShapeTransformControls, {
           ...value,
           zoom,
+          text,
           onStart() {
             starts++;
             return allowed;
@@ -114,6 +115,23 @@ describe("shape transform controls", () => {
       ),
     );
   }
+
+  it("uses the lower left text control as the starting angle and allows keyboard reset", async () => {
+    await render(0, 2, true);
+    const handle = host.querySelector<HTMLButtonElement>('[aria-label="Повернуть текст"]')!;
+    expect(handle.querySelector("svg")).toBeTruthy();
+    await pointer(handle, "pointerdown", 85, 215);
+    await pointer(window, "pointermove", 85, 215);
+    expect(current.rotation).toBe(0);
+    await pointer(window, "pointermove", 135, 35, true);
+    await pointer(window, "pointerup", 135, 35);
+    expect(current.rotation).toBe(90);
+    expect(endings).toEqual([false]);
+    await key(handle, "keydown", "ArrowRight", true);
+    expect(current.rotation).toBe(105);
+    await key(handle, "keydown", "Home");
+    expect(current.rotation).toBe(0);
+  });
 
   it("rotates without a jump from the pointer's initial angle and commits once", async () => {
     await render(30);

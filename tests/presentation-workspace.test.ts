@@ -15,7 +15,7 @@ import {
   ProjectSync,
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
-import { DEFAULT_PRESENTATION_GRID } from "../src/shared/presentation";
+import { DEFAULT_PRESENTATION_GRID, presentationGridLines } from "../src/shared/presentation";
 import { canvasTextEditEvent } from "../src/client/board/canvas-text-edit";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
@@ -1719,7 +1719,7 @@ describe("presentation workspace routing", () => {
     await press(workspace, { repeat: true });
     expect(overlay()).not.toBeNull();
     await save();
-    const first = { ...DEFAULT_PRESENTATION_GRID, visible: true, snap: false };
+    const first = { ...DEFAULT_PRESENTATION_GRID, visible: true, snap: true };
     expect(deck.document.slides!.map((s) => s.grid)).toEqual([first, undefined]);
     await press(workspace);
     expect(overlay()).toBeNull();
@@ -1733,6 +1733,33 @@ describe("presentation workspace routing", () => {
     ]);
   });
 
+  it("snaps a new rectangle's preview and placement after first showing a slide grid", async () => {
+    await render("presentation");
+    const workspace = host.querySelector<HTMLElement>(".presentation-workspace")!;
+    const canvas = workspace.querySelector(".board-canvas")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
+    await act(async () => {
+      workspace.dispatchEvent(new KeyboardEvent("keydown", { key: "g", code: "KeyG", bubbles: true }));
+    });
+    const tool = workspace.querySelector<HTMLButtonElement>('[aria-label="Добавить фигуру"]')!;
+    await act(async () => {
+      pointer(tool, "pointerdown", 750, 450);
+      pointer(window, "pointermove", 920, 342);
+    });
+    // At 100% a 240 × 160 rectangle would land at (300, 262) without snapping.
+    const x = presentationGridLines(DEFAULT_PRESENTATION_GRID).columns[1].end;
+    const preview = document.querySelector<HTMLElement>(".canvas-tool-preview")!;
+    expect(parseFloat(preview.style.left)).toBeCloseTo(500 + x + 120);
+    expect(preview.style.top).toBe("340px");
+    expect(canvas.querySelectorAll(".presentation-grid-snap")).toHaveLength(2);
+    await act(async () => pointer(window, "pointerup", 920, 342));
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    const saved = deck.document.nodes.find(node => node.data.kind === "shape")!;
+    expect(saved.position.x).toBeCloseTo(x);
+    expect(saved.position.y).toBe(260);
+    expect(canvas.querySelector(".presentation-grid-snap")).toBeNull();
+  });
+
   it("saves visibility and snap independently and keeps the final drag preview", async () => {
     await render("presentation");
     const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Сетка слайда"]')!;
@@ -1742,7 +1769,8 @@ describe("presentation workspace routing", () => {
       expect(dialog).not.toBeNull();
       const [show, snap] = dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
       await act(async () => show.click());
-      if (enableSnap) await act(async () => snap.click());
+      expect(snap.checked).toBe(!enableSnap);
+      await act(async () => snap.click());
       await act(async () => {
         dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
         await vi.advanceTimersByTimeAsync(1200);
@@ -1752,14 +1780,24 @@ describe("presentation workspace routing", () => {
       flow.deck.onNodesChange!([{ type: "position", id: "first-note", position, dragging }]);
 
     await saveOptions(false);
+    expect(trigger.title).toContain("Привязка выключена");
     expect(host.querySelector('.presentation-grid-overlay')).not.toBeNull();
     expect(deck.document.slides![0].grid).toMatchObject({ visible: true, snap: false });
+    const workspace = host.querySelector<HTMLElement>(".presentation-workspace")!;
+    for (const visible of [false, true]) {
+      await act(async () => {
+        workspace.dispatchEvent(new KeyboardEvent("keydown", { key: "g", code: "KeyG", bubbles: true }));
+        await vi.advanceTimersByTimeAsync(1200);
+      });
+      expect(deck.document.slides![0].grid).toMatchObject({ visible, snap: false });
+    }
     expect(deck.document.nodes[0].position).toEqual({ x: 0, y: 0 });
     await act(async () => drag({ x: 83, y: 63 }, true));
     expect(flow.deck.nodes![0].position).toEqual({ x: 83, y: 63 });
     await act(async () => drag({ x: 83, y: 63 }, false));
 
     await saveOptions(true);
+    expect(trigger.title).not.toContain("Привязка выключена");
     expect(host.querySelector('.presentation-grid-overlay')).toBeNull();
     expect(deck.document.slides![0].grid).toMatchObject({ visible: false, snap: true });
     await act(async () => drag({ x: 82, y: 62 }, true));

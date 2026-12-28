@@ -10,6 +10,8 @@ import { sqlFormatStorageKey } from "../src/client/sql-format-preferences";
 import { SAVED_COLORS_STORAGE_KEY } from "../src/client/colors/saved-colors";
 import { SAVED_PALETTES_STORAGE_KEY } from "../src/client/colors/saved-palettes";
 import { setProjectSettings } from "../src/client/project-settings";
+import { defaultFonts, saveFonts } from "../src/client/font-preferences";
+import { defaultTextStyles } from "../src/shared/font-preferences";
 
 vi.mock("../src/client/api", () => ({ api: vi.fn(), json: JSON.stringify }));
 
@@ -175,6 +177,31 @@ it("keeps a live completion that arrives after its snapshot without announcing a
   expect(left.tabStatus?.state).toBe("success");
 });
 
+it("refreshes Claude trust after a rejected send without replaying it or leaving a stale warning", async () => {
+  const original = vi.mocked(api).getMockImplementation()!;
+  const changed = Object.assign(new Error("Проверьте настройки проекта Claude"), {
+    code: "AGENT_CLAUDE_PROJECT_CHANGED",
+  });
+  let trusted = false;
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path === "/api/agent-profiles")
+      return [{ id: "profile", provider: "claude", trusted }] as never;
+    if (path === "/api/chats/created/messages" && !trusted) throw changed;
+    return original(path, options);
+  });
+  await act(async () => {
+    await expect(draft.send("Проверка", "profile", "request")).rejects.toBe(changed);
+  });
+  expect(draft.profiles[0].trusted).toBe(false);
+  trusted = true;
+  await act(async () => draft.refreshProfiles());
+  expect(draft.profiles[0].trusted).toBe(true);
+  expect(draft.error).toBe("");
+  expect(vi.mocked(api).mock.calls.filter(([path]) => path === "/api/chats/created/messages")).toHaveLength(1);
+  await act(async () => draft.send("Проверка", "profile", "request"));
+  expect(draft.active?.chatId).toBe("created");
+});
+
 it("tracks a submitted turn that finishes before its first transcript is rendered", async () => {
   const original = vi.mocked(api).getMockImplementation()!;
   const ended = { ...turn("created"), status: "completed" };
@@ -201,6 +228,25 @@ it("passes only valid format overrides on a new turn and keeps them outside mode
   } finally {
     localStorage.removeItem(sqlFormatStorageKey());
     localStorage.removeItem(sqlFormatStorageKey("trino"));
+  }
+});
+
+it("keeps personal canvas fonts in the transient tool input and respects shared fonts", async () => {
+  const board = defaultTextStyles.map((style, index) =>
+    index === 1 ? { name: "Подпись", fontSize: 21 } : style);
+  try {
+    saveFonts({ ...defaultFonts, text: "onest", interface: "serif", textStyles: { board } });
+    await act(async () => draft.send("Доска", "profile", "request"));
+    const body = (path: string) => JSON.parse(String(vi.mocked(api).mock.calls.find(([p]) => p === path)?.[1]?.body));
+    const request = body("/api/chats/created/messages");
+    expect(JSON.stringify(request.context)).not.toContain("Подпись");
+    expect(request.colorContext.fonts).toEqual({ text: "onest", table: "sans", shape: "sans", textStyles: { board } });
+    setProjectSettings({ settings: { version: 1, fonts: defaultFonts } });
+    await act(async () => left.send("Уточнение", "profile", "new-steer"));
+    expect(body("/api/agent-turns/turn-left/steer").colorContext).not.toHaveProperty("fonts");
+  } finally {
+    setProjectSettings({});
+    saveFonts(defaultFonts);
   }
 });
 

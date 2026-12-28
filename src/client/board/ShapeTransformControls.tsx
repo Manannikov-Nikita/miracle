@@ -4,6 +4,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
+import { ArrowsClockwise } from "@phosphor-icons/react";
 import type { ResizeRectangle } from "./resize-aspect";
 import type { ResizeSides } from "./resize-snapping";
 import type { ShapeSpec } from "../../shared/shapes";
@@ -25,6 +26,8 @@ export type ShapeTransformPatch = {
 type Props = {
   rotation: number;
   ellipse?: boolean;
+  text?: boolean;
+  minimum?: number;
   zoom: number;
   rectangle: ResizeRectangle;
   onStart: () => boolean;
@@ -91,6 +94,8 @@ const resizeHandles: {
 export default function ShapeTransformControls({
   rotation,
   ellipse,
+  text = false,
+  minimum = 40,
   zoom,
   rectangle,
   onStart,
@@ -136,7 +141,7 @@ export default function ShapeTransformControls({
               x: (latestPointer.x - startPointer.x) / scale,
               y: (latestPointer.y - startPointer.y) / scale,
             },
-            40,
+            minimum,
             shift && ellipse ? "circle" : shift,
           ),
         });
@@ -273,14 +278,16 @@ export default function ShapeTransformControls({
       )}
       <button
         type="button"
-        className="shape-rotation-handle nodrag nopan nokey"
-        aria-label="Повернуть фигуру"
+        className={`${text ? "text" : "shape"}-rotation-handle nodrag nopan nokey`}
+        aria-label={text ? "Повернуть текст" : "Повернуть фигуру"}
         aria-description="Перетащите для поворота. Shift — шаг 15°. Стрелки — шаг 1°, Home — сброс."
         title={`Поворот ${Math.round(normalizeRotation(rotation))}° · Shift — шаг 15°`}
         onPointerDown={(event) => begin(event)}
         onKeyDown={rotateByKeyboard}
         onClick={(event) => event.stopPropagation()}
-      />
+      >
+        {text && <ArrowsClockwise aria-hidden="true" weight="bold" />}
+      </button>
     </div>
   );
 }

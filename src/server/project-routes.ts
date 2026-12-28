@@ -296,6 +296,11 @@ export function registerProjectRoutes(
     need(req);
     return store.profiles();
   });
+  app.get("/api/agent-profiles/claude-project", async (req, reply) => {
+    need(req);
+    reply.header("Cache-Control", "no-store");
+    return store.claudeProjectTrust();
+  });
   app.post("/api/agent-profiles", async (req, reply) => {
     need(req);
     const value = store.saveProfile(req.body);
@@ -312,11 +317,18 @@ export function registerProjectRoutes(
   });
   app.post("/api/agent-profiles/:id/trust", async (req) => {
     need(req);
-    return store.trustProfile(id(req));
+    const { claudeProjectRevision } = z.object({
+      claudeProjectRevision: z.string().min(1).max(128).optional(),
+    }).parse(req.body ?? {});
+    return store.trustProfile(id(req), claudeProjectRevision);
   });
   app.post("/api/agent-profiles/:id/validate", async (req, reply) => {
     need(req);
     const profile = store.profile(id(req));
+    const verifyProject = profile.provider === "claude"
+      ? () => store.assertClaudeProjectTrusted(profile)
+      : undefined;
+    verifyProject?.();
     if (!profile.trusted)
       throw problem(
         403,
@@ -330,6 +342,7 @@ export function registerProjectRoutes(
         profile.command,
         store.context.projectRoot,
         profile.mcpSettings,
+        verifyProject,
       );
     } catch (error) {
       if (
@@ -342,6 +355,7 @@ export function registerProjectRoutes(
         profile.command,
         store.context.projectRoot,
       );
+      verifyProject?.();
       const current = store.profile(profile.id);
       if (
         !current.trusted ||
@@ -362,6 +376,10 @@ export function registerProjectRoutes(
     kind: "models" | "mcp",
   ) => {
     const profile = store.profile(id(req));
+    const verifyProject = profile.provider === "claude"
+      ? () => store.assertClaudeProjectTrusted(profile)
+      : undefined;
+    verifyProject?.();
     if (!profile.trusted)
       throw problem(
         403,
@@ -395,13 +413,15 @@ export function registerProjectRoutes(
         result = await discoverCodexModels(...args);
       } else {
         const { discoverClaudeModels } = await import("./agents/claude-models.js");
-        result = await discoverClaudeModels(...args);
+        result = await discoverClaudeModels(...args, profile.allowClaudeHooks, verifyProject);
       }
+      verifyProject?.();
       const current = store.profile(profile.id);
       if (
         !current.trusted ||
         current.command !== profile.command ||
-        current.provider !== profile.provider
+        current.provider !== profile.provider ||
+        current.allowClaudeHooks !== profile.allowClaudeHooks
       )
         throw problem(
           409,

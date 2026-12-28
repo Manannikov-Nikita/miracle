@@ -2,7 +2,7 @@ import { applyNodeChanges, type NodeChange } from "@xyflow/react";
 import { isBoardTableCard } from "../../shared/board-card-heading";
 import type { BoardNode } from "../../shared/types";
 import type { ArtifactFlowNode } from "./ArtifactNode";
-import { getNodeVisualBounds } from "./shape-geometry";
+import { getNodeRotation, getNodeVisualBounds } from "./shape-geometry";
 
 export const tableHeaderDragSelector =
   ".board-table-column-drag, .board-table-draggable-grid .ag-header";
@@ -39,14 +39,7 @@ export function updateTableMeasurements(
   return { scope, heights };
 }
 
-export function visibleTableHeight(
-  node: Pick<BoardNode, "id" | "height" | "data">,
-  heights?: Map<string, number>,
-) {
-  const height = heights?.get(node.id);
-  if (height && isBoardTableCard(node.data) &&
-      (height > (node.height ?? 300) || !node.data.tableFillHeight)) return height;
-}
+export { visibleTableHeight } from "../../shared/frame-gestures";
 
 // Board nodes are immutable. Retain at most the two selection variants per
 // live node without keeping discarded documents or history entries alive.
@@ -54,6 +47,10 @@ const flowNodes = new WeakMap<
   BoardNode,
   { selected?: ArtifactFlowNode; unselected?: ArtifactFlowNode }
 >();
+
+function needsLocalFrame(node: BoardNode) {
+  return node.data.kind === "shape" || (node.data.kind === "text" && getNodeRotation(node) !== 0);
+}
 
 export function toArtifactFlowNode(
   node: BoardNode,
@@ -69,16 +66,16 @@ export function toArtifactFlowNode(
   const width = node.width ?? 480;
   const height = node.height ?? 300;
   const visible = getNodeVisualBounds(node);
-  const shape = node.data.kind === "shape";
-  const renderedWidth = shape
+  const projected = needsLocalFrame(node);
+  const renderedWidth = projected
     ? Math.max(0.001, visible.right - visible.x)
     : width;
-  const renderedHeight = shape
+  const renderedHeight = projected
     ? Math.max(0.001, visible.bottom - visible.y)
     : height;
   const result: ArtifactFlowNode = {
     ...node,
-    ...(shape && {
+    ...(projected && {
       position: { x: visible.x, y: visible.y },
       width: renderedWidth,
       height: renderedHeight,
@@ -92,7 +89,7 @@ export function toArtifactFlowNode(
           height,
         },
       },
-      className: "board-flow-shape",
+      className: node.data.kind === "shape" ? "board-flow-shape" : "board-flow-rotated-text",
     }),
     selected: isSelected,
     dragHandle:
@@ -112,7 +109,7 @@ export function toArtifactFlowNode(
       width: renderedWidth,
       height: renderedHeight,
       // XYFlow sets this inline; CSS alone cannot disable its empty hit box.
-      ...(shape && { pointerEvents: "none" }),
+      ...(projected && { pointerEvents: "none" }),
     },
   };
   if (!cached) {
@@ -132,7 +129,7 @@ export function applyBoardNodeChanges(
   const layoutChanges = changes.map((change) => {
     if (change.type !== "position" || !change.position) return change;
     const node = previous.get(change.id);
-    if (!node || node.data.kind !== "shape") return change;
+    if (!node || !needsLocalFrame(node)) return change;
     const visible = getNodeVisualBounds(node);
     const dx = change.position.x - visible.x;
     const dy = change.position.y - visible.y;

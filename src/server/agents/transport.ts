@@ -221,9 +221,11 @@ async function probe(
   env: NodeJS.ProcessEnv,
   compatibilityHint: string,
   signal?: AbortSignal,
+  assertProjectTrusted?: () => void,
 ) {
   if (signal?.aborted)
     throw agentError("Agent turn stopped", "AGENT_CANCELLED");
+  assertProjectTrusted?.();
   const transport = new AgentTransport(executable, args, cwd, env);
   let interrupt!: (error: Error) => void;
   const interrupted = new Promise<never>((_resolve, reject) => {
@@ -431,6 +433,7 @@ export async function checkAgentCommand(
   command: string,
   cwd: string,
   signal?: AbortSignal,
+  assertClaudeProjectTrusted?: () => void,
 ) {
   const built = buildAgentCommand(provider, command);
   const env = childAgentEnvironment(process.env, built.env);
@@ -442,6 +445,7 @@ export async function checkAgentCommand(
     `Use a compatible ${providerName} CLI directly or a wrapper that forwards all managed protocol arguments.`;
   // Keep the complete launcher for every check. Help checks protocol flags;
   // Codex only loads and validates its effective settings through config/read.
+  const assertProjectTrusted = provider === "claude" ? assertClaudeProjectTrusted : undefined;
   const version = (
     await probe(
       built.executable,
@@ -450,6 +454,7 @@ export async function checkAgentCommand(
       env,
       compatibilityHint,
       signal,
+      assertProjectTrusted,
     )
   ).trim();
   if (!version || version.length > 500)
@@ -461,6 +466,7 @@ export async function checkAgentCommand(
     env,
     compatibilityHint,
     signal,
+    assertProjectTrusted,
   );
   const required =
     provider === "codex"

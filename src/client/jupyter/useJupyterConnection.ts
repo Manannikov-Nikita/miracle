@@ -10,7 +10,7 @@ import {
   rememberJupyterProfile,
   forgetJupyterProfile,
 } from "./jupyter-profile-selection";
-import { api } from "../api";
+import { api, type ApiRequestError, type JupyterHostKeyAttempt, type JupyterTokenRetry } from "../api";
 import { jupyterConnectionLabel } from "./jupyter-connection-label";
 
 const connections = "/api/jupyter/connections";
@@ -24,6 +24,28 @@ function drop(id: string) {
 }
 
 type EditorStatus = { busy: boolean; dirtyPath?: string };
+
+interface ConnectionFailure {
+  kind: string;
+  message: string;
+  code?: string;
+  profileId?: string;
+  hostKey?: JupyterHostKeyAttempt;
+  tokenRetry?: JupyterTokenRetry;
+  sshHost?: string;
+  sshPort?: number;
+}
+
+// Never offer a token to a profile whose destination has changed since the
+// rejection. The server also checks the encrypted profile revision on retry.
+export function tokenRetryRevision(profile: JupyterProfile, retry?: JupyterTokenRetry) {
+  const saved = retry?.profile;
+  return saved && saved.id === profile.id && saved.name === profile.name &&
+    saved.hasToken === profile.hasToken && saved.baseUrl === profile.baseUrl &&
+    (saved.transport ?? "ssh") === (profile.transport ?? "ssh") &&
+    saved.sshHost === profile.sshHost && saved.sshPort === profile.sshPort
+    ? retry.revision : undefined;
+}
 
 export function useJupyterConnection(
   workspaceId: string,
@@ -43,7 +65,7 @@ export function useJupyterConnection(
         | null,
       clipboard: null as JupyterCell | null,
       busy: "",
-      failure: null as { kind: string; message: string } | null,
+      failure: null as ConnectionFailure | null,
     }),
     [workspaceId],
   );
@@ -67,7 +89,11 @@ export function useJupyterConnection(
     };
   }, [scope]);
 
-  async function change(kind: string, action: () => Promise<void>) {
+  async function change(
+    kind: string,
+    action: () => Promise<void>,
+    profile?: JupyterProfile,
+  ) {
     if (!scope.active || scope.busy) return false;
     scope.busy = kind;
     scope.failure = null;
@@ -76,9 +102,21 @@ export function useJupyterConnection(
       await action();
       return scope.active;
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const { code, hostKey, tokenRetry } = (error as ApiRequestError | undefined) ?? {};
       scope.failure = {
         kind,
-        message: error instanceof Error ? error.message : String(error),
+        message,
+        code,
+        profileId: profile?.id,
+        ...(profile && tokenRetry && tokenRetryRevision(profile, tokenRetry) && { tokenRetry }),
+        ...(hostKey &&
+          profile?.sshHost &&
+          profile.transport !== "direct" && {
+            hostKey,
+            sshHost: profile.sshHost,
+            sshPort: profile.sshPort,
+          }),
       };
       return false;
     } finally {
@@ -89,18 +127,26 @@ export function useJupyterConnection(
 
   async function connect(
     input: JupyterConnectionInput | JupyterProfile,
-    restoreSelection?: string | null,
+    options?: { restoreSelection: string | null } | { token: string },
   ) {
     if (scope.connection) return false;
     scope.restoreAttempted = true;
+    const restoreSelection = options && "restoreSelection" in options ? options.restoreSelection : undefined;
     const restoring = restoreSelection !== undefined;
+    const profile = "id" in input ? input : undefined;
+    let body: string | undefined;
+    if (options && "token" in options) {
+      const profileRevision = profile && tokenRetryRevision(profile, scope.failure?.tokenRetry);
+      if (!profileRevision) return false;
+      body = JSON.stringify({ profileRevision, token: options.token });
+    } else if (!profile) body = JSON.stringify(input);
     return change(restoring ? "restore" : "connect", async () => {
-      const profileId = "id" in input ? input.id : undefined;
+      const profileId = profile?.id;
       const connected = await api<JupyterConnection>(
         profileId
           ? `/api/jupyter/profiles/${encodeURIComponent(profileId)}/connect`
           : connections,
-        { method: "POST", body: profileId ? undefined : JSON.stringify(input) },
+        { method: "POST", body },
       );
       if (
         !scope.active ||
@@ -119,7 +165,7 @@ export function useJupyterConnection(
         profileId,
         profileName: "name" in input ? input.name : undefined,
       };
-    });
+    }, profile);
   }
 
   useEffect(() => {
@@ -130,7 +176,7 @@ export function useJupyterConnection(
     if (id && !preferred) forgetJupyterProfile(workspaceId, id);
     const profile =
       preferred ?? (profiles.length === 1 ? profiles[0] : undefined);
-    if (profile) void connect(profile, lastJupyterProfile(workspaceId));
+    if (profile) void connect(profile, { restoreSelection: lastJupyterProfile(workspaceId) });
   }, [scope, workspaceId, profiles]);
 
   async function disconnect(

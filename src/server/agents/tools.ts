@@ -18,19 +18,18 @@ import { queryReceipt, readDiagnostic, workDetails } from "./tool-diagnostics.js
 import { randomUUID } from "node:crypto";
 import { listPage, listProperties } from "./list-page.js";
 import { getColorPalette } from "./color-palette.js";
+import { getTextStyles, textStylesInput } from "./text-styles.js";
+import { applyPresentationTemplate, templateInput } from "./presentation-templates.js";
+import { formatBoardTable, tableFormatInputSchema } from "../board-table-patch.js";
 import { createGuideReader } from "./guide-pages.js";
 import { presentationGuide } from "../presentation-guide.js";
 import { boardPatchInputSchema } from "../board-patch-schema.js";
-import { boardFrameSchema } from "../../shared/board-frames.js";
 import { customChartGuide } from "../custom-chart-guide.js";
 import { chartGuide } from "../chart-guide.js";
 import { boardKindSchema, sourceSchema } from "../validation.js";
 import { problem } from "../project-store.js";
 import type { AgentManager, ActiveAgent } from "./manager.js";
 import { boardWorkInput, entityWorkInput } from "./entity-work.js";
-import { shapeSpecSchema } from "../../shared/shapes.js";
-import { textStyleRunSchema, textStyleSchema } from "../../shared/text-style.js";
-import { fontGuide } from "../font-guide.js";
 import { miracleToolFailure, miracleToolSummary } from "./tool-activity.js";
 import {
   addBoardImage,
@@ -50,25 +49,7 @@ import {
   spatialInputSchema,
 } from "../board-agent.js";
 
-const shapeGuide =
-  "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill/stroke (#RRGGBB or transparent), textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (rectangles, 0–50% of the shorter side as a number or {topLeft,topRight,bottomLeft,bottomRight}), fontSize (8-144), fontFamily, bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For new shapes use fill:'transparent' and omit stroke for automatic contrast unless a color was requested. Use equal width and height for circles. Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum. " +
-  fontGuide;
-const textGuide =
-  "Text blocks use {title,kind:'text',text,textStyle:{...}}. Only text is visible, title is metadata. Text is plain multiline text, up to 200000 characters. Optional textStyle: background (#RRGGBB or transparent), padding (one integer or {top,right,bottom,left}, each 0-64 px), sizing (auto fits both dimensions on interactive edits, height preserves width, fixed preserves both), textColor (#RRGGBB), fontSize (8-144), fontFamily, bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For inline emphasis in text, notes and non-line shapes add data.textRuns, a sorted array of non-overlapping {start,end,textColor?,fontSize?,fontFamily?,bold?,italic?,underline?,strikethrough?} ranges. Offsets count UTF-16 code units and exclude end. Each range needs a style override. Omit a field to inherit the block style, use false to disable a flag and [] to clear all ranges. Use strikethrough only in textRuns. Omit textColor on theme-dependent boards unless requested or matched by a saved color. On fixed slide backgrounds use high contrast. " +
-  fontGuide;
-
-const boardAuthoringGuide = {
-  ...presentationGuide,
-  shapes: { usage: shapeGuide, schema: z.toJSONSchema(shapeSpecSchema) },
-  text: {
-    usage: textGuide,
-    schema: z.toJSONSchema(textStyleSchema),
-    textRun: z.toJSONSchema(textStyleRunSchema),
-  },
-  frame: z.toJSONSchema(boardFrameSchema),
-};
-
-const slideGuide = createGuideReader(boardAuthoringGuide);
+const slideGuide = createGuideReader(presentationGuide);
 const tables = createGuideReader(tableGuide);
 const standardCharts = createGuideReader(chartGuide);
 const customCharts = createGuideReader(customChartGuide);
@@ -353,7 +334,7 @@ export const miracleTools = [
   ),
   tool(
     "end_entity_work",
-    "Release specific board objects or notebook cells. Explicit document and file claims last until turn end.",
+    "Release board nodes, edges, slides or notebook cells. Board, file and other whole-document claims (including new documents) last until turn end.",
     entityWorkProperties,
     ["entities"],
     "write",
@@ -488,7 +469,7 @@ export const miracleTools = [
   ),
   tool(
     "list_boards",
-    "List registered boards and presentations (IDs, names, kinds, revisions). A file copied into the project may need to be opened in Explorer first. Supply kind to filter. Pass offset:0 for {items,nextOffset,...}, otherwise small lists are arrays. Follow nextOffset until null.",
+    "List registered boards and presentations (IDs, names, kinds, revisions, isTemplate). A copied file may need opening in Explorer first. Supply kind to filter. Pass offset:0 for {items,nextOffset,...}, otherwise small lists are arrays. Follow nextOffset until null.",
     { kind, ...listProperties },
   ),
   tool(
@@ -505,7 +486,7 @@ export const miracleTools = [
   {
     ...tool(
       "read_board_scene",
-      "Read compact board geometry and spatial relationships. Uses painted bounds, including rotation and arrowheads; saved width/height can differ. No full text, SQL, table rows or chart source. Focus nodeIds to inspect neighbors; continue pages at the returned revision. Presentations use separate slide coordinate systems.",
+      "Painted bounds and layers in document pixels (+x right, +y down). Omit slideId to list slides. memberCount counts explicit frame children only. Use nodeIds with includeContents:true for groups and enclosed blocks. Page at one revision. See presentation_guide positioning.",
     ),
     inputSchema: sceneInputSchema,
   },
@@ -519,7 +500,7 @@ export const miracleTools = [
   {
     ...tool(
       "board_spatial",
-      "Atomically move, place, align, distribute, resize or snap blocks to a grid (snap_to_grid) using the same painted geometry as the UI. Requires current baseRevision; retry conflicts after reading a fresh scene. Reuse mutationId only for retrying the identical operation. Returns compact changed geometry, never full board content.",
+      "Move, place, resize, align, distribute, snap_to_grid, group, scale or change layers on one canvas. Read the current scene first. See presentation_guide positioning for bounds, anchors and frame contents. Reread after conflicts.",
       {},
       [],
       "destructive",
@@ -586,8 +567,16 @@ export const miracleTools = [
   ),
   {
     ...tool(
+      "presentation_template",
+      "Save a deck as a new template (save), create an independent deck from a template (create), or insert one template slide after a destination slide (insert). See presentation_guide templates.",
+      {}, [], "write",
+    ),
+    inputSchema: toolInputSchema(templateInput),
+  },
+  {
+    ...tool(
       "board_patch",
-      "Atomic at baseRevision. First read_board_items(dataFields). Null clears points/handles. Bend offsets midpoint.",
+      "Atomic patch. Null clears handles, points or sticky color. Bend offsets midpoint.",
       {},
       [],
       "destructive",
@@ -607,12 +596,20 @@ export const miracleTools = [
   {
     ...tool(
       "board_table_patch",
-      "Add empty or computed columns. Change types, formulas, cells, formatting, filters and appearance by ID. See table_guide section edit.",
+      "Edit cell values, columns, formulas, filters, nesting and table appearance by ID. See table_guide edit. For cell styles and row moves use board_table_format.",
       {},
       [],
       "destructive",
     ),
     inputSchema: tablePatchInputSchema,
+  },
+  {
+    ...tool(
+      "board_table_format",
+      "Style or clear table ranges, cells, headers, rows and columns. Reorder rows/columns, control wrapping and height. See table_guide formatting. Verify with preview_board_table format styles.",
+      {}, [], "destructive",
+    ),
+    inputSchema: tableFormatInputSchema,
   },
   {
     ...tool(
@@ -627,7 +624,7 @@ export const miracleTools = [
   {
     ...tool(
       "preview_board_table",
-      "Preview saved table/chart rows after visual formulas, filters and transforms. Inspect column IDs and sourceSchema for data.table. Does not rerun SQL.",
+      "Preview saved table/chart rows after formulas, filters and transforms without SQL execution. Inspect row and column IDs. Use format:'styles' for formatting.",
     ),
     inputSchema: tablePreviewInputSchema,
   },
@@ -638,9 +635,13 @@ export const miracleTools = [
   ),
   tool(
     "presentation_guide",
-    "Slide layouts, canvas, grid, typography and board shapes/frames. Read surfaces for backgrounds and chart contrast.",
+    "Boards and slides: positioning, grid, frames, shapes, text, sticky notes, typography, surfaces, layouts and templates. Omit section for index.",
     slideGuide.properties,
   ),
+  {
+    ...tool("get_text_styles", "Read named text presets and default text, shape and table fonts for a board or presentation. Project settings override personal settings."),
+    inputSchema: toolInputSchema(textStylesInput),
+  },
   tool(
     "get_color_palette",
     "Read saved colors, theme and chart palettes. Match savedColors[].name (the user's description) to the intended use and apply its exact color HEX. Page savedColors and customPalettes together with nextOffset as offset until null.",
@@ -794,7 +795,7 @@ export async function callMiracleTool(
         if (stillOwned()) {
           if (
             active.worker &&
-            ["board_patch", "board_spatial", "board_table_patch", "jupyter_edit_cell"].includes(name)
+            ["board_patch", "board_spatial", "board_table_patch", "board_table_format", "jupyter_edit_cell"].includes(name)
           )
             active.confirmedEdits = (active.confirmedEdits ?? 0) + 1;
           active.background?.observe(name, input, result, active, manager.services);
@@ -1204,6 +1205,7 @@ async function executeMiracleTool(
             : {
                 ...compactResult(board, name),
                 kind: board.document.kind ?? "board",
+                ...(board.document.isTemplate && { isTemplate: true }),
                 nodeCount: board.document.nodes.length,
                 edgeCount: board.document.edges.length,
                 slideCount: board.document.slides?.length ?? 0,
@@ -1218,6 +1220,9 @@ async function executeMiracleTool(
       break;
     case "board_spatial":
       result = applyBoardSpatial(ops, args);
+      break;
+    case "presentation_template":
+      result = applyPresentationTemplate(ops, args);
       break;
     case "delegate_review":
       result = manager.startReview(active, args);
@@ -1265,6 +1270,9 @@ async function executeMiracleTool(
     case "board_table_patch":
       result = await patchBoardTable(ops, services, args);
       break;
+    case "board_table_format":
+      result = await formatBoardTable(ops, services, args);
+      break;
     case "copy_board_items":
       result = await copyBoardItems(ops, args);
       break;
@@ -1279,6 +1287,9 @@ async function executeMiracleTool(
       break;
     case "get_color_palette":
       result = getColorPalette(store.context, active.colorContext, args);
+      break;
+    case "get_text_styles":
+      result = getTextStyles(store.context, active.colorContext, args);
       break;
     case "chart_guide":
       result = standardCharts.read(args);

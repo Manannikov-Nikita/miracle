@@ -29,11 +29,12 @@ export default function BoardFlow({
   const boardWheel = useRef(false);
   const movingViewport = useRef<Element | null>(null);
 
-  // Keep the table shortcut the same size before and after selection.
-  // Settle once per zoom gesture instead of subscribing every table.
-  const syncActionSize = (zoom: number) => {
-    if (!presentation && zoom > 0)
-      host.current?.style.setProperty("--board-action-unit", `${1 / zoom}px`);
+  // Settle shortcut size and grid resolution once per gesture without
+  // subscribing every table to viewport updates.
+  const syncBoardScale = (zoom: number) => {
+    if (presentation || !host.current || zoom <= 0) return;
+    host.current.style.setProperty("--board-action-unit", `${1 / zoom}px`);
+    host.current.toggleAttribute("data-board-zoomed-in", zoom > 1);
   };
 
   function finishCameraMove() {
@@ -122,7 +123,7 @@ export default function BoardFlow({
           {...props}
           ref={host}
           onInit={(instance) => {
-            syncActionSize(instance.getZoom());
+            syncBoardScale(instance.getZoom());
             props.onInit?.(instance);
           }}
           onMoveStart={(event, viewport) => {
@@ -141,7 +142,7 @@ export default function BoardFlow({
           onMoveEnd={(event, viewport) => {
             boardWheel.current = false;
             finishCameraMove();
-            syncActionSize(viewport.zoom);
+            syncBoardScale(viewport.zoom);
             syncZoom(viewport.zoom);
             props.onMoveEnd?.(event, viewport);
           }}

@@ -56,7 +56,8 @@ export function parseCommandWords(command: string) {
   }
   const executable = words[index];
   if (!executable?.value) throw new Error("The command needs an executable");
-  return { executable, args: words.slice(index + 1).map((w) => w.value), env };
+  const argWords = words.slice(index + 1);
+  return { executable, argWords, args: argWords.map((w) => w.value), env };
 }
 
 export const quoteArg = (value: string) =>

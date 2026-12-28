@@ -42,7 +42,13 @@ const settings: AgentMcpSettings = {
 // the same local JSON protocol fixture as the context adapter tests.
 async function launch(
   provider: AgentProvider,
-  options: { workerMode?: "read" | "edit"; exclusive?: boolean; approvalPolicy?: string } = {},
+  options: {
+    workerMode?: "read" | "edit";
+    exclusive?: boolean;
+    approvalPolicy?: string;
+    allowClaudeHooks?: boolean;
+    disabled?: string[];
+  } = {},
 ) {
   const cwd = await mkdtemp(join(tmpdir(), "miracle-shells-"));
   try {
@@ -79,8 +85,9 @@ async function launch(
       cwd,
       prompt: "Fixture",
       workerMode: options.workerMode,
+      allowClaudeHooks: options.allowClaudeHooks,
       mcp: miracle,
-      mcpSettings: { ...settings, exclusive: options.exclusive },
+      mcpSettings: { ...settings, exclusive: options.exclusive, disabled: options.disabled ?? [] },
       onEvent() {},
     });
     await turn.completion;
@@ -155,6 +162,39 @@ it.each([false, true])(
         env: { DOCS_REGION: "${DOCS_REGION}", MIRACLE_AGENT_MCP_TOKEN: "" },
       },
     });
+  },
+);
+
+it.each([undefined, false, true])(
+  "passes one Claude settings object for denied servers with hooks allowed %s",
+  async (allowClaudeHooks) => {
+    const args = await launch("claude", { allowClaudeHooks, disabled: ["legacy", "stale"] });
+    expect(args.filter((arg) => arg === "--settings")).toHaveLength(1);
+    expect(JSON.parse(args[args.indexOf("--settings") + 1])).toEqual({
+      ...(allowClaudeHooks === false && { disableAllHooks: true }),
+      deniedMcpServers: [{ serverName: "legacy" }, { serverName: "stale" }],
+    });
+    expect(args).not.toContain("--strict-mcp-config");
+  },
+);
+
+it.each([undefined, "read", "edit"] as const)(
+  "keeps strict MCP scope when hooks are allowed in exclusive profiles and workers (%s)",
+  async (workerMode) => {
+    const args = await launch("claude", {
+      workerMode,
+      exclusive: !workerMode,
+      disabled: ["legacy"],
+    });
+    expect(args).toContain("--strict-mcp-config");
+    expect(args).not.toContain("--settings");
+    expect(args[args.indexOf("--setting-sources") + 1]).toBe("user,project,local");
+    if (workerMode) {
+      expect(args[args.indexOf("--tools") + 1]).toBe("AskUserQuestion");
+      expect(Object.keys(claudeServers(args))).toEqual(["miracle"]);
+    } else {
+      expect(claudeServers(args)).toHaveProperty("docs");
+    }
   },
 );
 

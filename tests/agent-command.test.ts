@@ -87,6 +87,13 @@ describe("agent command", () => {
     ["codex", "codex -C elsewhere"],
     ["claude", "claude --resume previous"],
     ["claude", "claude --output-format text"],
+    ["claude", "claude --setting-sources user"],
+    ["claude", "claude --setting-sources=project"],
+    ["claude", "claude --worktree elsewhere"],
+    ["claude", "claude -w"],
+    ["claude", "claude -wother"],
+    ["claude", "claude --add-dir=elsewhere"],
+    ["claude", "env MODE=test node /tmp/claude.mjs --cwd elsewhere"],
   ])("rejects managed flags for %s", (provider, command) => {
     expect(() =>
       buildAgentCommand(provider as "codex" | "claude", command),
@@ -220,4 +227,19 @@ describe("agent command", () => {
       );
     },
   );
+});
+
+it.each([
+  "codex --config=provider.token=private",
+  "codex -c=provider.token=private",
+  `codex -c 'mcp_servers.docs.env={KEY="private"}'`,
+  `codex -c 'mcp_servers.docs.url="https://private/mcp"'`,
+  "codex -c 'provider={key=\"private\"}'",
+  "codex --token private=value",
+  "codex --header 'Authorization: private'",
+])("masks sensitive configuration in both views of %s", (command) => {
+  const built = buildAgentCommand("codex", command);
+  expect(built.preview).not.toContain("private");
+  expect(built.profilePreview).not.toContain("private");
+  expect(built.args.join(" ")).toContain("private");
 });

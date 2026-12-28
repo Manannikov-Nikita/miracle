@@ -3,7 +3,7 @@ import type { TextStyleRun, TextStyleSpec } from "../../shared/types";
 import { textSegments } from "../../shared/text-runs";
 import { useBoardFont } from "../font-preferences";
 import { maxNoteFont, observeNoteFit } from "./sticky-note-fit";
-import { runAppearance, styled } from "./text-block-layout";
+import { renderTextSegments, textLineLayout } from "./text-block-layout";
 import { fontStack } from "./text-fonts";
 import TextBlockContent, { type TextEdit, type TextFormatTarget } from "./TextBlockContent";
 
@@ -47,11 +47,22 @@ export default function StickyNoteEditor({
     const container = host.current;
     const mirror = measure.current;
     if (!measureText || !container || !mirror) return;
+    // Plain text needs only a font-size change per probe. For mixed sizes
+    // match the editor's line boxes, including breaks after a styled run.
+    const sized = runs.some(run => run.fontSize !== undefined);
+    if (!sized) {
+      renderTextSegments(mirror, { runs, fontSize: limit, trailingSize: undefined }, false);
+      if (!value || value.endsWith("\n")) mirror.append(mirror.ownerDocument.createElement("br"));
+    }
     return observeNoteFit(container, mirror, (next) => {
       setFontSize(next.fontSize);
       setOverflow(next.overflow);
-    }, limit);
-  }, [runs, fontFamily, bold, italic, textAlign, limit, measureText]);
+    }, limit, sized ? size => {
+      const layout = textLineLayout(runs, size);
+      mirror.style.fontSize = layout.fontSize + "px";
+      renderTextSegments(mirror, layout, false);
+    } : undefined);
+  }, [value, runs, fontFamily, bold, italic, textAlign, limit, measureText]);
 
   return (
     <div className="board-sticky-editor" ref={host}
@@ -66,12 +77,7 @@ export default function StickyNoteEditor({
             fontStyle: italic ? "italic" : "normal", textAlign,
           }}
           aria-hidden="true"
-        >
-          {runs.map(run => styled(run)
-            ? <span key={run.start} style={runAppearance(run, false)}>{run.text}</span>
-            : run.text)}
-          {(!value || value.endsWith("\n")) && <br />}
-        </div>
+        />
       )}
       <div className="board-note-text" data-overflow={overflow || undefined}>
         <TextBlockContent

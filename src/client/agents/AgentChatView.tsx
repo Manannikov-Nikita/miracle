@@ -108,7 +108,9 @@ export default function AgentChatView(props: ComposerProps & { suspended?: boole
   }, [props.suspended]);
   const pending = Boolean(state.selected && !state.conversation);
   const empty = !pending && !state.conversation?.messages.length;
-  const ready = state.profiles.some(profile => profile.id === props.selectedProfile && profile.trusted);
+  const selectedProfile = state.profiles.find(profile => profile.id === props.selectedProfile);
+  const ready = selectedProfile?.trusted;
+  const confirmClaude = selectedProfile?.provider === "claude" && !ready;
   return (
     <>
       {!props.suspended && <div className="agent-transcript">
@@ -152,9 +154,11 @@ export default function AgentChatView(props: ComposerProps & { suspended?: boole
               <p>
                 {ready
                   ? "Прикрепите файл через @ или выделите блок на доске, чтобы обсудить его с агентом."
-                  : state.profiles.length
-                    ? "Проверьте команду запуска выбранного профиля или выберите другой профиль под полем сообщения."
-                    : "Подключите локальный Codex или Claude, чтобы начать работу с проектом."}
+                  : confirmClaude
+                    ? "Перед запуском Claude проверьте команду и настройки проекта. Нажмите «Изменить» у выбранного профиля и подтвердите доверие."
+                    : state.profiles.length
+                      ? "Проверьте команду запуска выбранного профиля или выберите другой профиль под полем сообщения."
+                      : "Подключите локальный Codex или Claude, чтобы начать работу с проектом."}
               </p>
               {ready ? (
                 <div className="agent-suggestions">

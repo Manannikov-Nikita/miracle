@@ -290,6 +290,7 @@ const artifactDataFields = z
     subtitleColor: roleColorSchema.optional(),
     image: boardImageSchema.optional(),
     text: z.string().max(BOARD_TEXT_LIMIT).optional(),
+    rotation: shapeSpecSchema.shape.rotation,
     textStyle: textStyleSchema.optional(),
     textRuns: z
       .array(textStyleRunSchema)
@@ -366,6 +367,12 @@ export const boardDocumentSchema = z
           width: dimension.optional(),
           height: dimension.optional(),
           data: artifactDataSchema.superRefine((data, context) => {
+            if (data.rotation !== undefined && data.kind !== "text")
+              context.addIssue({
+                ...publicBoardRule,
+                path: ["rotation"],
+                message: "Поле data.rotation доступно только текстовым блокам. Для фигур используйте data.shape.rotation.",
+              });
             if (data.textRuns?.length) {
               if (!supportsTextRuns(data))
                 context.addIssue({

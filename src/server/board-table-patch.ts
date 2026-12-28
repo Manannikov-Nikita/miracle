@@ -5,12 +5,13 @@ import {
   applyVisualTableLayout,
   resolveBoardSqlTable,
   savedBoardSqlTable,
+  selectedTableLayout,
   storedVisualTableLayout,
   visualTableLayout,
   visualTableResultColumns,
 } from "../shared/board-table-layout.js";
 import { tableSpecSchema } from "../shared/table-schema.js";
-import { createTableSpec, snapshotTableSpec } from "../shared/tableModel.js";
+import { createTableSpec, snapshotTableSpec, tableSourceSchema } from "../shared/tableModel.js";
 import {
   tableColumnWidths,
   type TableColumnOptions,
@@ -23,11 +24,17 @@ import type {
 } from "../shared/types.js";
 import {
   canEditVisualTableCell,
+  moveVisualTableRow,
   rebindVisualTableColumns,
   visualTableSpecSchema,
   VISUAL_TABLE_LIMITS as limits,
   type VisualTableSpec,
 } from "../shared/visual-table.js";
+import {
+  patchTableFormatting,
+  tableFormatLimit,
+  tableFormatRuleSchema,
+} from "../shared/visual-table-format.js";
 import type { AgentToolServices } from "./agents/manager.js";
 import { toolInputSchema } from "./agents/tool-schema.js";
 import { previewTableData } from "./board-table-preview.js";
@@ -60,11 +67,14 @@ const columnEdit = options.strict().extend({
   type: columnType.optional(),
   formula: formula.nullish(),
 });
-const tablePatch = z.strictObject({
+const tableTarget = {
   id: z.uuid(),
   nodeId: key,
   baseRevision: z.number().int().nonnegative(),
   mutationId: z.uuid(),
+};
+const tablePatch = z.strictObject({
+  ...tableTarget,
   appearance: layout.appearance
     .nullable()
     .describe("Merge. null resets."),
@@ -119,7 +129,54 @@ const tablePatch = z.strictObject({
     .optional()
     .describe("Overrides. SQL rowId = resultSetId:originalZeroBasedIndex."),
 });
-type Patch = z.infer<typeof tablePatch>;
+
+// Keep cell styling independently discoverable without loading every formula,
+// pivot and column-format option into the same schema.
+const style = tableFormatRuleSchema.shape.style.shape;
+const stylePatch = z.strictObject({
+  textColor: style.textColor.nullable(),
+  background: style.background.nullable(),
+  fontSize: style.fontSize.nullable(),
+  fontFamily: style.fontFamily.nullable(),
+  bold: style.bold.nullable(),
+  italic: style.italic.nullable(),
+  underline: style.underline.nullable(),
+  textAlign: style.textAlign.nullable(),
+  verticalAlign: style.verticalAlign.nullable(),
+}).refine(value => Object.keys(value).length > 0).meta({ minProperties: 1 });
+const formatChanges = {
+  formatting: z.array(z.strictObject({
+    target: z.discriminatedUnion("kind", [
+      ...tableFormatRuleSchema.shape.target.options,
+      z.strictObject({
+        kind: z.literal("range"),
+        rowIds: z.array(key).min(1).max(limits.sourceRows + limits.manualRows),
+        columnIds: z.array(key).min(1).max(limits.columns),
+      }),
+    ]),
+    style: stylePatch.nullable().describe("Merge by property. null clears a property or the entire target."),
+  })).min(1).max(100).optional().describe(
+    `Use stable IDs from preview_board_table. Range = rowIds × columnIds, max ${tableFormatLimit} saved rules.`,
+  ),
+  moveRows: z.array(z.strictObject({
+    rowId: key,
+    anchorId: key,
+    side: z.enum(["before", "after"]),
+  })).min(1).max(64).optional().describe("In order, across all pages. Clear active sorting with sort:null first."),
+  resetRowOrder: z.literal(true).optional().describe("Restore original order before moving rows."),
+  order: layout.order,
+  wrap: layout.wrap,
+  tableFillHeight: tablePatch.shape.tableFillHeight,
+  sort: z.null().optional(),
+};
+const tableFormat = z.strictObject({ ...tableTarget, ...formatChanges }).meta({
+  anyOf: Object.keys(formatChanges).map(key => ({ required: [key] })),
+});
+type Patch = z.infer<typeof tablePatch> & Pick<z.infer<typeof tableFormat>,
+  "formatting" | "moveRows" | "resetRowOrder">;
+export const tableFormatInputSchema = toolInputSchema(tableFormat, {
+  compactEnums: true,
+});
 
 // Keep repeated constraints in named definitions so discovery fits in 8 KiB.
 const appearance = layout.appearance.unwrap().shape;
@@ -136,6 +193,46 @@ export const tablePatchInputSchema = toolInputSchema(tablePatch, {
 
 const invalid = (message: string) =>
   problem(422, message, "BOARD_TABLE_INVALID");
+
+function formatGrid(grid: VisualTableSpec, result: ResultSet | undefined, args: Patch) {
+  if (args.moveRows && grid.sort)
+    throw invalid("Перед перемещением строк сбросьте сортировку (sort: null).");
+  const rows = new Set(grid.rows?.map(row => row.id));
+  const columns = new Set(grid.columns.map(column => column.id));
+  const hasRow = (id: string) => {
+    if (rows.has(id)) return true;
+    if (!result || grid.sourceResultSetId !== result.id) return false;
+    const index = Number(id.slice(result.id.length + 1));
+    return Number.isInteger(index) && index >= 0 && index < result.rowCount &&
+      id === `${result.id}:${index}`;
+  };
+  // The document loader drops stale formatting. On an explicit edit, reject
+  // bad IDs instead of reporting success for a partially applied range.
+  for (const { target } of args.formatting ?? []) {
+    const valid = target.kind === "range"
+      ? target.rowIds.every(hasRow) && target.columnIds.every(id => columns.has(id))
+      : (!("rowId" in target) || hasRow(target.rowId)) &&
+        (!("columnId" in target) || columns.has(target.columnId));
+    if (!valid) throw invalid("Строка или столбец для оформления не найдены.");
+  }
+  if (args.resetRowOrder) grid = { ...grid, rowOrder: undefined };
+  try {
+    for (const { rowId, anchorId, side } of args.moveRows ?? []) {
+      if (rowId === anchorId) throw new Error("Укажите две разные строки.");
+      grid = moveVisualTableRow(grid, rows.size + (result?.rowCount ?? 0), rowId, anchorId, side);
+    }
+    for (const { target, style } of args.formatting ?? []) {
+      const patch = style === null ? null : Object.fromEntries(
+        Object.entries(style).map(([key, value]) => [key, value ?? undefined]),
+      );
+      grid = patchTableFormatting(grid, target, patch);
+    }
+  } catch (error) {
+    throw invalid(error instanceof Error ? error.message : "Проверьте параметры оформления.");
+  }
+  return visualTableSpecSchema.parse(grid);
+}
+
 function updateGrid(grid: VisualTableSpec, args: Patch) {
   const updates = new Map<string, z.infer<typeof columnEdit>>();
   for (const edit of args.columns ?? [])
@@ -204,12 +301,24 @@ function tableChanges(
     args.newColumns ||
     args.columns?.some((c) => c.formula !== undefined || c.type !== undefined),
   );
-  if (editRows && data.linkedTableId)
-    throw invalid("Измените строки, формулы или типы столбцов в исходной таблице.");
-  if (editRows && !grid) {
+  const editGrid = Boolean(args.formatting || args.moveRows || args.resetRowOrder);
+  if ((editRows || editGrid) && data.linkedTableId)
+    throw invalid("Измените строки, оформление ячеек, формулы или типы столбцов в исходной таблице.");
+  const height = args.tableFillHeight === undefined ? {} : { tableFillHeight: args.tableFillHeight };
+  // A style or row move needs only the live sheet. Projecting it through the
+  // layout would persist display defaults and even create an absent layout.
+  if (
+    grid && data.visualTableEnabled !== false && editGrid &&
+    !args.order && args.wrap === undefined &&
+    (args.sort === undefined || (args.sort === null && !data.table?.sort))
+  ) {
+    if (args.sort === null) grid = { ...grid, sort: undefined };
+    return { visualTable: formatGrid(grid, result, args), ...height };
+  }
+  if ((editRows || editGrid) && !grid) {
     if (data.view === "custom")
       throw invalid(
-        "Для формул переключите блок в таблицу или обычный график.",
+        "Для правки ячеек переключите блок в таблицу или обычный график.",
       );
     // Converting an old snapshot with an inactive sheet would discard it.
     if (result && !data.visualTable)
@@ -220,7 +329,7 @@ function tableChanges(
         data.visibleColumns,
       );
     if (!grid)
-      throw invalid("Снимок недоступен для редактирования строк или формул.");
+      throw invalid("Снимок недоступен для редактирования строк, оформления ячеек или формул.");
   }
   if (grid && editRows) grid = updateGrid(grid, args);
   const source = grid
@@ -256,14 +365,23 @@ function tableChanges(
   if (args.pivot !== undefined) after.pivot = args.pivot ?? undefined;
   if (args.reshape !== undefined) after.reshape = args.reshape ?? undefined;
   if (args.order) {
+    const order = new Set(args.order);
     if (
-      new Set(args.order).size !== args.order.length ||
+      order.size !== args.order.length ||
       (!after.pivot &&
         !after.reshape &&
         args.order.some((id) => !source.some((c) => c.id === id)))
     )
       throw invalid("Проверьте порядок и идентификаторы столбцов.");
-    after.order = args.order;
+    // Unlisted fields keep their current rank, including a legacy SQL
+    // projection whose only saved order is the list of visible columns.
+    if (before.pivot === after.pivot && before.reshape === after.reshape) {
+      const current = !grid && data.visibleColumns && (data.view ?? "table") === "table"
+        ? selectedTableLayout(source, before, data.visibleColumns)
+        : before;
+      for (const id of current.order ?? []) order.add(id);
+    }
+    after.order = [...order];
   }
   if (args.columns) {
     const columns: Record<string, TableColumnOptions> = Object.assign(
@@ -286,16 +404,22 @@ function tableChanges(
     }
     after.columns = columns;
   }
-  if (grid) grid = applyVisualTableLayout(grid, before, after, result?.columns);
+  if (grid) {
+    grid = applyVisualTableLayout(grid, before, after, result?.columns);
+    if (editGrid) grid = formatGrid(grid, result, args);
+    // The projected layout follows renamed/reordered columns. The sheet's
+    // own sourceSchema still identifies the untouched SQL snapshot.
+    after.sourceSchema = tableSourceSchema(visualTableResultColumns(grid, result?.columns));
+    if (data.table?.wrap === undefined && args.wrap === undefined) delete after.wrap;
+  }
   const table = tableSpecSchema.parse(
     grid ? storedVisualTableLayout(grid, after) : after,
   );
   return {
     table,
-    ...(grid && { visualTable: grid, visualTableEnabled: true }),
-    ...(args.tableFillHeight !== undefined && {
-      tableFillHeight: args.tableFillHeight,
-    }),
+    ...(grid && { visualTable: grid }),
+    ...(grid && (!data.visualTable || data.visualTableEnabled === false) && { visualTableEnabled: true }),
+    ...height,
   };
 }
 
@@ -304,7 +428,22 @@ export async function patchBoardTable(
   services: Pick<AgentToolServices, "result" | "rows">,
   input: unknown,
 ) {
-  const args = tablePatch.parse(input);
+  return editBoardTable(ops, services, tablePatch.parse(input));
+}
+
+export async function formatBoardTable(
+  ops: WorkspaceOperations,
+  services: Pick<AgentToolServices, "result" | "rows">,
+  input: unknown,
+) {
+  return editBoardTable(ops, services, tableFormat.parse(input));
+}
+
+async function editBoardTable(
+  ops: WorkspaceOperations,
+  services: Pick<AgentToolServices, "result" | "rows">,
+  args: Patch,
+) {
   const { id, nodeId, baseRevision, mutationId, ...changes } = args;
   if (!Object.keys(changes).length) throw invalid("Укажите изменения таблицы.");
   const scope = "board-table:" + id;
@@ -340,7 +479,7 @@ export async function patchBoardTable(
         ? await services.result(data.resultSetId)
         : undefined;
     const next = tableChanges(data, result, args, slide);
-    if (data.linkedTableId) {
+    if (data.linkedTableId && "table" in next) {
       patch.linkedView = {
         table: next.table,
         grid: data.visualTable && next.visualTable

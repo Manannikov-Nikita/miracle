@@ -60,6 +60,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("positions grid rows without a second transform under the board zoom", () => {
+  const { grid } = renderGrid({
+    columnDefs: [{ field: "a" }],
+    rowData: [{ a: "First" }, { a: "Second" }],
+    getRowHeight: () => 37,
+  });
+  const row = grid.querySelector<HTMLElement>('.ag-row[row-index="1"]')!;
+  expect(row.style.transform).toBe("");
+  expect(row.style.top).toBe("37px");
+});
+
 it("limits an existing canvas table to its displayed page while retaining the authored height", () => {
   const node = document.createElement("div");
   node.style.height = "420px";
@@ -488,6 +499,7 @@ it("releases the extra row buffer when a wrapped fit is cancelled", async () => 
 });
 
 it("reserves classic scrollbar space only on the axis that overflows", () => {
+  let scrollbar = 14;
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(
     function (this: HTMLElement) {
       return this.classList.contains("ag-scrollbar-probe") ? 100 : 0;
@@ -495,7 +507,7 @@ it("reserves classic scrollbar space only on the axis that overflows", () => {
   );
   vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(
     function (this: HTMLElement) {
-      return this.classList.contains("ag-scrollbar-probe") ? 86 : 0;
+      return this.classList.contains("ag-scrollbar-probe") ? 100 - scrollbar : 0;
     },
   );
   const { article } = renderGrid({
@@ -511,4 +523,11 @@ it("reserves classic scrollbar space only on the axis that overflows", () => {
     width: 356,
     height: 125,
   });
+  // A fixed-width system scrollbar can occupy fewer CSS pixels at 2x.
+  article.toggleAttribute("data-board-zoomed-in", true);
+  scrollbar = 7;
+  expect(measureBoardTableContent(article, 260, 400)?.height).toBe(132);
+  article.removeAttribute("data-board-zoomed-in");
+  scrollbar = 14;
+  expect(measureBoardTableContent(article, 260, 400)?.height).toBe(139);
 });

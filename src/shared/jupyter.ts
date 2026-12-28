@@ -48,6 +48,17 @@ export interface JupyterProfile extends Omit<JupyterConnectionInput, "token"> {
   hasToken: boolean;
 }
 
+export interface JupyterHostKeyPreview {
+  challengeId: string;
+  host: string;
+  lookupHost: string;
+  port: number;
+  keyType: string;
+  fingerprint: string;
+  /** Null only for a first connection, with no existing trusted key. */
+  previousFingerprint: string | null;
+}
+
 export interface JupyterKernelSpec {
   name: string;
   displayName: string;

@@ -11,6 +11,26 @@
   flex: 1;
   min-width: 0;
 }
+.connection-item.with-token-retry {
+  align-items: flex-start;
+}
+.modal form.jupyter-token-retry {
+  margin-top: 6px;
+  gap: 6px;
+}
+.jupyter-token-retry > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.jupyter-token-retry input {
+  flex: 1 1 180px;
+}
+.jupyter-token-retry .button {
+  flex: 1 0 auto;
+  white-space: normal;
+  min-height: 34px;
+}
 .connection-login-actions {
   display: flex;
   flex-wrap: wrap;

@@ -38,7 +38,9 @@ export function PresentationGridSettings({
           type="button"
           disabled={disabled}
           aria-label="Сетка слайда"
-          title={`Сетка слайда · ${grid?.visible ? "Скрыть" : "Показать"} (G / П)`}
+          title={`Сетка слайда · ${grid?.visible ? "Скрыть" : "Показать"} (G / П)${
+            grid?.snap === false ? " · Привязка выключена" : ""
+          }`}
           aria-keyshortcuts="G"
           data-visible={grid?.visible || undefined}
         >

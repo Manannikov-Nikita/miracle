@@ -3,7 +3,14 @@ function installMacTitlebar(titlebarStyles) {
   document.addEventListener("DOMContentLoaded", () => {
     const root = document.documentElement;
     const hasTabs = root.hasAttribute("data-miracle-macos");
-    if (hasTabs && getComputedStyle(root).getPropertyValue("--mac-toolbar-height")) return;
+    const css = getComputedStyle(root);
+    // Older clients can already have an inset tab strip but still let
+    // WKWebView bounce the whole workspace under the native buttons.
+    if (css.overscrollBehavior !== "none") {
+      root.style.overflow = "hidden";
+      root.style.overscrollBehavior = "none";
+    }
+    if (hasTabs && css.getPropertyValue("--mac-toolbar-height")) return;
     const style = document.createElement("style");
     style.textContent = hasTabs ? titlebarStyles : ".app-shell { padding-top: 42px; }";
     document.head.append(style);

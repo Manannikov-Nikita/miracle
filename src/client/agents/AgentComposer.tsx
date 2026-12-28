@@ -521,7 +521,7 @@ function ComposerControls({
                     {state.profiles.map((p) => (
                       <Menu.RadioItem key={p.id} value={p.id}>
                         <span className="agent-profile-option">
-                          <strong>{p.name}</strong>
+                          <strong title={p.name}>{p.name}</strong>
                           <small>
                             {p.provider === "codex"
                               ? "Codex CLI"
@@ -576,7 +576,7 @@ function ComposerControls({
       </form>
       {profile && !profile.trusted && Boolean(messages?.length) && (
         <p className="agent-composer-caption">
-          Проверьте команду запуска в{" "}
+          {profile.provider === "claude" ? "Подтвердите команду и настройки проекта в " : "Проверьте команду запуска в "}
           <button type="button" className="text-button" onClick={onSettings}>настройках агента</button>
         </p>
       )}

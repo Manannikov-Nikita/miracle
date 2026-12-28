@@ -3,6 +3,7 @@ import { claudeMcpOverrides, profileMcpSecrets } from "./mcp-launch.js";
 import { NativeBackgroundJobs } from "./background-work.js";
 import type { AgentAdapterOptions, AgentProcess } from "./adapter.js";
 import { randomUUID } from "node:crypto";
+import { claudeChatArgs } from "../../shared/agent-launch.js";
 import type { AgentSubagent } from "../../shared/agent-interactions.js";
 import type { AgentProviderImage } from "./images.js";
 import type { AgentContextUsage } from "../../shared/agent-context.js";
@@ -78,6 +79,11 @@ function updateRequestUsage(
     );
 }
 
+export function claudeHooksHint(allowClaudeHooks: boolean | undefined, detail: unknown) {
+  if (allowClaudeHooks === false && typeof detail === "string" && /disableAllHooks/i.test(detail))
+    return "Claude Code не смог запуститься с отключёнными хуками (disableAllHooks). Если доверяете хукам и плагинам, включите «Разрешить хуки Claude Code» в профиле агента.";
+}
+
 export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   const command = buildAgentCommand("claude", options.command, {
     model: options.model,
@@ -85,9 +91,12 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   });
   const args = [
     ...command.args,
-    ...(options.modelSettings?.economical ? ["--disallowedTools", "Agent,Task"] : []),
-    "--tools", options.workerMode ? "AskUserQuestion" : "Read,Glob,Grep,AskUserQuestion,WebSearch,WebFetch,TodoWrite",
-    "--setting-sources", "user", "--settings", JSON.stringify({disableAllHooks:true}),
+    ...claudeChatArgs(
+      options.allowClaudeHooks,
+      !!options.workerMode,
+      options.modelSettings?.economical,
+      options.workerMode || options.mcpSettings?.exclusive ? undefined : options.mcpSettings?.disabled,
+    ),
     ...claudeMcpOverrides(options.mcp.url, options.mcpSettings, !!options.workerMode),
     ...(options.resumeSessionId ? ["--resume", options.resumeSessionId] : []),
   ];
@@ -95,6 +104,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     ...childAgentEnvironment(process.env, command.env),
     MIRACLE_AGENT_MCP_TOKEN: options.mcp.token,
   };
+  options.assertClaudeProjectTrusted?.();
   const transport = new AgentTransport(command.executable, args, options.cwd, env);
   const secrets = [
     options.mcp.token,
@@ -194,6 +204,8 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     };
   });
   function providerError(text: string) {
+    const hint = claudeHooksHint(options.allowClaudeHooks, text);
+    if (hint) return agentError(hint);
     const unavailable =
       options.resumeSessionId &&
       /no (conversation|session) found|(?:session|conversation).*(?:not found|does not exist)/i.test(

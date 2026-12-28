@@ -204,7 +204,9 @@ export function boundedRowPreview<T extends object>(
   for (let c = columnOffset; c < maxColumn; c++) {
     const original = columns[c];
     const column = {
-      id: prefix(original.id, 128),
+      // An editable table key can be 200 code units. A shorter prefix could
+      // identify a different column when copied into a style or cell patch.
+      id: prefix(original.id, 200),
       name: prefix(original.name, 128),
       type: prefix(original.type, 128),
     };

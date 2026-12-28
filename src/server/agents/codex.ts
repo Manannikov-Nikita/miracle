@@ -1,3 +1,4 @@
+import { codexChatArgs } from "../../shared/agent-launch.js";
 import { mcpDecision, mcpElicitation } from "./mcp-elicitation.js";
 import { SubagentStarts } from "./subagent-start.js";
 import { codexMcpOverrides, profileMcpSecrets } from "./mcp-launch.js";
@@ -27,36 +28,7 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
   const args = [
     ...command.args,
     ...codexMcpOverrides(options.mcpSettings, !!options.workerMode),
-    ...(options.modelSettings?.economical
-      ? ["-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false"]
-      : []),
-    "-c",
-    'sandbox_mode="read-only"',
-    // Writers use the parent's profile policy. A forced "never" also rejects
-    // legitimate MCP confirmations before they can reach the chat.
-    ...(options.workerMode === "read" ? ["-c", 'approval_policy="never"'] : []),
-    ...(options.workerMode
-      ? [
-          "-c",
-          "features.shell_tool=false",
-          "-c",
-          "features.unified_exec=false",
-          "-c",
-          "features.multi_agent=false",
-          "-c",
-          "features.multi_agent_v2=false",
-          "-c",
-          'web_search="disabled"',
-        ]
-      : []),
-    "-c",
-    `mcp_servers.miracle.url=${JSON.stringify(options.mcp.url)}`,
-    "-c",
-    'mcp_servers.miracle.bearer_token_env_var="MIRACLE_AGENT_MCP_TOKEN"',
-    "-c",
-    "mcp_servers.miracle.enabled=true",
-    "-c",
-    "mcp_servers.miracle.required=true",
+    ...codexChatArgs(options.mcp.url, options.workerMode, options.modelSettings?.economical),
   ];
   const env = {
     ...childAgentEnvironment(process.env, command.env),

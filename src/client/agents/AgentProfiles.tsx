@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowLeft,
@@ -17,6 +17,14 @@ import type {
   AgentProvider,
 } from "../../shared/agents";
 import AgentMcpSettingsEditor from "./AgentMcpSettings";
+import { AgentLaunchFields, AgentLaunchPreview } from "./AgentLaunchFields";
+import { ClaudeProjectAccess, useClaudeProject } from "./ClaudeProjectAccess";
+import {
+  splitProfileCommand,
+  joinProfileCommand,
+  commandDraftError,
+  profileLaunchPreview,
+} from "./agent-profile-command";
 import AgentExecutablePicker from "./AgentExecutablePicker";
 import { api, json, type ApiRequestError } from "../api";
 import { ErrorBox } from "../components/UI";
@@ -121,6 +129,10 @@ export default function AgentProfiles({
               >
                 <div>
                   <strong>{profile.name}</strong>
+                  <code className="agent-profile-command">
+                    {profileLaunchPreview(profile.provider, profile.command)
+                      ?.profile ?? "Проверьте команду запуска"}
+                  </code>
                   <div className="agent-profile-meta">
                     <span>{providers[profile.provider]}</span>
                     {profile === current && (
@@ -129,7 +141,13 @@ export default function AgentProfiles({
                         {marker}
                       </span>
                     )}
-                    {!profile.trusted && <span>Нужна настройка</span>}
+                    {!profile.trusted && (
+                      <span>
+                        {profile.provider === "claude"
+                          ? "Нужно подтверждение"
+                          : "Нужна настройка"}
+                      </span>
+                    )}
                   </div>
                 </div>
                 <button
@@ -189,11 +207,22 @@ function ProfileEditor({
   const [provider, setProvider] = useState<AgentProvider>(
     initial?.provider ?? "codex",
   );
-  const [commands, setCommands] = useState({
-    codex: initial?.provider === "codex" ? initial.command : "codex",
-    claude: initial?.provider === "claude" ? initial.command : "claude",
-  });
-  const command = commands[provider];
+  const project = useClaudeProject(provider === "claude");
+  const [commands, setCommands] = useState(() => ({
+    codex: splitProfileCommand(
+      initial?.provider === "codex" ? initial.command : "codex",
+    ),
+    claude: splitProfileCommand(
+      initial?.provider === "claude" ? initial.command : "claude",
+    ),
+  }));
+  const draft = commands[provider];
+  const command = joinProfileCommand(draft);
+  const invalidCommand = !draft.launcher.trim() || !!commandDraftError(draft);
+  const hooksHintId = useId();
+  const [allowClaudeHooks, setAllowClaudeHooks] = useState(
+    initial?.allowClaudeHooks ?? true,
+  );
   const [mcpByProvider, setMcpByProvider] = useState<
     Record<AgentProvider, AgentMcpSettings>
   >({
@@ -209,8 +238,11 @@ function ProfileEditor({
   const mcp = mcpByProvider[provider];
   const [editingMcp, setEditingMcp] = useState(false);
   const setCommand = (value: string) =>
-    setCommands((prev) => ({ ...prev, [provider]: value }));
-  const [preview, setPreview] = useState("");
+    setCommands((prev) => ({
+      ...prev,
+      [provider]: splitProfileCommand(value),
+    }));
+  const [checkedVersion, setCheckedVersion] = useState("");
   const [error, setError] = useState("");
   const [executablePaths, setExecutablePaths] = useState<string[]>();
   const [pending, setPending] = useState<"save" | "check" | "delete" | null>(
@@ -224,37 +256,48 @@ function ProfileEditor({
   const cancelDelete = useRef<HTMLButtonElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!busy && (preview || error || executablePaths))
+    if (!busy && (checkedVersion || error || executablePaths))
       feedback.current?.scrollIntoView?.({ block: "nearest" });
-  }, [busy, preview, error, executablePaths]);
+  }, [busy, checkedVersion, error, executablePaths]);
   const id = saved?.id;
   const savedProfile = profiles.find((p) => p.id === id) ?? saved;
+  const hooksChanged =
+    provider === "claude" &&
+    allowClaudeHooks !== (savedProfile?.allowClaudeHooks ?? true);
   const mcpChanged =
     JSON.stringify(savedProfile?.mcpSettings ?? emptyMcp) !==
     JSON.stringify(mcp);
   const unchanged =
     savedProfile &&
     savedProfile.name === name &&
+    !hooksChanged &&
     !mcpChanged &&
     savedProfile.command === command;
-  const needsTrust = savedProfile && !savedProfile.trusted;
+  const needsTrust =
+    (savedProfile && !savedProfile.trusted) ||
+    (provider === "claude" && project.review?.trusted === false);
   const trustOnly = needsTrust && unchanged;
-  const canFinish = unchanged && savedProfile.trusted && pending !== "save";
+  const canFinish = unchanged && !needsTrust && pending !== "save";
   const title = saved ? `Изменить «${saved.name}»` : "Новый профиль";
   const run = async (
     kind: NonNullable<typeof pending>,
     action: () => Promise<void>,
   ) => {
-    if (busy) return;
+    if (busy || (kind !== "delete" && project.blocked)) return;
     onBusyChange?.(true);
     setPending(kind);
     setError("");
     setExecutablePaths(undefined);
-    if (kind !== "delete") setPreview("");
+    if (kind !== "delete") setCheckedVersion("");
     try {
       await action();
     } catch (e) {
-      setError((e as Error).message);
+      if (
+        provider === "claude" &&
+        (e as ApiRequestError).code === "AGENT_CLAUDE_PROJECT_CHANGED"
+      ) {
+        project.refresh(true);
+      } else setError((e as Error).message);
     } finally {
       setPending(null);
       onBusyChange?.(false);
@@ -264,11 +307,11 @@ function ProfileEditor({
     try {
       const validation = await api<{
         version: string;
-        commandPreview: string;
       }>(`/api/agent-profiles/${profileId}/validate`, { method: "POST" });
-      setPreview(`${validation.version}\n${validation.commandPreview}`);
+      setCheckedVersion(validation.version);
     } catch (e) {
       const failure = e as ApiRequestError;
+      if (failure.code === "AGENT_CLAUDE_PROJECT_CHANGED") throw failure;
       if (
         failure.code === "AGENT_EXECUTABLE_NOT_FOUND" &&
         failure.executablePaths
@@ -283,9 +326,14 @@ function ProfileEditor({
   };
   const save = () =>
     run("save", async () => {
+      const projectTrust =
+        provider === "claude"
+          ? { claudeProjectRevision: project.review!.revision }
+          : undefined;
       const profile = trustOnly
         ? await api<AgentProfile>(`/api/agent-profiles/${id}/trust`, {
             method: "POST",
+            ...(projectTrust && { body: json(projectTrust) }),
           })
         : await api<AgentProfile>(
             id ? `/api/agent-profiles/${id}` : "/api/agent-profiles",
@@ -295,14 +343,18 @@ function ProfileEditor({
                 name,
                 provider,
                 command,
+                ...(provider === "claude" && { allowClaudeHooks }),
+                ...projectTrust,
                 ...(mcpChanged && { mcpSettings: mcp }),
               }),
             },
           );
       // A failed check must not turn a saved profile back into a new draft.
       setSaved(profile);
+      if (projectTrust) project.confirm();
       setName(profile.name);
       setCommand(profile.command);
+      setAllowClaudeHooks(profile.allowClaudeHooks ?? true);
       setMcpByProvider((prev) => ({
         ...prev,
         [provider]: profile.mcpSettings ?? emptyMcp,
@@ -362,24 +414,24 @@ function ProfileEditor({
               ))}
             </div>
           )}
-          <label>
-            {saved
-              ? `Команда запуска · ${providers[provider]}`
-              : "Команда запуска"}
-            <textarea
-              ref={commandInput}
-              value={command}
-              maxLength={16384}
-              onChange={(e) => {
-                setCommand(e.target.value);
-                setExecutablePaths(undefined);
-                setPreview("");
-                setError("");
-              }}
-              rows={2}
-              spellCheck={false}
-            />
-          </label>
+          {provider === "claude" && <ClaudeProjectAccess {...project} />}
+          {savedProfile && !savedProfile.trusted && project.review?.trusted && provider === "claude" && (
+            <p className="agent-hint">
+              Один раз подтвердите команду и настройки хуков на этом компьютере.
+              До подтверждения Miracle не запускает Claude для этого профиля.
+            </p>
+          )}
+          <AgentLaunchFields
+            draft={draft}
+            provider={provider}
+            inputRef={commandInput}
+            onChange={(next) => {
+              setCommands((prev) => ({ ...prev, [provider]: next }));
+              setExecutablePaths(undefined);
+              setCheckedVersion("");
+              setError("");
+            }}
+          />
           {executablePaths && !editingMcp && (
             <div ref={feedback}>
               <AgentExecutablePicker
@@ -393,10 +445,43 @@ function ProfileEditor({
               />
             </div>
           )}
+          {provider === "claude" && (
+            <div className="agent-profile-hooks">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={allowClaudeHooks}
+                  aria-describedby={hooksHintId}
+                  onChange={(e) => {
+                    setAllowClaudeHooks(e.target.checked);
+                    setCheckedVersion("");
+                    setError("");
+                  }}
+                />
+                Разрешить хуки Claude Code
+              </label>
+              <p className="agent-hint" id={hooksHintId}>
+                {allowClaudeHooks
+                  ? "Хуки и плагины могут выполнять команды при загрузке моделей и во время работы агента и его помощников."
+                  : "Miracle передаст disableAllHooks. Плагины проверки команд могут не запуститься."}
+              </p>
+            </div>
+          )}
+          {!invalidCommand && (
+            <AgentLaunchPreview
+              command={command}
+              provider={provider}
+              allowClaudeHooks={allowClaudeHooks}
+              mcp={mcp}
+            />
+          )}
           <AgentMcpSettingsEditor
             key={provider}
             profileId={
-              savedProfile?.trusted && savedProfile.command === command
+              savedProfile?.trusted &&
+              !needsTrust &&
+              !project.blocked &&
+              savedProfile.command === command
                 ? id
                 : undefined
             }
@@ -405,18 +490,18 @@ function ProfileEditor({
             disabled={busy}
             review={!!needsTrust}
             defaultOpen={
-              openMcp || Boolean(needsTrust && savedProfile.mcpSettings)
+              openMcp || Boolean(needsTrust && savedProfile?.mcpSettings)
             }
             onEditingChange={setEditingMcp}
             onChange={(next) => {
               setMcpByProvider((prev) => ({ ...prev, [provider]: next }));
-              setPreview("");
+              setCheckedVersion("");
               setError("");
             }}
           />
           <p className="agent-hint">
             {needsTrust
-              ? "Проверьте команду и подключения MCP. Подтверждение разрешит их запуск на этом компьютере."
+              ? "Проверьте команду, параметры запуска и подключения MCP перед тем, как разрешить их запуск на этом компьютере."
               : "При проверке Miracle запускает локальный CLI с вашей учётной записью."}
             {saved &&
               !unchanged &&
@@ -428,20 +513,20 @@ function ProfileEditor({
             <ErrorBox>{error}</ErrorBox>
           </div>
         )}
-        {preview &&
+        {checkedVersion &&
           !busy &&
           savedProfile?.trusted &&
+          !needsTrust &&
+          !project.blocked &&
+          !hooksChanged &&
           savedProfile.command === command && (
             <div className="agent-profile-result" ref={feedback}>
               <p className="agent-profile-trusted" role="status">
                 <CheckCircle size={16} aria-hidden="true" />
                 Команда проверена
               </p>
-              <pre
-                className="agent-command-preview"
-                aria-label="Фактическая команда запуска"
-              >
-                {preview}
+              <pre className="agent-command-preview" aria-label="Версия CLI">
+                {checkedVersion}
               </pre>
             </div>
           )}
@@ -469,12 +554,17 @@ function ProfileEditor({
             <button
               type="button"
               className="button"
-              disabled={busy || editingMcp}
-              onClick={() => run("check", () => validate(savedProfile.id, false))}
+              disabled={busy || editingMcp || project.blocked}
+              onClick={() =>
+                run("check", () => validate(savedProfile.id, false))
+              }
             >
               {pending === "check" ? "Проверяем…" : "Проверить"}
             </button>
-            <Dialog.Close className="button primary" disabled={busy || editingMcp}>
+            <Dialog.Close
+              className="button primary"
+              disabled={busy || editingMcp}
+            >
               Готово
             </Dialog.Close>
           </>
@@ -482,17 +572,27 @@ function ProfileEditor({
           <button
             type="button"
             className="button primary"
-            disabled={busy || editingMcp || !name.trim() || !command.trim()}
+            disabled={
+              busy ||
+              editingMcp ||
+              !name.trim() ||
+              invalidCommand ||
+              project.blocked
+            }
             onClick={save}
           >
-            {trustOnly && <ShieldCheck size={16} aria-hidden="true" />}
+            {needsTrust && <ShieldCheck size={16} aria-hidden="true" />}
             {pending === "save"
               ? "Проверяем…"
               : trustOnly
                 ? "Доверять и проверить"
-                : id
-                  ? "Сохранить и проверить"
-                  : "Создать и проверить"}
+                : needsTrust && provider === "claude"
+                  ? id
+                    ? "Сохранить и доверять"
+                    : "Создать и доверять"
+                  : id
+                    ? "Сохранить и проверить"
+                    : "Создать и проверить"}
           </button>
         )}
       </div>

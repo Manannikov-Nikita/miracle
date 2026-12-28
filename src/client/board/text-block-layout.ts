@@ -258,13 +258,21 @@ export function fitTextBlock(
   const width = autoWidth ? Math.max(minimum, Math.ceil(bounds.width)) : node.width;
   const height = Math.min(maxHeight, 10000, Math.ceil(bounds.height));
   if (width === node.width && height === node.height) return node;
+  // Growing a rotated line must keep its local start anchored on the canvas.
+  let position = node.position;
+  if (center) {
+    position = { x: center.x - (width ?? 480) / 2, y: center.y - height / 2 };
+  } else if (node.data.rotation) {
+    const dx = ((width ?? 480) - (node.width ?? 480)) / 2;
+    const dy = (height - (node.height ?? 300)) / 2;
+    const shift = rotatePoint({ x: dx, y: dy }, { x: 0, y: 0 }, node.data.rotation);
+    position = { x: node.position.x + shift.x - dx, y: node.position.y + shift.y - dy };
+  }
   return {
     ...node,
     width,
     height,
-    position: center
-      ? { x: center.x - (width ?? 480) / 2, y: center.y - height / 2 }
-      : node.position,
+    position,
   };
 }
 

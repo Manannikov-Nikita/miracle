@@ -24,6 +24,22 @@ beforeAll(() => {
 afterEach(() => document.body.replaceChildren());
 afterAll(() => style.remove());
 
+it("keeps the tab close button's focus fill compact and rounded", () => {
+  document.body.innerHTML = `
+    <div class="column-heading">
+      <div class="query-tab active">
+        <button role="tab">Новая доска</button>
+        <button class="icon-button" data-close-tab>×</button>
+      </div>
+    </div>`;
+  const close = document.querySelector<HTMLButtonElement>("[data-close-tab]")!;
+  close.focus();
+  const button = getComputedStyle(close);
+  expect(button.boxShadow).toBe("var(--control-focus)");
+  expect(button.height).toBe("22px");
+  expect(button.borderRadius).toBe("8px");
+});
+
 it.each([
   "settings-search",
   "document-find",

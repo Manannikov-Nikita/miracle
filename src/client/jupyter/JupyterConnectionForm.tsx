@@ -214,7 +214,8 @@ export function JupyterConnectionForm({
         )}
         {!direct && <p className="muted connection-option-hint">
           SSH использует ключи и настройки OpenSSH на машине, где запущен
-          Miracle. Отпечаток хоста должен быть подтверждён в known_hosts.
+          Miracle. При первом подключении можно добавить ключ сервера в
+          known_hosts после сверки отпечатка с администратором.
         </p>}
       </fieldset>
       <div className="connection-form-footer">

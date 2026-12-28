@@ -24,7 +24,7 @@ const control = z.discriminatedUnion("type", [
 const require = createRequire(import.meta.url);
 const maxOutstanding = 256 * 1024;
 
-function loopback(address: string | undefined) {
+export function loopback(address: string | undefined) {
   const ip = address?.replace(/^::ffff:/, "") || "";
   return ip === "::1" || (isIP(ip) === 4 && ip.startsWith("127."));
 }

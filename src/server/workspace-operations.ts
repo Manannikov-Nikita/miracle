@@ -82,6 +82,9 @@ const newBoardItem = z.looseObject({ id: slideId });
 const patchDocumentNodes = z.object({
   document: z.object({ nodes: boardDocumentSchema.shape.nodes }),
 });
+// Geometry-only writes must also work on legacy snapshots that are no longer
+// valid inputs for new cards. The shared scale helpers clamp fonts and strokes.
+const spatialNodes = z.array(boardDocumentSchema.shape.nodes.element.omit({ data: true }));
 const queryDto = (r: any): QueryDocument => ({
   id: r.id,
   name: r.name,
@@ -877,41 +880,43 @@ export class WorkspaceOperations {
     },
     transform: (
       board: Board,
-    ) => Pick<BoardNode, "id" | "position" | "width" | "height">[],
+    ) =>
+      | Pick<BoardNode, "id" | "position" | "width" | "height">[]
+      | Pick<BoardDocument, "nodes" | "edges">,
   ) {
     const { id, baseRevision, mutationId } = request;
     return this.store.once(`board-spatial:${id}`, mutationId, request, () => {
+      this.store.documents?.refresh(id);
       const stored = this.boardRow(id);
       const storedDocument: BoardDocument = stored.document;
       const current = this.boardDto(stored);
       if (current.revision !== baseRevision)
-        throw problem(
-          409,
-          "Доска изменена. Прочитайте сцену заново",
-          "REVISION_CONFLICT",
-        );
+        throw problem(409, "Доска изменена. Прочитайте сцену заново", "REVISION_CONFLICT");
 
-      const geometry = new Map(
-        transform(current).map((node) => [node.id, node]),
-      );
-      const changed = new Map<string, BoardNode>();
-      // Apply geometry to the persisted nodes. A legacy document can still hold
-      // both snapshot references until an ordinary content save reconciles them.
-      const nodes = storedDocument.nodes.map((node) => {
-        const next = geometry.get(node.id);
-        if (
-          !next ||
-          (next.position.x === node.position.x &&
-            next.position.y === node.position.y &&
-            next.width === node.width &&
-            next.height === node.height)
-        )
-          return node;
-        const updated = { ...node, ...next };
-        changed.set(node.id, updated);
-        return updated;
-      });
-      if (!changed.size) return { id, revision: current.revision, changed: [] };
+      // Transform the persisted items, preserving legacy snapshot references.
+      // A spatial batch can also reorder layers or scale a group's loose ends.
+      const next = transform({ ...current, document: storedDocument });
+      let document: BoardDocument;
+      if (Array.isArray(next)) {
+        const geometry = new Map(next.map((node) => [node.id, node]));
+        document = {
+          ...storedDocument,
+          nodes: storedDocument.nodes.map((node) => {
+            const patch = geometry.get(node.id);
+            return patch ? { ...node, ...patch } : node;
+          }),
+        };
+      } else {
+        document = { ...storedDocument, nodes: next.nodes, edges: next.edges };
+      }
+      const { nodeIds, edgeIds } = boardChangedEntities(storedDocument, document);
+      if (!nodeIds.length && !edgeIds.length)
+        return { id, revision: current.revision, changed: [] };
+      const changed = new Set(nodeIds);
+      const changedNodes = document.nodes.filter((node) => changed.has(node.id));
+      const changedEdges = document.edges.filter((edge) => edgeIds.includes(edge.id));
+      spatialNodes.parse(changedNodes);
+      boardDocumentSchema.shape.edges.parse(changedEdges);
 
       // Moving a connected node changes its edge geometry even when the
       // persisted edge itself is unchanged.
@@ -928,15 +933,18 @@ export class WorkspaceOperations {
         })),
       );
       this.store.work.write(
-        [...changed.keys()].map((idOfNode) => ({
-          kind: "board-node",
-          boardId: id,
-          id: idOfNode,
-        })),
+        [
+          ...nodeIds.map((nodeId) => ({ kind: "board-node" as const, boardId: id, id: nodeId })),
+          ...edgeIds.map((edgeId) => ({ kind: "board-edge" as const, boardId: id, id: edgeId })),
+        ],
+        changedEdges.flatMap((edge) =>
+          [edge.source, edge.target].flatMap((nodeId) =>
+            nodeId ? [{ kind: "board-node" as const, boardId: id, id: nodeId }] : [],
+          ),
+        ),
       );
-      const document = { ...storedDocument, nodes };
       checkBoardSize(document);
-      // Geometry never changes result/image references, links or metadata.
+      // Spatial operations never change result or image references.
       const row = this.db.query(
         "UPDATE boards SET document=?2,revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND revision=?3 RETURNING *",
         [id, document, current.revision],
@@ -947,7 +955,8 @@ export class WorkspaceOperations {
       return {
         id,
         revision: board.revision,
-        changed: [...changed.values()].map((node) => ({
+        ...(edgeIds.length && { changedEdgeIds: edgeIds }),
+        changed: changedNodes.map((node) => ({
           id: node.id,
           ...(node.slideId === undefined ? {} : { slideId: node.slideId }),
           position: node.position,
@@ -1066,6 +1075,14 @@ export class WorkspaceOperations {
             if (!node) throw new BoardPatchTargetError(index, "node");
             const patch = field("patch", nodePatchSchema);
             const data = { ...node.data, ...patch.data };
+            // Omitting color preserves it. An explicit null restores the default sticky fill.
+            if (patch.data?.color === null) delete data.color;
+            if (
+              patch.data &&
+              node.data?.kind === "text" &&
+              data.kind !== "text" &&
+              !Object.hasOwn(patch.data, "rotation")
+            ) delete data.rotation;
             if (
               patch.data &&
               !Object.hasOwn(patch.data, "textRuns") &&

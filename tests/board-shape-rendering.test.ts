@@ -492,6 +492,23 @@ describe("shape artifact rendering", () => {
     expect(host.querySelector(".shape-transform-frame")).toBeNull();
   });
 
+  it.each([false, true])("shows a turn control only for editable selected text on presentation=%s", async (presentation) => {
+    await render({ type: "rectangle" }, { selected: true, presentation });
+    const data = { kind: "text" as const, title: "", text: "Текст" };
+    await act(async () => change(data));
+    const handle = () => host.querySelector('[aria-label="Повернуть текст"]');
+    expect(handle()?.querySelector("svg")).toBeTruthy();
+    expect(host.querySelector(".board-resize-handle")).toBeTruthy();
+    await act(async () => change({ ...data, rotation: 90 }));
+    expect(host.querySelector<HTMLElement>(".board-artifact-text")!.style.transform).toBe("rotate(90deg)");
+    expect(host.querySelector(".board-resize-handle")).toBeNull();
+    expect(host.querySelectorAll(".shape-transform-resize")).toHaveLength(8);
+    expect(handle()).toBeTruthy();
+    await act(async () => setEditable(false));
+    expect(handle()).toBeNull();
+    expect(host.querySelector(".shape-transform-controls")).toBeNull();
+  });
+
   it.each(["chart", "table"] as const)(
     "does not apply shape rotation to a %s block",
     async (view) => {

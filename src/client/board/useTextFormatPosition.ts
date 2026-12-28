@@ -27,7 +27,7 @@ export function useTextFormatPosition(
         box.bottom > bounds.top && box.top < bounds.bottom;
       layer.style.visibility = visible ? "" : "hidden";
       if (!visible) return;
-      const badge = shape ? card.querySelector(".shape-rotation-handle")?.getBoundingClientRect() : undefined;
+      const badge = card.querySelector(".shape-rotation-handle, .text-rotation-handle")?.getBoundingClientRect();
       placeFormatBar(bar, bounds, box, { badge });
     };
 

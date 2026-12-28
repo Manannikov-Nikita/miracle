@@ -7,9 +7,10 @@ import {
 } from "../../shared/presentation";
 import type { BoardNode, PresentationGrid } from "../../shared/types";
 
-// Slides created without a grid never had snapping enabled.
+// Initialize a missing grid only when the user shows or configures it.
+// Keep an explicit snap preference independent of subsequent visibility changes.
 export function slideGridSettings(grid?: PresentationGrid): PresentationGrid {
-  return grid ?? { ...DEFAULT_PRESENTATION_GRID, snap: false };
+  return grid ?? { ...DEFAULT_PRESENTATION_GRID };
 }
 
 export function placePresentationNodes(

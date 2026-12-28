@@ -25,6 +25,7 @@ import {
   type VisualTableScalar,
 } from "../shared/visual-table.js";
 import { formatVisualTableCell } from "../shared/visual-table-cells.js";
+import { createTableFormatLookup } from "../shared/visual-table-format.js";
 import type { AgentToolServices } from "./agents/manager.js";
 import { boundedRowPreview } from "./agents/result-preview.js";
 import { checkTableSourceMetadata } from "./custom-chart-data.js";
@@ -37,7 +38,7 @@ interface PreviewInput {
   nodeId: string;
   revision: number;
   slide?: boolean;
-  format: "rows" | "display" | "schema";
+  format: "rows" | "display" | "styles" | "schema";
   offset: number;
   limit: number;
   columnOffset: number;
@@ -90,13 +91,14 @@ async function visualRows(
   source: EvaluateVisualTableInput["source"],
   args: PreviewInput,
   reshape: boolean,
+  nested: boolean,
   slot: TableSlot,
 ) {
   const { evaluateVisualTable, evaluateVisualTableSnapshot } = await import("./visual-table.js");
-  if (reshape && !args.validateAll) {
-    // Pivot and melt need every row. Do not rebuild DuckDB for each page.
-    const { rows } = await evaluateVisualTableSnapshot({ table, source, slot });
-    return { rows, total: rows.length, rowIds: [] };
+  if ((reshape || nested) && !args.validateAll) {
+    // A subtotal can be outside the page. Only nesting retains source IDs.
+    const { rows, rowIds } = await evaluateVisualTableSnapshot({ table, source, slot, includeRowIds: nested });
+    return { rows, total: rows.length, rowIds };
   }
   // DuckDB sorts, filters and evaluates all formulas before paging. Pivot
   // and melt need every input row, using the same limits as the UI snapshot.
@@ -188,7 +190,10 @@ export async function previewTableData(
       ? selectedTableLayout(columns, data.table, data.visibleColumns)
       : data.table;
   const reshape = Boolean(layout?.pivot || layout?.reshape);
-  const allRows = reshape || Boolean(layout?.sort || layout?.filters?.length);
+  if (format === "styles" && reshape)
+    throw problem(422, "После преобразования таблицы у ячеек нет исходных ID.", "BOARD_TABLE_INVALID");
+  const nested = !args.validateAll && !reshape && !!layout?.nesting;
+  const allRows = reshape || nested || Boolean(layout?.sort || layout?.filters?.length);
   return withTableSlot(undefined, async (slot) => {
     let rows: Cell[][] = [];
     let rowIds: string[] | undefined;
@@ -218,13 +223,26 @@ export async function previewTableData(
         snapshot && { result: snapshot, rows },
         args,
         reshape,
+        nested,
         slot,
       ));
-    const table = prepareTableData(columns, rows, layout, data.visibleColumns);
+    const table = prepareTableData(
+      columns, rows, layout, data.visibleColumns, true, !!snapshot && !grid && allRows && !reshape,
+    );
     if (allRows) total = table.rows.length;
     const selected = allRows
       ? table.rows.slice(offset, offset + limit)
       : table.rows;
+    if (rowIds && allRows) rowIds = rowIds.slice(offset, offset + limit);
+    if (snapshot && !grid && !reshape)
+      rowIds = selected.map((_, i) => `${snapshot.id}:${table.sourceRowIndexes?.[offset + i] ?? offset + i}`);
+    const parentOffsets = nested ? selected.map((): number | null => null) : undefined;
+    if (parentOffsets) {
+      for (const { root, children } of table.rowGroups ?? [])
+        for (const child of children)
+          if (child >= offset && child < offset + selected.length)
+            parentOffsets[child - offset] = root;
+    }
     // Board SQL cards without an explicit visual sheet still use the editable
     // grid's numeric and boolean formatting. Slides retain snapshot formatting.
     const displayGrid =
@@ -244,8 +262,11 @@ export async function previewTableData(
     const displayColumns = new Map(
       displayGrid?.columns.map((column) => [column.id, column]),
     );
-    const values =
-      format === "display"
+    const styles = format === "styles" && createTableFormatLookup(grid?.formatting);
+    const values = styles
+      ? selected.map((_, i) => table.columns.map(({ id: columnId }) =>
+          styles({ kind: "cell", columnId, rowId: rowIds![i] })))
+      : format === "display"
         ? selected.map((row) =>
             row.map((cell, index) => {
               const column = table.columns[index];
@@ -265,12 +286,15 @@ export async function previewTableData(
             }),
           )
         : selected;
-    return boundedRowPreview(
+    // Keep headers in the same bounded horizontal projection as the body.
+    // The temporary header precedes offset, so nextOffset still counts data rows.
+    const page = boundedRowPreview(
       {
         id,
         nodeId,
         revision,
         format,
+        ...(parentOffsets && { parentOffsets }),
         ...(rowIds &&
           !reshape &&
           Buffer.byteLength(JSON.stringify(rowIds)) <= 1024 && { rowIds }),
@@ -286,9 +310,16 @@ export async function previewTableData(
           : { schemaLength: sourceSchema.length }),
       },
       table.columns,
-      values,
+      styles
+        ? [table.columns.map(({ id: columnId }) => styles({ kind: "headerCell", columnId })), ...values]
+        : values,
       total,
-      { ...args, mode: "preview" },
+      { ...args, offset: styles ? offset - 1 : offset, mode: "preview" },
     );
+    if (!styles) return page;
+    const [header, ...body] = page.rows;
+    for (const cell of page.truncatedCells)
+      if (cell[0] === offset - 1) cell[0] = -1;
+    return { ...page, offset, header, rows: body };
   });
 }

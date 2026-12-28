@@ -1,5 +1,8 @@
 /* The traffic lights occupy the left 88px of the first row in a macOS project. */
 :root[data-miracle-macos] {
+  /* The tabs are inside WKWebView, while the native buttons stay fixed. */
+  overflow: hidden;
+  overscroll-behavior: none;
   --mac-title-height: 42px;
   --mac-toolbar-height: 46px;
   --mac-controls-inset: calc(88px - var(--activity-bar-width));

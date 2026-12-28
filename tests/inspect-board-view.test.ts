@@ -157,6 +157,21 @@ it("reports text geometry and only visible axis labels, with the wire limits", (
   ]);
 });
 
+it("measures sticky text against the scrollable note even when the inner text grows", () => {
+  document.body.innerHTML = canvas(
+    node(
+      "note",
+      '<div class="board-note-text"><div class="board-text-content"><div class="board-text-value">private copy</div></div></div>',
+    ),
+  );
+  dimensions(".board-note-text", { clientHeight: 40 });
+  dimensions(".board-text-content", { clientHeight: 80 });
+  dimensions(".board-text-value", { scrollHeight: 80 });
+  expect(inspectBoardView("one", ["note"], [board])).toMatchObject([
+    { nodeId: "note", observed: true, textOverflow: true },
+  ]);
+});
+
 it("distinguishes virtual AG Grid headers from column count and samples only reliable colors", () => {
   document.body.innerHTML = canvas(
     node(

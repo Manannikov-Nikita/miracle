@@ -107,6 +107,10 @@ export function miracleToolSummary(
       return { summary: "Блоки скопированы" };
     case "board_table_patch":
       return { summary: "Таблица обновлена" };
+    case "board_table_format":
+      return { summary: "Оформление таблицы обновлено" };
+    case "presentation_template":
+      return { summary: result?.slideId ? "Слайд вставлен" : result?.isTemplate ? "Шаблон создан" : "Презентация создана" };
     case "search_tools":
       return { summary: "Подобраны инструменты" };
     case "list_project_files":
@@ -184,6 +188,8 @@ export function miracleToolSummary(
       return { summary: "Контекст проекта получен" };
     case "get_color_palette":
       return { summary: "Получены палитры и сохранённые цвета" };
+    case "get_text_styles":
+      return { summary: "Получены стили текста" };
     case "table_guide":
     case "presentation_guide":
     case "chart_guide":
