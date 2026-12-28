@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -431,6 +432,43 @@ describe("board trackpad scrolling", () => {
     await act(async () => observer.notify(body, true));
     expect(body.querySelector(".board-chart")).not.toBeNull();
   });
+  const noop = () => {};
+  const editableActions = {
+    boardId: "board",
+    editable: true,
+    update: noop,
+    remove: noop,
+    openSource: noop,
+    inspect: noop,
+    metadata: noop,
+    resizeStart: noop,
+    resize: noop,
+  };
+  it("reveals note actions without compositing an opacity animation over the text", async () => {
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = readFileSync("src/client/board/board.css", "utf8");
+    try {
+      const note = { kind: "note", title: "Test", text: "Observation" } as const;
+      const renderNote = (selected: boolean) =>
+        render(note, "board", [], selected, { actions: editableActions });
+      await renderNote(false);
+      const actions = host.querySelector<HTMLElement>(".board-node-toolbar")!;
+      const button = actions.querySelector("button")!;
+      // jsdom caches :focus-within until the next DOM mutation.
+      await act(async () => button.focus());
+      expect(document.activeElement).toBe(button);
+      expect(getComputedStyle(actions).transition).toBe("none");
+      expect(getComputedStyle(actions).opacity).toBe("1");
+      await act(async () => button.blur());
+      await renderNote(true);
+      expect(getComputedStyle(actions).opacity).toBe("1");
+      await renderNote(false);
+      expect(getComputedStyle(actions).opacity).toBe("0");
+      expect(getComputedStyle(actions).transition).toBe("none");
+    } finally {
+      style.remove();
+    }
+  });
   it("preserves the note input while deferring its font measurement until the first visit", async () => {
     const observer = installVisibilityObserver();
     const note = { kind: "note", title: "Test", text: "Observation" } as const;
@@ -526,19 +564,7 @@ describe("board trackpad scrolling", () => {
   it("uses the rendered table for its resize limits and bottom-border height fit", async () => {
     const fitTableHeight = vi.fn();
     const resizeStart = vi.fn();
-    const noop = () => {};
-    const actions = {
-      boardId: "board",
-      editable: true,
-      update: noop,
-      remove: noop,
-      openSource: noop,
-      inspect: noop,
-      metadata: noop,
-      resizeStart,
-      resize: noop,
-      fitTableHeight,
-    };
+    const actions = { ...editableActions, resizeStart, fitTableHeight };
     await render(
       { ...chart, view: "table" },
       "board",
@@ -727,6 +753,37 @@ describe("board trackpad scrolling", () => {
     expect(viewport.classList.contains("board-camera-moving")).toBe(true);
     await vi.waitFor(() => expect(viewport.classList.contains("board-camera-moving")).toBe(false));
     expect(flow.getViewport().y).toBeLessThan(0);
+  });
+
+  it("uses a high-resolution grid for enlarged macOS board cards without replacing the table", async () => {
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = ["board", "sql-table"]
+      .map((file) => readFileSync(`src/client/board/${file}.css`, "utf8"))
+      .join("\n");
+    const root = document.documentElement;
+    try {
+      await render({ ...chart, view: "table" }, "board", [], true, { zoom: 2 });
+      const grid = host.querySelector<HTMLElement>(".ag-root-wrapper")!;
+      const viewport = host.querySelector<HTMLElement>(".react-flow__viewport")!;
+      viewport.classList.add("board-camera-moving");
+      expect(getComputedStyle(viewport).willChange).toBe("transform");
+      expect(getComputedStyle(grid).transform).not.toBe("scale(0.5)");
+      root.dataset.miracleMacos = "Test";
+      expect(getComputedStyle(viewport).willChange).not.toBe("transform");
+      viewport.classList.remove("board-camera-moving");
+      expect(getComputedStyle(grid).transform).toBe("scale(0.5)");
+      for (const zoom of [1, 1.5]) {
+        await act(async () => { await flow.setViewport({ x: 0, y: 0, zoom }); });
+        // XYFlow defers onMoveEnd while a wheel gesture may still continue.
+        await vi.waitFor(() =>
+          expect(getComputedStyle(grid).transform).toBe(zoom > 1 ? "scale(0.5)" : "none"),
+        );
+        expect(host.querySelector(".ag-root-wrapper")).toBe(grid);
+      }
+    } finally {
+      delete root.dataset.miracleMacos;
+      style.remove();
+    }
   });
 
   it("allows trackpad pinch zoom over a chart", async () => {

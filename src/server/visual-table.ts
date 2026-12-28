@@ -42,6 +42,8 @@ import {
 
 export interface EvaluateVisualTableInput {
   table: VisualTableSpec;
+  /** Full-sheet consumers that need row identity after filtering and sorting. */
+  includeRowIds?: boolean;
   slot?: TableSlot;
   source?: { result: ResultSet; rows: Cell[][] };
   offset?: number;
@@ -872,7 +874,7 @@ function validateResultTypes(
   );
 }
 
-type Snapshot = { rows: Cell[][] };
+type Snapshot = { rows: Cell[][]; rowIds?: string[] };
 
 function snapshotTooLarge() {
   return Object.assign(
@@ -890,14 +892,17 @@ async function readSnapshot(
   plan: ReturnType<typeof compile>,
   columns: VisualTableColumn[],
   checkActive: () => void,
+  includeRowIds = false,
 ): Promise<Snapshot> {
   const rows: Cell[][] = [];
-  let bytes = Buffer.byteLength('{"rows":[]}');
+  const rowIds = includeRowIds ? [] as string[] : undefined;
+  let bytes = Buffer.byteLength(JSON.stringify({ rows, rowIds }));
   const result = await connection.stream(plan.sql, plan.parameters);
   try {
     validateResultTypes(result, columns, plan.nullColumns);
     for await (const chunk of result) {
       checkActive();
+      const ids = rowIds && chunk.getColumnVector(0);
       const vectors = columns.map((_, index) =>
         chunk.getColumnVector(index + 1),
       );
@@ -906,6 +911,11 @@ async function readSnapshot(
           outputScalar(vector.getItem(i), columns[index].name),
         );
         bytes += Buffer.byteLength(JSON.stringify(row)) + (rows.length ? 1 : 0);
+        if (rowIds && ids) {
+          const id = String(ids.getItem(i));
+          bytes += Buffer.byteLength(JSON.stringify(id)) + (rows.length ? 1 : 0);
+          rowIds.push(id);
+        }
         if (
           bytes > limits.sourceBytes ||
           (rows.length + 1) * columns.length > limits.sourceCells
@@ -916,7 +926,7 @@ async function readSnapshot(
       await yieldImmediate();
     }
     checkActive();
-    return { rows };
+    return rowIds ? { rows, rowIds } : { rows };
   } finally {
     result.closeSync();
   }
@@ -1167,7 +1177,7 @@ async function executeVisualTable(
       }
       checkActive();
       if (snapshot)
-        return await readSnapshot(connection, plan, table.columns, checkActive);
+        return await readSnapshot(connection, plan, table.columns, checkActive, input.includeRowIds);
       summaryReader = await connection.runAndReadAll(
         plan.summarySql,
         plan.parameters,

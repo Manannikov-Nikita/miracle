@@ -1,4 +1,5 @@
 import type { TableSpec } from "../shared/tableTypes";
+import type { JupyterProfile } from "../shared/jupyter";
 import type { SharedSettingsState } from "../shared/shared-settings";
 import { setProjectSettings } from "./project-settings";
 import { resultBlockType } from "../shared/result-block";
@@ -8,11 +9,18 @@ let csrf = "";
 export function setCsrfToken(token: string) {
   csrf = token;
 }
+export type JupyterHostKeyAttempt = { attemptId: string; fingerprint: string | null };
+export type JupyterTokenRetry = { revision: string; profile: JupyterProfile };
+export function isSshFingerprint(value: unknown): value is string {
+  return typeof value === "string" && /^SHA256:[A-Za-z0-9+/]{43}$/.test(value);
+}
 export class ApiRequestError extends Error {
   status: number;
   code?: string;
   details?: string;
   executablePaths?: string[];
+  hostKey?: JupyterHostKeyAttempt;
+  tokenRetry?: JupyterTokenRetry;
   constructor(
     message: string,
     status: number,
@@ -145,6 +153,8 @@ function responseError(
     code?: string;
     details?: unknown;
     executablePaths?: unknown;
+    hostKey?: unknown;
+    tokenRetry?: unknown;
   } | null | undefined,
   fallback: string,
 ): ApiRequestError {
@@ -156,6 +166,32 @@ function responseError(
     data?.code,
     typeof data?.details === "string" ? data.details : undefined,
   );
+  if (
+    response.status === 422 &&
+    data?.code === "JUPYTER_API_ACCESS_DENIED" &&
+    data.tokenRetry && typeof data.tokenRetry === "object"
+  ) {
+    const { revision, profile } = data.tokenRetry as Partial<JupyterTokenRetry>;
+    if (
+      typeof revision === "string" && /^[a-f0-9]{64}$/.test(revision) &&
+      profile && typeof profile === "object" && !("token" in profile)
+    )
+      error.tokenRetry = { revision, profile };
+  }
+  if (
+    response.status === 422 &&
+    data?.hostKey &&
+    typeof data.hostKey === "object"
+  ) {
+    const { attemptId, fingerprint } =
+      data.hostKey as Partial<JupyterHostKeyAttempt>;
+    if (
+      typeof attemptId === "string" && attemptId.trim() &&
+      ((data.code === "JUPYTER_SSH_HOST_KEY_UNKNOWN" && fingerprint === null) ||
+        (data.code === "JUPYTER_SSH_HOST_KEY_CHANGED" && isSshFingerprint(fingerprint)))
+    )
+      error.hostKey = { attemptId, fingerprint };
+  }
   if (
     data?.code === "AGENT_EXECUTABLE_NOT_FOUND" &&
     Array.isArray(data.executablePaths)

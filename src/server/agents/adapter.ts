@@ -55,6 +55,8 @@ export interface AgentAdapterOptions {
   modelSettings?: AgentModelSettings;
   model?: string;
   reasoningEffort?: string;
+  allowClaudeHooks?: boolean;
+  assertClaudeProjectTrusted?: () => void;
   mcp: { url: string; token: string };
   mcpSettings?: AgentMcpSettings;
   onEvent: (event: AdapterEvent) => void;
@@ -85,8 +87,15 @@ export async function validateAgentCommand(
   command: string,
   cwd: string,
   mcpSettings?: AgentMcpSettings,
+  assertClaudeProjectTrusted?: () => void,
 ): Promise<{ version: string; commandPreview: string; executable: string }> {
-  const result = await checkAgentCommand(provider, command, cwd);
+  const result = await checkAgentCommand(
+    provider,
+    command,
+    cwd,
+    undefined,
+    assertClaudeProjectTrusted,
+  );
   await resolveProfileMcp(provider, command, cwd, mcpSettings);
   return result;
 }
@@ -99,6 +108,7 @@ export function startAgentTurn(options: AgentAdapterOptions): AgentProcess {
       options.command,
       options.cwd,
       controller.signal,
+      options.assertClaudeProjectTrusted,
     );
     if (controller.signal.aborted)
       throw agentError("Agent turn stopped", "AGENT_CANCELLED");
@@ -125,6 +135,8 @@ export function startAgentTurn(options: AgentAdapterOptions): AgentProcess {
             options.command,
             options.cwd,
             controller.signal,
+            options.allowClaudeHooks,
+            options.assertClaudeProjectTrusted,
           ),
           options.modelSettings,
         );

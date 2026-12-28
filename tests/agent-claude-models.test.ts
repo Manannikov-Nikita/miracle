@@ -7,8 +7,8 @@ import {
   resolveClaudeModelSettings,
 } from "../src/server/agents/claude-models";
 import { buildAgentCommand } from "../src/server/agents/command";
-import { startClaudeTurn } from "../src/server/agents/claude";
-import { startAgentTurn } from "../src/server/agents/adapter";
+import { claudeHooksHint, startClaudeTurn } from "../src/server/agents/claude";
+import { startAgentTurn, validateAgentCommand } from "../src/server/agents/adapter";
 
 const directories: string[] = [];
 const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
@@ -30,9 +30,14 @@ function fixture(scenario = "normal", flags = "") {
       console.log('--input-format --output-format --include-partial-messages --permission-prompt-tool --mcp-config --resume');
       process.exit(0);
     }
+    const needsHooks = ${JSON.stringify(scenario)} === 'requires-hooks';
+    if (needsHooks && process.argv.some(arg => arg.includes('disableAllHooks'))) {
+      console.error('private@example.test do-not-return: disableAllHooks несовместим с проверкой команд');
+      process.exit(1);
+    }
     createInterface({input:process.stdin}).on('line', line => {
       const request = JSON.parse(line); log({request});
-      if (${JSON.stringify(scenario)} === 'turn' && request.type === 'user') {
+      if ((needsHooks || ${JSON.stringify(scenario)} === 'turn') && request.type === 'user') {
         console.log(JSON.stringify({type:'system',subtype:'init',session_id:'resumed-session',claude_code_version:'2.1.257'}));
         console.log(JSON.stringify({type:'result',subtype:'success',session_id:'resumed-session',result:'fixture done'}));
         return;
@@ -95,7 +100,8 @@ describe("Claude model catalog", () => {
     expect(entries[0].args).toContain("--strict-mcp-config");
     expect(entries[0].args).toContain("--no-session-persistence");
     expect(entries[0].args).not.toContain("--permission-prompt-tool");
-    expect(entries[0].args).toContain('{"disableAllHooks":true}');
+    expect(entries[0].args).not.toContain("--settings");
+    expect(entries[0].args[entries[0].args.indexOf("--setting-sources") + 1]).toBe("user,project,local");
   });
 
   it("reports explicit profile defaults without guessing an unadvertised effort", async () => {
@@ -176,6 +182,113 @@ describe("Claude model catalog", () => {
 });
 
 describe("Claude per-turn flags", () => {
+  it("rechecks trust between --version and --help during profile validation", async () => {
+    const f = fixture();
+    let checks = 0;
+    await expect(validateAgentCommand("claude", f.command, f.cwd, undefined, () => {
+      if (++checks === 2) throw new Error("project changed");
+    })).rejects.toThrow("project changed");
+    expect(JSON.parse(readFileSync(f.trace, "utf8")).args).toContain("--version");
+  });
+
+  it.each([1, 2, 3, 4])("stops immediately before untrusted CLI launch %s", async (stopAt) => {
+    const f = fixture("turn");
+    let checks = 0;
+    const turn = startAgentTurn({
+      provider: "claude",
+      command: f.command,
+      cwd: f.cwd,
+      prompt: "Synthetic fixture turn",
+      modelSettings: { model: "sonnet" },
+      mcp: { url: "http://127.0.0.1/fixture-mcp", token: "fixture-token" },
+      assertClaudeProjectTrusted() {
+        if (++checks === stopAt) throw new Error("project changed");
+      },
+      onEvent() {},
+    });
+    await expect(turn.completion).rejects.toThrow("project changed");
+    expect(checks).toBe(stopAt);
+    if (stopAt === 1) {
+      expect(() => readFileSync(f.trace)).toThrow(/ENOENT/);
+      return;
+    }
+    const launches = readFileSync(f.trace, "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line).args)
+      .filter(Boolean);
+    expect(launches).toHaveLength(stopAt - 1);
+    expect(launches[0]).toContain("--version");
+    if (stopAt > 2) expect(launches[1]).toContain("--help");
+    if (stopAt > 3) expect(launches[2]).toContain("--no-session-persistence");
+  });
+
+  it("only suggests enabling hooks when Miracle explicitly disabled them", () => {
+    const error = "disableAllHooks несовместим с проверкой команд";
+    expect(claudeHooksHint(undefined, error)).toBeUndefined();
+    expect(claudeHooksHint(true, error)).toBeUndefined();
+    expect(claudeHooksHint(false, error)).toContain("«Разрешить хуки Claude Code»");
+  });
+
+  it("explains an explicit hooks opt-out conflict without exposing stderr or retrying the catalog or chat", async () => {
+    const f = fixture("requires-hooks");
+    const failure = {
+      message: expect.stringContaining("«Разрешить хуки Claude Code»"),
+    };
+    const catalog = discoverClaudeModels(f.command, f.cwd, undefined, false);
+    await expect(catalog).rejects.toMatchObject({
+      ...failure,
+      code: "AGENT_MODEL_CATALOG_UNAVAILABLE",
+    });
+    await expect(catalog).rejects.not.toThrow(/private@example|do-not-return/);
+    const turn = startClaudeTurn({
+      provider: "claude",
+      command: f.command,
+      cwd: f.cwd,
+      prompt: "Synthetic fixture turn",
+      allowClaudeHooks: false,
+      mcp: { url: "http://127.0.0.1/fixture-mcp", token: "fixture-token" },
+      onEvent() {},
+    });
+    await expect(turn.completion).rejects.toMatchObject(failure);
+    await expect(turn.completion).rejects.not.toThrow(/private@example|do-not-return/);
+    const entries = readFileSync(f.trace, "utf8").trim().split("\n");
+    expect(entries).toHaveLength(2);
+    for (const entry of entries) {
+      expect(JSON.parse(entry).args).toContain('{"disableAllHooks":true}');
+    }
+  });
+
+  it.each([undefined, true])("inherits user and trusted project hooks for the catalog and chat (allowClaudeHooks=%s)", async (allowClaudeHooks) => {
+    const f = fixture("requires-hooks");
+    const turn = startAgentTurn({
+      provider: "claude",
+      command: f.command,
+      cwd: f.cwd,
+      prompt: "Synthetic fixture turn",
+      allowClaudeHooks,
+      modelSettings: { model: "sonnet", economical: true },
+      mcp: { url: "http://127.0.0.1/fixture-mcp", token: "fixture-token" },
+      onEvent() {},
+    });
+    await expect(turn.completion).resolves.toEqual({ sessionId: "resumed-session" });
+    const launches: string[][] = readFileSync(f.trace, "utf8")
+      .trim().split("\n")
+      .map((line) => JSON.parse(line).args)
+      .filter((args) => args?.includes("--mcp-config"));
+    expect(launches).toHaveLength(2);
+    for (const args of launches) {
+      expect(args).not.toContain("--settings");
+      expect(args.filter((arg) => arg === "--setting-sources")).toHaveLength(1);
+      expect(args[args.indexOf("--setting-sources") + 1]).toBe("user,project,local");
+    }
+    const [catalog, chat] = launches;
+    expect(catalog).toContain("--strict-mcp-config");
+    expect(catalog).toContain("--no-session-persistence");
+    expect(catalog[catalog.indexOf("--mcp-config") + 1]).toBe('{"mcpServers":{}}');
+    expect(chat[chat.indexOf("--model") + 1]).toBe("sonnet");
+    expect(chat[chat.indexOf("--disallowedTools") + 1]).toBe("Agent,Task");
+    expect(chat[chat.indexOf("--tools") + 1]).toBe("Read,Glob,Grep,AskUserQuestion,WebSearch,WebFetch,TodoWrite");
+  });
+
   it("runs reset-to-profile settings without requiring catalog support or replacing custom settings", async () => {
     const f = fixture(
       "turn",

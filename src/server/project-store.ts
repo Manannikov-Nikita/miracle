@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
@@ -10,6 +10,7 @@ import type { Database } from "./db.js";
 import type { BoardDocument, QuerySource } from "../shared/types.js";
 import type { SecretBox } from "./secrets.js";
 import { dateRangeSchema } from "./validation.js";
+import { readClaudeProject } from "./agents/claude-project.js";
 import { EntityWork } from "./agents/entity-work.js";
 import { ensureWidgetPins } from "./agents/widget-pins.js";
 import { mcpSettingsKey, mcpSettingsSchema, normalizeMcpSettings } from "./agents/mcp-settings.js";
@@ -23,6 +24,7 @@ import type {
   AgentMessage,
   AgentModelSettings,
   AgentProfile,
+  ClaudeProjectTrust,
   AgentTurn,
   EditorDocument,
   ProjectContext,
@@ -72,9 +74,16 @@ export const profileFields = z.object({
   provider: z.enum(["codex", "claude"]),
   command: z.string().trim().min(1).max(16384),
   mcpSettings: mcpSettingsSchema.optional(),
+  allowClaudeHooks: z.boolean().optional(),
+  claudeProjectRevision: z.string().min(1).max(128).optional(),
+}).refine((p) => !p.allowClaudeHooks || p.provider === "claude", {
+  path: ["allowClaudeHooks"],
+  message: "Хуки Claude Code доступны только для профилей Claude.",
 });
-const profileRows = `SELECT p.*,s.value AS mcp_encrypted FROM agent_profiles p
-  LEFT JOIN app_settings s ON s.key='agent-mcp:' || p.id`;
+const claudeHooksKey = (id: string) => "agent-claude-hooks:" + id;
+const profileRows = `SELECT p.*,s.value AS mcp_encrypted,h.value AS allow_claude_hooks FROM agent_profiles p
+  LEFT JOIN app_settings s ON s.key='agent-mcp:' || p.id
+  LEFT JOIN app_settings h ON h.key='agent-claude-hooks:' || p.id`;
 
 // 0.25.3 validates every chat's model settings against a strict schema.
 // Keep the helper toggle separate, preserving NULL (legacy) versus {} (reset).
@@ -441,7 +450,10 @@ export class ProjectStore {
     });
   }
   private trustPath(
-    profile: Pick<AgentProfile, "id" | "command" | "provider" | "mcpSettings">,
+    profile: Pick<
+      AgentProfile,
+      "id" | "command" | "provider" | "mcpSettings" | "allowClaudeHooks"
+    >,
   ) {
     return join(
       this.trustDir,
@@ -452,11 +464,49 @@ export class ProjectStore {
           profile.id,
           profile.provider,
           profile.command,
-          // Keep the trust record of legacy commands with no MCP overrides.
+          // A 0.28.0 trust record did not cover running Claude hooks.
           ...(profile.mcpSettings ? [profile.mcpSettings] : []),
+          ...(profile.allowClaudeHooks ? ["allowClaudeHooks"] : []),
         ]),
       ),
     );
+  }
+  // Project trust belongs to this local installation, separate from both
+  // the database and command trust. Retain only the most recent approval.
+  private claudeProjectTrustPath() {
+    return join(this.trustDir, hash(JSON.stringify([
+      "claude-project-v1",
+      resolve(this.context.projectRoot),
+      resolve(this.context.dataDir),
+    ])));
+  }
+  claudeProjectTrust(): ClaudeProjectTrust {
+    const root = resolve(this.context.projectRoot);
+    const review = readClaudeProject(root);
+    let trusted = false;
+    if (!review.error && review.revision) {
+      try {
+        trusted = readFileSync(this.claudeProjectTrustPath(), "utf8") === review.revision;
+      } catch {
+        // Missing and unreadable local records both require confirmation.
+      }
+    }
+    return { ...review, root, trusted };
+  }
+  private projectChanged() {
+    return problem(
+      409,
+      "Проверьте настройки проекта Claude и подтвердите их в профиле агента.",
+      "AGENT_CLAUDE_PROJECT_CHANGED",
+    );
+  }
+  assertClaudeProjectTrusted(profile: AgentProfile) {
+    if (profile.provider !== "claude") return;
+    if (!existsSync(this.trustPath(profile)))
+      throw problem(403, "Подтвердите команду агента на этом компьютере", "AGENT_PROFILE_UNTRUSTED");
+    const project = this.claudeProjectTrust();
+    if (!profile.trusted || !project.trusted || project.revision !== profile.claudeProjectRevision)
+      throw this.projectChanged();
   }
   profile(id: string): AgentProfile {
     const r = this.db.query(profileRows + " WHERE p.id=?1", [id])
@@ -464,7 +514,8 @@ export class ProjectStore {
     if (!r) throw problem(404, "Профиль агента не найден");
     return this.profileRow(r);
   }
-  private profileRow(r: Record<string, any>): AgentProfile {
+  private profileRow(r: Record<string, any>, review?: ClaudeProjectTrust): AgentProfile {
+    const project = r.provider === "claude" ? review ?? this.claudeProjectTrust() : undefined;
     const profile = {
       id: r.id,
       name: r.name,
@@ -473,21 +524,36 @@ export class ProjectStore {
       ...(r.mcp_encrypted != null && {
         mcpSettings: normalizeMcpSettings(r.provider, JSON.parse(this.box.decrypt(r.mcp_encrypted))),
       }),
+      ...(project && {
+        claudeProjectRevision: project.revision,
+        allowClaudeHooks: r.allow_claude_hooks === null || r.allow_claude_hooks === "1",
+      }),
       createdAt: r.created_at,
       trusted: false,
     } as AgentProfile;
-    profile.trusted = existsSync(this.trustPath(profile));
+    profile.trusted = (!project || project.trusted) && existsSync(this.trustPath(profile));
     return profile;
   }
   profiles(): AgentProfile[] {
-    return this.db
-      .query(profileRows + " ORDER BY p.created_at")
-      .rows.map((row) => this.profileRow(row));
+    const rows = this.db.query(profileRows + " ORDER BY p.created_at").rows;
+    const review = rows.some(r => r.provider === "claude") ? this.claudeProjectTrust() : undefined;
+    return rows.map((row) => this.profileRow(row, review));
   }
-  trustProfile(id: string): AgentProfile {
+  trustProfile(id: string, reviewedRevision?: string): AgentProfile {
     const p = this.profile(id);
+    const project = p.provider === "claude" ? this.claudeProjectTrust() : undefined;
+    // Legacy callers may configure an empty folder. Never approve project
+    // content, or a revision different from the one shown, implicitly.
+    if (project && (
+      project.error || project.revision !== p.claudeProjectRevision ||
+      (reviewedRevision !== undefined
+        ? reviewedRevision !== project.revision
+        : project.files.length > 0)
+    )) throw this.projectChanged();
     mkdirSync(this.trustDir, { recursive: true, mode: 0o700 });
     writeFileSync(this.trustPath(p), "Configured locally\n", { mode: 0o600 });
+    if (project && !project.trusted)
+      writeFileSync(this.claudeProjectTrustPath(), project.revision, { mode: 0o600 });
     this.publish("profiles.changed", id, {});
     return { ...p, trusted: true };
   }
@@ -497,6 +563,13 @@ export class ProjectStore {
   }
   private writeProfile(b: z.infer<typeof profileFields>, id?: string): AgentProfile {
     const previous = id ? this.profile(id) : undefined;
+    if (
+      previous &&
+      !previous.trusted &&
+      b.provider === "claude" &&
+      b.allowClaudeHooks === undefined
+    )
+      throw problem(403, "Проверьте хуки Claude Code и подтвердите профиль перед сохранением.");
     const mcp = normalizeMcpSettings(b.provider, b.mcpSettings ?? previous?.mcpSettings);
     if (id) {
       if (
@@ -537,7 +610,15 @@ export class ProjectStore {
     } else if (previous?.mcpSettings) {
       this.db.query("DELETE FROM app_settings WHERE key=?1", [mcpSettingsKey(id)]);
     }
-    return this.trustProfile(id);
+    if (b.provider === "claude" && b.allowClaudeHooks !== undefined) {
+      this.db.query("INSERT OR REPLACE INTO app_settings(key,value) VALUES(?1,?2)", [
+        claudeHooksKey(id),
+        b.allowClaudeHooks ? "1" : "0",
+      ]);
+    } else if (previous && previous.provider !== b.provider) {
+      this.db.query("DELETE FROM app_settings WHERE key=?1", [claudeHooksKey(id)]);
+    }
+    return this.trustProfile(id, b.claudeProjectRevision);
   }
   deleteProfile(id: string) {
     this.profile(id);
@@ -547,7 +628,10 @@ export class ProjectStore {
     )
       throw problem(409, "Профиль используется в сохранённых чатах");
     return this.atomic(() => {
-      this.db.query("DELETE FROM app_settings WHERE key=?1", [mcpSettingsKey(id)]);
+      this.db.query("DELETE FROM app_settings WHERE key IN (?1,?2)", [
+        mcpSettingsKey(id),
+        claudeHooksKey(id),
+      ]);
       this.db.query("DELETE FROM agent_profiles WHERE id=?1", [id]);
       this.publish("profiles.changed", id, {});
       return { ok: true };

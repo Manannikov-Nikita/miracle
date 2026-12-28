@@ -1,4 +1,4 @@
-import { registerProjectTerminal } from "./project-terminal.js";
+import { loopback, registerProjectTerminal } from "./project-terminal.js";
 import { resultRowsResponse } from "./result-block.js";
 import { sameSqlPasswordRecipient } from "../shared/sql-password.js";
 import { jdbcUrlError } from "../shared/jdbc.js";
@@ -555,7 +555,12 @@ export async function buildApp(
     registerBoardImageRoutes(app, projectStore, need);
     const jupyterRuntime = new JupyterService(projectStore);
     const jupyter = registerJupyterRoutes(app, need, jupyterRuntime);
-    registerJupyterProfiles(app, need, db, box, jupyterRuntime);
+    registerJupyterProfiles(app, need, db, box, jupyterRuntime, (req) =>
+      loopback(req.ip) && req.headers.origin === currentOrigin() &&
+      req.headers["x-miracle-workspace"] === workspaceId &&
+      req.headers["x-miracle-workspace-binding"] === workspaceBinding &&
+      req.headers["x-miracle-instance"] === instanceId,
+    );
     registerProjectGitRoutes(app, projectStore, need);
     app.get("/api/health", async (req, reply) => {
       const nonce = req.headers["x-miracle-probe"];

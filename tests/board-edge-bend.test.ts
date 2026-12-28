@@ -62,6 +62,14 @@ describe("manual arrow bends", () => {
       /NaN|Infinity|undefined/,
     );
   });
+  it("rotates the anchor and outgoing direction with text before the canvas measures it", () => {
+    const edge = { id: "e", source: "text", targetPoint: { x: 900, y: 900 } };
+    const geometry = documentEdgeGeometry(edge, [{
+      id: "text", type: "artifact", position: { x: 100, y: 100 },
+      width: 200, height: 40, data: { kind: "text", title: "", rotation: 90 },
+    }]);
+    expect(geometry).toMatchObject({ sourceX: 200, sourceY: 220, sourcePosition: Position.Bottom });
+  });
   it("uses document coordinates for navigation to bent connections and slide export", () => {
     const edge = {
       id: "e",

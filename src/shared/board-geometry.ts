@@ -20,6 +20,13 @@ export function normalizeRotation(angle: number): number {
   return remainder === 0 ? 0 : remainder < 0 ? remainder + 360 : remainder;
 }
 
+export function getNodeRotation(node: Pick<BoardNode, "data">): number {
+  const { data } = node;
+  if (data.kind === "shape") return normalizeRotation(data.shape?.rotation ?? 0);
+  if (data.kind === "text") return normalizeRotation(data.rotation ?? 0);
+  return 0;
+}
+
 export function rotatePoint(point: Point, center: Point, angle: number): Point {
   const radians = (normalizeRotation(angle) * Math.PI) / 180;
   const cosine = Math.cos(radians);
@@ -243,10 +250,23 @@ export function getNodeVisualBounds(node: BoardNode): VisualBounds {
   const width = positive(node.width, 480);
   const height = positive(node.height, 300);
   const { x, y } = node.position;
-  if (node.data.kind !== "shape")
-    return { x, y, right: x + width, bottom: y + height };
-  const spec = resolveShape(node.data.shape);
   const center = { x: x + width / 2, y: y + height / 2 };
+  if (node.data.kind !== "shape") {
+    const angle = getNodeRotation(node) % 180;
+    if (!angle) return { x, y, right: x + width, bottom: y + height };
+    const radians = (angle * Math.PI) / 180;
+    const cosine = angle === 90 ? 0 : Math.abs(Math.cos(radians));
+    const sine = Math.sin(radians);
+    const extentX = (width * cosine + height * sine) / 2;
+    const extentY = (width * sine + height * cosine) / 2;
+    return {
+      x: center.x - extentX,
+      y: center.y - extentY,
+      right: center.x + extentX,
+      bottom: center.y + extentY,
+    };
+  }
+  const spec = resolveShape(node.data.shape);
   const transform = (point: Point) =>
     rotatePoint({ x: x + point.x, y: y + point.y }, center, spec.rotation);
   if (spec.type === "line") {

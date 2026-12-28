@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Database, migrate, WORKSPACE_SCHEMA_VERSION } from "../src/server/db";
 import { SecretBox } from "../src/server/secrets";
-import { ProjectStore } from "../src/server/project-store";
+import { hash, ProjectStore } from "../src/server/project-store";
 import { WorkspaceOperations } from "../src/server/workspace-operations";
 import {
   AgentManager,
@@ -302,6 +302,87 @@ const mcp = {
   disabled: ["legacy"],
 };
 
+it("inherits Claude hooks by default and preserves explicit opt-out across MCP edits", () => {
+  const fields = { name: "Claude", provider: "claude", command: "claude" };
+  const first = store.saveProfile(fields);
+  const second = store.saveProfile({ ...fields, allowClaudeHooks: true });
+  expect(first).toMatchObject({ trusted: true, allowClaudeHooks: true });
+  expect(second).toMatchObject({ trusted: true, allowClaudeHooks: true });
+  store.saveProfile({ ...fields, allowClaudeHooks: false }, first.id);
+  expect(
+    db.query("SELECT value FROM app_settings WHERE key=?1", [
+      "agent-claude-hooks:" + first.id,
+    ]).rows,
+  ).toEqual([{ value: "0" }]);
+  store.saveProfile({ ...fields, mcpSettings: mcp }, first.id);
+  expect(store.profiles().find((p) => p.id === first.id)).toMatchObject({
+    allowClaudeHooks: false,
+    mcpSettings: mcp,
+    trusted: true,
+  });
+  const reset = store.saveProfile({ ...fields, allowClaudeHooks: true }, first.id);
+  expect(reset).toMatchObject({
+    trusted: true,
+    allowClaudeHooks: true,
+    mcpSettings: mcp,
+  });
+  expect(store.profile(second.id)).toEqual(second);
+});
+
+it("requires one new local confirmation before inheriting hooks for a 0.28.0 Claude profile", () => {
+  const fields = { name: "Claude", provider: "claude", command: "claude" };
+  const id = randomUUID();
+  db.query("INSERT INTO agent_profiles VALUES(?1,?2,?3,?4,?5)", [
+    id,
+    fields.name,
+    fields.provider,
+    store.box.encrypt(fields.command),
+    new Date().toISOString(),
+  ]);
+  const trustDir = join(root, "install", "agent-trust");
+  mkdirSync(trustDir, { recursive: true });
+  const legacy = hash(
+    JSON.stringify([root, store.context.dataDir, id, fields.provider, fields.command]),
+  );
+  writeFileSync(join(trustDir, legacy), "Configured locally\n");
+  expect(store.profile(id)).toMatchObject({ allowClaudeHooks: true, trusted: false });
+  expect(() => store.saveProfile({ ...fields, name: "Renamed" }, id)).toThrow(/хуки/i);
+  expect(store.profile(id)).toMatchObject({ name: fields.name, trusted: false });
+  store.trustProfile(id);
+  expect(store.profile(id)).toMatchObject({ allowClaudeHooks: true, trusted: true });
+  expect(store.saveProfile({ ...fields, name: "Renamed" }, id)).toMatchObject({
+    allowClaudeHooks: true,
+    trusted: true,
+    name: "Renamed",
+  });
+});
+
+it("honors saved Claude hook values and fails closed on malformed settings", () => {
+  const fields = { name: "Claude", provider: "claude", command: "claude" };
+  const { id } = store.saveProfile({ ...fields, allowClaudeHooks: false });
+  const key = "agent-claude-hooks:" + id;
+  db.query("UPDATE app_settings SET value='invalid' WHERE key=?1", [key]);
+  expect(store.profile(id).allowClaudeHooks).toBe(false);
+  db.query("UPDATE app_settings SET value='1' WHERE key=?1", [key]);
+  expect(store.profile(id)).toMatchObject({ allowClaudeHooks: true, trusted: false });
+  expect(store.saveProfile({ ...fields, allowClaudeHooks: false }, id)).toMatchObject({
+    allowClaudeHooks: false,
+    trusted: true,
+  });
+  store.deleteProfile(id);
+  expect(db.query("SELECT value FROM app_settings WHERE key=?1", [key]).rows).toEqual([]);
+});
+
+it("rejects Claude hooks on Codex and clears them when switching provider", () => {
+  const codex = { name: "Codex", provider: "codex", command: "codex" };
+  expect(() => store.saveProfile({ ...codex, allowClaudeHooks: true })).toThrow();
+  const claude = { name: "Claude", provider: "claude", command: "claude" };
+  const { id } = store.saveProfile({ ...claude, allowClaudeHooks: false });
+  expect(store.saveProfile(codex, id)).not.toHaveProperty("allowClaudeHooks");
+  expect(store.profile(id).trusted).toBe(true);
+  expect(store.saveProfile(claude, id).allowClaudeHooks).toBe(true);
+});
+
 it("keeps MCP settings encrypted and applies them to the selected profile only", async () => {
   const first = chat();
   const id = first.profileId;
@@ -453,6 +534,72 @@ it("rejects a catalog if its profile was edited while discovery was running", as
     });
     expect(response.statusCode).toBe(409);
     expect(response.json().code).toBe("AGENT_PROFILE_CHANGED");
+  } finally {
+    await app.close();
+  }
+});
+
+it("binds local Claude project consent to the reviewed revision and stops stale launches", async () => {
+  const app = Fastify();
+  registerProjectRoutes(app, store, () => {});
+  const claude = chat("claude");
+  const other = chat("claude");
+  const codex = chat("codex");
+  const base = "/api/agent-profiles";
+  const url = base + "/" + claude.profileId;
+  const settingsDir = join(root, ".claude");
+  const settingsFile = join(settingsDir, "settings.json");
+  const review = async () => (await app.inject({ url: base + "/claude-project" })).json();
+  const confirm = (revision: string) => app.inject({
+    method: "POST",
+    url: url + "/trust",
+    payload: { claudeProjectRevision: revision },
+  });
+  const put = (command: string) => writeFileSync(settingsFile, JSON.stringify({
+    hooks: { PreToolUse: [{ hooks: [{ type: "command", command }] }] },
+  }));
+  try {
+    const before = await review();
+    expect(before.trusted).toBe(true);
+    const previous = store.profile(claude.profileId);
+    mkdirSync(settingsDir);
+    put("private-hook-command");
+    const first = await review();
+    expect(first.trusted).toBe(false);
+    expect(first.revision).not.toBe(before.revision);
+    expect(JSON.stringify(first)).not.toContain("private-hook-command");
+    expect(store.profile(codex.profileId).trusted).toBe(true);
+    expect(store.profile(other.profileId).trusted).toBe(false);
+    expect(() => store.assertClaudeProjectTrusted(previous)).toThrow(/настройки проекта/);
+    expect(() => manager.start(claude.id, {content:"Hello", clientRequestId: randomUUID()})).toThrow(/настройки проекта/);
+    expect(startAgentTurn).not.toHaveBeenCalled();
+    for (const [method, suffix] of [["GET", "models"], ["GET", "mcp-sources"], ["POST", "validate"]] as const) {
+      const result = await app.inject({ method, url: url + "/" + suffix });
+      expect(result.statusCode).toBe(409);
+      expect(result.json().code).toBe("AGENT_CLAUDE_PROJECT_CHANGED");
+    }
+    const fields = { name: "Changed", provider: "claude", command: "claude", allowClaudeHooks: true };
+    expect(() => store.saveProfile(fields)).toThrow(/настройки проекта/);
+    expect(store.profiles()).toHaveLength(3);
+    put("different-command");
+    expect((await confirm(first.revision)).statusCode).toBe(409);
+    expect(() => store.saveProfile({ ...fields, claudeProjectRevision: first.revision }, claude.profileId))
+      .toThrow(/настройки проекта/);
+    expect(store.profile(claude.profileId).name).toBe("Test");
+    const second = await review();
+    expect(second.trusted).toBe(false);
+    expect((await confirm(second.revision)).json().trusted).toBe(true);
+    expect(store.profile(other.profileId).trusted).toBe(true);
+    expect(() => store.assertClaudeProjectTrusted(previous)).toThrow(/настройки проекта/);
+    expect((await review()).trusted).toBe(true);
+    const options = await run(claude.id);
+    expect(options.assertClaudeProjectTrusted).toBeTypeOf("function");
+    options.assertClaudeProjectTrusted!();
+    put("private-hook-command");
+    expect(() => options.assertClaudeProjectTrusted!()).toThrow(/настройки проекта/);
+    expect((await review()).trusted).toBe(false);
+    rmSync(settingsFile);
+    expect((await review()).trusted).toBe(false);
   } finally {
     await app.close();
   }

@@ -71,7 +71,9 @@ export const textStyleRunSchema = inlineTextStyle
   .refine(
     (run) => textRunStyleKeys.some((key) => run[key] !== undefined),
     "Укажите хотя бы одно свойство оформления фрагмента",
-  );
+  )
+  // JSON Schema cannot infer the refinement. Require start, end and one override.
+  .meta({ minProperties: 3 });
 
 export type TextStyleRun = z.infer<typeof textStyleRunSchema>;
 

@@ -15,6 +15,8 @@ import { api, json } from "../api";
 import type { TabStatus } from "../components/TabStatus";
 import { readSqlFormatLayers, type SqlFormatLayers } from "../sql-format-preferences";
 import { readAppearance, readBoardBackground } from "../appearance";
+import { readFonts } from "../font-preferences";
+import { defaultFonts } from "../../shared/font-preferences";
 import { getProjectSettings, readLibrary } from "../shared-settings";
 import { waitingForAnswer } from "./AgentQuestion";
 import { useProjectSync, type ProjectSync } from "./ProjectSync";
@@ -22,10 +24,17 @@ import type { AgentContextUpdate } from "../../shared/agent-context";
 import type { WalkthroughAction } from "../../shared/agent-walkthrough";
 type Snapshot<T> = { value: T; cursor?: number };
 type AgentState = { activeTurn: AgentTurn | null; activeTurns?: AgentTurn[] };
-function readAgentColors() {
-  const view = { theme: readAppearance(), boardBackground: readBoardBackground() };
-  // The server reads project palettes directly, including edits during a turn.
-  if (getProjectSettings().settings?.palettes) return view;
+function readAgentAppearance() {
+  const { settings } = getProjectSettings();
+  const { text, shape, table, textStyles } = readFonts();
+  const customized = textStyles || text !== defaultFonts.text ||
+    shape !== defaultFonts.shape || table !== defaultFonts.table;
+  const view = {
+    theme: readAppearance(), boardBackground: readBoardBackground(),
+    ...(!settings?.fonts && customized && { fonts: { text, shape, table, textStyles } }),
+  };
+  // The server reads project overrides directly, including edits during a turn.
+  if (settings?.palettes) return view;
   try {
     const palettes = readLibrary();
     return palettes.colors.length || palettes.sets.length ? { ...view, palettes } : view;
@@ -257,7 +266,7 @@ export function useAgentChat(initialChatId?: string) {
         chatId: string;
         turnId?: string;
         sqlFormat?: SqlFormatLayers;
-        colorContext?: ReturnType<typeof readAgentColors>;
+        colorContext?: ReturnType<typeof readAgentAppearance>;
         context: import("../../shared/agents").AgentTargetContext;
       }
     >(),
@@ -600,9 +609,15 @@ export function useAgentChat(initialChatId?: string) {
     try {
       await fn();
     } catch (e) {
-      // The form already shows validation feedback next to its submit button.
-      if ((e as { code?: string })?.code !== "INVALID_QUESTION_ANSWERS")
+      const code = (e as { code?: string })?.code;
+      if (code === "AGENT_CLAUDE_PROJECT_CHANGED") {
+        // The composer shows the review link until the profile is trusted again.
+        // Keep the draft and require another explicit send after review.
+        await refreshProfiles().catch(error => setConnectionError(error.message));
+      } else if (code !== "INVALID_QUESTION_ANSWERS") {
+        // The question form shows validation feedback next to its submit button.
         setError((e as Error).message);
+      }
       throw e;
     } finally {
       setPending(false);
@@ -700,7 +715,7 @@ export function useAgentChat(initialChatId?: string) {
       const sqlFormat = retry ? retry.sqlFormat : turnId || content === "/compact"
         ? undefined
         : readSqlFormatLayers();
-      const colorContext = retry ? retry.colorContext : content === "/compact" ? undefined : readAgentColors();
+      const colorContext = retry ? retry.colorContext : content === "/compact" ? undefined : readAgentAppearance();
       const context =
         retry?.context ||
         (content === "/compact" ? {} : await project?.prepare(references)) ||

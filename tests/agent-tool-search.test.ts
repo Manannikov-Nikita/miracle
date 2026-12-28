@@ -26,6 +26,7 @@ it("keeps the bootstrap independent of the catalog, with bounded topical reads",
   expect(tokens(exposed)).toBeLessThan(600);
   expect(tokens(exposed)).toBeLessThan(tokens(miracleTools) * 0.05);
   expect(tokens(exposedTools(miracleTools, true))).toBeLessThan(700);
+  expect(tokens(boardAgentInstructions)).toBeLessThan(360);
   expect(boardAgentInstructions).toContain(
     "OMIT textColor in both textStyle and textRuns",
   );
@@ -34,7 +35,7 @@ it("keeps the bootstrap independent of the catalog, with bounded topical reads",
   expect(boardAgentInstructions).not.toContain("role:");
   for (const name of ["board", "доски", "дашборд", "canvas"]) {
     const board = search(name);
-    expect(tokens(board)).toBeLessThan(1100);
+    expect(tokens(board)).toBeLessThan(850);
     expect(serialized(board)).toContain("read_board_items");
     expect(serialized(board)).not.toContain("inputSchema");
     expect(
@@ -56,6 +57,57 @@ it("keeps the bootstrap independent of the catalog, with bounded topical reads",
   );
   expect(serialized(search("research"))).toContain("delegate_review");
   expect(exposedTools(miracleTools, false)).toEqual(exposed);
+});
+
+it("routes canvas vocabulary to compact guides, typed actions and the right gateway", () => {
+  for (const [terms, actions] of [
+    [["стикер", "текст", "шрифт", "textRuns", "углы фигуры", "обводка", "sticky notes",
+      "скруглить угол", "полужирный", "подчеркни слово"],
+      ["presentation_guide", "board_patch", "get_text_styles", "get_color_palette"]],
+    [["слои", "позиционирование", "выравнивание", "фрейм", "разгруппировать", "layout", "move", "anchor position",
+      "разместить стикер", "размещение", "перемещение групп", "подвинь фигуру"],
+      ["presentation_guide", "read_board_scene", "board_spatial"]],
+    [["шаблоны", "шаблон слайда", "templates"], ["presentation_template", "list_boards", "presentation_guide"]],
+    [["диапазон", "ячейка", "cells", "ячейки таблицы", "ячейки в таблице", "таблица с ячейками", "перенос текста", "row order"],
+      ["table_guide", "board_table_format", "board_table_patch", "preview_board_table"]],
+  ]) {
+    for (const query of terms) {
+      const topic = search(query);
+      expect(tokens(topic), query).toBeLessThan(850);
+      expect(topic, query).toMatchObject({
+        items: expect.arrayContaining(actions.map(name => expect.objectContaining({ name }))),
+      });
+    }
+  }
+  expect(search("presentation_template", true)).toMatchObject({
+    via: "call_tool",
+    required: expect.arrayContaining(["action", "sourceBoardId", "sourceRevision", "mutationId"]),
+    optional: expect.arrayContaining(["name", "slideId", "baseRevision", "afterSlideId"]),
+  });
+  for (const query of ["ячейка ноутбука", "ячейки Python", "выполнить ячейку", "notebook cell"]) {
+    expect(search(query), query).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ name: "jupyter_edit_cell" })]),
+    });
+  }
+  expect(search("контекст проекта")).toMatchObject({
+    items: expect.arrayContaining([expect.objectContaining({ name: "project_context" })]),
+  });
+});
+
+it("advertises the correct required inputs for each template action", () => {
+  const tool = miracleTools.find(t => t.name === "presentation_template")!;
+  const validate = new Ajv2020({ strict: false, validateFormats: false }).compile(tool.inputSchema);
+  const sourceBoardId = "00000000-0000-4000-8000-000000000001";
+  const mutationId = "00000000-0000-4000-8000-000000000002";
+  const common = { sourceBoardId, sourceRevision: 1, mutationId };
+  const target = { slideId: "first", id: sourceBoardId, baseRevision: 2, afterSlideId: "last" };
+  for (const action of ["save", "create"]) {
+    expect(validate({ ...common, action, name: "Report" })).toBe(true);
+    expect(validate({ ...common, action })).toBe(false);
+    expect(validate({ ...common, action, name: "Report", ...target })).toBe(false);
+  }
+  expect(validate({ ...common, action: "insert", ...target })).toBe(true);
+  expect(validate({ ...common, action: "insert", name: "Report" })).toBe(false);
 });
 
 it("finds native chart controls by feature and from the presentation topic", () => {

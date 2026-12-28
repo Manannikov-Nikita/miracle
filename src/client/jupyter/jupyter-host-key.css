@@ -1,0 +1,70 @@
+/* The key review opens above the existing connections dialog. */
+.modal-backdrop:has(+ .jupyter-host-key) {
+  z-index: 102;
+}
+.modal.jupyter-host-key {
+  z-index: 103;
+  width: min(530px, calc(100vw - 28px));
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.jupyter-host-key .modal-heading {
+  margin-bottom: 4px;
+}
+.jupyter-host-key > p {
+  margin: 0 0 14px;
+  color: var(--muted);
+}
+.jupyter-host-key dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 16px;
+  margin: 0 0 16px;
+}
+.jupyter-host-key dt,
+.jupyter-fingerprint span {
+  color: var(--muted);
+}
+.jupyter-host-key dd {
+  margin: 0;
+  user-select: text;
+}
+.jupyter-host-key code {
+  font: 12px/1.5 var(--font-mono, monospace);
+}
+.jupyter-fingerprint {
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 6px 12px 12px;
+  background: var(--bg);
+}
+.jupyter-fingerprint > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.jupyter-fingerprint .icon-button {
+  margin-left: auto;
+  flex: none;
+}
+.jupyter-fingerprint code {
+  display: block;
+  user-select: all;
+}
+.jupyter-host-key > label {
+  flex-direction: row;
+  color: var(--text);
+  cursor: pointer;
+  font-size: inherit;
+}
+.jupyter-host-key input[type="checkbox"] {
+  margin: 3px 0 0;
+  padding: 0;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  accent-color: var(--accent);
+}

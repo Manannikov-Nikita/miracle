@@ -59,11 +59,13 @@ const nodeData = artifact.extend({
   source: settings.optional(),
   resultSetId: uuid.optional(),
 });
-const editableData = nodeData.partial();
+const editableData = nodeData.partial().extend({ color: nodeData.shape.color.nullable() });
 const newNodeData = z.unknown();
-const nodeInput = z.object({ ...node, data: newNodeData });
+// Advertise the same { x, y } value for node positions and edge points.
+const position = edge.sourcePoint.unwrap();
+const nodeInput = z.object({ ...node, position, data: newNodeData });
 const nodeUpdate = nodePatchSchema.extend({
-  position: node.position.optional(),
+  position: position.optional(),
   width: node.width,
   height: node.height,
   data: editableData.optional(),
@@ -123,18 +125,22 @@ const fields = z
   .add(nodeData.shape.titleColor.unwrap(), { id: "rgb" })
   .add(nodeData.shape.titleFontSize.unwrap(), { id: "fontPx" })
   .add(pointPatch, { id: "at" })
-  .add(edge.sourcePoint.unwrap(), { id: "point" })
+  .add(position, { id: "point" })
   .add(edge.appearance.unwrap(), { id: "line" })
   .add(edge.sourceHandle.unwrap(), { id: "handle" })
   .add(slideInput, { id: "slide" })
   .add(newSlide, { $ref: "#/$defs/slide", required: ["id", "title", "background"] })
-  .add(node.position.shape.x, { id: "xy" })
-  .add(node.position, { id: "pos" })
+  .add(position.shape.x, { id: "xy" })
   .add(nodeData.shape.textStyle.unwrap().shape.fontFamily.unwrap(), {
     id: "font",
   })
+  .add(nodeData.shape.textRuns.unwrap().element, { minProperties: 3 })
   .add(editableData, { id: "nodeData" })
-  .add(newNodeData, { $ref: "#/$defs/nodeData", required: ["kind", "title"] })
+  .add(newNodeData, {
+    $ref: "#/$defs/nodeData",
+    required: ["kind", "title"],
+    properties: { color: { type: "string" } },
+  })
   .add(operations, { id: "operation" })
   .add(operationList, {
     if: { maxItems: 1 },
@@ -164,9 +170,13 @@ export const boardPatchInputSchema = z.toJSONSchema(
     override: ({ zodSchema, jsonSchema: schema }) => {
       // Keep field constraints while omitting redundant JSON Schema keywords.
       if (zodSchema === operations && schema.oneOf) {
-        // Every variant of the discriminated union requires an object.
+        // Every operation is an object with a required discriminator.
         schema.type = "object";
-        for (const variant of schema.oneOf) delete variant.type;
+        schema.required = ["type"];
+        for (const variant of schema.oneOf) {
+          delete variant.type;
+          variant.required = variant.required?.filter(key => key !== "type");
+        }
       }
       if (
         (schema.type === "string" || schema.type === "number") &&

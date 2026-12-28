@@ -68,14 +68,14 @@ import { fontStack } from "./text-fonts";
 import StickyNoteEditor from "./StickyNoteEditor";
 import ShapeContent from "./ShapeContent";
 import TextBlockContent from "./TextBlockContent";
-import { boardHandleOptions } from "./connection-sides";
+import { boardHandleOptions, rotatedHandleSide } from "./connection-sides";
 import { BoardEndpointDrag } from "./BoardEndpointDrag";
 import { TABLE_RESIZE_MAXIMUM, type ResizeSize } from "./resize-snapping";
 import { presentationColors } from "./presentation-colors";
 import SlideTableFrame from "./SlideTableFrame";
 import { presentationTableStyle } from "./presentation-table-style";
 import ShapeTransformControls from "./ShapeTransformControls";
-import { normalizeRotation } from "./shape-rotation";
+import { getNodeRotation } from "./shape-geometry";
 import LineTransformControls from "./LineTransformControls";
 const handlePositions = {
   top: Position.Top,
@@ -315,7 +315,7 @@ function ArtifactNode({
       connectionRole = "source";
     }
   }
-  const needsZoom = (editable && (selected || !!textDraft || (presentation && tableNode))) || shapeType === "line" || !!work;
+  const needsZoom = (editable && (selected || !!connectionRole || !!textDraft || (presentation && tableNode))) || shapeType === "line" || !!work;
   const zoom = useStore(needsZoom ? selectZoom : unitZoom);
   const canvasChart = isBoardChartCard(data) && !presentation;
   const [autoFill, setAutoFill] = useState<string>();
@@ -360,15 +360,15 @@ function ArtifactNode({
     `${actions.boardId}:${id}`,
     actions.visible !== false,
   );
-  const shapeFrame = data.kind === "shape" ? data.shapeFrame : undefined;
+  const transformable = data.kind === "shape" || data.kind === "text";
+  const shapeFrame = transformable ? data.shapeFrame : undefined;
   const rectangle = {
     x: positionAbsoluteX + (shapeFrame?.x ?? 0),
     y: positionAbsoluteY + (shapeFrame?.y ?? 0),
     width: shapeFrame?.width ?? width ?? 480,
     height: shapeFrame?.height ?? height ?? 300,
   };
-  const rotation =
-    data.kind === "shape" ? normalizeRotation(data.shape?.rotation ?? 0) : 0;
+  const rotation = getNodeRotation({ data });
   const anchorGeometry = `${shapeType}:${rotation}:${width}:${height}`;
   const previousAnchorGeometry = useRef(anchorGeometry);
   useLayoutEffect(() => {
@@ -555,7 +555,7 @@ function ArtifactNode({
             backgroundColor: frame.background,
             borderRadius: frame.cornerRadius ?? 0,
           }),
-          ...(data.kind === "shape" && {
+          ...((data.kind === "shape" || rotation !== 0) && {
             "--board-shape-rotation": `${rotation}deg`,
             ...(shapeFrame && {
               position: "absolute",
@@ -569,6 +569,7 @@ function ArtifactNode({
           }),
           ...(colors && {
             "--table-surface": slideSurface,
+            "--board-control-surface": slideSurface,
             "--board-text": colors.text,
             "--board-muted": colors.muted,
             "--board-border": colors.grid,
@@ -600,7 +601,8 @@ function ArtifactNode({
       {selected &&
         !actions.multipleSelection &&
         editable &&
-        data.kind === "shape" &&
+        transformable &&
+        !textDraft &&
         actions.shapeTransformStart &&
         actions.shapeTransform &&
         actions.shapeTransformEnd &&
@@ -618,6 +620,8 @@ function ArtifactNode({
           <ShapeTransformControls
             key={`${actions.boardId}:${id}`}
             ellipse={shapeType === "ellipse"}
+            text={data.kind === "text"}
+            minimum={freeformMinimum}
             rotation={rotation}
             zoom={zoom}
             rectangle={rectangle}
@@ -627,16 +631,12 @@ function ArtifactNode({
           />
         ))}
       {/* Retain measured anchors for existing edges when a shape becomes a line. */}
-      {boardHandleOptions.map(({ value, label }, index) => (
+      {boardHandleOptions.map(({ value, label }) => (
         <Handle
           key={value}
           id={value}
           type="source"
-          position={
-            handlePositions[
-              boardHandleOptions[(index + Math.round(rotation / 90)) % 4].value
-            ]
-          }
+          position={handlePositions[rotatedHandleSide(value, rotation)]}
           style={
             rotation !== 0
               ? {

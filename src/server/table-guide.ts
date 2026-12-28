@@ -1,4 +1,5 @@
 import { tableSpecSchema } from "../shared/table-schema.js";
+import { tableFormatLimit } from "../shared/visual-table-format.js";
 import {
   VISUAL_TABLE_LIMITS,
   visualTableSpecSchema,
@@ -62,9 +63,9 @@ const example = {
 
 export const tableGuide = {
   workflow: [
-    "Locate a card with read_board_scene. Claim exact targets before editing. Prefer board_table_patch for focused table edits. It preserves rows and unrelated settings, validates formulas and requires no full table read. See section edit.",
-    "Use preview_board_table({id,nodeId}) for result.columns, rows, total, result.partial (SQL) and result.bindingWarnings (native charts). Use format:'display' for formatted text. Pass result.revision as revision when continuing with offset:nextOffset or columnOffset:nextColumnOffset. Check truncatedCells and truncatedColumns. If result.sourceSchema is absent, request format:'schema' at the same revision and concatenate the top-level sourceSchema fragments using offset:nextOffset.",
-    "board_patch update_node.patch.data merges top-level data but REPLACES each supplied nested object. Copy existing table or visualTable first. Use baseRevision and a fresh UUID mutationId. Preserve source, resultSetId and unrelated settings. Read back the saved revision and preview it.",
+    "Locate with read_board_scene. Claim the target, then preview_board_table({id,nodeId}) for result.columns, result.rowIds, rows, total, result.partial (SQL) and result.bindingWarnings (native charts). Use display for text or styles for overrides.",
+    "Pin result.revision as revision across pages. Follow nextColumnOffset for each row page, then nextOffset with columnOffset:0. Check truncatedCells and truncatedColumns. For missing result.sourceSchema concatenate top-level sourceSchema fragments using format:'schema' and offset:nextOffset.",
+    "Use board_table_patch for data and layout (edit), board_table_format for cell styles and row moves (formatting). Both preserve unrelated settings. Pass baseRevision and a new UUID mutationId. Preview the saved revision. board_patch replaces nested objects, so read them first.",
   ],
   edit: {
     contract:
@@ -74,9 +75,9 @@ export const tableGuide = {
     types:
       "Use newColumns:[{id,name,type}] for an empty column. Add formula for a computed column. Use columns:[{id,type,formula}] to change a manual or computed column. Omit unchanged fields. Set formula:null to remove it. type is text, number or boolean and must match stored values, overrides and formula results. Keep SQL source types intact. Add a computed column for conversions.",
     cells:
-      "Use appendRows for manual rows. For cells use original IDs from result.rowIds in a visual sheet preview. Reduce limit if the ID list is too large. Pivot and melt rows have no source row IDs. For plain SQL use resultSetId:zeroBasedSnapshotIndex. Use value:true or false for checkboxes, null for a blank and reset:true to remove an override. Changing a manual column to boolean converts numeric and text 0/1 to false/true, preserving blanks. Dots mark SQL and formula overrides. Never replace a pinned snapshot to style a card.",
+      "Use appendRows for manual rows. Use result.rowIds from preview_board_table. Reduce limit if omitted. Pivot and melt rows have no source IDs. For SQL use resultSetId:originalZeroBasedIndex. Pass value:true or false for checkboxes, null for blanks and reset:true to remove an override. Converting to boolean accepts numeric and text 0/1. Apply cell styles and row moves with board_table_format (section formatting). Edit the source of a linked card.",
     layout:
-      "Set filters:[{column,op,value}], sort:{column,direction}, order:[ids], pivot, reshape or nesting directly. Lists and nesting replace the previous value. Use [] to clear filters, null to clear sort, pivot, reshape or nesting. See section nesting for row hierarchies. Existing formulas and cell overrides survive appearance edits.",
+      "Set filters:[{column,op,value}], sort:{column,direction}, order:[ids], pivot, reshape or nesting. order moves listed IDs to the front, preserving the rest. filters and nesting replace previous values. Use [] to clear filters, null to clear sort, pivot, reshape or nesting. Sorting discards manual row order. See nesting for hierarchies.",
     slides:
       "On slides only, slideTable replaces data.slideTable. Read dataFields:['slideTable'] first to preserve existing settings. Example: {slideTable:{surface:{mode:'solid',color:'#172033',padding:12},offset:6,limit:6}} shows rows 7–12 after filtering, reshaping and sorting. The underlying data and preview_board_table remain complete. Omit limit to include the rest. Set slideTable:null to reset the range and surface. Automatic defaults are mode:'auto', 22 px headers and 20 px rows. Set surface.padding to 0–64 whole pixels (default 0) for auto or solid. Use mode:'transparent' for no backplate or padding.",
     exampleChanges: {
@@ -91,6 +92,29 @@ export const tableGuide = {
       columns: [{ id: "share", format: "percent", decimals: 1 }],
       appearance: { striped: true, verticalLines: false },
       sort: { column: "orders", direction: "desc" },
+    },
+  },
+  formatting: {
+    contract:
+      "Call board_table_format with {id,nodeId,baseRevision,mutationId,...changes}. Claim the source card first. Use preview_board_table result.rowIds and result.columns[].id, never displayed positions. Reduce limit if IDs are omitted. SQL IDs use resultSetId:originalZeroBasedIndex. Styles belong to the editable source grid. Pivot, melt, nested and chart views do not paint these overrides.",
+    targets:
+      "Each formatting entry merges style into one target. Use kind:'header', 'headerCell' with columnId, 'row' with rowId, 'column' with columnId, 'cell' with both IDs or 'range' for every rowIds × columnIds pair. For the same property a cell wins, otherwise the last row/header or column write wins. style:null resets that target. A null property restores inheritance. false explicitly disables a mark.",
+    style:
+      `Use saved HEX (#RRGGBB) for background/textColor, fontFamily (appearance fonts), fontSize 8–144, bold, italic, underline, textAlign left/center/right, verticalAlign top/middle/bottom. Prefer whole axes for large sets. Each range cell uses a rule (max ${tableFormatLimit} rules and 1 MiB per grid).`,
+    placement:
+      "order lists column IDs first, leaving others in relative order. moveRows uses stable IDs across filters and pages. Sorting resets manual row order and prevents moves unless you send sort:null. resetRowOrder:true restores original order before moves. Manual tables wrap by default and can grow to the slide bottom. SQL defaults to compact rows. tableFillHeight:true spreads extra height. Reserve room and inspect_board_view after text, size or width changes.",
+    verify:
+      "preview_board_table({id,nodeId,revision,format:'styles'}) returns header[] and rows[][] of merged overrides in result.columns order. {} inherits table defaults. For truncatedCells (header row -1), reduce limit or read_board_items with dataFields:['visualTable']. Use format:'display' for formatted values.",
+    exampleChanges: {
+      formatting: [
+        {
+          target: { kind: "range", rowIds: ["r1", "r2"], columnIds: ["orders", "visits"] },
+          style: { background: "#F1F6FA", bold: true, textAlign: "right" },
+        },
+        { target: { kind: "headerCell", columnId: "rate" }, style: { italic: true } },
+      ],
+      moveRows: [{ rowId: "r2", anchorId: "r1", side: "before" }],
+      wrap: true,
     },
   },
   sources: {
@@ -173,7 +197,7 @@ export const tableGuide = {
   },
   layoutSchema: toolInputSchema(tableSpecSchema),
   nesting:
-    "Set nesting:{multilevel:true,groupBy:['date','country'],column:'platform',root:'total'} in board_table_patch or data.table. Use distinct source column IDs in hierarchy order, by default left to right. The final level is column. A shared raw marker identifies subtotal rows by their trailing fields. Use root:null for SQL NULL or an exact string for a custom marker. Each row nests under the nearest unique subtotal with the same prefix. For one level omit multilevel, group by the exact groupBy tuple ([] for one group) and match root in column. Nesting uses existing rows, adds no aggregates and pauses during pivot or melt. preview_board_table returns flat rows. Check the saved layout with read_board_items. Send nesting:null in board_table_patch to disable it.",
+    "Set nesting:{multilevel:true,groupBy:['date','country'],column:'platform',root:'total'} in board_table_patch or data.table. Use distinct source IDs in hierarchy order, ending with column. A shared raw marker identifies subtotals by trailing fields. Use root:null for SQL NULL or an exact string. Rows nest under the nearest unique subtotal with the same prefix. For one level omit multilevel and group by the exact groupBy tuple ([] for one group). Nesting adds no aggregates and pauses during pivot or melt. preview_board_table keeps flat rows with result.parentOffsets per row (zero-based global row offset after filtering and sorting, null for top level). Send nesting:null to disable.",
   visualSchema: toolInputSchema(visualTableSpecSchema),
   limits: VISUAL_TABLE_LIMITS,
 };

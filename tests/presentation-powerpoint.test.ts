@@ -46,6 +46,7 @@ const board: Board = {
         kind: "text",
         title: "Заголовок",
         text: "Изменяемый текст",
+        rotation: 45,
         textStyle: { bold: true, fontSize: 40 },
       }),
       node("panel", {
@@ -141,6 +142,7 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
   expect(zip.file("ppt/slides/slide2.xml")).toBeNull();
   const slide = await xml("ppt/slides/slide1.xml");
   expect(slide).toContain("Изменяемый текст");
+  expect(slide).toContain('rot="2700000"');
   expect(slide).toContain('typeface="Arial"');
   expect(slide).toContain('name="adj" fmla="val 14444"'); // 26px / 180px short edge.
   expect(await xml("ppt/charts/chart1.xml")).toContain('sz="1200"');

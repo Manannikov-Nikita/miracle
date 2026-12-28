@@ -12,7 +12,7 @@ const grids = new WeakMap<HTMLElement, GridApi>();
 const stretchedRows = new WeakMap<IRowNode, { natural: number; height: number }>();
 const editorHeights = new WeakMap<IRowNode, number>();
 const rowLayouts = new WeakMap<GridApi, (heights: Map<IRowNode, number>) => void>();
-const scrollbarWidths = new WeakMap<HTMLElement, number>();
+const scrollbarWidths = new WeakMap<HTMLElement, { zoomed: boolean; width: number }>();
 const activeFits = new WeakMap<HTMLElement, () => void>();
 const tableChrome = [
   ".sql-table-toolbar",
@@ -336,8 +336,11 @@ function gridPartHeight(grid: HTMLElement, selector: string, fallback: number) {
 }
 
 function scrollbarWidth(grid: HTMLElement) {
+  // Classic scrollbars may reserve a different number of layout pixels
+  // when the board switches the grid between normal and 2x rendering.
+  const zoomed = !!grid.closest("[data-board-zoomed-in]");
   const cached = scrollbarWidths.get(grid);
-  if (cached !== undefined) return cached;
+  if (cached?.zoomed === zoomed) return cached.width;
 
   // Match AG Grid's scrollbar box so the border is counted on desktops with
   // classic scrollbars. Overlay scrollbars take up no layout space.
@@ -358,7 +361,7 @@ function scrollbarWidth(grid: HTMLElement) {
     (Number.parseFloat(style.borderRightWidth) || 0);
   probe.remove();
   const width = totalWidth > borders ? totalWidth : 0;
-  scrollbarWidths.set(grid, width);
+  scrollbarWidths.set(grid, { zoomed, width });
   return width;
 }
 

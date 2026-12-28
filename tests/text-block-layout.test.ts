@@ -68,6 +68,16 @@ it("centers a new block on its insertion point and grows and shrinks with rich t
   expect(bounds).toHaveBeenCalledTimes(3);
 });
 
+it("grows a rotated line in its local direction without shifting its first letter", () => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 140, 20));
+  const fitted = fitTextBlock({
+    ...node, position: { x: 100, y: 100 }, width: 40, height: 20,
+    data: { ...node.data, rotation: 90 },
+  });
+  expect(fitted.position).toEqual({ x: 50, y: 150 });
+  expect(fitted.width).toBe(140);
+});
+
 it("includes padding in automatic width and height even on an empty line", () => {
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {

@@ -11,32 +11,6 @@
   border-radius: 0;
   overflow: visible;
 }
-/* Leave the text layout and measured edge anchors in board coordinates. */
-.board-artifact-text:has(> .board-resize-line),
-.board-artifact-text[data-text-draft] {
-  --text-frame-x: calc(8 * var(--board-resize-unit));
-  --text-frame-y: calc(4 * var(--board-resize-unit));
-  --board-resize-inset: calc(-1 * var(--text-frame-y)) calc(-1 * var(--text-frame-x));
-}
-.board-artifact-text > :is(.react-flow__resize-control.left, .react-flow__handle-left) {
-  --frame-dx: calc(-1 * var(--text-frame-x));
-}
-.board-artifact-text > :is(.react-flow__resize-control.right, .react-flow__handle-right) {
-  --frame-dx: var(--text-frame-x);
-}
-.board-artifact-text > :is(.react-flow__resize-control.top, .react-flow__handle-top) {
-  --frame-dy: calc(-1 * var(--text-frame-y));
-}
-.board-artifact-text > :is(.react-flow__resize-control.bottom, .react-flow__handle-bottom) {
-  --frame-dy: var(--text-frame-y);
-}
-.board-artifact-text > .react-flow__resize-control {
-  margin: var(--frame-dy, 0) 0 0 var(--frame-dx, 0);
-}
-.board-artifact-text > .react-flow__handle::before,
-.board-artifact-text > .react-flow__handle::after {
-  translate: var(--frame-dx, 0) var(--frame-dy, 0);
-}
 .board-text-content {
   font-synthesis: weight style;
   display: flex;

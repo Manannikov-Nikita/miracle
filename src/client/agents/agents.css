@@ -95,6 +95,7 @@
   --agent-soft: #bcc0c7;
 }
 .agent-panel {
+  --agent-chat-width: 736px;
   position: fixed;
   isolation: isolate;
   inset: 16px 16px 84px auto;
@@ -158,7 +159,7 @@
    space from the end gutter, without narrowing the conversation. */
 .agent-log,
 .agent-composer-zone {
-  --chat-inset: max(16px, (100cqi - 736px) / 2);
+  --chat-inset: max(16px, (100cqi - var(--agent-chat-width)) / 2);
   padding-inline-start: var(--chat-inset);
 }
 .agent-log > * {
@@ -812,12 +813,18 @@
   color: var(--agent-muted);
   padding: 8px 10px;
 }
+.agent-profile-menu [role="group"] {
+  grid-template-columns: minmax(0, 1fr);
+}
 .agent-profile-option {
   display: grid;
   gap: 4px;
   min-width: 0;
 }
 .agent-profile-option strong {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
   font-size: 12px;
   font-weight: 500;
 }
@@ -1341,6 +1348,129 @@
 }
 
 /* Agent profiles */
+.agent-settings-dialog,
+.agent-history-dialog {
+  max-width: var(--agent-chat-width);
+  margin-inline: auto;
+}
+.agent-profile-list li > div {
+  min-width: 0;
+}
+.agent-profile-command,
+.agent-launch-preview code,
+.agent-launch-preview pre,
+.agent-launch-variable input {
+  font: 12px/1.55 var(--font-mono, "JetBrains Mono", monospace);
+}
+.agent-profile-command,
+.agent-launch-preview code {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-profile-command {
+  margin-bottom: 6px;
+  color: var(--agent-soft);
+}
+.agent-launch-fields,
+.agent-launch-variables {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.agent-launch-variables {
+  gap: 6px;
+}
+.agent-launch-row,
+.agent-launch-action {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.agent-launch-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  color: var(--agent-soft);
+}
+.agent-launch-action {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 3px 0;
+  color: var(--accent);
+}
+.agent-launch-action:hover:enabled {
+  text-decoration: underline;
+}
+.agent-launch-action:disabled {
+  color: var(--agent-muted);
+  cursor: default;
+}
+.agent-launch-fields textarea,
+.agent-launch-variable input {
+  display: block;
+  min-height: 36px;
+  max-height: 125px;
+  padding: 7px 10px;
+}
+.agent-launch-fields textarea {
+  field-sizing: content;
+  resize: vertical;
+}
+.agent-launch-row + textarea {
+  margin-top: 5px;
+}
+.agent-launch-variable {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+.agent-launch-fields [role="alert"] {
+  color: var(--danger);
+}
+.agent-launch-preview {
+  min-width: 0;
+  background: var(--agent-surface);
+  border: 1px solid var(--agent-line);
+  border-radius: 9px;
+}
+.agent-launch-preview summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 3px 6px;
+  padding: 10px 12px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--agent-soft);
+}
+.agent-launch-preview summary::-webkit-details-marker {
+  display: none;
+}
+.agent-launch-preview code {
+  grid-column: 2;
+  color: var(--agent-text);
+}
+.agent-launch-preview[open] svg {
+  transform: rotate(90deg);
+}
+.agent-launch-preview > div {
+  padding: 0 12px 10px;
+}
+.agent-launch-preview pre {
+  padding: 10px 0;
+  border-top: 1px solid var(--agent-line);
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 230px;
+  overflow: auto;
+  user-select: text;
+}
+
 .agent-profile-list {
   display: grid;
   gap: 8px;
@@ -1406,6 +1536,48 @@
   margin: 0;
   padding: 0;
   border: 0;
+}
+.agent-profile-hooks label {
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: var(--agent-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.agent-profile-hooks input {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.agent-project-access {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  border-top: 1px solid var(--agent-line);
+  padding-top: 12px;
+  overflow-wrap: anywhere;
+  color: var(--agent-soft);
+  font-size: 12px;
+}
+.agent-project-access strong {
+  flex: 1;
+  font-weight: 500;
+  color: var(--agent-text);
+}
+.agent-project-access code {
+  font: 12px/1.5 var(--font-mono, "JetBrains Mono", monospace);
+}
+.agent-project-access ul {
+  padding-left: 18px;
+  margin: 0;
+  line-height: 1.6;
+}
+.agent-project-access [role="alert"] {
+  color: var(--danger);
 }
 .agent-executable-picker {
   display: grid;

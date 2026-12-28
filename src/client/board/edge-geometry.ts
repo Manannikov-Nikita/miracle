@@ -3,7 +3,8 @@ import {
   type EdgeProps,
   type InternalNode,
 } from "@xyflow/react";
-import { rotatePoint } from "../../shared/board-geometry";
+import { getNodeRotation, rotatePoint } from "../../shared/board-geometry";
+import { rotatedHandleSide } from "./connection-sides";
 import type { BoardCanvasNode } from "./edge-flow";
 import type {
   BoardEdge,
@@ -87,24 +88,27 @@ function endpoint(node: BoardNode | undefined, side: BoardHandleSide) {
         : shape?.type === "arrow"
           ? 0.62
           : 0.5;
-  return rotatePoint(
+  const rotation = getNodeRotation(node);
+  const point = rotatePoint(
     {
       x: x + w * relativeX,
       y: y + h * (side === "top" ? 0 : side === "bottom" ? 1 : 0.5),
     },
     { x: x + w / 2, y: y + h / 2 },
-    shape?.rotation ?? 0,
+    rotation,
   );
+  return { ...point, side: rotatedHandleSide(side, rotation) as Position };
 }
 
 export function documentEdgeGeometry(edge: BoardEdge, nodes: BoardNode[]) {
-  const source =
+  type Anchor = EdgePoint & { side?: Position };
+  const source: Anchor | undefined =
     edge.sourcePoint ??
     endpoint(
       nodes.find((node) => node.id === edge.source),
       edge.sourceHandle ?? "right",
     );
-  const target =
+  const target: Anchor | undefined =
     edge.targetPoint ??
     endpoint(
       nodes.find((node) => node.id === edge.target),
@@ -116,8 +120,8 @@ export function documentEdgeGeometry(edge: BoardEdge, nodes: BoardNode[]) {
     sourceY: source.y,
     targetX: target.x,
     targetY: target.y,
-    sourcePosition: (edge.sourceHandle as Position) ?? Position.Right,
-    targetPosition: (edge.targetHandle as Position) ?? Position.Left,
+    sourcePosition: source.side ?? Position.Right,
+    targetPosition: target.side ?? Position.Left,
   }, edge);
 }
 

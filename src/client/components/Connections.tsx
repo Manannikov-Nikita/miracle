@@ -11,6 +11,9 @@ import {
   ShieldCheck,
 } from "@phosphor-icons/react";
 import { JupyterConnectionForm } from "../jupyter/JupyterConnectionForm";
+import JupyterHostKeyUpdate from "../jupyter/JupyterHostKeyUpdate";
+import JupyterTokenRetryForm from "../jupyter/JupyterTokenRetryForm";
+import { tokenRetryRevision } from "../jupyter/useJupyterConnection";
 import { jupyterConnectionLabel } from "../jupyter/jupyter-connection-label";
 import type { useJupyterProfiles } from "../jupyter/useJupyterProfiles";
 import type { NotebookWorkspace } from "../jupyter/useJupyterNotebook";
@@ -335,6 +338,20 @@ export default function Connections({
     }
   }
   const formPending = busy || draftTesting || jupyter?.busy === "connect";
+  const failedProfile = profiles.find(
+    (p) => p.id === jupyter?.connectionFailure?.profileId,
+  );
+  async function openJupyter(profile: JupyterProfile, retry?: { token: string }) {
+    if (!jupyter) return;
+    setOpeningId(profile.id);
+    if (jupyter.connection?.profileId === profile.id) return onJupyterOpened?.();
+    const connected = await jupyter.connect(profile, retry);
+    if (retry) {
+      refreshProfiles?.();
+      if (connected) onNotify("Токен Jupyter сохранён", "success");
+    }
+    if (connected) onJupyterOpened?.();
+  }
   const creating = editing === null && !editedProfile;
   const editedEngine = editing === null && editedProfile ? "jupyter" : editing?.engine;
   return (
@@ -921,8 +938,21 @@ export default function Connections({
                   const active = jupyter.connection?.profileId === profile.id;
                   const blocked = !!jupyter.connection && !active;
                   const { host, transport, address } = jupyterConnectionLabel(profile);
+                  const failure = jupyter.connectionFailure;
+                  const showFailure =
+                    jupyter.errorKind === "connect"
+                      ? (failure?.profileId ?? openingId) === profile.id
+                      : jupyter.errorKind === "restore" && failedProfile === profile;
+                  const retryRevision = showFailure && !jupyter.connection &&
+                    tokenRetryRevision(profile, failure?.tokenRetry);
+                  const attempt =
+                    transport === "ssh" &&
+                    failure?.sshHost === profile.sshHost &&
+                    failure?.sshPort === profile.sshPort
+                      ? failure?.hostKey
+                      : undefined;
                   return (
-                    <div className="connection-item" key={profile.id}>
+                    <div className={retryRevision ? "connection-item with-token-retry" : "connection-item"} key={profile.id}>
                       <ConnectionIcon engine="jupyter" badge />
                       <div className="connection-detail">
                         <strong>{profile.name}</strong>
@@ -930,10 +960,39 @@ export default function Connections({
                           Jupyter · {host}
                           {transport === "ssh" && profile.sshPort ? `:${profile.sshPort}` : ""}
                         </span>
-                        {openingId === profile.id &&
-                          jupyter.errorKind === "connect" && (
-                            <ErrorBox error={jupyter.error} />
-                          )}
+                        {showFailure && (
+                          <ErrorBox
+                            error={failure ?? jupyter.error}
+                            actions={
+                              attempt && !jupyter.connection && (
+                                <JupyterHostKeyUpdate
+                                  key={attempt.attemptId}
+                                  profile={profile}
+                                  attempt={attempt}
+                                  disabled={formPending || !!jupyter.busy || !!savedJupyter?.error}
+                                  onReconnect={() => void openJupyter(profile)}
+                                  onUpdated={() => {
+                                    onNotify(
+                                      attempt.fingerprint === null
+                                        ? "Ключ SSH-сервера добавлен"
+                                        : "Ключ SSH-сервера обновлён",
+                                      "success",
+                                    );
+                                    void openJupyter(profile);
+                                  }}
+                                />
+                              )
+                            }
+                          />
+                        )}
+                        {retryRevision && (
+                          <JupyterTokenRetryForm
+                            key={retryRevision}
+                            hasToken={profile.hasToken}
+                            disabled={formPending || !!jupyter.busy || !!savedJupyter?.error}
+                            onRetry={(token) => void openJupyter(profile, { token })}
+                          />
+                        )}
                       </div>
                       <div className="connection-item-actions">
                         <IconButton
@@ -952,11 +1011,7 @@ export default function Connections({
                                 ? `Открыть ${profile.name}`
                                 : `Подключить ${profile.name}`
                           }
-                          onClick={async () => {
-                            setOpeningId(profile.id);
-                            if (active || (await jupyter.connect(profile)))
-                              onJupyterOpened?.();
-                          }}
+                          onClick={() => openJupyter(profile)}
                         >
                           {openingId === profile.id &&
                           jupyter.busy === "connect" ? (
@@ -996,7 +1051,7 @@ export default function Connections({
               {jupyter?.busy === "restore" && (
                 <p role="status">Восстанавливается подключение Jupyter…</p>
               )}
-              {jupyter?.errorKind === "restore" && (
+              {jupyter?.errorKind === "restore" && !failedProfile && (
                 <ErrorBox error={jupyter.error} />
               )}
               {savedJupyter?.error !== undefined && (

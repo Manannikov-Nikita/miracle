@@ -18,6 +18,7 @@ import * as ssh from "../src/server/jupyter-ssh.js";
 import { buildApp } from "../src/server/app.js";
 import { miracleTools } from "../src/server/agents/tools.js";
 import type { ActiveAgent } from "../src/server/agents/manager.js";
+import type { AgentConversation } from "../src/shared/agents.js";
 import { boardDocumentSchema } from "../src/shared/board-schema.js";
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb.js";
 import { formatSql } from "../src/shared/sql-format/index.js";
@@ -1059,9 +1060,10 @@ it("isolates a notebook writer, reviewer and their permission callbacks over HTT
     await reader("call_tool", edit, true);
     const pending = writer("permission_prompt", permission);
     const approval = await until(async () => {
-      const chat = await s.request("GET", "/api/chats/" + agent.chat.id);
-      return chat.messages.find((m: any) => m.role === "approval");
-    }, Boolean);
+      const chat: AgentConversation = await s.request("GET", "/api/chats/" + agent.chat.id);
+      return chat.messages.find((m) => m.role === "approval");
+    }, (message) => !!message);
+    if (typeof approval?.details?.approvalId !== "string") throw new Error("Missing Jupyter approval ID");
     expect(approval.details).toMatchObject({ worker: { id: write.id }, tool: "mcp__miracle__jupyter_edit_cell" });
     expect(JSON.stringify(approval)).not.toContain("New title");
     await s.request("POST", "/api/agent-approvals/" + approval.details.approvalId, { decision: "allow" });
@@ -1893,6 +1895,107 @@ it("discovers and edits a typed sheet through the MCP gateways using the publish
     cells: [{ rowId: "r1", columnId: "check", reset: true }],
   });
   expect((await preview(second.revision, "display")).rows).toEqual([["240"], ["100"]]);
+  const found = await agent.mcp("search_tools", { query: "форматирование ячеек" });
+  expect(found.items).toContainEqual(expect.objectContaining({ name: "board_table_format", via: "call_tool" }));
+  const { formatting } = await read("table_guide", { section: "formatting" });
+  const request = {
+    name: "board_table_format",
+    arguments: { ...target, baseRevision: second.revision, mutationId: randomUUID(), ...formatting.exampleChanges },
+  };
+  const changed = await agent.mcp("call_tool", request);
+  expect(await agent.mcp("call_tool", request)).toEqual(changed);
+  const styles = await read("preview_board_table", { ...target, revision: changed.revision, format: "styles" });
+  expect(styles.result.rowIds).toEqual(["r2", "r1"]);
+  expect(styles.header[3]).toMatchObject({ italic: true });
+  expect(styles.rows[0][1]).toMatchObject({ background: "#F1F6FA", bold: true, textAlign: "right" });
+  expect((await preview(changed.revision, "display")).rows).toEqual([["100"], ["240"]]);
+  s.release();
+});
+
+it("applies scoped typography and reuses a complete slide through HTTP MCP without resending content", async () => {
+  const s = await open();
+  const agent = await s.start(false, "miracle-mcp-agent.mjs", {
+    theme: "material-dark", fonts: { text: "humanist", shape: "mono", table: "sans" },
+  });
+  const read = (name: string, args: object) => agent.mcp("read_tool", { name, arguments: args });
+  const write = (name: string, args: object) => agent.mcp("call_tool", { name, arguments: args });
+  const preset = () => read("get_text_styles", { kind: "presentation" });
+  expect(await preset()).toMatchObject({ source: "turn", defaults: { text: "humanist" } });
+  const styles = (await preset()).styles;
+  styles[1] = { name: "Подпись", fontSize: 22, fontFamily: "onest" };
+  writeFileSync(join(s.project, ".mir"), JSON.stringify({
+    version: 1, fonts: { text: "arial", textStyles: { presentation: styles } },
+  }));
+  const team = await preset();
+  expect(team).toMatchObject({ source: ".mir", defaults: { text: "arial" }, styles });
+  expect((await read("get_text_styles", { kind: "board" })).styles[1].name).toBe("Body");
+  const guide = async (section: string) => (await read("presentation_guide", { section }))[section];
+  const { fontSize, fontFamily } = team.styles[1];
+  const heading = (await guide("text")).operation.node;
+  heading.id = "heading";
+  heading.data.textStyle = { ...heading.data.textStyle, fontSize, fontFamily };
+  const detail = (await guide("sticky")).operation.node;
+  detail.id = "detail";
+  const caption = {
+    ...heading, id: "caption", position: { x: 1200, y: 300 }, width: 160, height: 80,
+    data: { kind: "text", title: "", text: "Sales", rotation: 90, textStyle: { sizing: "fixed", fontSize, fontFamily } },
+  };
+  const original = await write("create_board", {
+    kind: "presentation", name: "Original", mutationId: randomUUID(),
+    document: {
+      schemaVersion: 1, kind: "presentation",
+      slides: [{ id: "p", title: "Sales", background: "#ffffff", speakerNotes: "Talk track" }],
+      nodes: [heading, detail, caption].map(node => ({ ...node, slideId: "p" })),
+      edges: [{ id: "link", source: "heading", target: "detail", slideId: "p" }],
+    },
+  });
+  const placed = await write("board_spatial", {
+    id: original.id, baseRevision: original.revision, mutationId: randomUUID(),
+    operations: (await guide("positioning")).operations,
+  });
+  const template = await write("presentation_template", {
+    action: "save", name: "Sales template", sourceBoardId: original.id,
+    sourceRevision: placed.revision, mutationId: randomUUID(),
+  });
+  const catalog = await read("list_boards", { kind: "presentation", offset: 0 });
+  expect(catalog.items).toContainEqual(expect.objectContaining({ id: template.id, isTemplate: true }));
+  const source = { sourceBoardId: template.id, sourceRevision: template.revision };
+  const duplicate = { ...source, action: "create", name: "Independent", mutationId: randomUUID() };
+  const report = await write("presentation_template", duplicate);
+  expect(await write("presentation_template", duplicate)).toEqual(report);
+  expect(report.isTemplate).toBe(false);
+  const [page, copy] = await Promise.all([template.id, report.id].map(async id =>
+    (await read("read_board_scene", { id })).items[0].id));
+  expect(page).not.toBe(copy);
+  const insert = {
+    ...source, action: "insert", slideId: page, id: report.id, baseRevision: report.revision,
+    afterSlideId: copy, mutationId: randomUUID(),
+  };
+  const receipt = await write("presentation_template", insert);
+  expect(await write("presentation_template", insert)).toEqual(receipt);
+  const stale = await agent.mcpResponse("call_tool", {
+    name: "presentation_template", arguments: { ...insert, mutationId: randomUUID() },
+  });
+  expect((await stale.json() as any).result.isError).toBe(true);
+  const delivered = await read("read_board", { id: report.id, format: "document" });
+  const { slides, nodes, edges } = delivered.document;
+  expect(slides.map((slide: { id: string }) => slide.id)).toEqual([copy, receipt.slideId]);
+  expect(slides[1].speakerNotes).toBe("Talk track");
+  expect(nodes).toHaveLength(6);
+  const [title, note, label] = nodes.filter((node: { slideId: string }) => node.slideId === receipt.slideId);
+  expect(title.data).toEqual(heading.data);
+  expect(note).toMatchObject({ width: 360, position: { x: 744, y: 60 } });
+  expect(note.position.x - title.position.x - title.width).toBe(24);
+  expect(edges[1]).toMatchObject({ source: title.id, target: note.id, slideId: receipt.slideId });
+  expect(new Set(nodes.map((n: { id: string }) => n.id)).size).toBe(6);
+  expect(label.data).toEqual(caption.data);
+  const scene = await read("read_board_scene", { id: report.id, slideId: receipt.slideId });
+  expect(scene.items).toContainEqual(expect.objectContaining({
+    id: label.id, rotation: 90, bounds: { x: 1240, y: 260, right: 1320, bottom: 420 },
+  }));
+  expect(await read("read_board", { id: template.id })).toMatchObject({
+    isTemplate: true, revision: template.revision, slideCount: 1,
+  });
   s.release();
 });
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { randomUUID } from "node:crypto";
 import { detachChart, resolveChart } from "../shared/linked-charts.js";
 import { basename, extname } from "node:path";
 import { readProjectImageBytes } from "./project-files.js";
@@ -6,8 +7,8 @@ import { storeBoardImage } from "./board-image-routes.js";
 import { toolInputSchema } from "./agents/tool-schema.js";
 import {
   getNodeLineEndpoints,
+  getNodeRotation,
   getNodeVisualBounds,
-  normalizeRotation,
   type VisualBounds,
 } from "../shared/board-geometry.js";
 import {
@@ -31,8 +32,17 @@ import {
   getBoardFrame,
 } from "../shared/board-frames.js";
 import { resolveShape } from "../shared/shapes.js";
+import {
+  assignGroup,
+  groupSelectionIds,
+  moveGroupEdges,
+  resizeGroup,
+  selectionEdges,
+} from "../shared/board-groups.js";
+import { boardLayerStacks, moveBoardLayers, moveEdgeLayer } from "../shared/board-layers.js";
+import { frameGestureIds, resizeFrameContents } from "../shared/frame-gestures.js";
 import { savedBoardSqlTable } from "../shared/board-table-layout.js";
-import type { BoardEdge, BoardNode } from "../shared/types.js";
+import type { BoardDocument, BoardEdge, BoardNode } from "../shared/types.js";
 import { problem } from "./project-store.js";
 import type { WorkspaceOperations } from "./workspace-operations.js";
 import type { AgentToolServices } from "./agents/manager.js";
@@ -64,6 +74,9 @@ const sceneInput = z
     nodeIds: page.nodeIds.describe(
       "Focus nodes. Includes their incident links and nearby objects on the same slide or board.",
     ),
+    includeContents: z.boolean().optional().describe(
+      "With nodeIds, mark nested frame and group members (including groups of frame children) and internal links as included:true before move/place/resize withContents or scale.",
+    ),
     edgeIds: page.edgeIds.describe(
       "Explicit edges to include with their connected nodes.",
     ),
@@ -80,7 +93,7 @@ const sceneInput = z
       .describe("Maximum number of scene items on this page."),
   })
   .describe(
-    "Inspect painted bounds and nominal line endpoints. Attached connectors report their node ID and handle side.",
+    "World pixels, +x right/+y down. Bounds use saved geometry, not browser measurements. layer starts at 1 (back) within one slide and stack: nodes, edges, or frames of equal frameDepth. outsideSlide flags overflow.",
   );
 const itemsInput = z.strictObject({
   ...page,
@@ -118,10 +131,10 @@ const tablePreviewInput = z.strictObject({
   revision: page.revision,
   nodeId: id,
   format: z
-    .enum(["rows", "display", "schema"])
+    .enum(["rows", "display", "styles", "schema"])
     .default("rows")
     .describe(
-      "Transformed raw rows, formatted table text, or the exact data.table.sourceSchema in fragments.",
+      "Transformed raw rows, formatted text, resolved cell and header overrides by visible column (not theme defaults), or exact data.table.sourceSchema fragments.",
     ),
   offset: page.offset.describe(
     "Row offset, or UTF-16 offset in schema mode. Pin revision for continuations.",
@@ -185,7 +198,36 @@ const copyBoardInput = z.strictObject({
       "Optional connectors with both endpoints in items. Free endpoints require board_patch.",
     ),
 });
+const direction = z.enum(["up", "down"]);
+const withContents = z.boolean().optional().describe(
+  "Include frame children, their group peers and fully enclosed blocks of free frames recursively. Preview with includeContents:true.",
+);
 const spatialOperation = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("layer"),
+    nodeIds: ids,
+    direction,
+  }).describe("Move selection including group peers one layer up (front) or down (back) within each stack."),
+  z.strictObject({
+    type: z.literal("edge_layer"),
+    edgeId: id,
+    direction,
+  }).describe("Move one connector up or down within the slide's edge stack."),
+  z.strictObject({
+    type: z.literal("group"),
+    nodeIds: ids.min(2),
+    edgeIds: ids.optional(),
+  }).describe("Group nodes including existing groups. Optional edgeIds add loose connectors."),
+  z.strictObject({
+    type: z.literal("ungroup"),
+    nodeIds: ids,
+  }).describe("Dissolve each selected group including its loose connectors."),
+  z.strictObject({
+    type: z.literal("scale"),
+    nodeIds: ids,
+    factor: z.number().positive(),
+    anchor: z.strictObject({ x: coordinate, y: coordinate }),
+  }).describe("Scale selection about an absolute point, including group peers, frame contents and internal edges. Clamped like UI."),
   z
     .strictObject({
       type: z.literal("snap_to_grid"),
@@ -198,6 +240,7 @@ const spatialOperation = z.discriminatedUnion("type", [
     .strictObject({
       type: z.literal("move"),
       nodeIds: ids,
+      withContents,
       dx: coordinate,
       dy: coordinate,
     })
@@ -208,6 +251,7 @@ const spatialOperation = z.discriminatedUnion("type", [
     .strictObject({
       type: z.literal("place"),
       id,
+      withContents,
       x: coordinate,
       y: coordinate,
     })
@@ -239,6 +283,7 @@ const spatialOperation = z.discriminatedUnion("type", [
     .strictObject({
       type: z.literal("resize"),
       id,
+      withContents: withContents.describe("For a free frame, scale the full selection from includeContents:true with the frame."),
       width: dimension.optional(),
       height: dimension.optional(),
       anchor: z
@@ -267,7 +312,7 @@ const spatialInput = z.strictObject({
     .min(1)
     .max(32)
     .describe(
-      "Operations applied in order in a single transaction, with at most 32 distinct nodes including anchors.",
+      "One canvas per operation. Atomic, ordered, at most 32 nodes (including anchors, peers and implied changes) and 32 edited edges. Claim affected objects first.",
     ),
 });
 
@@ -661,11 +706,14 @@ function relation(box: VisualBounds, nodeId: string, ref: VisualBounds) {
   };
 }
 
-function compactEdge(edge: BoardEdge) {
+function compactEdge(edge: BoardEdge, layer: number, included?: boolean) {
   return {
     type: "edge" as const,
     id: edge.id,
     slideId: edge.slideId,
+    groupId: edge.groupId,
+    layer,
+    included,
     title: edge.label ? truncated(edge.label, 100) : undefined,
     labelPosition: edge.labelPosition,
     labelOffset: edge.labelOffset,
@@ -682,6 +730,17 @@ function compactEdge(edge: BoardEdge) {
     startArrow: edge.appearance?.startArrow ?? false,
     endArrow: edge.appearance?.endArrow ?? true,
   };
+}
+
+function spatialSelection(nodes: BoardNode[], selected: ReadonlySet<string>) {
+  // A child can bring in a group whose peers are frames themselves. Both
+  // helpers only add IDs, so the preview and the edit reach the same fixed set.
+  let members = selected;
+  for (;;) {
+    const next = frameGestureIds(nodes, groupSelectionIds(nodes, members));
+    if (next.size === members.size) return next;
+    members = next;
+  }
 }
 
 export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
@@ -713,6 +772,21 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
       "BOARD_SLIDE_NOT_FOUND",
     );
 
+  const layers = new Map<string, { layer: number; frameDepth?: number }>();
+  for (const [depth, indices] of boardLayerStacks(document.nodes, slideId))
+    indices.forEach((index, i) => layers.set(document.nodes[index].id, {
+      layer: i + 1,
+      frameDepth: depth < 0 ? undefined : depth,
+    }));
+  const nodes = document.nodes.filter((node) => node.slideId === slideId);
+  const edges = document.edges.filter((edge) => edge.slideId === slideId);
+  const edgeLayers = new Map(edges.map((edge, i) => [edge.id, i + 1]));
+  const members = args.includeContents && focus.length
+    ? spatialSelection(nodes, new Set(args.nodeIds))
+    : undefined;
+  const memberLinks = members && new Set(selectionEdges(nodes, edges, members));
+  const edgeItem = (edge: BoardEdge) =>
+    compactEdge(edge, edgeLayers.get(edge.id)!, memberLinks?.has(edge) || undefined);
   const bounds = new Map<string, VisualBounds>();
   const nodeBounds = (node: BoardNode) => {
     const value = bounds.get(node.id) ?? getNodeVisualBounds(node);
@@ -730,6 +804,7 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
   function compactNode(node: BoardNode) {
     const frame = getBoardFrame(node.data);
     const shape = node.data.kind === "shape" ? node.data.shape : undefined;
+    const box = nodeBounds(node);
     return {
       type: "node" as const,
       id: node.id,
@@ -745,12 +820,17 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
           }
         : {}),
       parentId: parents.get(node.id),
+      groupId: node.groupId,
+      ...layers.get(node.id),
+      included: members?.has(node.id) || undefined,
       layout: frame?.layout,
       memberCount: frame?.childIds.length,
       title: truncated(node.data.title, 100),
       shape: shape?.type,
-      bounds: nodeBounds(node),
-      rotation: normalizeRotation(shape?.rotation ?? 0),
+      bounds: box,
+      outsideSlide: (slide && (box.x < -1e-9 || box.y < -1e-9 ||
+        box.right > PRESENTATION_WIDTH + 1e-9 || box.bottom > PRESENTATION_HEIGHT + 1e-9)) || undefined,
+      rotation: getNodeRotation(node),
       // Patterned strokes may end before the nominal path endpoint.
       line: getNodeLineEndpoints(node),
       relations: focus.length ? relations(node).slice(0, 4) : undefined,
@@ -772,15 +852,16 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
   if (kind === "presentation" && !slide) {
     candidateItems = (document.slides ?? []).map((item) => () => toSlide(item));
   } else {
-    const nodes = document.nodes.filter((node) => node.slideId === slideId);
-    const edges = document.edges.filter((edge) => edge.slideId === slideId);
     if (focus.length || focusEdges.length) {
       const focusedIds = new Set(focus.map((node) => node.id));
+      const contents = nodes.filter((node) => members?.has(node.id) && !focusedIds.has(node.id));
+      for (const node of contents) focusedIds.add(node.id);
       const links = [
         ...byId([
           ...focusEdges,
           ...edges.filter(
             (edge) =>
+              memberLinks?.has(edge) ||
               (edge.source !== undefined && focusedIds.has(edge.source)) ||
               (edge.target !== undefined && focusedIds.has(edge.target)),
           ),
@@ -804,7 +885,8 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
         : [];
       candidateItems = [
         ...focus.map((node) => () => compactNode(node)),
-        ...links.map((edge) => () => compactEdge(edge)),
+        ...contents.map((node) => () => compactNode(node)),
+        ...links.map((edge) => () => edgeItem(edge)),
         ...nodes
           .filter((node) => linkedIds.has(node.id) && !focusedIds.has(node.id))
           .map((node) => () => compactNode(node)),
@@ -813,7 +895,7 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
     } else {
       candidateItems = [
         ...nodes.map((node) => () => compactNode(node)),
-        ...edges.map((edge) => () => compactEdge(edge)),
+        ...edges.map((edge) => () => edgeItem(edge)),
       ];
     }
   }
@@ -901,117 +983,194 @@ function checkShapeResize(
     );
 }
 
-export function applyBoardSpatial(ops: WorkspaceOperations, input: unknown) {
-  const args = spatialInput.parse(input);
-  return ops.updateBoardGeometry(args, (current) => {
-    const nodes = byId(current.document.nodes);
-    const affected = new Set<string>();
-    for (const op of args.operations) {
-      const requested = "nodeIds" in op ? op.nodeIds : [op.id];
-      const selected = selectedItems(nodes, requested);
-      const anchor =
-        op.type === "align" && op.anchorId !== undefined
-          ? selectedItems(nodes, [op.anchorId])[0]
-          : undefined;
-      const dependencies = anchor ? [...selected, anchor] : selected;
-      if (dependencies.some((node) => node.slideId !== selected[0].slideId))
-        throw problem(
-          400,
-          "Пространственная операция ограничена одним слайдом",
-          "BOARD_SLIDE_MISMATCH",
-        );
-      for (const node of dependencies) affected.add(node.id);
-      if (affected.size > maxSpatialNodes)
-        throw problem(
-          400,
-          "Слишком много объектов в одной операции доски",
-          "TOO_MANY_BOARD_ITEMS",
-        );
-      let transformed: BoardNode[];
-      switch (op.type) {
-        case "align":
-          if (
-            anchor
-              ? selected.every((node) => node.id === anchor.id)
-              : selected.length < 2
-          )
-            throw problem(
-              400,
-              "Для выравнивания нужны разные объекты",
-              "BOARD_ALIGNMENT_SELECTION",
-            );
-          transformed = alignBoardNodes(
-            selected,
-            new Set(requested),
-            op.action,
-            anchor,
-          );
-          break;
-        case "distribute":
-          transformed = alignBoardNodes(
-            selected,
-            new Set(requested),
-            op.axis === "x" ? "distribute-x" : "distribute-y",
-          );
-          if (!preservesPaintedOrder(selected, transformed, op.axis))
-            throw problem(
-              400,
-              "Недостаточно места для равных промежутков без изменения порядка блоков",
-              "BOARD_DISTRIBUTION_SPAN",
-            );
-          break;
-        case "snap_to_grid": {
-          const slide = current.document.slides?.find(
-            (item) => item.id === selected[0].slideId,
-          );
-          if (!slide)
-            throw problem(400, "Для привязки к сетке выберите блоки слайда");
-          const delta = presentationInsertionOffset(
-            unionBounds(selected.map(getNodeVisualBounds)),
-            {
-              ...(slide.grid ?? DEFAULT_PRESENTATION_GRID),
-              snap: true,
-            },
-          );
-          transformed = selected.map((node) =>
-            translateBoardNode(node, delta.x, delta.y),
-          );
-          break;
-        }
-        case "move":
-          transformed = selected.map((node) =>
-            translateBoardNode(node, op.dx, op.dy),
-          );
-          break;
-        case "place":
-          transformed = [placeBoardNode(selected[0], op.x, op.y)];
-          break;
-        case "resize":
-          if (op.width === undefined && op.height === undefined)
-            throw problem(
-              400,
-              "Укажите ширину или высоту",
-              "BOARD_RESIZE_DIMENSIONS",
-            );
-          checkShapeResize(selected[0], op);
-          transformed = [resizeBoardNode(selected[0], op, op.anchor)];
-          break;
-      }
-      const previous = [...nodes.values()];
-      const changes = byId(transformed);
-      const resolved = reconcileFrameNodes(
-        previous,
-        previous.map((node) => changes.get(node.id) ?? node),
+function sameCanvas(items: (BoardNode | BoardEdge)[]) {
+  const slideId = items[0].slideId;
+  if (items.some((item) => item.slideId !== slideId))
+    throw problem(
+      400,
+      "Пространственная операция ограничена одним слайдом",
+      "BOARD_SLIDE_MISMATCH",
+    );
+  return slideId;
+}
+
+function spatialStep(
+  document: BoardDocument,
+  op: z.infer<typeof spatialOperation>,
+  affected: Set<string>,
+  affectedEdges: Set<string>,
+): BoardDocument {
+  const { nodes, edges } = document;
+  if (op.type === "edge_layer") {
+    const [edge] = selectedItems(byId(edges), [op.edgeId]);
+    affectedEdges.add(edge.id);
+    return { ...document, edges: moveEdgeLayer(edges, edge.slideId, edge.id, op.direction) };
+  }
+  const requested = "nodeIds" in op ? op.nodeIds : [op.id];
+  const index = byId(nodes);
+  const selected = selectedItems(index, requested);
+  const anchor =
+    op.type === "align" && op.anchorId !== undefined
+      ? selectedItems(index, [op.anchorId])[0]
+      : undefined;
+  const slideId = sameCanvas(anchor ? [...selected, anchor] : selected);
+  const canvas = nodes.filter((node) => node.slideId === slideId);
+  const selectedIds = new Set(requested);
+  for (const id of requested) affected.add(id);
+  if (anchor) affected.add(anchor.id);
+
+  if (op.type === "group" || op.type === "ungroup") {
+    const loose = op.type === "group" ? selectedItems(byId(edges), op.edgeIds) : [];
+    sameCanvas([...selected, ...loose]);
+    const members = groupSelectionIds(canvas, selectedIds);
+    const old = new Set(selected.flatMap((node) => (node.groupId ? [node.groupId] : [])));
+    if (
+      selected.some((node) => node.data.sourceOnly) ||
+      loose.some(
+        (edge) =>
+          (!edge.sourcePoint && !edge.targetPoint) ||
+          (edge.source && !members.has(edge.source)) ||
+          (edge.target && !members.has(edge.target)) ||
+          (edge.groupId && !old.has(edge.groupId)),
+      )
+    )
+      throw problem(
+        400,
+        "Выберите видимые блоки и свободные стрелки этой группы",
+        "BOARD_GROUP_SELECTION",
       );
-      for (const node of resolved) {
-        if (node === nodes.get(node.id)) continue;
-        affected.add(node.id);
-        if (affected.size > maxSpatialNodes)
+    const sameGroup = old.size === 1 && selected.every((node) => node.groupId);
+    const groupId = op.type === "ungroup" ? undefined : sameGroup ? selected[0].groupId : randomUUID();
+    return {
+      ...document,
+      nodes: assignGroup(nodes, members, groupId),
+      edges: edges.map((edge) => {
+        if (
+          edge.slideId !== slideId ||
+          !(loose.includes(edge) || (edge.groupId && old.has(edge.groupId)))
+        )
+          return edge;
+        const next = { ...edge };
+        if (groupId) next.groupId = groupId;
+        else delete next.groupId;
+        return next;
+      }),
+    };
+  }
+  if (op.type === "layer")
+    return { ...document, nodes: moveBoardLayers(nodes, slideId, selectedIds, op.direction) };
+
+  // Layout helpers recalculate every frame they receive. Other slides may
+  // retain older layout values and their nodes can be interleaved with ours.
+  const local = { ...document, nodes: canvas };
+  const restore = (result: BoardDocument): BoardDocument => {
+    if (canvas.length === nodes.length) return result;
+    const updated = byId(result.nodes);
+    return { ...result, nodes: nodes.map((node) => updated.get(node.id) ?? node) };
+  };
+  const expand = op.type === "scale" || ("withContents" in op && op.withContents);
+  const members = expand ? spatialSelection(canvas, selectedIds) : selectedIds;
+  for (const id of members) affected.add(id);
+  if (op.type === "scale") return restore(resizeGroup(local, members, op.anchor, op.factor));
+
+  let transformed: BoardNode[];
+  switch (op.type) {
+    case "align":
+      if (anchor ? selected.every((node) => node.id === anchor.id) : selected.length < 2)
+        throw problem(400, "Для выравнивания нужны разные объекты", "BOARD_ALIGNMENT_SELECTION");
+      transformed = alignBoardNodes(selected, selectedIds, op.action, anchor);
+      break;
+    case "distribute":
+      transformed = alignBoardNodes(
+        selected,
+        selectedIds,
+        op.axis === "x" ? "distribute-x" : "distribute-y",
+      );
+      if (!preservesPaintedOrder(selected, transformed, op.axis))
+        throw problem(
+          400,
+          "Недостаточно места для равных промежутков без изменения порядка блоков",
+          "BOARD_DISTRIBUTION_SPAN",
+        );
+      break;
+    case "snap_to_grid": {
+      const slide = document.slides?.find((item) => item.id === selected[0].slideId);
+      if (!slide) throw problem(400, "Для привязки к сетке выберите блоки слайда");
+      const delta = presentationInsertionOffset(unionBounds(selected.map(getNodeVisualBounds)), {
+        ...(slide.grid ?? DEFAULT_PRESENTATION_GRID),
+        snap: true,
+      });
+      transformed = selected.map((node) => translateBoardNode(node, delta.x, delta.y));
+      break;
+    }
+    case "move":
+    case "place": {
+      let dx: number, dy: number;
+      if (op.type === "move") {
+        ({ dx, dy } = op);
+      } else {
+        const target = placeBoardNode(selected[0], op.x, op.y);
+        dx = target.position.x - selected[0].position.x;
+        dy = target.position.y - selected[0].position.y;
+      }
+      transformed = [...members].map((id) => translateBoardNode(index.get(id)!, dx, dy));
+      break;
+    }
+    case "resize":
+      if (op.width === undefined && op.height === undefined)
+        throw problem(400, "Укажите ширину или высоту", "BOARD_RESIZE_DIMENSIONS");
+      checkShapeResize(selected[0], op);
+      transformed = [resizeBoardNode(selected[0], op, op.anchor)];
+      if (op.withContents) {
+        if (getBoardFrame(selected[0].data)?.layout !== "free")
           throw problem(
             400,
-            "Слишком много объектов в одной операции доски",
-            "TOO_MANY_BOARD_ITEMS",
+            "Для масштабирования содержимого нужен свободный фрейм",
+            "BOARD_FREE_FRAME_REQUIRED",
           );
+        return restore(resizeFrameContents(local, transformed[0], members));
+      }
+      break;
+  }
+  const changes = byId(transformed);
+  const resolved = reconcileFrameNodes(
+    canvas,
+    canvas.map((node) => changes.get(node.id) ?? node),
+  );
+  // An external row/column layout can pin a group member. Never let the
+  // layer order decide whether a loose endpoint follows the rest of the group.
+  if (expand) {
+    for (const node of resolved) {
+      const target = changes.get(node.id);
+      if (!node.groupId || !target) continue;
+      if (Math.abs(node.position.x - target.position.x) > 1e-9 ||
+          Math.abs(node.position.y - target.position.y) > 1e-9)
+        throw problem(
+          400,
+          "Автораскладка удерживает часть группы. Переместите её вместе с родительским фреймом.",
+          "BOARD_GROUP_LAYOUT",
+        );
+    }
+  }
+  return restore({
+    ...document,
+    nodes: resolved,
+    edges: expand ? moveGroupEdges(canvas, resolved, edges, affectedEdges, slideId) : edges,
+  });
+}
+
+export function applyBoardSpatial(ops: WorkspaceOperations, input: unknown) {
+  const args = spatialInput.parse(input);
+  const receipt = ops.updateBoardGeometry(args, (current) => {
+    const affected = new Set<string>();
+    const affectedEdges = new Set<string>();
+    let document = current.document;
+    for (const op of args.operations) {
+      const next = spatialStep(document, op, affected, affectedEdges);
+      // Include both sides of any layer swap, auto-layout and implicit group edits.
+      next.nodes.forEach((node, i) => {
+        if (node === document.nodes[i]) return;
+        affected.add(node.id);
         if (
           Math.abs(node.position.x) > 1_000_000 ||
           Math.abs(node.position.y) > 1_000_000 ||
@@ -1023,19 +1182,33 @@ export function applyBoardSpatial(ops: WorkspaceOperations, input: unknown) {
             "Координаты выходят за пределы доски",
             "BOARD_COORDINATES_OUT_OF_RANGE",
           );
-        nodes.set(node.id, node);
-      }
+      });
+      next.edges.forEach((edge, i) => {
+        if (edge !== document.edges[i]) affectedEdges.add(edge.id);
+      });
+      if (affected.size > maxSpatialNodes || affectedEdges.size > maxSpatialNodes)
+        throw problem(400, "Слишком много объектов в одной операции доски", "TOO_MANY_BOARD_ITEMS");
+      document = next;
     }
-    ops.store.work.check(
-      [...affected].map((id) => ({
-        kind: "board-node",
+    ops.store.work.check([
+      ...[...affected].map((id) => ({
+        kind: "board-node" as const,
         boardId: current.id,
         id,
       })),
-    );
-    return [...affected].map((id) => {
-      const { position, width, height } = nodes.get(id)!;
-      return { id, position, width, height };
-    });
+      ...[...affectedEdges].map((id) => ({ kind: "board-edge" as const, boardId: current.id, id })),
+    ]);
+    return document;
   });
+  if (wireBytes(receipt) <= 8000) return receipt;
+  const compact = {
+    id: receipt.id,
+    revision: receipt.revision,
+    changed: [...receipt.changed],
+    changedNodeCount: receipt.changed.length,
+    changedEdgeCount: "changedEdgeIds" in receipt ? (receipt.changedEdgeIds?.length ?? 0) : 0,
+    truncated: true,
+  };
+  while (compact.changed.length && wireBytes(compact) > 8000) compact.changed.pop();
+  return compact;
 }

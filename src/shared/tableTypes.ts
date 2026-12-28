@@ -130,6 +130,8 @@ export interface TableViewColumn extends Column {
   options: TableColumnOptions;
 }
 export interface TableViewData {
+  /** Original snapshot indexes, requested only for edits on a flat projection. */
+  sourceRowIndexes?: number[];
   /** Direct edges in the filtered/sorted result, before paging. A child may itself be a root. */
   rowGroups?: { key: string; root: number; children: number[] }[];
   /** Chart responses keep the source schema, but rows carry only these columns. */

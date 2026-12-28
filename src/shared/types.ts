@@ -298,6 +298,8 @@ interface BoardArtifactFields {
   slideTable?: SlideTableSpec;
   image?: BoardImage;
   text?: string;
+  /** Clockwise degrees about the center of a free text block. Shapes use shape.rotation. */
+  rotation?: number;
   textStyle?: TextStyleSpec;
   textRuns?: TextStyleRun[];
   shape?: ShapeSpec;

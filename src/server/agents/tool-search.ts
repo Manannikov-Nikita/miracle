@@ -9,14 +9,15 @@ import {
 } from "./prompt.js";
 import { boardDiscovery, boardDiscoveryBase, paletteGuidance } from "./board-context.js";
 
+type InputFields = {
+  properties?: Record<string, unknown>;
+  required?: readonly string[];
+};
 type Entry = {
   name: string;
   description: string;
   annotations: ReturnType<typeof toolAnnotations>;
-  inputSchema: {
-    properties?: Record<string, unknown>;
-    required?: readonly string[];
-  };
+  inputSchema: InputFields & { oneOf?: readonly InputFields[] };
 };
 
 const searchInput = z.strictObject({
@@ -133,6 +134,8 @@ const groups = {
     "board_patch",
     "create_board",
     "board_table_patch",
+    "board_table_format",
+    "preview_board_table",
     "copy_board_items",
     "inspect_entity_work",
     "begin_entity_work",
@@ -142,8 +145,16 @@ const groups = {
     "cancel_board_task",
     "chart_guide",
     "table_guide",
-    "preview_board_table",
     "add_board_image",
+  ],
+  text: [
+    "presentation_guide", "get_text_styles", "get_color_palette",
+    "read_board_items", "read_board_scene", "board_patch", "board_spatial",
+    "inspect_board_view",
+  ],
+  layout: [
+    "read_board_scene", "board_spatial", "presentation_guide",
+    "read_board_items", "board_patch", "inspect_board_view", "copy_board_items",
   ],
   image: [
     "add_board_image",
@@ -168,6 +179,8 @@ const groups = {
     "get_color_palette",
     "table_guide",
     "board_table_patch",
+    "board_table_format",
+    "get_text_styles",
     "preview_board_table",
     "read_board_items",
     "board_patch",
@@ -177,6 +190,8 @@ const groups = {
     "inspect_board_view",
     "get_color_palette",
     "presentation_guide",
+    "presentation_template",
+    "get_text_styles",
     "chart_guide",
     "copy_board_items",
     "list_boards",
@@ -255,8 +270,8 @@ const aliases: [RegExp, keyof typeof groups | "all" | "guides" | "jupyter" | "re
     /\bui\b|window|\btabs?\b|focus|panel|walkthrough|terminal|\bchats?\b|agent profiles?|интерфейс|вкладк|окн|панел|профил[а-я]* агент|терминал|(?:^|\s)(?:окон|показ|чат(?:а|ов|ы|е)?)(?=\s|$)/u,
     "ui",
   ],
-  [/тип и sql[- ]выражен|ячейк[а-я]* таблиц|табличн[а-я]* ячейк/u, "table"],
-  [/jupyter|notebook|kernel|ноутбук|юпитер|ячейк|ядр/u, "jupyter"],
+  [/тип и sql[- ]выражен|таблиц.*ячейк|ячейк.*таблиц|табличн[а-я]* ячейк|диапазон|заливк[а-я]* яче|форматир[а-я]* яче|порядок строк|перенос (строк|текста)|\b(cell range|cell styles?|row order|wrap text)\b/u, "table"],
+  [/jupyter|notebook|kernel|ноутбук|юпитер|ядр|запуск яче|выполн[а-я]* яче|python.*ячейк|ячейк.*python/u, "jupyter"],
   [
     /\bsql\b|query|queries|schema|запрос|схем|соединен|источник|duckdb|\beda\b/u,
     "sql",
@@ -264,7 +279,13 @@ const aliases: [RegExp, keyof typeof groups | "all" | "guides" | "jupyter" | "re
   [/\bimage|изображ|картин/u, "image"],
   [/widget|виджет|visualize|визуализац/u, "markdown"],
   [/chart|diagram|график|диаграм/u, "chart"],
-  [/table|таблиц|формул|вложенн[а-я]* строк|nested rows|\bnesting\b/u, "table"],
+  [/table|таблиц|формул|ячейк|вложенн[а-я]* строк|nested rows|\b(nesting|cells?)\b/u, "table"],
+  [/templates?|шаблон[а-я]* (слайд|презент)|^шаблон[а-я]*$/u, "presentation"],
+  [/\b(layout|align\w*|distribut\w*|spatial|position\w*|snap|grid|layers?|z-order|group\w*|ungroup|resize|scale|move|place|frames?|bounds|connectors?|overlap\w*)\b/u, "layout"],
+  [/позиционир|координат|выравнив|выровн|располож|размест|размещ|распредел|перемест|перемещ|подвин|сдвин|масштаб|изменить размер/u, "layout"],
+  [/группиров|сгрупп|разгрупп|фрейм|сетк|порядок налож|перекрыт|коннектор|связи|(?:^|\s)сло(?:й|я|и|ёв|ев|ями|ях)(?=\s|$)/u, "layout"],
+  [/\b(text|font\w*|typography|sticky|stickers?|notes?|shapes?|rectangles?|arrows?|strokes?|corners?|headings?|textstyle|textruns|bold|italic)\b/u, "text"],
+  [/стикер|шрифт|типограф|надпис|(?:^|[^а-яё])текст|заголов|фигур|прямоугольник|скругл|обводк|стрелк|начертани|курсив|жирн|подч[её]рк|зач[её]рк/u, "text"],
   [/present|slide|презент|слайд/u, "presentation"],
   [
     /sparkline|histogram|heatmap|stacked|stackmode|percent100|axissettings|seriesstyles|seriescolors|markrules|\b(?:kpi|axis|axes|legend|surface)\b/u,
@@ -293,14 +314,20 @@ export function searchTools(
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const text = query.toLowerCase().replace(/^(?:select|all):\s*/, "");
   const exact = byName.get(text);
-  const describe = (t: Entry) => ({
-    name: t.name,
-    via: t.annotations.readOnlyHint ? "read_tool" : "call_tool",
-    required: t.inputSchema.required ?? [],
-    optional: Object.keys(t.inputSchema.properties ?? {}).filter(
-      (k) => !t.inputSchema.required?.includes(k),
-    ),
-  });
+  const describe = (t: Entry) => {
+    // For actions with several modes, list their common inputs and expose the
+    // variant-specific requirements in the exact schema.
+    const variants = t.inputSchema.oneOf ?? [t.inputSchema];
+    const required = (variants[0]?.required ?? []).filter(key =>
+      variants.every(variant => variant.required?.includes(key)));
+    const keys = new Set(variants.flatMap(variant => Object.keys(variant.properties ?? {})));
+    return {
+      name: t.name,
+      via: t.annotations.readOnlyHint ? "read_tool" : "call_tool",
+      required,
+      optional: [...keys].filter(key => !required.includes(key)),
+    };
+  };
   if (exact)
     return {
       ...describe(exact),
@@ -349,7 +376,9 @@ export function searchTools(
             sql: sqlInstructions,
             editor: sqlInstructions,
             board: helpers ? boardDiscovery : boardDiscoveryBase,
-            presentation: helpers ? boardDiscovery : boardDiscoveryBase,
+            presentation: "Read presentation_guide sections as needed: templates for presentation_template, layouts for editable slides, positioning for geometry, text for styled headings. List slides with read_board_scene({id}), then read each slideId separately. Use slideId on every slide node and edge. Verify saved bounds.",
+            text: "Read presentation_guide with section text, sticky, shapes or typography, also for boards. Use get_text_styles for named presets and get_color_palette for colors. Read existing fields before board_patch; replace nested objects and textRuns in full. Ranges use UTF-16 offsets, end excluded.",
+            layout: "Read presentation_guide section positioning. Use read_board_scene for painted bounds in document pixels (+x right, +y down); request includeContents:true with nodeIds before group/frame edits. board_spatial place uses painted top-left, move uses dx/dy. Check overlap and slide limits at the saved revision.",
             jupyter: (helpers ? notebookInstructions : notebookEditingInstructions) +
               " To browse a remote directory use jupyter_list_files and advance offset by entries.length until total. Project file actions only accept local project paths.",
             ui: "When window tools are available use list_open_windows on the initiating page. The optional column identifies one of up to four groups. Check visible and focused separately. Use the exact windowId with focus_window for an existing tab, including a chat or terminal. Use open_object for a closed document or show_panel to reveal a panel such as agents, without changing settings. Only navigate on request. Pass the steer messageId when provided.",
@@ -361,7 +390,7 @@ export function searchTools(
             palette:
               paletteGuidance + " Series use chart palette HEX values.",
             table:
-              "Use table_guide section edit for column types, formulas and cells. Inspect values with preview_board_table and change settings with board_table_patch.",
+              "Get stable IDs via preview_board_table. Read table_guide section formatting for board_table_format (ranges, wrapping and row order), edit for board_table_patch (values, formulas, columns). Verify values and format:'styles' at the saved revision.",
             parallel: helpers
               ? "Launch up to two independent assignments before waiting. Use delegate_review for read-only checks. Board and notebook helpers share your reservations and edit assigned IDs unless proposalOnly:true. Assign disjoint IDs. Use inspect_entity_work to identify other chats. Collect board_task_status with waitMs:10000 until all settle, then verify work even on failure. For chat tabs search ui."
               : "Helpers are unavailable in this mode. Use inspect_entity_work to identify other chats. For chat tabs search ui.",

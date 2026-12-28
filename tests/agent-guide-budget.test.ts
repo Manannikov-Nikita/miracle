@@ -170,7 +170,7 @@ it("publishes the live guide topics so callers can skip the index request", () =
     ["chart_guide", chartGuide],
     ["custom_chart_guide", customChartGuide],
     ["table_guide", tableGuide],
-    ["presentation_guide", { ...presentationGuide, shapes: {}, text: {}, frame: {} }],
+    ["presentation_guide", presentationGuide],
   ] as const) {
     const tool = miracleTools.find(tool => tool.name === name)!;
     expect(tool.inputSchema.properties!.section).toMatchObject({ enum: [...Object.keys(guide), "all"] });
@@ -248,6 +248,11 @@ it("advertises only the fields accepted by each board operation", () => {
     }),
   ).toBe(true);
   expect(check({ type: "add_node", node: note })).toBe(true);
+  expect(check({ node: note })).toBe(false);
+  expect(check({ id: "note", patch: { data: { title: "Untyped" } } })).toBe(false);
+  expect(check({ type: "add_node", node: { ...note, data: { ...note.data, color: null } } })).toBe(false);
+  expect(check({ type: "update_node", id: "note", patch: { data: { color: null } } })).toBe(true);
+  expect(check({ type: "update_node", id: "note", patch: { data: { textRuns: [{ start: 0, end: 1 }] } } })).toBe(false);
   const textPatch = (fontFamily: string, inline: string) =>
     check({
       type: "update_node",

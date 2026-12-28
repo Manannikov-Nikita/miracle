@@ -339,6 +339,44 @@ describe("shape transform gestures in the board workspace", () => {
     },
   );
 
+  it("records a text rotation as one edit and preserves the local size and text through undo", async () => {
+    const text = boards[0].document.nodes[0];
+    text.data = { kind: "text", title: "", text: "Текст", textStyle: { fontSize: 16, sizing: "auto" } };
+    text.height = 20;
+    await open();
+    expect(await start()).toBe(true);
+    for (const rotation of [20, 45, 90])
+      await act(async () => flow.actions!.shapeTransform!("shape", { rotation }));
+    await end();
+    expect(node().data.rotation).toBe(90);
+    expect(node().width).toBe(20);
+    await act(async () => project.prepare());
+    expect(boards[0].document.nodes[0]).toMatchObject({
+      position: { x: 10, y: 20 }, width: 200, height: 20,
+      data: { kind: "text", rotation: 90, text: "Текст" },
+    });
+    expect(boards[0].document.nodes[0].data).not.toHaveProperty("shapeFrame");
+    await history();
+    expect(node().data.rotation).toBeUndefined();
+    await expectNoHistory();
+    await history(true);
+    expect(node().data.rotation).toBe(90);
+    expect(await start()).toBe(true);
+    await act(async () => flow.actions!.shapeTransform!("shape", { rotation: 180 }));
+    await end(true);
+    expect(node().data.rotation).toBe(90);
+    expect(await start()).toBe(true);
+    await act(async () => flow.actions!.shapeTransform!("shape", {
+      rectangle: { x: 5, y: 25, width: 210, height: 20 }, sides: { right: true },
+    }));
+    await end();
+    expect(node().height).toBe(210);
+    expect(node().data.textStyle?.sizing).toBe("height");
+    await history();
+    expect(node().data.textStyle?.sizing).toBe("auto");
+    expect(node().height).toBe(200);
+  });
+
   it("cancels only rotation and geometry, retaining unrelated edits", async () => {
     await open();
     const original = structuredClone(node());

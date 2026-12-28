@@ -1563,6 +1563,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     selectedCellKey,
     selectCellKey,
     getCellReference,
+    connectionFailure: transport.failure,
     error: transport.failure?.message ?? failure?.message ?? saveError,
     errorKind:
       transport.failure?.kind ??

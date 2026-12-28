@@ -134,6 +134,9 @@ export const boardTableGridOptions = {
   ...boardTableGridDimensions,
   enableCellTextSelection: true,
   animateRows: false,
+  // The canvas already scales the grid. Position rows with top so WebKit
+  // can paint the text at the canvas scale without nested row transforms.
+  suppressRowTransform: true,
   // Applying new flex weights must not start a 200 ms slide on every drag frame.
   suppressColumnMoveAnimation: true,
   tooltipShowDelay: 300,

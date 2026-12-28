@@ -7,6 +7,9 @@ import { pinNotebookOutput } from "../src/server/jupyter-pin";
 import * as boardAgent from "../src/server/board-agent";
 import { chartGuide } from "../src/server/chart-guide";
 import { formatAgentObjectLink } from "../src/shared/agent-object-link";
+import { getNodeRotation, getNodeVisualBounds } from "../src/shared/board-geometry";
+import { placeBoardNode, resizeBoardNode } from "../src/shared/board-layout";
+import { boardDocumentSchema } from "../src/shared/board-schema";
 import { Database, migrate } from "../src/server/db";
 import { ProjectStore } from "../src/server/project-store";
 import { SecretBox } from "../src/server/secrets";
@@ -47,6 +50,99 @@ function note(id: string, x: number, y: number, text?: string): BoardNode {
     data: { kind: "note", title: id, text },
   };
 }
+
+it("persists rotation on free text and reports the painted rectangle after a text edit", () => {
+  const heading: BoardNode = {
+    ...note("heading", 10, 20),
+    width: 200,
+    height: 60,
+    data: { kind: "text", title: "Heading", text: "One", rotation: 37.5 },
+  };
+  const board = ops.createBoard({
+    name: "Board",
+    document: { schemaVersion: 1, nodes: [heading, note("note", 0, 0)], edges: [] },
+  });
+  const id = board.id;
+  expect(ops.board(id).document.nodes[0].data.rotation).toBe(37.5);
+  const patch = (nodeId: string, data: object) =>
+    ops.patchBoard(id, {
+      baseRevision: ops.board(id).revision,
+      mutationId: randomUUID(),
+      operations: [{ type: "update_node", id: nodeId, patch: { data } }],
+    });
+  patch("heading", { rotation: 90 });
+  patch("heading", { text: "Two" });
+  const items = boardAgent.readBoardItems(ops, {
+    id,
+    nodeIds: ["heading"],
+    dataFields: ["text", "rotation"],
+  });
+  expect(JSON.parse(items.jsonChunk).nodes[0].data).toEqual({ text: "Two", rotation: 90 });
+  const scene = boardAgent.readBoardScene(ops, { id, nodeIds: ["heading"] });
+  expect(scene.items[0]).toMatchObject({
+    id: "heading",
+    rotation: 90,
+    bounds: { x: 80, y: -50, right: 140, bottom: 150 },
+  });
+  expect(() => patch("note", { rotation: 90 })).toThrow();
+  expect(() => patch("heading", { rotation: 361 })).toThrow();
+  expect(ops.board(id).document.nodes[0].data.rotation).toBe(90);
+
+  const deck = ops.createBoard({ name: "Deck", kind: "presentation" });
+  boardAgent.copyBoardItems(ops, {
+    id: deck.id,
+    slideId: deck.document.slides![0].id,
+    baseRevision: deck.revision,
+    mutationId: randomUUID(),
+    sourceBoardId: id,
+    sourceRevision: ops.board(id).revision,
+    items: [{ nodeId: "heading", newId: "copy", x: 10, y: 20 }],
+  });
+  expect(boardAgent.readBoardScene(ops, { id: deck.id, nodeIds: ["copy"] }).items[0])
+    .toMatchObject({ rotation: 90, outsideSlide: true });
+  patch("heading", { kind: "note" });
+  expect(ops.board(id).document.nodes[0].data).not.toHaveProperty("rotation");
+});
+
+it("limits data.rotation to free text and keeps shape rotation separate", () => {
+  const valid = (data: object) =>
+    boardDocumentSchema.safeParse({
+      schemaVersion: 1,
+      nodes: [{ ...note("item", 0, 0), data: { title: "", ...data } }],
+      edges: [],
+    }).success;
+  for (const rotation of [undefined, 0, 0.125, 359, 360])
+    expect(valid({ kind: "text", rotation })).toBe(true);
+  for (const rotation of [-0.01, 360.1, NaN, Infinity, null, "30"])
+    expect(valid({ kind: "text", rotation })).toBe(false);
+  for (const kind of ["note", "markdown", "shape", "result", "image"])
+    expect(valid({ kind, rotation: 0 })).toBe(false);
+  const shape = { type: "rectangle" as const, rotation: 42 };
+  expect(valid({ kind: "shape", shape })).toBe(true);
+  const node = note("a", 0, 0);
+  expect(getNodeRotation({ ...node, data: { ...node.data, kind: "shape", shape } })).toBe(42);
+  expect(getNodeRotation({ ...node, data: { ...node.data, shape } })).toBe(0);
+  expect(getNodeRotation({ ...node, data: { ...node.data, kind: "text", shape } })).toBe(0);
+  expect(getNodeRotation({ ...node, data: { ...node.data, kind: "text", rotation: 360 } })).toBe(0);
+});
+
+it("places and resizes rotated free text from its visible bounds", () => {
+  const node: BoardNode = {
+    ...note("text", 10, 20),
+    data: { kind: "text", title: "", rotation: 315 },
+  };
+  const box = getNodeVisualBounds(node);
+  const half = 90 / Math.SQRT2;
+  expect(box.x).toBeCloseTo(60 - half);
+  expect(box.right).toBeCloseTo(60 + half);
+  expect(box.y).toBeCloseTo(60 - half);
+  expect(box.bottom).toBeCloseTo(60 + half);
+  const moved = placeBoardNode(node, 20, 40);
+  const resized = resizeBoardNode(moved, { width: 150 }, "top-left");
+  expect(getNodeVisualBounds(resized).x).toBeCloseTo(20);
+  expect(getNodeVisualBounds(resized).y).toBeCloseTo(40);
+  expect(resized.data.rotation).toBe(315);
+});
 
 it("reports painted geometry, focused gaps and incident links without exposing node payloads", () => {
   const arrow: BoardNode = {

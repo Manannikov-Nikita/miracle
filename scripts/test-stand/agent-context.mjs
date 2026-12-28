@@ -8,6 +8,7 @@ import {
 import { estimateContextText } from "../../src/server/agents/context-tokenizer.ts";
 import { sessionInstructions } from "../../src/server/agents/prompt.ts";
 import { boardAgentInstructions } from "../../src/server/agents/board-context.ts";
+import { AgentManager } from "../../src/server/agents/manager.ts";
 
 function size(value) {
   const serialized = typeof value === "string" ? value : JSON.stringify(value);
@@ -18,16 +19,25 @@ function size(value) {
   };
 }
 const board = searchTools(miracleTools, { query: "board" });
+const actions = miracleTools.filter(tool => tool.name !== "permission_prompt");
+const reads = actions.filter(tool => tool.annotations.readOnlyHint).length;
+const economical = AgentManager.prototype.availableTools({ economical: true })
+  .filter(tool => tool.name !== "permission_prompt");
 console.log(
   JSON.stringify(
     {
       encoding: "o200k_base",
       fullRegistry: size(miracleTools),
+      actions: { total: actions.length, read: reads, write: actions.length - reads, economical: economical.length },
       codex: size(exposedTools(miracleTools, false)),
       claude: size(exposedTools(miracleTools, true)),
       instructions: size(sessionInstructions),
       boardInstructions: size(boardAgentInstructions),
       boardTopic: size(board),
+      otherTopics: Object.fromEntries(
+        ["text", "table", "layout", "presentation"].map(query =>
+          [query, size(searchTools(miracleTools, { query }))]),
+      ),
       boardActions: board.items.map(({ name }) => name),
     },
     null,

@@ -153,6 +153,7 @@ describe.skipIf(process.platform === "win32")(
         app,
         {
           profile: () => profile,
+          assertClaudeProjectTrusted: () => {},
           context: { projectRoot: home },
         } as unknown as ProjectStore,
         () => {},

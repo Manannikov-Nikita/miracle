@@ -999,6 +999,7 @@ svg {
   scrollbar-width: none;
 }
 .query-tab {
+  position: relative;
   display: flex;
   align-items: center;
   flex-shrink: 0;
@@ -1076,13 +1077,16 @@ svg {
   height: 22px;
   color: var(--text-quiet);
 }
-/* Include the tab's trailing padding in the hit area without moving the X. */
-.query-tab > .icon-button[data-close-tab] {
+.query-tab > .icon-button[data-close-tab]:hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+}
+/* Extend only the hit area to the tab edge, keeping hover and focus on the icon. */
+.query-tab > .icon-button[data-close-tab]::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 auto;
   width: 24px;
-  height: 100%;
-  margin-right: -4px;
-  padding-right: 4px;
-  border-radius: 0 var(--block-radius) var(--block-radius) 0;
 }
 .unsaved-dot {
   width: 5px;

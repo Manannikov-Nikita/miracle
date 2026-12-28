@@ -20,7 +20,7 @@ import {
   type DroppedOutput,
 } from "../jupyter/output";
 import { requestCanvasTextEdit } from "./canvas-text-edit";
-import { fitShapeText, fitTextBlock, resizeTextBlock } from "./text-block-layout";
+import { fitShapeText, fitTextBlock, resizeTextBlock, textBlockMinimum } from "./text-block-layout";
 import {
   startFrameDrag, frameGestureIds, resizeFrameContents, wrapInFrame, updateFrameNode,
 } from "./frame-tools";
@@ -934,8 +934,7 @@ function Workspace({
       const node = current.document.nodes.find((item) => item.id === id);
       if (
         !node ||
-        node.data.kind !== "shape" ||
-        !node.data.shape ||
+        !(node.data.kind === "text" || (node.data.kind === "shape" && node.data.shape)) ||
         node.slideId !== slideRef.current
       )
         return false;
@@ -972,20 +971,18 @@ function Workspace({
       )
         return;
       const node = current.document.nodes.find((item) => item.id === id);
-      if (!node || node.data.kind !== "shape" || !node.data.shape) return;
+      if (!node || node.data.kind !== active.node.data.kind) return;
+      const text = node.data.kind === "text";
       const next = { ...node };
       if (patch.rotation !== undefined && Number.isFinite(patch.rotation)) {
         active.rotation = true;
-        next.data = {
-          ...node.data,
-          shape: {
-            ...node.data.shape,
-            rotation: normalizeRotation(patch.rotation),
-          },
-        };
+        const rotation = normalizeRotation(patch.rotation);
+        next.data = text
+          ? { ...node.data, rotation }
+          : { ...node.data, shape: { ...node.data.shape!, rotation } };
       }
       if (
-        node.data.shape.type === "line" &&
+        !text && node.data.shape?.type === "line" &&
         patch.lineDirection !== undefined
       ) {
         active.direction = true;
@@ -996,12 +993,13 @@ function Workspace({
       }
       if (patch.rectangle) {
         const { x, y, width, height } = patch.rectangle;
+        const minimum = text ? textBlockMinimum(node.data) : 40;
         if (
           [x, y, width, height].every(Number.isFinite) &&
           Math.abs(x) <= 1_000_000 &&
           Math.abs(y) <= 1_000_000 &&
-          width >= 40 &&
-          height >= 40 &&
+          width >= minimum &&
+          height >= minimum &&
           width <= 10_000 &&
           height <= 10_000
         ) {
@@ -1049,7 +1047,7 @@ function Workspace({
       const restored = {
         ...current.document,
         nodes: current.document.nodes.map((node) => {
-          if (node.id !== id || node.data.kind !== "shape" || !node.data.shape)
+          if (node.id !== id || node.data.kind !== active.node.data.kind)
             return node;
           const next = { ...node };
           if (active.rectangle) {
@@ -1057,7 +1055,11 @@ function Workspace({
             next.width = active.node.width;
             next.height = active.node.height;
           }
-          if (active.rotation || active.direction) {
+          if (node.data.kind === "text" && active.rotation) {
+            next.data = { ...node.data };
+            if (active.node.data.rotation === undefined) delete next.data.rotation;
+            else next.data.rotation = active.node.data.rotation;
+          } else if (node.data.shape && (active.rotation || active.direction)) {
             const shape = { ...node.data.shape };
             if (active.rotation) {
               if (active.node.data.shape?.rotation === undefined)
@@ -1078,7 +1080,9 @@ function Workspace({
       else {
         const resized = active.rectangle && current.document.nodes.find(node => node.id === id);
         if (resized) {
-          const fitted = fitShapeText(resized, active.sides);
+          const fitted = resized.data.kind === "text"
+            ? resizeTextBlock(resized, !!(active.sides?.top || active.sides?.bottom))
+            : fitShapeText(resized, active.sides);
           if (fitted !== resized) change({
             ...current.document,
             nodes: current.document.nodes.map(node => node === resized ? fitted : node),

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { isIP } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -125,6 +125,39 @@ const relayUnavailable = () =>
 const quoteRemote = (value: string) =>
   "'" + value.replaceAll("'", "'\\''") + "'";
 
+export function sshClientArgs(sshPort?: number) {
+  return [
+    "-T",
+    "-a",
+    "-x",
+    "-S",
+    "none",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    "UpdateHostKeys=no",
+    "-o",
+    "FingerprintHash=sha256",
+    "-o",
+    "LogLevel=ERROR",
+    "-o",
+    "PermitLocalCommand=no",
+    "-o",
+    "ForkAfterAuthentication=no",
+    "-o",
+    "ExitOnForwardFailure=yes",
+    "-o",
+    "ConnectTimeout=12",
+    "-o",
+    "ServerAliveInterval=20",
+    "-o",
+    "ServerAliveCountMax=2",
+    ...(sshPort ? ["-p", String(sshPort)] : []),
+  ];
+}
+
 export function sshForwardArgs(
   input: ConnectionInput,
   url: URL,
@@ -141,28 +174,7 @@ export function sshForwardArgs(
       : url.hostname;
   return [
     ...(relayDirectory ? [] : ["-N"]),
-    "-T",
-    "-a",
-    "-x",
-    "-S",
-    "none",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "StrictHostKeyChecking=yes",
-    "-o",
-    "PermitLocalCommand=no",
-    "-o",
-    "ForkAfterAuthentication=no",
-    "-o",
-    "ExitOnForwardFailure=yes",
-    "-o",
-    "ConnectTimeout=12",
-    "-o",
-    "ServerAliveInterval=20",
-    "-o",
-    "ServerAliveCountMax=2",
-    ...(input.sshPort ? ["-p", String(input.sshPort)] : []),
+    ...sshClientArgs(input.sshPort),
     "-L",
     relayDirectory
       ? socketPath + ":" + relayDirectory + "/relay"
@@ -191,6 +203,63 @@ const sshFailed = () =>
     "Не удалось открыть SSH-туннель. Проверьте адрес, ключ или SSH-агент и доверенный ключ хоста в known_hosts.",
   );
 
+export const userKnownHosts = () => join(homedir(), ".ssh", "known_hosts");
+
+export class JupyterHostKeyUnknown extends Error {
+  readonly statusCode = 422;
+  readonly code = "JUPYTER_SSH_HOST_KEY_UNKNOWN";
+  readonly entry: { fingerprint: null; lookupHost: string };
+
+  constructor(lookupHost: string) {
+    super(
+      "Ключ SSH-сервера ещё не сохранён. Сверьте отпечаток с администратором по независимому каналу перед добавлением в known_hosts.",
+    );
+    this.entry = { fingerprint: null, lookupHost };
+  }
+}
+
+export class JupyterHostKeyChanged extends Error {
+  readonly statusCode = 422;
+  readonly code = "JUPYTER_SSH_HOST_KEY_CHANGED";
+  readonly entry?: { fingerprint: string; lookupHost: string; line: number };
+
+  constructor(stderr: string) {
+    const fingerprint =
+      /The fingerprint for the [\w@.-]+ key sent by the remote host is\s+(SHA256:[A-Za-z0-9+/]{43})\.?\r?$/m
+        .exec(stderr)?.[1];
+    super(
+      "Ключ SSH-сервера изменился. Проверьте новый отпечаток" +
+        (fingerprint ? " " + fingerprint : "") +
+        " у администратора по независимому каналу. Обновите known_hosts только при совпадении.",
+    );
+    // Never use a diagnostic as a file path. Only the user's default file
+    // can be updated, and the reported line is independently checked.
+    const offending = /^Offending [\w@.-]+ key in (.+):([1-9]\d*)\r?$/m.exec(stderr);
+    const lookupHost = /^Host key for (\S+) has changed and you have requested strict checking\.\r?$/m.exec(stderr)?.[1];
+    if (fingerprint && lookupHost && offending?.[1] === userKnownHosts())
+      this.entry = { fingerprint, lookupHost, line: Number(offending[2]) };
+  }
+}
+
+function sshStartupFailure(stderr: string, relay: boolean) {
+  // "Host key verification failed" alone can also mean a first connection.
+  if (
+    stderr.includes("REMOTE HOST IDENTIFICATION HAS CHANGED!") ||
+    /Host key for [^\r\n]+ has changed and you have requested strict checking\./.test(stderr)
+  ) return new JupyterHostKeyChanged(stderr);
+  // Only an explicit HOST_NEW rejection can start enrollment. Generic
+  // verification failures (including revoked keys) must never be treated as new.
+  const unknown = /^No [\w@.-]+ host key is known for (\S+) and you have requested strict checking\.\r?$/m.exec(stderr);
+  if (unknown && !stderr.includes("REVOKED HOST KEY DETECTED!"))
+    return new JupyterHostKeyUnknown(unknown[1]);
+  if (stderr.includes("Host key verification failed."))
+    return problem(
+      422,
+      "OpenSSH не смог подтвердить ключ SSH-сервера. Проверьте отпечаток у администратора по независимому каналу и запись сервера в known_hosts.",
+    );
+  return relay ? relayUnavailable() : sshFailed();
+}
+
 export async function openJupyterTunnel(input: ConnectionInput) {
   const base = jupyterBaseUrl(input.baseUrl);
   // macOS sockaddr_un.sun_path has 104 bytes, including the terminator.
@@ -208,7 +277,7 @@ export async function openJupyterTunnel(input: ConnectionInput) {
     sshForwardArgs(input, base, socketPath, relayDirectory),
     {
       shell: false,
-      stdio: relayDirectory ? ["pipe", "pipe", "ignore"] : "ignore",
+      stdio: relayDirectory ? ["pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"],
       windowsHide: true,
     },
   );
@@ -216,6 +285,11 @@ export async function openJupyterTunnel(input: ConnectionInput) {
   let rejected = false;
   let otherHost = false;
   let reply = "";
+  let diagnostics = "";
+  const capture = (data: Buffer) => {
+    diagnostics = (diagnostics + data.toString("latin1")).slice(-16 * 1024);
+  };
+  child.stderr?.on("data", capture);
   child.stdout?.on("data", (data: Buffer) => {
     if (ready || rejected) return;
     if (reply.length + data.length > 128) {
@@ -236,7 +310,8 @@ export async function openJupyterTunnel(input: ConnectionInput) {
     stopped = true;
   };
   child.once("error", exited);
-  child.once("exit", exited);
+  // The final warning may arrive on stderr after the process exits.
+  child.once("close", exited);
   async function close() {
     child.stdin?.end();
     child.kill();
@@ -255,12 +330,16 @@ export async function openJupyterTunnel(input: ConnectionInput) {
           "Адрес Jupyter не назначен интерфейсу SSH-хоста. Для другого узла укажите HTTPS или подключитесь по SSH к самому серверу Jupyter.",
         );
       if (rejected || stopped || Date.now() >= deadline)
-        throw relayDirectory ? relayUnavailable() : sshFailed();
+        throw sshStartupFailure(diagnostics, !!relayDirectory);
       await delay(50);
     }
   } catch (error) {
     await close();
     throw error;
+  } finally {
+    child.stderr?.off("data", capture);
+    child.stderr?.resume();
+    diagnostics = "";
   }
   return jupyterTransport(base, input.token, dispatcher, {
     serverKey: JSON.stringify([input.sshHost, input.sshPort, base.href]),
@@ -339,11 +418,18 @@ function jupyterTransport(base: URL, token: string | undefined, dispatcher: Agen
     // undici.request and the WebSocket handshake both disable redirect following.
     if (response.statusCode >= 300 && response.statusCode < 400)
       throw problem(422, "Jupyter вернул перенаправление. Укажите конечный URL пользовательского сервера.");
-    if ([401, 403].includes(response.statusCode))
+    if ([401, 403].includes(response.statusCode)) {
+      const tunnel = options.checkOpen ? "SSH-туннель открыт. " : "";
+      const operation = path === "api/kernelspecs" ? "запрос списка доступных ядер" : "запрос к API";
+      const hint = token
+        ? "Проверьте срок действия токена Jupyter и права доступа к серверу."
+        : "Добавьте API-токен Jupyter в профиль подключения.";
       throw problem(
         422,
-        "Jupyter отклонил запрос. Проверьте токен и права на пользовательский сервер.",
+        `${tunnel}Jupyter отклонил ${operation} (HTTP ${response.statusCode}). ${hint}`,
+        "JUPYTER_API_ACCESS_DENIED",
       );
+    }
     if (response.statusCode === 404)
       throw problem(
         404,

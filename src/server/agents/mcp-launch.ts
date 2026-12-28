@@ -169,18 +169,7 @@ export function claudeMcpOverrides(
       }
     }
   return [
-    ...(exclusive
-      ? ["--strict-mcp-config"]
-      : settings?.disabled.length
-        ? [
-            "--settings",
-            JSON.stringify({
-              deniedMcpServers: settings.disabled.map((serverName) => ({
-                serverName,
-              })),
-            }),
-          ]
-        : []),
+    ...(exclusive ? ["--strict-mcp-config"] : []),
     "--mcp-config",
     JSON.stringify({ mcpServers }),
   ];

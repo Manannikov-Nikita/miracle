@@ -356,6 +356,8 @@ it("keeps board proposals read-only until the parent can review and apply them",
   ).resolves.toHaveProperty("revision");
   for (const [name, input] of [
     ["board_patch", patch("a", "not authorised")],
+    ["board_table_format", { id: boardId, nodeId: "a", wrap: false }],
+    ["presentation_template", { action: "save", sourceBoardId: boardId }],
     ["read_board_items", { id: boardId, slideIds: ["sensitive"] }],
     ["read_board_items", { id: boardId, nodeIds: ["b"] }],
     ["begin_entity_work", { entities: [target("a")] }],
@@ -417,6 +419,19 @@ it("isolates subprocess capabilities, queues expanded overlapping claims, and de
   });
   expect(firstAgent.worker?.color).not.toBe(secondAgent.worker?.color);
   expect(manager.availableTools(firstAgent).some((t) => t.name === "get_color_palette")).toBe(true);
+  await expect(
+    callMiracleTool(manager, firstAgent, "get_text_styles", { kind: "board" }),
+  ).resolves.toMatchObject({ kind: "board", styles: expect.any(Array) });
+  expect(manager.availableTools(firstAgent).map(t => t.name)).toContain("board_table_format");
+  for (const [name, input] of [
+    ["board_table_format", { id: boardId, nodeId: "c", wrap: false }],
+    ["board_table_format", { id: randomUUID(), nodeId: "a", wrap: false }],
+    ["presentation_template", { action: "save", sourceBoardId: boardId }],
+  ] as const) {
+    await expect(
+      callMiracleTool(manager, firstAgent, name, input),
+    ).rejects.toMatchObject({ code: "AGENT_WORK_SCOPE" });
+  }
   await expect(
     callMiracleTool(manager, firstAgent, "get_color_palette", {}),
   ).resolves.toMatchObject({

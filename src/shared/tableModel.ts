@@ -857,6 +857,7 @@ export function buildTable(
   rows: Cell[][],
   spec: TableSpec,
   statistics = true,
+  trackSourceRows = false,
 ): TableViewData {
   validateSpec(columns, spec);
   if (rows.length * columns.length > 1_000_000)
@@ -865,13 +866,17 @@ export function buildTable(
     filter,
     index: columns.findIndex((c) => c.id === filter.column),
   }));
-  const filtered = !filterIndexes.length
+  let sourceRowIndexes: number[] | undefined =
+    trackSourceRows && !spec.pivot && !spec.reshape ? [] : undefined;
+  const filtered = !filterIndexes.length && !sourceRowIndexes
     ? rows
-    : rows.filter((row) =>
-        filterIndexes.every(({ filter, index }) =>
+    : rows.filter((row, rowIndex) => {
+        const keep = filterIndexes.every(({ filter, index }) =>
           matches(row[index] ?? null, columns[index], filter),
-        ),
-      );
+        );
+        if (keep) sourceRowIndexes?.push(rowIndex);
+        return keep;
+      });
   const transformed = spec.pivot
     ? pivotTable(columns, filtered, spec)
     : spec.reshape
@@ -914,7 +919,7 @@ export function buildTable(
         sign = direction === "asc" ? 1 : -1;
       const byDate = isDateColumn(column, column.options.dataType);
       const numeric = !byDate && isNumericColumn(column);
-      transformed.rows = transformed.rows
+      const sorted = transformed.rows
         .map((row, original) => ({
           row,
           original,
@@ -945,8 +950,12 @@ export function buildTable(
             comparison = l === r ? 0 : l < r ? -1 : 1;
           }
           return comparison * sign || a.original - b.original;
-        })
-        .map(({ row }) => row);
+        });
+      if (sourceRowIndexes) {
+        const originalIndexes = sourceRowIndexes;
+        sourceRowIndexes = sorted.map(({ original }) => originalIndexes[original]);
+      }
+      transformed.rows = sorted.map(({ row }) => row);
     }
   }
   const ranked = new Map((spec.order ?? []).map((id, i) => [id, i]));
@@ -987,6 +996,7 @@ export function buildTable(
     }
   return {
     columns: selected.map(({ column }) => column),
+    ...(sourceRowIndexes && { sourceRowIndexes }),
     ...(spec.nesting && !spec.pivot && !spec.reshape && {
       rowGroups: rowGroups(transformed.columns, transformed.rows, spec.nesting),
     }),
@@ -1149,6 +1159,7 @@ export function prepareTableData(
   spec?: TableSpec,
   visibleColumns?: string[],
   statistics = true,
+  trackSourceRows = false,
 ): TableViewData {
   const data = buildTable(
     columns,
@@ -1157,6 +1168,7 @@ export function prepareTableData(
       ? snapshotTableSpec(columns, spec)
       : createTableSpec(columns, visibleColumns),
     statistics,
+    trackSourceRows,
   );
   return {
     ...data,

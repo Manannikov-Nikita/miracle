@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { claudeSettingsArgs } from "../../shared/agent-launch.js";
 import type {
   AgentModelCatalog,
   AgentModelInfo,
@@ -7,6 +8,7 @@ import type {
 import { buildAgentCommand, childAgentEnvironment } from "./command.js";
 import { AgentTransport, agentError } from "./transport.js";
 import { AgentLaunchError } from "./executable.js";
+import { claudeHooksHint } from "./claude.js";
 
 const catalogError = (message: string) =>
   Object.assign(agentError(message, "AGENT_MODEL_CATALOG_UNAVAILABLE"), {
@@ -66,6 +68,8 @@ export async function discoverClaudeModels(
   command: string,
   cwd: string,
   signal?: AbortSignal,
+  allowClaudeHooks?: boolean,
+  assertClaudeProjectTrusted?: () => void,
 ): Promise<AgentModelCatalog> {
   if (signal?.aborted)
     throw agentError("Получение моделей отменено", "AGENT_CANCELLED");
@@ -77,7 +81,7 @@ export async function discoverClaudeModels(
     )
   )
     throw catalogError(
-      "Не удалось безопасно получить модели для профиля с --settings: проверка отключает стартовые hooks и не заменяет ваши настройки. Для выбора модели используйте отдельный профиль без --settings; текущая команда остаётся доступной.",
+      "Для получения списка моделей используйте отдельный профиль без --settings. Текущая команда остаётся доступной.",
     );
   const env = childAgentEnvironment(process.env, built.env);
   const args = built.args.filter(
@@ -89,8 +93,7 @@ export async function discoverClaudeModels(
     "--strict-mcp-config",
     "--mcp-config",
     '{"mcpServers":{}}',
-    "--settings",
-    '{"disableAllHooks":true}',
+    ...claudeSettingsArgs(allowClaudeHooks),
     "--no-session-persistence",
   );
   const profileFlag = (name: string) => {
@@ -105,6 +108,7 @@ export async function discoverClaudeModels(
   const configuredModel = profileFlag("--model") ?? env.ANTHROPIC_MODEL;
   const configuredEffort =
     profileFlag("--effort") ?? env.CLAUDE_CODE_EFFORT_LEVEL;
+  assertClaudeProjectTrusted?.();
   const transport = new AgentTransport(
     built.executable,
     args,
@@ -112,8 +116,17 @@ export async function discoverClaudeModels(
     env,
     1024 * 1024,
   );
-  // Consume stderr without returning provider settings, account details or credentials.
-  transport.child.stderr.resume();
+  // Match a diagnostic split across chunks, without returning provider stderr or account details.
+  let tail = "";
+  let hooksHint: string | undefined;
+  transport.child.stderr.setEncoding("utf8");
+  transport.child.stderr.on("data", (chunk: string) => {
+    if (allowClaudeHooks !== false || hooksHint) return;
+    const text = tail + chunk;
+    hooksHint = claudeHooksHint(allowClaudeHooks, text);
+    tail = text.slice(1 - "disableAllHooks".length);
+  });
+  const unavailable = (message: string) => catalogError(hooksHint ?? message);
   const requestId = randomUUID();
   let settled = false;
   let finish!: (error?: Error, catalog?: AgentModelCatalog) => void;
@@ -130,7 +143,7 @@ export async function discoverClaudeModels(
   const timeout = setTimeout(
     () =>
       finish(
-        catalogError(
+        unavailable(
           "Claude не ответил при получении моделей. Проверьте CLI и авторизацию в профиле.",
         ),
       ),
@@ -150,8 +163,9 @@ export async function discoverClaudeModels(
         response.subtype !== "success" ||
         !Array.isArray(response.response?.models)
       ) {
+        hooksHint ??= claudeHooksHint(allowClaudeHooks, response.error);
         finish(
-          catalogError(
+          unavailable(
             "Этот Claude CLI не предоставил список моделей. Обновите CLI или проверьте команду запуска профиля.",
           ),
         );
@@ -218,7 +232,7 @@ export async function discoverClaudeModels(
     },
     () =>
       finish(
-        catalogError(
+        unavailable(
           "Claude вернул несовместимый ответ списка моделей. Проверьте версию CLI и команду профиля.",
         ),
       ),
@@ -227,7 +241,7 @@ export async function discoverClaudeModels(
     if (closed.error instanceof AgentLaunchError)
       return finish(catalogError(closed.error.message));
     finish(
-      catalogError(
+      unavailable(
         closed.error
           ? "Не удалось запустить Claude CLI. Проверьте путь команды в профиле."
           : "Claude завершился до получения списка моделей. Проверьте CLI и авторизацию.",

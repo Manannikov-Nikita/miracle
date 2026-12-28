@@ -86,6 +86,19 @@
   min-width: 0;
   width: 100%;
 }
+/* WKWebView can magnify the scrolling layer as a bitmap. Paint at the
+   board's maximum 2x zoom and compensate inside the unchanged grid host
+   so column widths, scroll offsets and pointer coordinates stay aligned. */
+[data-miracle-macos] [data-board-zoomed-in] [data-board-table-card] .sql-table-grid {
+  overflow: clip;
+}
+[data-miracle-macos] [data-board-zoomed-in] [data-board-table-card] .sql-table-grid .ag-root-wrapper {
+  zoom: 2;
+  width: 200%;
+  height: 200%;
+  transform-origin: 0 0;
+  transform: scale(0.5);
+}
 .board-sql-table .ag-root-wrapper {
   --ag-cell-font-family: var(--table-row-font-family, var(--font-table, var(--ag-font-family)));
   --ag-cell-font-size: var(--table-row-font-size, var(--ag-font-size));

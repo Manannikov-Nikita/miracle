@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boardFrameSchema } from "../shared/board-frames.js";
 import { presentationGridSchema } from "../shared/board-schema.js";
 import {
   DEFAULT_PRESENTATION_GRID,
@@ -6,9 +7,44 @@ import {
   PRESENTATION_WIDTH,
 } from "../shared/presentation.js";
 import { PRESENTATION_LAYOUTS } from "../shared/presentation-layouts.js";
+import { shapeSpecSchema } from "../shared/shapes.js";
+import { BOARD_TEXT_LIMIT, textStyleRunSchema, textStyleSchema } from "../shared/text-style.js";
 import { fontGuide } from "./font-guide.js";
 
 export const presentationGuide = {
+  positioning: {
+    read:
+      "Use read_board_scene({id}) for the full board or slide list. For a slide add slideId. For nearby objects add nodeIds (only a subset of neighbors). Continue with nextOffset as offset and the same revision. read_board_items returns stored position/size unless dataFields is set.",
+    coordinates:
+      "Board and slide coordinates are document pixels, +x right, +y down. Ignore browser zoom, scroll and CSS pixels. Frame children use absolute coordinates. Each slide starts at (0,0). Use scene.frame for slide limits, design.grid for margins. Negative positions are fine on a board. Check outsideSlide on slides.",
+    measure:
+      "bounds = {x,y,right,bottom} of the painted object including rotation and arrowheads. For a 24 px gap to the right of A, place B at x=A.bounds.right+24, y=A.bounds.y. A neighbor's relations describe it relative to nodeId. Positive overlapX AND overlapY indicates intersecting bounding boxes. Check intentional overlap separately.",
+    write:
+      "Claim affected objects, reread, then board_spatial({id,baseRevision,mutationId,operations}). Each operation acts on one canvas. Use place for an absolute painted top-left, move for deltas, resize for unrotated dimensions around a painted anchor. align leaves anchorId fixed. distribute needs at least 3 nodes and keeps the outer two fixed. See grid for snap_to_grid.",
+    operations: [
+      { type: "resize", id: "detail", width: 360, anchor: "top-left" },
+      { type: "place", id: "detail", x: 744, y: 80 },
+      { type: "align", nodeIds: ["detail"], anchorId: "heading", action: "top" },
+    ],
+    contents:
+      "memberCount counts explicit children only. Moving a frame carries them. Preview scale or move/place/resize withContents:true (resize only for free frames) using nodeIds and includeContents:true. Check included items across pages. Groups of explicit children expand recursively. Free frames also include fully enclosed blocks and groups, skipping partial groups without explicit members. scale takes a factor and absolute anchor {x,y}. Check saved sizes and connections.",
+    stacking:
+      "Use group/ungroup for groupId membership, frame.childIds for layout. layer starts at 1 at the back, separately for regular blocks, each frameDepth and connectors. Use {type:'layer',nodeIds:['card'],direction:'up'} for one step forward, 'down' for back. Use edge_layer with edgeId for connectors. Include swapped neighbors in the work scope.",
+    check:
+      "Reread the scene at the returned revision. Geometry cannot prove text fits. For visible blocks use inspect_board_view and check overflow. For tables also check preview_board_table. Otherwise report that only saved geometry was verified.",
+  },
+  templates: {
+    find:
+      "Use list_boards({kind:'presentation',offset:0}), follow nextOffset and select isTemplate:true for a template. Read its slides with read_board_scene and speakerNotes with read_board_items({id,slideIds}).",
+    use:
+      "Call presentation_template with sourceBoardId, current sourceRevision, fresh UUID mutationId and one action below. Copies have new IDs and keep notes, images and saved snapshots. Only insert changes an existing deck. Reserve its board ID first, then read the current revision and destination slide ID.",
+    actions: [
+      { action: "save", name: "Quarterly template" },
+      { action: "create", name: "Quarterly report" },
+      { action: "insert", slideId: "<source slide>", id: "<destination deck>", baseRevision: 3, afterSlideId: "<destination slide>" },
+    ],
+    verify: "Read the returned id and revision with read_board_scene. Insert returns the new slideId. Keep the template separate from the report.",
+  },
   canvas: {
     width: PRESENTATION_WIDTH,
     height: PRESENTATION_HEIGHT,
@@ -54,7 +90,7 @@ export const presentationGuide = {
   cards: {
     general:
       "Add nodes as {id,type:'artifact',position:{x,y},width,height,data:{kind,title,...}}. Presentations also require slideId on each node and edge. Omit slideId on ordinary boards. Batch related operations. Preserve a clear reading order and avoid placing unrelated objects over evidence.",
-    text: "For short annotations choose kind:'note', text and optional color. Use kind:'markdown' with text for longer methods, lists and source links. For title hierarchy use kind:'text' and textStyle. A slide title is metadata, add a visible title node.",
+    text: "See text for headings, inline styles and Markdown, sticky for notes, shapes for labels and lines, typography for presets. A slide title is metadata. Add a visible title node.",
     images:
       "Call add_board_image with {id,baseRevision,mutationId,nodeId,path,x,y,width,height} and slideId for a presentation. Use a project-relative PNG, JPEG, GIF or WebP path (maximum 5 MiB). Optional fields include alt and fit ('contain' or 'cover'). To reuse an existing image, copy the saved image node with copy_board_items. Never paste base64 into the document.",
     link: {
@@ -95,7 +131,9 @@ export const presentationGuide = {
   typography: {
     fonts: fontGuide,
     settings:
-      "Colors below assume a light slide. Use get_color_palette to match savedColors by name and apply their HEX in textStyle or textRuns. Omit textColor for automatic contrast. For editable copy use a text node with data.text and data.textStyle. Use display (Roboto Condensed) for a compact large title, humanist (PT Sans) for longer Cyrillic copy, or sans (Inter), serif (Georgia) and mono (JetBrains Mono). For short accents use caveat or marck (handwritten), pressStart or rubikPixels (pixel). Pick one family for running text. Set fontSize in slide pixels. Override textColor, fontSize, fontFamily, bold, italic or underline for selected words with data.textRuns. Use strikethrough only on these ranges.",
+      "Read get_text_styles with kind 'board' or 'presentation'. Match the requested name in styles. Copy fontSize and any fontFamily into data.textStyle for text/notes, data.shape for labels or data.textRuns for a selection. Never store the preset name. New text and shape labels use styles[1] for body copy with defaults.text or defaults.shape as the fallback family. For a size-only edit preserve the current font.",
+    color:
+      "The example assumes a light slide. Match savedColors by name in get_color_palette and use the exact HEX. Omit textColor on theme-dependent boards unless requested or matched.",
     example: {
       fontFamily: "display",
       fontSize: 64,
@@ -104,6 +142,75 @@ export const presentationGuide = {
       textAlign: "left",
     },
   },
+  text: {
+    usage:
+      `Use board_patch with the operation below. On slides add node.slideId. The visible copy is data.text (plain multiline, up to ${BOARD_TEXT_LIMIT} UTF-16 units). title is metadata. MCP does not measure text. Set width and height explicitly. During interactive edits, sizing 'auto' fits both dimensions, 'height' preserves width and 'fixed' preserves both. Check textOverflow via inspect_board_view when visible.`,
+    edit:
+      "Read the node with read_board_items, dataFields ['kind','text','rotation','textStyle','textRuns','shape','color']. update_node.patch.data merges top-level fields only. Merge changes into the complete textStyle or shape. For one plain edit send text alone to shift existing runs automatically. For a rewrite send the new text and final textRuns together.",
+    rotation:
+      "For kind 'text' set data.rotation to 0–360 degrees clockwise around the block center. Default 0. For shapes use data.shape.rotation. Check painted bounds in read_board_scene.",
+    ranges:
+      "textRuns work on text, notes and non-line shapes. Use sorted, nonempty, non-overlapping [start,end) UTF-16 ranges within text. Never split a surrogate pair. Each run overrides at least one property. Omit to inherit, use false to disable a flag. strikethrough is run-only. Sending textRuns replaces all ranges. Preserve unrelated overrides, remove overridden sizes when uniformly resizing and use [] to clear all.",
+    markdown:
+      "For lists and source links use kind 'markdown' with Markdown in text. On boards style the block with textStyle.fontFamily, fontSize, textAlign, textColor, background and padding. Use Markdown markup for emphasis instead of textRuns.",
+    operation: {
+      type: "add_node",
+      node: {
+        id: "headline", type: "artifact", position: { x: 80, y: 60 }, width: 640, height: 100,
+        data: {
+          kind: "text", title: "Заголовок", text: "📈 Рост 18%",
+          textStyle: { fontFamily: "onest", fontSize: 36, padding: 8, sizing: "height" },
+          textRuns: [{ start: 8, end: 11, bold: true, fontSize: 48 }],
+        },
+      },
+    },
+    schema: z.toJSONSchema(textStyleSchema),
+    textRun: z.toJSONSchema(textStyleRunSchema),
+  },
+  sticky: {
+    usage:
+      "Use kind 'note' on boards or slides. Add node.slideId on slides. Set the paper with data.color (#RRGGBB). Omit it on creation for yellow paper on a board or the slide surface on a slide. To restore this default use update_node with color set to null.",
+    sizing:
+      "Use data.textStyle for typography and alignment, textRuns for inline emphasis (section text). Notes center and shrink text to fit. fontSize caps the automatic size. For Auto resend textStyle without fontSize and remove only fontSize from runs, dropping empty runs. For a selected word change only its runs. To erase all text formatting while keeping the fill send textStyle {} and textRuns []. The reset below restores both Auto size and fill for this example.",
+    operation: {
+      type: "add_node",
+      node: {
+        id: "reminder", type: "artifact", position: { x: 80, y: 220 }, width: 240, height: 220,
+        data: {
+          kind: "note", title: "Напоминание", text: "Проверить срок", color: "#DDF3E4",
+          textStyle: { italic: true, fontSize: 24 },
+          textRuns: [{ start: 10, end: 14, underline: true }],
+        },
+      },
+    },
+    reset: {
+      type: "update_node", id: "reminder",
+      patch: { data: { color: null, textStyle: { italic: true } } },
+    },
+  },
+  shapes: {
+    usage:
+      "Use board_patch. On slides add node.slideId. Store plain text in data.text, label typography and alignment in data.shape, and inline emphasis in data.textRuns (section text). Read and merge the complete shape before update_node. Reserve room for the label. Interactive edits can grow the shape. MCP does not measure labels. Check textOverflow in inspect_board_view and saved bounds in read_board_scene.",
+    geometry:
+      "Use a transparent fill and omit stroke for theme contrast unless a color was requested. Rotation is clockwise about the center. For rectangles cornerRadius is a percentage of the shorter side, either one number or all four corners. For circles set equal width and height. A line is an independent shape without fill, text or handles. Use add_edge for connected nodes.",
+    operation: {
+      type: "add_node",
+      node: {
+        id: "deadline", type: "artifact", position: { x: 360, y: 220 }, width: 360, height: 160,
+        data: {
+          kind: "shape", title: "Срок", text: "Срок 5 дней",
+          shape: {
+            type: "rectangle", fill: "transparent", strokeStyle: "dashed", strokeWidth: 3,
+            cornerRadius: { topLeft: 12, topRight: 0, bottomLeft: 0, bottomRight: 12 },
+            fontSize: 24, textAlign: "center", verticalAlign: "middle",
+          },
+          textRuns: [{ start: 5, end: 6, bold: true }],
+        },
+      },
+    },
+    schema: z.toJSONSchema(shapeSpecSchema),
+  },
+  frame: z.toJSONSchema(boardFrameSchema),
   surfaces: {
     background:
       "Use #RRGGBB for slide.background and frame backgrounds. Set backgroundGradient to {endColor:'#27354a',angle:135} for a two-stop gradient; set it to null to restore a solid fill. Check text contrast at both ends.",
