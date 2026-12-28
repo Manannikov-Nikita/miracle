@@ -2,7 +2,11 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import type { AgentMcpSource, AgentProvider } from "../../shared/agents.js";
+import type {
+  AgentMcpSource,
+  AgentProvider,
+  ClaudeProjectTrust,
+} from "../../shared/agents.js";
 import {
   buildAgentCommand,
   childAgentEnvironment,
@@ -89,18 +93,35 @@ async function codexSources(
   }
 }
 
-// Read only well-known files under the selected configuration and project
-// directories. Never follow a checked-in symlink or block on a named pipe.
+// Resolve the known path on disk, never open a destination supplied by a caller.
+async function reviewedLink(path: string, target: string) {
+  if (!(await lstat(path)).isSymbolicLink()) throw new Error();
+  const resolved = await realpath(path);
+  if (resolved !== target) throw new Error();
+  return resolved;
+}
+
+// Only project settings can use approved links. The account files, user
+// configuration and .mcp.json always require regular files and directories.
 async function settings(
   base: string,
   file: string,
   signal: AbortSignal,
+  links?: ClaudeProjectTrust["links"],
 ): Promise<Fields> {
   signal.throwIfAborted();
   if (!isAbsolute(base)) throw new Error();
+  const directoryLink = links?.find((link) => link.path === ".claude");
+  const fileLink = links?.find((link) => link.path === ".claude/" + file);
+  if (directoryLink) base = await reviewedLink(base, directoryLink.target);
   try {
     if (!(await lstat(base)).isDirectory()) throw new Error();
-    const path = join(await realpath(base), file);
+    const directory = await realpath(base);
+    if (links && directory !== base) throw new Error();
+    const candidate = join(directory, file);
+    const path = fileLink
+      ? await reviewedLink(candidate, fileLink.target)
+      : candidate;
     const before = await lstat(path);
     if (!before.isFile() || before.nlink !== 1 || before.size > maxBytes)
       throw new Error();
@@ -136,7 +157,8 @@ async function settings(
       await handle.close();
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    if (!fileLink && (error as NodeJS.ErrnoException).code === "ENOENT")
+      return {};
     throw error;
   }
 }
@@ -149,6 +171,7 @@ async function claudeSources(
   cwd: string,
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
+  links: ClaudeProjectTrust["links"] = [],
 ) {
   // "claude mcp list" health-checks external endpoints, including local
   // executables. This view describes local declarations, not connectivity.
@@ -156,13 +179,17 @@ async function claudeSources(
   const home = HOME || homedir();
   const config = CLAUDE_CONFIG_DIR || join(home, ".claude");
   const account = CLAUDE_CONFIG_DIR || home;
-  const root = await realpath(cwd);
+  const rootLink = links.find((link) => link.path === ".");
+  const root = rootLink
+    ? await reviewedLink(cwd, rootLink.target)
+    : await realpath(cwd);
+  if (!rootLink && (await lstat(cwd)).isSymbolicLink()) throw new Error();
   const [global, user, project, shared, local] = await Promise.all([
     settings(account, ".claude.json", signal),
     settings(config, "settings.json", signal),
     settings(root, ".mcp.json", signal),
-    settings(join(root, ".claude"), "settings.json", signal),
-    settings(join(root, ".claude"), "settings.local.json", signal),
+    settings(join(root, ".claude"), "settings.json", signal, links),
+    settings(join(root, ".claude"), "settings.local.json", signal, links),
   ]);
   const projects = fields(global.projects);
   const current = fields(projects[root] ?? projects[resolve(cwd)]);
@@ -216,6 +243,7 @@ export async function discoverMcpSources(
   command: string,
   cwd: string,
   signal?: AbortSignal,
+  links?: ClaudeProjectTrust["links"],
 ): Promise<AgentMcpSource[]> {
   const timeout = AbortSignal.timeout(8000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -223,8 +251,10 @@ export async function discoverMcpSources(
     deadline.throwIfAborted();
     const built = buildAgentCommand(provider, command);
     const env = childAgentEnvironment(process.env, built.env);
-    const discover = provider === "codex" ? codexSources : claudeSources;
-    const sources = await discover(built, cwd, env, deadline);
+    const sources =
+      provider === "codex"
+        ? await codexSources(built, cwd, env, deadline)
+        : await claudeSources(built, cwd, env, deadline, links);
     deadline.throwIfAborted();
     return [...sources.values()].sort((a, b) => a.name.localeCompare(b.name));
   } catch (error) {

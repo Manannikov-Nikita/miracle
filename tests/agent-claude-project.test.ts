@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -11,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { readClaudeProject } from "../src/server/agents/claude-project.js";
+import { claudeLinkKey, readClaudeProject } from "../src/server/agents/claude-project.js";
 
 let base: string, project: string;
 beforeEach(() => {
@@ -174,32 +175,88 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "rejects symbolic links, hard links and directories in place of files",
+  "previews a settings link without reading its contents until explicitly granted",
   () => {
     const target = join(base, "private");
-    write(target, '{"hooks":{"SessionStart":[]}}');
+    write(target, '{"hooks":{"SessionStart":[]}, "token":"sensitive"}');
+    mkdirSync(dirname(local()));
+    symlinkSync(relative(dirname(local()), target), local());
+    const preview = read();
+    expect(preview.links).toEqual([{ path: ".claude/settings.local.json", target }]);
+    expect(preview.files).toEqual([]);
+    const inspect = () => readClaudeProject(project, new Set(preview.links!.map(claudeLinkKey)));
+    const full = inspect();
+    expect(full.files).toEqual([{ path: ".claude/settings.local.json", hooks: ["SessionStart"] }]);
+    expect(JSON.stringify(full)).not.toContain("sensitive");
+    expect(full.revision).not.toBe(preview.revision);
+    write(target, '{"hooks":{"PreToolUse":[]}}');
+    expect(inspect().revision).not.toBe(full.revision);
+    rmSync(local());
+    const other = join(base, "second");
+    write(other, '{"hooks":{"PreToolUse":[]}}');
+    symlinkSync(other, local());
+    expect(inspect().files).toEqual([]);
+    expect(inspect().links?.[0]?.target).toBe(other);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "supports linked configuration, hook directories, skills and agents with bounded traversal",
+  () => {
+    const config = join(base, "config");
+    const shared = join(base, "shared");
+    write(join(config, "settings.json"), "{}");
+    symlinkSync(config, join(project, ".claude"));
+    write(join(shared, "hooks", "start.sh"), "private");
+    write(join(shared, "skills", "SKILL.md"), "---\nhooks: {}\n---\n");
+    write(join(shared, "agents", "assistant.md"), "---\nhooks: {}\n---\n");
+    for (const name of ["hooks", "skills", "agents"])
+      symlinkSync(join(shared, name), join(config, name));
+    const preview = read();
+    expect(preview.links).toEqual([{ path: ".claude", target: config }]);
+    const next = readClaudeProject(project, new Set(preview.links!.map(claudeLinkKey)));
+    expect(next.files.map(f => f.path)).toEqual([".claude/settings.json"]);
+    expect(next.links).toHaveLength(4);
+    const inspect = () => readClaudeProject(project, new Set(next.links!.map(claudeLinkKey)));
+    const full = inspect();
+    expect(full.files.map(f => f.path)).toEqual([
+      ".claude/settings.json", ".claude/hooks/", ".claude/skills/", ".claude/agents/",
+    ]);
+    write(join(shared, "hooks", "start.sh"), "edited");
+    expect(inspect().revision).not.toBe(full.revision);
+    symlinkSync(".", join(shared, "skills", "recursive"));
+    expect(inspect().error).toMatch(/\.claude\/skills\/recursive.*[Цц]икл/);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "names broken links, cycles, hard links and incorrect file types without leaking contents",
+  () => {
+    const target = join(base, "private");
     mkdirSync(dirname(local()));
     symlinkSync(target, local());
-    expect(read().error).toBeTruthy();
+    expect(read().error).toMatch(/\.claude\/settings\.local\.json.*не найдена/);
+    expect(read().error).not.toContain(target);
+    rmSync(local());
+    symlinkSync(local(), local());
+    expect(read().error).toMatch(/\.claude\/settings\.local\.json.*[Цц]икл/);
+    rmSync(local());
+    write(target, '{"hooks":{"SessionStart":[]}}');
+    linkSync(target, local());
+    expect(read().error).toMatch(/\.claude\/settings\.local\.json.*жёстких ссылок/);
     expect(JSON.stringify(read())).not.toMatch(/private|SessionStart/);
     rmSync(local());
-    linkSync(target, local());
-    expect(read().error).toBeTruthy();
-    rmSync(local());
     mkdirSync(local());
-    expect(read().error).toBeTruthy();
+    expect(read().error).toMatch(/\.claude\/settings\.local\.json.*обычный файл/);
     rmSync(local(), { recursive: true });
-    symlinkSync(base, join(project, ".claude", "hooks"));
-    expect(read().error).toBeTruthy();
-    rmSync(join(project, ".claude"), { recursive: true });
-    symlinkSync(base, join(project, ".claude"));
-    expect(read().error).toBeTruthy();
+    symlinkSync(target, join(project, ".claude", "hooks"));
+    expect(read().error).toMatch(/\.claude\/hooks.*папка/);
   },
 );
 
 it("rejects oversized settings and bounds traversal of script directories", () => {
   write(settings(), "x".repeat(1024 * 1024 + 1));
-  expect(read().error).toBeTruthy();
+  expect(read().error).toMatch(/\.claude\/settings\.json.*1 МиБ/);
   rmSync(settings());
   const hooks = join(project, ".claude", "hooks");
   for (let i = 0; i < 257; i++) write(join(hooks, String(i)), "");
@@ -208,3 +265,33 @@ it("rejects oversized settings and bounds traversal of script directories", () =
   write(join(hooks, "deep/".repeat(10), "nested.sh"), "x");
   expect(read().error).toBeTruthy();
 });
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "reports an inaccessible hook by logical path and does not expose its contents",
+  () => {
+    const path = join(project, ".claude", "hooks", "private.sh");
+    write(path, "sensitive");
+    chmodSync(path, 0);
+    expect(read().error).toMatch(/\.claude\/hooks\/private\.sh.*прав на чтение/);
+    expect(JSON.stringify(read())).not.toContain("sensitive");
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "ignores unrelated hard-linked skill assets and reports the missing file in a linked folder",
+  () => {
+    const icon = join(project, ".claude", "skills", "shared", "icon.svg");
+    write(icon, "image");
+    linkSync(icon, join(dirname(icon), "copy.svg"));
+    expect(read().error).toBeUndefined();
+    const hooks = join(base, "hooks");
+    mkdirSync(hooks);
+    symlinkSync(hooks, join(project, ".claude", "hooks"));
+    symlinkSync("absent", join(hooks, "start.sh"));
+    const review = read();
+    expect(review.error).toBeUndefined();
+    const granted = readClaudeProject(project, new Set(review.links!.map(claudeLinkKey)));
+    expect(granted.error).toMatch(/\.claude\/hooks\/start\.sh.*не найдена/);
+    expect(granted.revision).toBe("");
+  },
+);

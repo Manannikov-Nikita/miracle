@@ -784,6 +784,130 @@ it("reviews Claude project settings on each provider switch before the first sav
   });
   expect(button("Готово")).toBeTruthy();
   expect(host.textContent).not.toContain("Подтверждая доверие");
+  expect(loadProject).toHaveBeenCalledTimes(2);
+});
+
+const linkedProject = {
+  ...project,
+  trusted: false,
+  links: [{ path: ".claude", target: "/shared/team/claude" }],
+};
+const reviewedProject = {
+  ...linkedProject,
+  trusted: true,
+  revision: "project-with-hook-events",
+  files: [{ path: ".claude/settings.json", hooks: ["SessionStart"] }],
+};
+const projectChanged = () =>
+  Object.assign(new Error("Changed"), {
+    code: "AGENT_CLAUDE_PROJECT_CHANGED",
+    status: 409,
+  });
+
+it("shows Claude link targets before creating a profile and uses the reviewed revision for later edits", async () => {
+  loadProject
+    .mockResolvedValueOnce(linkedProject)
+    .mockResolvedValue(reviewedProject);
+  const profile = { ...profiles[1], command: "claude" };
+  await render("", []);
+  await fill(nameInput(), profile.name);
+  await click("Claude CLI");
+  const section = host.querySelector(".agent-project-access")!;
+  expect(section.textContent).toContain(".claude → /shared/team/claude");
+  expect(section.textContent).toContain("за пределами проекта");
+  expect(section.textContent).toContain("Хуки могут выполнять команды");
+  expect(section.textContent).not.toContain("SessionStart");
+  expect(loadProject).toHaveBeenCalledOnce();
+  expect(api).not.toHaveBeenCalled();
+
+  api.mockResolvedValueOnce(profile).mockResolvedValueOnce(validation);
+  await click("Создать и доверять");
+  expect(loadProject).toHaveBeenCalledTimes(2);
+  expect(section.textContent).toContain("SessionStart");
+  expect(section.textContent).not.toContain("Подтверждая доверие");
+  expect(ready()).toBe(true);
+
+  await fill(nameInput(), "Renamed");
+  api
+    .mockResolvedValueOnce({ ...profile, name: "Renamed" })
+    .mockResolvedValueOnce(validation);
+  await click("Сохранить и проверить");
+  expect(api).toHaveBeenNthCalledWith(3, "/api/agent-profiles/claude", {
+    method: "PATCH",
+    body: expect.stringContaining(reviewedProject.revision),
+  });
+});
+
+it("requires another confirmation for newly discovered nested Claude links before validating an existing profile", async () => {
+  const nested = {
+    ...linkedProject,
+    revision: "project-with-nested-link",
+    links: [
+      ...linkedProject.links,
+      { path: ".claude/hooks", target: "/shared/scripts" },
+    ],
+  };
+  loadProject
+    .mockResolvedValueOnce(linkedProject)
+    .mockResolvedValueOnce(nested)
+    .mockResolvedValueOnce({ ...reviewedProject, links: nested.links });
+  api
+    .mockRejectedValueOnce(projectChanged())
+    .mockResolvedValueOnce(profiles[1])
+    .mockResolvedValueOnce(validation);
+  await render();
+  await edit("Analysis Claude");
+  await click("Доверять и проверить");
+  expect(host.textContent).toContain(".claude/hooks → /shared/scripts");
+  expect(api).toHaveBeenCalledOnce();
+  await click("Доверять и проверить");
+  expect(api).toHaveBeenNthCalledWith(2, "/api/agent-profiles/claude/trust", {
+    method: "POST",
+    body: JSON.stringify({ claudeProjectRevision: nested.revision }),
+  });
+  expect(host.textContent).toContain("SessionStart");
+  expect(ready()).toBe(true);
+});
+
+it("shows the specific Claude link error after a conflict and blocks saves until refreshing", async () => {
+  const error =
+    "Не удалось прочитать .claude/settings.json → /shared/team/claude/settings.json. Нет доступа.";
+  loadProject
+    .mockResolvedValueOnce(linkedProject)
+    .mockResolvedValueOnce({ ...linkedProject, revision: "", error })
+    .mockResolvedValueOnce(linkedProject);
+  api.mockRejectedValueOnce(projectChanged());
+  await render();
+  await edit("Analysis Claude");
+  await click("Доверять и проверить");
+  expect(
+    host.querySelector('.agent-project-access [role="alert"]')?.textContent,
+  ).toBe(error);
+  expect(button("Доверять и проверить").disabled).toBe(true);
+  await click("Доверять и проверить");
+  expect(api).toHaveBeenCalledOnce();
+  await click("Обновить");
+  expect(host.textContent).not.toContain(error);
+  expect(button("Доверять и проверить").disabled).toBe(false);
+  expect(api).toHaveBeenCalledOnce();
+});
+
+it("keeps a newly saved profile without running Claude if the linked review fails after saving", async () => {
+  loadProject
+    .mockResolvedValueOnce(linkedProject)
+    .mockResolvedValueOnce({
+      ...linkedProject,
+      error: "Нет доступа к /shared/team/claude",
+    });
+  const { onChanged } = await render("", []);
+  await fill(nameInput(), "Analysis Claude");
+  await click("Claude CLI");
+  api.mockResolvedValueOnce({ ...profiles[1], command: "claude" });
+  await click("Создать и доверять");
+  expect(onChanged).toHaveBeenCalledOnce();
+  expect(host.textContent).toContain("Нет доступа к /shared/team/claude");
+  expect(button("Доверять и проверить").disabled).toBe(true);
+  expect(api).toHaveBeenCalledOnce();
 });
 
 it("blocks checks and saves until a failed Claude project review succeeds", async () => {
@@ -826,12 +950,7 @@ it("rechecks a changed Claude project and requires a fresh click even for a cach
     .mockResolvedValueOnce({ ...project, trusted: false })
     .mockResolvedValueOnce(next);
   api
-    .mockRejectedValueOnce(
-      Object.assign(new Error("Changed"), {
-        code: "AGENT_CLAUDE_PROJECT_CHANGED",
-        status: 409,
-      }),
-    )
+    .mockRejectedValueOnce(projectChanged())
     .mockResolvedValueOnce(profiles[1])
     .mockResolvedValueOnce(validation);
   await render();
@@ -839,8 +958,9 @@ it("rechecks a changed Claude project and requires a fresh click even for a cach
   expect(button("Проверить")).toBeUndefined();
   await click("Доверять и проверить");
   expect(loadProject).toHaveBeenCalledTimes(2);
-  expect(host.querySelector('.agent-project-access [role="alert"]')?.textContent)
-    .toContain("Настройки проекта изменились");
+  expect(
+    host.querySelector('.agent-project-access [role="alert"]')?.textContent,
+  ).toContain("Настройки проекта изменились");
   expect(host.textContent).toContain("PostToolUse");
   expect(api).toHaveBeenCalledOnce();
   await click("Доверять и проверить");

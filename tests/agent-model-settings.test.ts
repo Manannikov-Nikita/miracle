@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -604,3 +604,76 @@ it("binds local Claude project consent to the reviewed revision and stops stale 
     await app.close();
   }
 });
+
+it.skipIf(process.platform === "win32")(
+  "binds Claude launches to the confirmed destination and its reviewed settings",
+  async () => {
+    const claude = chat("claude");
+    const command = store.profile(claude.profileId);
+    const dir = join(root, ".claude");
+    const link = join(dir, "settings.json");
+    const first = join(root, "first");
+    const second = join(root, "second");
+    const settings = '{"hooks":{"PreToolUse":[{"command":"secret"}]}}';
+    mkdirSync(dir);
+    writeFileSync(first, settings);
+    writeFileSync(second, settings);
+    symlinkSync(first, link);
+    const preview = store.claudeProjectTrust();
+    expect(preview.trusted).toBe(false);
+    expect(preview.files).toEqual([]);
+    expect(preview.links).toEqual([{ path: ".claude/settings.json", target: first }]);
+    expect(() => store.trustProfile(command.id)).toThrow(/настройки проекта/);
+    expect(() => store.assertClaudeProjectTrusted(command)).toThrow(/настройки проекта/);
+    rmSync(link);
+    symlinkSync(second, link);
+    expect(() => store.trustProfile(command.id, preview.revision)).toThrow(/настройки проекта/);
+    const confirm = () => store.trustProfile(command.id, store.claudeProjectTrust().revision);
+    const saved = confirm();
+    expect(saved.trusted).toBe(true);
+    expect(store.claudeProjectTrust()).toMatchObject({
+      trusted: true, revision: saved.claudeProjectRevision,
+      files: [{ path: ".claude/settings.json", hooks: ["PreToolUse"] }],
+    });
+    const options = await run(claude.id);
+    options.assertClaudeProjectTrusted!();
+    writeFileSync(second, '{"hooks":{"SessionStart":[]}}');
+    expect(store.profile(command.id).trusted).toBe(false);
+    expect(() => options.assertClaudeProjectTrusted!()).toThrow(/настройки проекта/);
+    writeFileSync(second, settings);
+    rmSync(link);
+    symlinkSync(first, link);
+    expect(store.profile(command.id).trusted).toBe(false);
+    expect(store.claudeProjectTrust().files).toEqual([]);
+    const current = confirm();
+    rmSync(first);
+    expect(() => store.assertClaudeProjectTrusted(current)).toThrow(/\.claude\/settings\.json.*не найдена/);
+    expect(store.claudeProjectTrust().trusted).toBe(false);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "requires review of newly discovered links inside a trusted directory before saving a profile",
+  () => {
+    const shared = join(root, "shared");
+    mkdirSync(shared);
+    symlinkSync(shared, join(root, ".claude"));
+    symlinkSync(join(root, "settings"), join(shared, "settings.json"));
+    writeFileSync(join(root, "settings"), '{"hooks":{"PreToolUse":[]}}');
+    const save = () => store.saveProfile({
+      name: "Claude", command: "claude", provider: "claude",
+      claudeProjectRevision: store.claudeProjectTrust().revision,
+    });
+    expect(() => save()).toThrow(/настройки проекта/);
+    expect(store.profiles()).toEqual([]);
+    const next = store.claudeProjectTrust();
+    expect(next.trusted).toBe(false);
+    expect(next.links).toHaveLength(2);
+    expect(next.files).toEqual([]);
+    expect(startAgentTurn).not.toHaveBeenCalled();
+    const profile = save();
+    expect(profile.trusted).toBe(true);
+    expect(store.profiles()).toEqual([profile]);
+    store.assertClaudeProjectTrusted(profile);
+  },
+);

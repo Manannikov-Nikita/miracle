@@ -1576,8 +1576,19 @@
   margin: 0;
   line-height: 1.6;
 }
+.agent-project-access .agent-project-links {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  list-style: none;
+}
+.agent-project-links code {
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
 .agent-project-access [role="alert"] {
   color: var(--danger);
+  white-space: pre-wrap;
 }
 .agent-executable-picker {
   display: grid;

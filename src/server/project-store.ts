@@ -10,7 +10,7 @@ import type { Database } from "./db.js";
 import type { BoardDocument, QuerySource } from "../shared/types.js";
 import type { SecretBox } from "./secrets.js";
 import { dateRangeSchema } from "./validation.js";
-import { readClaudeProject } from "./agents/claude-project.js";
+import { claudeLinkKey, readClaudeProject } from "./agents/claude-project.js";
 import { EntityWork } from "./agents/entity-work.js";
 import { ensureWidgetPins } from "./agents/widget-pins.js";
 import { mcpSettingsKey, mcpSettingsSchema, normalizeMcpSettings } from "./agents/mcp-settings.js";
@@ -480,23 +480,26 @@ export class ProjectStore {
       resolve(this.context.dataDir),
     ])));
   }
-  claudeProjectTrust(): ClaudeProjectTrust {
-    const root = resolve(this.context.projectRoot);
-    const review = readClaudeProject(root);
-    let trusted = false;
-    if (!review.error && review.revision) {
-      try {
-        trusted = readFileSync(this.claudeProjectTrustPath(), "utf8") === review.revision;
-      } catch {
-        // Missing and unreadable local records both require confirmation.
-      }
+  // Legacy trust files contain just the revision. Extra lines authorize
+  // reading individual link destinations, never launching an agent.
+  private claudeConsent() {
+    try {
+      const [revision, ...links] = readFileSync(this.claudeProjectTrustPath(), "utf8").split("\n");
+      return { revision, links: new Set(links) };
+    } catch {
+      return { revision: "", links: new Set<string>() };
     }
+  }
+  claudeProjectTrust(consent = this.claudeConsent()): ClaudeProjectTrust {
+    const root = resolve(this.context.projectRoot);
+    const review = readClaudeProject(root, consent.links);
+    const trusted = !!review.revision && consent.revision === review.revision;
     return { ...review, root, trusted };
   }
-  private projectChanged() {
+  private projectChanged(reason?: string) {
     return problem(
       409,
-      "Проверьте настройки проекта Claude и подтвердите их в профиле агента.",
+      reason || "Проверьте настройки проекта Claude и подтвердите их в профиле агента.",
       "AGENT_CLAUDE_PROJECT_CHANGED",
     );
   }
@@ -506,7 +509,8 @@ export class ProjectStore {
       throw problem(403, "Подтвердите команду агента на этом компьютере", "AGENT_PROFILE_UNTRUSTED");
     const project = this.claudeProjectTrust();
     if (!profile.trusted || !project.trusted || project.revision !== profile.claudeProjectRevision)
-      throw this.projectChanged();
+      throw this.projectChanged(project.error);
+    return project;
   }
   profile(id: string): AgentProfile {
     const r = this.db.query(profileRows + " WHERE p.id=?1", [id])
@@ -539,21 +543,40 @@ export class ProjectStore {
     const review = rows.some(r => r.provider === "claude") ? this.claudeProjectTrust() : undefined;
     return rows.map((row) => this.profileRow(row, review));
   }
+  private approveClaudeProject(profile: AgentProfile, reviewedRevision?: string) {
+    const consent = this.claudeConsent();
+    const preview = this.claudeProjectTrust(consent);
+    if (preview.error || preview.revision !== profile.claudeProjectRevision ||
+        (reviewedRevision !== undefined
+          ? reviewedRevision !== preview.revision
+          : preview.files.length > 0 || !!preview.links?.length))
+      throw this.projectChanged(preview.error);
+    if (preview.trusted) return preview.revision;
+
+    const links = new Set(preview.links?.map(claudeLinkKey));
+    let project = preview;
+    if ([...links].some(key => !consent.links.has(key))) {
+      // Only a matching, explicit approval may open these destinations.
+      // Recheck the original view after reading to reject a stale dialog.
+      project = this.claudeProjectTrust({ revision: "", links });
+      const current = this.claudeProjectTrust(consent);
+      if (current.revision !== preview.revision) throw this.projectChanged(current.error);
+    }
+    const pending = project.error || project.links?.some(link => !links.has(claudeLinkKey(link)));
+    // A linked folder can reveal more links. Keep only the permission to
+    // inspect paths already shown and request review of the new ones.
+    mkdirSync(this.trustDir, { recursive: true, mode: 0o700 });
+    writeFileSync(this.claudeProjectTrustPath(),
+      [pending ? "" : project.revision, ...links].join("\n"), { mode: 0o600 });
+    if (pending) throw this.projectChanged(project.error);
+    return project.revision;
+  }
   trustProfile(id: string, reviewedRevision?: string): AgentProfile {
     const p = this.profile(id);
-    const project = p.provider === "claude" ? this.claudeProjectTrust() : undefined;
-    // Legacy callers may configure an empty folder. Never approve project
-    // content, or a revision different from the one shown, implicitly.
-    if (project && (
-      project.error || project.revision !== p.claudeProjectRevision ||
-      (reviewedRevision !== undefined
-        ? reviewedRevision !== project.revision
-        : project.files.length > 0)
-    )) throw this.projectChanged();
+    if (p.provider === "claude")
+      p.claudeProjectRevision = this.approveClaudeProject(p, reviewedRevision);
     mkdirSync(this.trustDir, { recursive: true, mode: 0o700 });
     writeFileSync(this.trustPath(p), "Configured locally\n", { mode: 0o600 });
-    if (project && !project.trusted)
-      writeFileSync(this.claudeProjectTrustPath(), project.revision, { mode: 0o600 });
     this.publish("profiles.changed", id, {});
     return { ...p, trusted: true };
   }

@@ -1,4 +1,8 @@
-import type { AgentMcpSettings, AgentProvider } from "../../shared/agents.js";
+import type {
+  AgentMcpSettings,
+  AgentProvider,
+  ClaudeProjectTrust,
+} from "../../shared/agents.js";
 import {
   buildAgentCommand,
   childAgentEnvironment,
@@ -24,6 +28,7 @@ export async function resolveProfileMcp(
   cwd: string,
   value?: AgentMcpSettings,
   signal?: AbortSignal,
+  assertClaudeProjectTrusted?: () => ClaudeProjectTrust | void,
 ) {
   const settings = normalizeMcpSettings(provider, value);
   if (!settings) return;
@@ -58,7 +63,12 @@ export async function resolveProfileMcp(
     );
   if (!launched.length && !(provider === "codex" && settings.disabled.length))
     return settings;
-  const sources = await discoverMcpSources(provider, command, cwd, signal);
+  const review =
+    provider === "claude" ? assertClaudeProjectTrusted?.() : undefined;
+  const sources =
+    review?.trusted && review.links?.length
+      ? await discoverMcpSources(provider, command, cwd, signal, review.links)
+      : await discoverMcpSources(provider, command, cwd, signal);
   const names = new Set(sources.map((s) => s.name));
   for (const server of launched) {
     if (names.has(server.name))

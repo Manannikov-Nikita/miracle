@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   linkSync,
@@ -11,8 +12,19 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Fastify from "fastify";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { Database, migrate } from "../src/server/db.js";
+import { SecretBox } from "../src/server/secrets.js";
+import { ProjectStore } from "../src/server/project-store.js";
+import { registerProjectRoutes } from "../src/server/project-routes.js";
 import { discoverMcpSources } from "../src/server/agents/mcp-sources.js";
+import { validateAgentCommand } from "../src/server/agents/adapter.js";
+import { resolveProfileMcp } from "../src/server/agents/mcp-launch.js";
+import {
+  claudeLinkKey,
+  readClaudeProject,
+} from "../src/server/agents/claude-project.js";
 
 let base: string, home: string, project: string;
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
@@ -269,3 +281,180 @@ it("does not accept symbolic links, hard links, over-size files or invalid JSON 
   symlinkSync(home, join(project, ".claude"), "junction");
   await expect(read()).rejects.toMatchObject(unavailable);
 });
+
+it.skipIf(process.platform === "win32")(
+  "uses only approved Claude project links for MCP policies and rejects retargeting",
+  async () => {
+    const config = join(base, "shared");
+    const target = join(base, "policy");
+    mkdirSync(config);
+    symlinkSync(config, join(project, ".claude"));
+    writeFileSync(
+      join(home, ".claude.json"),
+      JSON.stringify({
+        mcpServers: { docs: { command: "secret" }, api: { command: "secret" } },
+      }),
+    );
+    writeFileSync(
+      join(config, "settings.json"),
+      JSON.stringify({ disabledMcpServers: ["docs"] }),
+    );
+    writeFileSync(
+      target,
+      JSON.stringify({ disabledMcpServers: ["api"], token: "secret" }),
+    );
+    const local = join(config, "settings.local.json");
+    symlinkSync(target, local);
+    const preview = readClaudeProject(project);
+    const review = readClaudeProject(
+      project,
+      new Set(preview.links!.map(claudeLinkKey)),
+    );
+    const read = (links?: typeof preview.links) =>
+      discoverMcpSources("claude", "fake", project, undefined, links);
+    await expect(read()).rejects.toMatchObject(unavailable);
+    await expect(read(preview.links)).rejects.toMatchObject(unavailable);
+    await expect(read(review.links)).resolves.toEqual([
+      { name: "api", enabled: false, type: "stdio" },
+      { name: "docs", enabled: false, type: "stdio" },
+    ]);
+    const replacement = join(base, "other");
+    writeFileSync(replacement, "{}");
+    rmSync(local);
+    symlinkSync(replacement, local);
+    await expect(read(review.links)).rejects.toMatchObject(unavailable);
+    rmSync(join(project, ".claude"));
+    symlinkSync(home, join(project, ".claude"));
+    await expect(read(review.links)).rejects.toMatchObject(unavailable);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "does not extend Claude project consent to .mcp.json or user settings",
+  async () => {
+    const target = join(base, "config.json");
+    writeFileSync(target, "{}");
+    mkdirSync(join(home, ".claude"));
+    mkdirSync(join(project, ".claude"));
+    symlinkSync(target, join(project, ".claude", "settings.json"));
+    const { links } = readClaudeProject(project);
+    const read = () =>
+      discoverMcpSources("claude", "fake", project, undefined, links);
+    await expect(read()).resolves.toEqual([]);
+    for (const file of [
+      join(home, ".claude.json"),
+      join(home, ".claude", "settings.json"),
+      join(project, ".mcp.json"),
+    ]) {
+      symlinkSync(target, file);
+      await expect(read()).rejects.toMatchObject(unavailable);
+      rmSync(file);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "passes fresh project trust to Claude MCP launch and command validation",
+  async () => {
+    const target = join(base, "policy.json");
+    writeFileSync(target, "{}");
+    mkdirSync(join(project, ".claude"));
+    symlinkSync(target, join(project, ".claude", "settings.json"));
+    const grants = new Set(
+      readClaudeProject(project).links!.map(claudeLinkKey),
+    );
+    const review = {
+      ...readClaudeProject(project, grants),
+      trusted: true,
+      root: project,
+    };
+    const cli =
+      fixture(`console.log(process.argv.includes("--version") ? "test-version" :
+    "--input-format --output-format --include-partial-messages --permission-prompt-tool --mcp-config --resume")`);
+    const settings = {
+      servers: [
+        {
+          name: "docs",
+          type: "stdio" as const,
+          command: "fixture",
+          enabled: true,
+        },
+      ],
+      disabled: [],
+    };
+    await expect(
+      resolveProfileMcp("claude", cli, project, settings, undefined, () => ({
+        ...review,
+        trusted: false,
+      })),
+    ).rejects.toMatchObject(unavailable);
+    await expect(
+      resolveProfileMcp(
+        "claude",
+        cli,
+        project,
+        settings,
+        undefined,
+        () => review,
+      ),
+    ).resolves.toMatchObject(settings);
+    await expect(
+      validateAgentCommand("claude", cli, project, settings, () => review),
+    ).resolves.toMatchObject({ version: "test-version" });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "gates the Claude MCP inventory route on the currently trusted destination",
+  async () => {
+    vi.stubEnv("MIRACLE_INSTALL_ROOT", join(base, "install"));
+    const dataDir = join(base, "data");
+    const db = new Database(dataDir);
+    migrate(db, () => {});
+    const store = new ProjectStore(db, new SecretBox(Buffer.alloc(32, 1)), {
+      projectRoot: project,
+      dataDir,
+      workspaceId: randomUUID(),
+      instanceId: randomUUID(),
+    });
+    const app = Fastify();
+    try {
+      registerProjectRoutes(app, store, () => {});
+      mkdirSync(join(project, ".claude"));
+      const path = join(project, ".claude", "settings.json");
+      const target = join(base, "settings.json");
+      writeFileSync(
+        target,
+        JSON.stringify({ disabledMcpServers: ["docs"], token: "secret" }),
+      );
+      writeFileSync(
+        join(home, ".claude.json"),
+        JSON.stringify({ mcpServers: { docs: { command: "secret" } } }),
+      );
+      symlinkSync(target, path);
+      const profile = store.saveProfile({
+        name: "Claude",
+        command: "fake",
+        provider: "claude",
+        claudeProjectRevision: store.claudeProjectTrust().revision,
+      });
+      const url = `/api/agent-profiles/${profile.id}/mcp-sources`;
+      const ok = await app.inject({ url });
+      expect(ok.statusCode).toBe(200);
+      expect(ok.json()).toEqual({
+        servers: [{ name: "docs", enabled: false, type: "stdio" }],
+      });
+      rmSync(path);
+      const other = join(base, "other.json");
+      writeFileSync(other, "{}");
+      symlinkSync(other, path);
+      const changed = await app.inject({ url });
+      expect(changed.statusCode).toBe(409);
+      expect(changed.json().code).toBe("AGENT_CLAUDE_PROJECT_CHANGED");
+    } finally {
+      await app.close();
+      store.close();
+      db.close();
+    }
+  },
+);

@@ -296,7 +296,7 @@ function ProfileEditor({
         provider === "claude" &&
         (e as ApiRequestError).code === "AGENT_CLAUDE_PROJECT_CHANGED"
       ) {
-        project.refresh(true);
+        void project.refresh(true);
       } else setError((e as Error).message);
     } finally {
       setPending(null);
@@ -351,7 +351,6 @@ function ProfileEditor({
           );
       // A failed check must not turn a saved profile back into a new draft.
       setSaved(profile);
-      if (projectTrust) project.confirm();
       setName(profile.name);
       setCommand(profile.command);
       setAllowClaudeHooks(profile.allowClaudeHooks ?? true);
@@ -359,8 +358,9 @@ function ProfileEditor({
         ...prev,
         [provider]: profile.mcpSettings ?? emptyMcp,
       }));
+      const canValidate = !projectTrust || (await project.confirm());
       await onChanged();
-      await validate(profile.id, true);
+      if (canValidate) await validate(profile.id, true);
     });
   return (
     <>
