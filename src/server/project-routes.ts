@@ -379,7 +379,7 @@ export function registerProjectRoutes(
     const verifyProject = profile.provider === "claude"
       ? () => store.assertClaudeProjectTrusted(profile)
       : undefined;
-    verifyProject?.();
+    const review = verifyProject?.();
     if (!profile.trusted)
       throw problem(
         403,
@@ -407,7 +407,10 @@ export function registerProjectRoutes(
       let result;
       if (kind === "mcp") {
         const { discoverMcpSources } = await import("./agents/mcp-sources.js");
-        result = { servers: await discoverMcpSources(profile.provider, ...args) };
+        const servers = review?.trusted && review.links?.length
+          ? await discoverMcpSources("claude", ...args, review.links)
+          : await discoverMcpSources(profile.provider, ...args);
+        result = { servers };
       } else if (profile.provider === "codex") {
         const { discoverCodexModels } = await import("./agents/codex-models.js");
         result = await discoverCodexModels(...args);

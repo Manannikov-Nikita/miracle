@@ -48,10 +48,11 @@ export interface AgentMcpSource {
   enabled: boolean;
   type: "http" | "stdio" | "sse" | "other";
 }
-/** Only reviewed file names and hook events leave the server, never the settings themselves. */
+/** Review metadata only. Never return file contents or hook commands. */
 export interface ClaudeProjectReview {
   revision: string;
   files: { path: string; hooks: string[] }[];
+  links?: { path: string; target: string }[];
   error?: string;
 }
 export interface ClaudeProjectTrust extends ClaudeProjectReview {

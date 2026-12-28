@@ -7,7 +7,7 @@ import {
   discoverCodexModels,
   resolveCodexModelSettings,
 } from "./codex-models.js";
-import type { AgentMcpSettings, AgentModelSettings } from "../../shared/agents.js";
+import type { AgentMcpSettings, AgentModelSettings, ClaudeProjectTrust } from "../../shared/agents.js";
 import type { AgentContextUsage } from "../../shared/agent-context.js";
 import type { AgentProviderImage } from "./images.js";
 import type {
@@ -56,7 +56,7 @@ export interface AgentAdapterOptions {
   model?: string;
   reasoningEffort?: string;
   allowClaudeHooks?: boolean;
-  assertClaudeProjectTrusted?: () => void;
+  assertClaudeProjectTrusted?: () => ClaudeProjectTrust | void;
   mcp: { url: string; token: string };
   mcpSettings?: AgentMcpSettings;
   onEvent: (event: AdapterEvent) => void;
@@ -87,7 +87,7 @@ export async function validateAgentCommand(
   command: string,
   cwd: string,
   mcpSettings?: AgentMcpSettings,
-  assertClaudeProjectTrusted?: () => void,
+  assertClaudeProjectTrusted?: AgentAdapterOptions["assertClaudeProjectTrusted"],
 ): Promise<{ version: string; commandPreview: string; executable: string }> {
   const result = await checkAgentCommand(
     provider,
@@ -96,7 +96,9 @@ export async function validateAgentCommand(
     undefined,
     assertClaudeProjectTrusted,
   );
-  await resolveProfileMcp(provider, command, cwd, mcpSettings);
+  if (provider === "claude")
+    await resolveProfileMcp(provider, command, cwd, mcpSettings, undefined, assertClaudeProjectTrusted);
+  else await resolveProfileMcp(provider, command, cwd, mcpSettings);
   return result;
 }
 export function startAgentTurn(options: AgentAdapterOptions): AgentProcess {
@@ -146,6 +148,7 @@ export function startAgentTurn(options: AgentAdapterOptions): AgentProcess {
       throw agentError("Agent turn stopped", "AGENT_CANCELLED");
     const mcpSettings = await resolveProfileMcp(
       options.provider, options.command, options.cwd, options.mcpSettings, controller.signal,
+      ...(options.provider === "claude" ? [options.assertClaudeProjectTrusted] : []),
     );
     if (controller.signal.aborted)
       throw agentError("Agent turn stopped", "AGENT_CANCELLED");
