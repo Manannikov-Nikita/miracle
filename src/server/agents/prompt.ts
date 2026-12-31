@@ -33,7 +33,8 @@ export const sqlInstructions =
 // table name, attachment contents or history, or load metadata on the user's behalf.
 export const sqlEngine = /\b(?:duckdb|clickhouse|trino|postgres(?:ql)?|mysql|sqlite|jdbc)\b/iu;
 const sqlRequest = /\bsql\b|\bselect\b.{1,256}\bfrom\b/iu;
-const qualifiedTable = /(?:таблиц[а-я]*|\btables?)\s+[`"]?[\p{L}_][\p{L}\p{N}_]*\.[\p{L}_]/iu;
+// Match only noun endings so a long word cannot trigger repeated suffix scans.
+const qualifiedTable = /(?:таблиц(?:ами|ам|ах|ей|ею|[аеуы])?|\btables?)\s+[`"]?[\p{L}_][\p{L}\p{N}_]*\.[\p{L}_]/iu;
 
 export function sqlAnalysisInstructions(message: string) {
   if (!sqlEngine.test(message) && !sqlRequest.test(message) && !qualifiedTable.test(message)) return;

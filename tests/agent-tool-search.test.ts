@@ -179,6 +179,12 @@ it("only adds the standalone hint for SQL markers or a qualified table", () => {
     expect(sqlAnalysisInstructions(message)).toBeUndefined();
 });
 
+it("recognizes inflected table names without treating arbitrary suffixes as SQL markers", () => {
+  for (const word of ["таблиц", "таблица", "таблицей", "таблицею", "таблицу", "таблицы", "ТАБЛИЦАМИ", "таблицах", "таблицам"])
+    expect(sqlAnalysisInstructions(`Работа с ${word} "схема.заказы"`)).toContain("list_connections");
+  expect(sqlAnalysisInstructions("Таблицирование данных.csv")).toBeUndefined();
+});
+
 it("keeps the chart workflow and ready-made links specific to chart requests", () => {
   for (const text of ["Построй графики", "Проверь диаграмму", "Plot sales", "linked charts"])
     expect(mentionsChart.test(text)).toBe(true);
