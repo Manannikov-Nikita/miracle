@@ -4,9 +4,11 @@ import { createEmptyVisualTable } from "../../shared/visual-table";
 import { BOARD_CARD_HEADING_SIZES } from "../../shared/board-card-heading";
 import { paddingSides } from "../../shared/board-padding";
 import { boardTableGridDimensions } from "./table-content-size";
+import { visualTableColumnWidth } from "./table-column-widths";
 import { tableTextHeight } from "./table-appearance";
 import { slideTableDefaults } from "./presentation-table-style";
 import { bodyTextStyle, readFonts } from "../font-preferences";
+import { noteSide } from "./sticky-note-fit";
 
 export type ShapeTool = ShapeKind | "connector";
 export type CanvasTool =
@@ -14,12 +16,31 @@ export type CanvasTool =
   | { kind: "note"; editOnPlace?: boolean }
   | { kind: "text" | "markdown" | "table" | "frame" };
 export type CanvasPoint = { x: number; y: number };
+export type ShapeDrawing = { start: CanvasPoint; shift: boolean };
 
 const textBlockSizes = {
   text: { width: 360, height: 120 },
   markdown: { width: 360, height: 260 },
-  note: { width: 225, height: 225 },
+  note: { width: 137, height: 137 },
 };
+
+const boardTableBorders = 2; // The card has a 1px border on each side.
+
+function shapeSize(type: ShapeTool) {
+  switch (type) {
+    case "connector":
+    case "line": return { width: 260, height: 40 };
+    case "pill":
+    case "rounded-rectangle": return { width: 240, height: 120 };
+    case "triangle":
+    case "diamond":
+    case "ellipse": return { width: 180, height: 180 };
+    case "cylinder":
+    case "person": return { width: 150, height: 190 };
+    case "horizontal-cylinder": return { width: 270, height: 180 };
+    default: return { width: 240, height: 160 };
+  }
+}
 
 /** Initial grid plus the border and one line per visible board caption. */
 export function defaultTableHeight(
@@ -27,14 +48,14 @@ export function defaultTableHeight(
   presentation = false,
 ) {
   const { headerHeight, rowHeight } = boardTableGridDimensions;
+  const fonts = presentation ? { ...slideTableDefaults, ...data.table?.appearance } : undefined;
+  const row = fonts ? tableTextHeight(fonts.rowFontSize, rowHeight) : rowHeight;
+  const firstRow = data.visualTable?.headerRow === false
+    ? row
+    : tableTextHeight(fonts?.headerFontSize, headerHeight);
   // AG Grid places its separator below the configured header height.
-  const grid =
-    headerHeight + 1 + rowHeight * (data.visualTable?.rows?.length ?? 0);
-  if (presentation) {
-    const { headerFontSize, rowFontSize } = { ...slideTableDefaults, ...data.table?.appearance };
-    return tableTextHeight(headerFontSize, headerHeight) + 1 +
-      tableTextHeight(rowFontSize, rowHeight) * (data.visualTable?.rows?.length ?? 0);
-  }
+  const grid = firstRow + 1 + row * (data.visualTable?.rows?.length ?? 0);
+  if (presentation) return grid;
   const title = data.title.trim()
     ? (data.titleFontSize ?? BOARD_CARD_HEADING_SIZES.title) * 1.2
     : 0;
@@ -46,7 +67,7 @@ export function defaultTableHeight(
   const heading =
     title || subtitle ? Math.max(28, Math.ceil(16 + title + subtitle + gap)) : 0;
   const { top, bottom } = paddingSides(data.tablePadding);
-  return grid + 2 + heading + top + bottom;
+  return grid + boardTableBorders + heading + top + bottom;
 }
 
 /** Shared defaults keep the dragged preview and the inserted block identical. */
@@ -80,18 +101,23 @@ export function createToolNode(
       },
     };
   if (tool.kind === "table") {
+    const visualTable = createEmptyVisualTable();
     const data: BoardNode["data"] = {
       kind: "table",
       title: "",
-      visualTable: createEmptyVisualTable(),
+      visualTable,
     };
+    const width = visualTable.columns.reduce(
+      (sum, column) => sum + visualTableColumnWidth(column),
+      options.slideId ? 0 : boardTableBorders,
+    );
     const height = defaultTableHeight(data, Boolean(options.slideId));
     return {
       id: options.id,
       type: "artifact",
       slideId: options.slideId,
-      position: { x: center.x - 380, y: center.y - height / 2 },
-      width: 760,
+      position: { x: center.x - width / 2, y: center.y - height / 2 },
+      width,
       height,
       data,
     };
@@ -102,13 +128,11 @@ export function createToolNode(
   const shape = tool.kind === "shape"
     ? tool.shape === "connector" ? "line" : tool.shape
     : undefined;
-  const square = shape === "triangle" || shape === "diamond" || shape === "ellipse";
   const { width, height } = tool.kind === "shape"
-    ? {
-        width: shape === "line" ? 260 : square ? 180 : 240,
-        height: shape === "line" ? 40 : square ? 180 : 160,
-      }
-    : textBlockSizes[tool.kind];
+    ? shapeSize(tool.shape)
+    : tool.kind === "note" && options.slideId
+      ? { width: noteSide, height: noteSide }
+      : textBlockSizes[tool.kind];
   return {
     id: options.id,
     type: "artifact",
@@ -136,7 +160,9 @@ export function createToolNode(
           type: shape,
           // Store the new default explicitly so legacy drawings keep their fill.
           ...(shape !== "line" && {
-            fill: "transparent",
+            fill: "#b9b9b9",
+            stroke: "#a6a6a6",
+            strokeWidth: 1,
             ...bodyTextStyle(readFonts(), "shape", !!options.slideId),
           }),
           ...(connector && { lineEnd: "arrow" as const }),
@@ -148,10 +174,10 @@ export function createToolNode(
       ...(tool.kind === "text" && {
         textStyle: {
           sizing: "auto",
+          ...(options.slideId && { textColor: options.textColor }),
           ...bodyTextStyle(readFonts(), "text", !!options.slideId),
           textAlign: "left" as const,
           verticalAlign: "top" as const,
-          ...(options.slideId && { textColor: options.textColor }),
         },
       }),
     },

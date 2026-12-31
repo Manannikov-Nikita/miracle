@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import type { Engine } from "../../shared/types";
 import AgentSqlPreview from "../agents/AgentSqlPreview";
 import { formatSql } from "../sql-files";
+import { formatShortcut } from "../shortcuts";
 import {
   defaultSqlFormat,
   MIN_SQL_WIDTH,
@@ -296,7 +297,7 @@ export default function SqlFormatSettings({
         >
           <div className="sql-format-preview-heading">
             <span>Предпросмотр</span>
-            <span>⌥⌘L / Ctrl+Alt+L</span>
+            <span>{formatShortcut("Mod+Alt+L")}</span>
           </div>
           {preview === null ? (
             <p className="color-settings-note" role="alert">

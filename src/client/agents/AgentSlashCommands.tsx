@@ -1,3 +1,4 @@
+import { formatShortcut } from "../shortcuts";
 import "./agent-slash-commands.css";
 
 export type AgentCommand = {
@@ -36,7 +37,7 @@ export function matchAgentCommands(draft: string, commands: AgentCommand[]) {
     options,
     hint: options.length
       ? undefined
-      : "В Miracle такой команды нет. ⌘ / Ctrl + Enter отправит её агенту как текст.",
+      : `В Miracle такой команды нет. ${formatShortcut("Mod+Enter")} отправит её агенту как текст.`,
   };
 }
 export type CommandMatch = NonNullable<ReturnType<typeof matchAgentCommands>>;

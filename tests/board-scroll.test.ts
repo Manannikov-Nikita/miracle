@@ -12,12 +12,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { getGridApi } from "ag-grid-community";
 import { getResultRows } from "../src/client/api";
 import { setMemoryPressure } from "../src/client/memory-pressure";
-import { type ReactFlowInstance } from "@xyflow/react";
+import { type ReactFlowInstance, type Viewport } from "@xyflow/react";
 import {
   BoardChartOverviewContext,
-  isLargeChartBoard,
+  isDenseCanvas,
 } from "../src/client/board/board-chart-overview";
 import BoardFlow from "../src/client/board/BoardFlow";
+import { BoardSelectionIds } from "../src/client/board/board-actions";
+import { slidePanExtent } from "../src/client/board/presentation-model";
 import ArtifactNode, {
   BoardActions,
   type ArtifactFlowNode,
@@ -113,6 +115,16 @@ const groupedChart: BoardNodeData = {
   ...chart,
   chart: { ...chart.chart!, series: "x" },
 };
+const scrollingTable: BoardNodeData = {
+  kind: "table",
+  title: "Таблица",
+  view: "table",
+  visualTable: {
+    version: 1,
+    columns: [{ id: "x", name: "X", type: "text" }],
+    rows: [], edits: [], scrollable: true,
+  },
+};
 
 describe("board trackpad scrolling", () => {
   let host: HTMLDivElement;
@@ -123,6 +135,8 @@ describe("board trackpad scrolling", () => {
     failure.stage = "";
     vi.mocked(getResultRows).mockClear();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    // XYFlow reads the viewport scale when measuring newly active handles.
+    vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
     // CodeMirror measures Markdown text on the next animation frame. jsdom has no layout.
     Object.defineProperties(Range.prototype, {
       getClientRects: { configurable: true, value: () => [] },
@@ -172,25 +186,33 @@ describe("board trackpad scrolling", () => {
     extras: ArtifactFlowNode[] = [],
     selected = false,
     {
-      largeChartBoard = false,
+      presentation = false,
       zoom = 1,
       actions,
+      multipleSelection = false,
+      onViewportChange,
     }: {
-      largeChartBoard?: boolean;
+      presentation?: boolean;
       zoom?: number;
       actions?: ContextType<typeof BoardActions>;
+      multipleSelection?: boolean;
+      onViewportChange?: (viewport: Viewport) => void;
     } = {},
   ) {
     if (data.view === "table") await import("../src/client/board/SqlTableView");
     const withActions = (board: ReactElement) => actions
-      ? createElement(BoardActions.Provider, { value: actions }, board)
+      ? createElement(BoardActions.Provider, { value: actions },
+        createElement(BoardSelectionIds.Provider, { value: multipleSelection ? new Set(["block", "other"]) : null }, board))
       : board;
     await act(async () =>
       root.render(withActions(
         createElement(BoardFlow, {
           gestureScope,
-          largeChartBoard,
+          presentation,
+          translateExtent: presentation ? slidePanExtent : undefined,
           defaultViewport: { x: 0, y: 0, zoom },
+          // Match BoardWorkspace. Otherwise XYFlow clamps 30% to 50% on async init.
+          minZoom: presentation ? 0.01 : 0.15,
           width: 1000,
           height: 800,
           nodeTypes,
@@ -209,6 +231,7 @@ describe("board trackpad scrolling", () => {
           panOnScroll: true,
           panOnDrag: [1, 2],
           zoomOnDoubleClick: false,
+          onViewportChange,
           onInit(instance) {
             flow = instance;
           },
@@ -217,16 +240,15 @@ describe("board trackpad scrolling", () => {
     );
   }
   function installVisibilityObserver() {
-    const watched = new Set<Element>();
-    let callback: IntersectionObserverCallback;
+    // CodeMirror installs its own observer when a Markdown card is promoted.
+    const watched = new Map<Element, IntersectionObserverCallback>();
     const disconnect = vi.fn();
     const makeObserver = vi.fn(function (
       this: Partial<IntersectionObserver>,
       handle: IntersectionObserverCallback,
     ) {
-      callback = handle;
       this.observe = (element) => {
-        watched.add(element);
+        watched.set(element, handle);
       };
       this.unobserve = (element) => {
         watched.delete(element);
@@ -236,7 +258,7 @@ describe("board trackpad scrolling", () => {
     vi.stubGlobal("IntersectionObserver", makeObserver);
     const notify = (target: Element, isIntersecting: boolean) => {
       expect(watched.has(target)).toBe(true);
-      callback(
+      watched.get(target)!(
         [{ target, isIntersecting } as IntersectionObserverEntry],
         {} as IntersectionObserver,
       );
@@ -358,13 +380,14 @@ describe("board trackpad scrolling", () => {
     await render({ kind: "markdown", title: "Article" });
     expect(host.querySelector("article[data-board-surface]")).not.toBeNull();
     const markdownInset = () => host.querySelector<HTMLElement>("article")!.style.getPropertyValue("--markdown-inset");
-    expect(markdownInset()).toBe("4px 18px 18px 18px");
+    expect(markdownInset()).toBe("18px");
     await render({ kind: "markdown", title: "Article", textStyle: {
       padding: { left: 6, right: 12, top: 3, bottom: 1 },
     } });
     expect(markdownInset()).toBe("3px 12px 1px 6px");
     expect(host.querySelector(".board-card-captions")).toBeNull();
-    expect(host.querySelector(".board-node-toolbar button")).not.toBeNull();
+    expect(host.querySelector(".board-node-header strong")?.textContent).toBe("Article");
+    expect(host.querySelector(".board-node-toolbar")).toBeNull();
   });
   it("loads only nearby canvas charts, keeps their legend state on return and shares an observer", async () => {
     const observer = installVisibilityObserver();
@@ -444,29 +467,23 @@ describe("board trackpad scrolling", () => {
     resizeStart: noop,
     resize: noop,
   };
-  it("reveals note actions without compositing an opacity animation over the text", async () => {
-    const style = document.head.appendChild(document.createElement("style"));
-    style.textContent = readFileSync("src/client/board/board.css", "utf8");
-    try {
-      const note = { kind: "note", title: "Test", text: "Observation" } as const;
-      const renderNote = (selected: boolean) =>
-        render(note, "board", [], selected, { actions: editableActions });
-      await renderNote(false);
-      const actions = host.querySelector<HTMLElement>(".board-node-toolbar")!;
-      const button = actions.querySelector("button")!;
-      // jsdom caches :focus-within until the next DOM mutation.
-      await act(async () => button.focus());
-      expect(document.activeElement).toBe(button);
-      expect(getComputedStyle(actions).transition).toBe("none");
-      expect(getComputedStyle(actions).opacity).toBe("1");
-      await act(async () => button.blur());
-      await renderNote(true);
-      expect(getComputedStyle(actions).opacity).toBe("1");
-      await renderNote(false);
-      expect(getComputedStyle(actions).opacity).toBe("0");
-      expect(getComputedStyle(actions).transition).toBe("none");
-    } finally {
-      style.remove();
+  it.each(["", "Markdown", "Заметки"])("keeps only an authored Markdown title and draggable space around the editor (%s)", async title => {
+    await render({ kind: "markdown", title }, "board", [], true, { actions: { ...editableActions, duplicate: noop } });
+    const card = host.querySelector(".board-artifact-markdown")!;
+    expect(card.querySelector(".board-node-header")?.textContent).toBe(title === "Заметки" ? title : undefined);
+    expect(card.querySelector(".board-node-toolbar, .board-markdown-grip")).toBeNull();
+    expect(card.querySelector(".board-node-body")!.classList.contains("nodrag")).toBe(false);
+    expect(card.querySelector(".board-markdown-editor.nodrag")).not.toBeNull();
+    expect(host.querySelector('[aria-label="Форматирование Markdown"]')).not.toBeNull();
+  });
+  it("keeps the full note surface free of a header or delete button", async () => {
+    const note = { kind: "note", title: "Test", text: "Observation" } as const;
+    for (const selected of [false, true]) {
+      await render(note, "board", [], selected, { actions: editableActions });
+      const card = host.querySelector(".board-artifact-note")!;
+      expect(card.querySelector(".board-node-header, .board-node-toolbar")).toBeNull();
+      expect(card.querySelector('[aria-label="Удалить блок"]')).toBeNull();
+      expect(card.querySelector(".board-note-text")?.textContent).toBe("Observation");
     }
   });
   it("preserves the note input while deferring its font measurement until the first visit", async () => {
@@ -602,10 +619,13 @@ describe("board trackpad scrolling", () => {
         ],
       });
     });
-    await act(async () => {
-      const handle = host.querySelector(
-        ".react-flow__resize-control.handle.bottom.right",
-      )!;
+    // Column changes update the non-scrolling table's width on the next frame.
+    const node = gridHost.closest<HTMLElement>(".react-flow__node")!;
+    await vi.waitFor(() =>
+      expect(node.style.getPropertyValue("--board-table-content-width")).toBe("500px"),
+    );
+    const pressResize = (selector: string) => act(async () => {
+      const handle = host.querySelector(selector)!;
       for (const [target, type] of [
         [handle, "mousedown"],
         [window, "mouseup"],
@@ -616,11 +636,25 @@ describe("board trackpad scrolling", () => {
         target.dispatchEvent(event);
       }
     });
+    await pressResize(".react-flow__resize-control.handle.bottom.right");
     expect(resizeStart).toHaveBeenCalledExactlyOnceWith(
       "block",
       { top: false, left: false, bottom: true, right: true },
       expect.any(Object),
       { width: 500, height: 636 },
+      500,
+      636,
+      [{ id: "x", width: 240 }, { id: "y", width: 260 }],
+    );
+    await pressResize(".react-flow__resize-control.line.right");
+    expect(resizeStart).toHaveBeenLastCalledWith(
+      "block",
+      { top: false, left: false, bottom: false, right: true },
+      expect.any(Object),
+      { width: 500, height: 636 },
+      500,
+      636,
+      [{ id: "x", width: 240 }, { id: "y", width: 260 }],
     );
 
     async function doubleClick(selector: string) {
@@ -634,23 +668,231 @@ describe("board trackpad scrolling", () => {
     expect(fitTableHeight).toHaveBeenCalledExactlyOnceWith("block", 636);
   });
 
-  it("counts only native chart results for the board overview threshold", () => {
-    const nodes = Array.from({ length: 20 }, (_, i) => ({
-      id: String(i),
-      type: "artifact" as const,
-      position: { x: 0, y: i * 400 },
-      data: chart,
+  const overviewTable: BoardNodeData = { ...chart, view: "table" };
+  function overviewCards(): ArtifactFlowNode[] {
+    const data: BoardNodeData[] = [
+      { kind: "text", title: "", text: "Отчёт" },
+      { kind: "note", title: "", text: "Заметка" },
+      { kind: "shape", title: "", shape: { type: "ellipse" }, text: "Итог" },
+      { kind: "markdown", title: "", text: "## Цели" },
+      { kind: "notebook-output", title: "Ячейка", outputs: [{ type: "text", text: "Вывод" }] },
+      { kind: "shape", title: "", shape: { type: "line", lineEnd: "arrow" } },
+    ];
+    // Together with the SQL table these form a 21-card board without charts.
+    return Array.from({ length: 20 }, (_, i) => ({
+      id: data[i]?.shape?.type === "line" ? "line" : data[i]?.kind ?? "extra-" + i,
+      type: "artifact",
+      position: { x: 420, y: i * 320 },
+      width: 400,
+      height: 300,
+      data: data[i] ?? data[0],
     }));
-    expect(
-      isLargeChartBoard([
-        ...nodes,
-        { ...nodes[0], data: { ...chart, view: "table" } },
-        { ...nodes[0], data: { ...chart, view: "custom" } },
-        { ...nodes[0], data: { ...chart, resultSetId: undefined } },
-        { ...nodes[0], data: { kind: "text", title: "Заметка" } },
-      ]),
-    ).toBe(false);
-    expect(isLargeChartBoard([...nodes, { ...nodes[0], id: "21" }])).toBe(true);
+  }
+  it.each([[1, 15], [0.39, 15], [0.39, 60]])("keeps mixed fonts and line spacing after opening at zoom %s with %s lines", async (zoom, count) => {
+    const observer = installVisibilityObserver();
+    const body = () => host.querySelector<HTMLElement>('[data-id="block"] .board-node-body')!;
+    const lines = Array.from({ length: count }, (_, i) => i % 2 ? "rows" : "Data");
+    const data: BoardNodeData = {
+      kind: "shape", title: "", text: lines.join("\n"),
+      shape: { type: "rectangle", fontSize: 20, fontFamily: "onest", lineHeight: 1.15 },
+      textRuns: lines.map((_, i) => ({
+        start: i * 5, end: i * 5 + 4, fontSize: i % 2 ? 15 : 23,
+        fontFamily: i % 2 ? "mono" : "onest", bold: i % 2 === 0, lineHeight: 1.15,
+      })),
+    };
+    const previousFlow = flow;
+    await render(data, "drawing", overviewCards(), false, { zoom });
+    if (zoom < 1) {
+      await vi.waitFor(() => expect(flow).not.toBe(previousFlow));
+      await act(async () => { await flow.setViewport({ x: 0, y: 0, zoom: 1 }); });
+      await vi.waitFor(() => expect(host.querySelector(".board-camera-moving")).toBeNull());
+    }
+    const during = body().querySelector(".board-content-preview .board-text-value")!.outerHTML;
+    await act(async () => observer.notify(body(), true));
+    expect(body().querySelector(".board-content-preview")).toBeNull();
+    expect(body().querySelector(".board-text-value")!.outerHTML).toBe(during);
+  });
+
+  it("keeps the SVG of an empty passive shape without a text editor until it is selected", async () => {
+    const observer = installVisibilityObserver();
+    const data: BoardNodeData = { kind: "shape", title: "", shape: { type: "ellipse" } };
+    const cards = overviewCards();
+    const body = () => host.querySelector<HTMLElement>('[data-id="block"] .board-node-body')!;
+    const show = (selected: boolean, multipleSelection = false) => render(data, "drawing", cards, selected, {
+      actions: editableActions, multipleSelection,
+    });
+    await show(false);
+    const ellipse = body().querySelector(".board-shape-outline ellipse");
+    expect(ellipse).toBeTruthy();
+    expect(observer.watched.has(body())).toBe(false);
+    await show(true, true);
+    expect(body().querySelector(".board-shape-outline ellipse")).toBe(ellipse);
+    expect(body().querySelector(".board-shape-text-area")).toBeNull();
+    await show(true);
+    expect(body().querySelector(".board-shape-text-area")).not.toBeNull();
+    await act(async () => body().querySelector(".board-shape-content")!.dispatchEvent(
+      new MouseEvent("dblclick", { bubbles: true }),
+    ));
+    expect(body().querySelector('[contenteditable="true"]')).not.toBeNull();
+  });
+
+  it("keeps a group member in preview without connection controls until selected alone", async () => {
+    installVisibilityObserver();
+    const cards = overviewCards();
+    const options = { zoom: 0.3, actions: editableActions };
+    await render(overviewTable, "group", cards, false, options);
+    const preview = host.querySelector(".board-table-preview");
+    expect(preview).toBeTruthy();
+    await render(overviewTable, "group", cards, true, { ...options, multipleSelection: true });
+    expect(host.querySelector(".board-table-preview")).toBe(preview);
+    expect(host.querySelector(".ag-root-wrapper, [data-connection-role], .board-table-shortcuts")).toBeNull();
+    await render(overviewTable, "group", cards, true, options);
+    expect(host.querySelector(".ag-root-wrapper")).not.toBeNull();
+    expect(host.querySelectorAll('[data-connection-role="source"]')).toHaveLength(4);
+  });
+
+  it("starts a dense mixed board in lightweight mode and opens a selected SQL grid at the same zoom", async () => {
+    const observer = installVisibilityObserver();
+    const cards = overviewCards();
+    await render(overviewTable, "mixed", cards, false, { zoom: 0.3 });
+    await act(async () => {
+      for (const body of observer.watched.keys()) observer.notify(body, true);
+    });
+    expect(host.querySelectorAll("article[data-board-overview]")).toHaveLength(21);
+    expect(host.querySelector(".board-table-preview")).not.toBeNull();
+    expect(host.querySelector(".board-markdown-preview")?.textContent).toBe("Цели");
+    expect(host.querySelector(".board-output-preview")?.textContent).toBe("Вывод");
+    const line = host.querySelector(".board-line-hit")?.closest("article");
+    expect(line?.style.getPropertyValue("--board-resize-unit")).toContain("--board-action-unit");
+    expect(line?.style.getPropertyValue("--board-action-unit")).toBe(`${1 / 0.3}px`);
+    expect(host.querySelector<HTMLElement>(".react-flow")?.style.getPropertyValue("--board-action-unit")).toBe("");
+    expect(host.querySelector(".ag-root-wrapper, .cm-editor, .notebook-output-list, .board-note-measure")).toBeNull();
+    expect(getResultRows).not.toHaveBeenCalled();
+    await render(overviewTable, "mixed", cards, true, { zoom: 0.3 });
+    expect(host.querySelector(".board-table-preview")).toBeNull();
+    expect(host.querySelector(".ag-root-wrapper")).not.toBeNull();
+    expect(host.querySelectorAll("article[data-board-overview]")).toHaveLength(20);
+    expect(getResultRows).toHaveBeenCalledOnce();
+  });
+  it("cancels a queued grid that leaves the viewport before its frame", async () => {
+    const observer = installVisibilityObserver();
+    await render(overviewTable, "mixed", overviewCards(), false, { zoom: 1 });
+    const body = (id: string) => host.querySelector<HTMLElement>('[data-id="' + id + '"] .board-node-body')!;
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    await act(async () => {
+      observer.notify(body("markdown"), true);
+      observer.notify(body("block"), true);
+      observer.notify(body("block"), false);
+      vi.advanceTimersToNextFrame();
+    });
+    expect(body("markdown").querySelector(".cm-editor")).not.toBeNull();
+    await act(async () => { vi.advanceTimersToNextFrame(); });
+    expect(body("block").querySelector(".board-table-preview")).not.toBeNull();
+    expect(getResultRows).not.toHaveBeenCalled();
+    await act(async () => {
+      observer.notify(body("block"), true);
+      vi.advanceTimersToNextFrame();
+    });
+    expect(getResultRows).toHaveBeenCalledOnce();
+  });
+  it("restores only freshly visible cards at 55% and keeps visited grids and editors across zoom-out", async () => {
+    const observer = installVisibilityObserver();
+    const previousFlow = flow;
+    await render(overviewTable, "mixed", overviewCards(), false, { zoom: 0.45 });
+    // XYFlow calls onInit asynchronously after the viewport is ready.
+    await vi.waitFor(() => expect(flow).not.toBe(previousFlow));
+    const body = (id: string) => host.querySelector<HTMLElement>('[data-id="' + id + '"] .board-node-body')!;
+    const preview = (id: string) => body(id).closest("article")!.hasAttribute("data-board-overview");
+    const zoom = (value: number) => act(async () => {
+      await flow.setViewport({ x: 0, y: 0, zoom: value });
+    });
+    await zoom(0.53);
+    await act(async () => {
+      for (const target of observer.watched.keys()) observer.notify(target, true);
+    });
+    expect(host.querySelectorAll("article[data-board-overview]")).toHaveLength(21);
+    await zoom(0.55);
+    // A wide-camera intersection during the zoom cannot activate a grid.
+    if (host.querySelector(".board-camera-moving")) {
+      await act(async () => observer.notify(body("block"), true));
+    }
+    await vi.waitFor(() => expect(host.querySelector(".board-camera-moving")).toBeNull());
+    expect(host.querySelectorAll("article[data-board-overview]")).toHaveLength(21);
+    expect(getResultRows).not.toHaveBeenCalled();
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    const near = ["block", "text", "note", "markdown", "notebook-output"];
+    await act(async () => {
+      for (const id of near) observer.notify(body(id), true);
+      observer.notify(body("shape"), false);
+    });
+    // Grids and Markdown editors enter on separate frames. A direct click
+    // bypasses this queue, as checked by the selected SQL card test above.
+    expect(preview("block")).toBe(true);
+    expect(preview("markdown")).toBe(true);
+    await act(async () => { vi.advanceTimersToNextFrame(); });
+    expect(preview("block")).toBe(false);
+    expect(preview("markdown")).toBe(true);
+    await act(async () => { vi.advanceTimersToNextFrame(); });
+    vi.useRealTimers();
+    for (const id of near) expect(preview(id)).toBe(false);
+    expect(preview("shape")).toBe(true);
+    const grid = body("block").querySelector(".ag-root-wrapper");
+    const editor = body("markdown").querySelector(".cm-editor");
+    expect(grid).not.toBeNull();
+    expect(editor).not.toBeNull();
+    expect(body("notebook-output").querySelector(".notebook-output-list")).not.toBeNull();
+    expect(body("note").querySelector(".board-note-text")).not.toBeNull();
+    await act(async () => observer.notify(body("shape"), true));
+    expect(preview("shape")).toBe(false);
+    await zoom(0.45);
+    for (const id of [...near, "shape"]) expect(preview(id)).toBe(true);
+    expect(body("block").querySelector(".board-table-preview")).not.toBeNull();
+    expect(body("markdown").querySelector(".board-markdown-preview")).not.toBeNull();
+    expect(body("block").querySelector(".ag-root-wrapper")).toBe(grid);
+    expect(body("markdown").querySelector(".cm-editor")).toBe(editor);
+    expect(getResultRows).toHaveBeenCalledOnce();
+    // A second zoom-in keeps both editors mounted, but uncovers them only
+    // after their new intersections are known and on separate frames.
+    await zoom(0.7);
+    await vi.waitFor(() => expect(host.querySelector(".board-camera-moving")).toBeNull());
+    expect(preview("block")).toBe(true);
+    expect(preview("markdown")).toBe(true);
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    await act(async () => {
+      observer.notify(body("markdown"), true);
+      observer.notify(body("block"), true);
+      vi.advanceTimersToNextFrame();
+    });
+    expect(preview("markdown")).toBe(false);
+    expect(preview("block")).toBe(true);
+    await act(async () => { vi.advanceTimersToNextFrame(); });
+    expect(preview("block")).toBe(false);
+    expect(body("block").querySelector(".ag-root-wrapper")).toBe(grid);
+    expect(body("markdown").querySelector(".cm-editor")).toBe(editor);
+    expect(getResultRows).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])("leaves small boards and presentations unchanged (presentation %s)", async presentation => {
+    installVisibilityObserver();
+    const cards = overviewCards();
+    if (!presentation) {
+      cards[19].hidden = true;
+      cards.push({ ...cards[0], id: "source", data: { ...cards[0].data, sourceOnly: true } });
+    }
+    await render(overviewTable, "normal", cards, false, { presentation, zoom: 0.3 });
+    expect(host.querySelector("[data-board-overview]")).toBeNull();
+    expect(host.querySelector(".board-note-text")).not.toBeNull();
+    expect(host.querySelector(".notebook-output-list")).not.toBeNull();
+  });
+
+  it("excludes hidden sources and free edge anchors from the mixed board threshold", () => {
+    const nodes = overviewCards();
+    expect(isDenseCanvas([
+      ...nodes,
+      { ...nodes[0], hidden: true },
+      { ...nodes[0], data: { ...chart, sourceOnly: true } },
+      { id: "anchor", type: "edge-anchor", position: { x: 0, y: 0 }, data: {} },
+    ])).toBe(false);
+    expect(isDenseCanvas([...nodes, { ...nodes[0], id: "21", data: chart }])).toBe(true);
   });
   it("starts at saved overview zoom, waits for fresh intersections on zoom-in and retains detail across pans", async () => {
     const observed = installVisibilityObserver();
@@ -663,8 +905,7 @@ describe("board trackpad scrolling", () => {
       height: 300,
       data: chart,
     };
-    await render(chart, "dense", [other], true, {
-      largeChartBoard: true,
+    await render(chart, "dense", [other, ...overviewCards()], true, {
       zoom: 0.4,
     });
     const [near, far] = [
@@ -735,6 +976,103 @@ describe("board trackpad scrolling", () => {
     return event;
   }
 
+  describe("pixel wheel bursts", () => {
+    const pane = ".react-flow__pane";
+    const text: BoardNodeData = { kind: "text", title: "", text: "A" };
+    const cards = overviewCards().map(node => ({ ...node, data: text }));
+    const frame = () => act(async () => { vi.advanceTimersToNextFrame(); });
+    beforeEach(() => { vi.useFakeTimers(); });
+
+    it("moves immediately, then applies the remaining diagonal deltas in one update", async () => {
+      const changes: Viewport[] = [];
+      await render(text, "dense", cards, false, { onViewportChange: v => changes.push(v) });
+      await wheel(pane, 8, -16);
+      expect(changes).toEqual([{ x: -4, y: 8, zoom: 1 }]);
+      expect((await wheel(pane, -3.5, 20.5)).defaultPrevented).toBe(true);
+      expect((await wheel(pane, 7.5, 11.5)).defaultPrevented).toBe(true);
+      expect(changes).toHaveLength(1);
+      await frame();
+      expect(changes).toEqual([{ x: -4, y: 8, zoom: 1 }, { x: -6, y: -8, zoom: 1 }]);
+      expect(flow.getViewport()).toEqual(changes[1]);
+    });
+
+    it("flushes a queued pan before applying a pinch in the same frame", async () => {
+      const changes: Viewport[] = [];
+      await render(text, "dense", cards, false, { onViewportChange: v => changes.push(v) });
+      await wheel(pane, 20, 40);
+      await wheel(pane, 4, -4);
+      expect(changes).toHaveLength(1);
+      await wheel(pane, 0, -20, true);
+      expect(changes[1]).toEqual({ x: -12, y: -18, zoom: 1 });
+      expect(changes[2].zoom).toBeGreaterThan(1);
+      await frame();
+      expect(changes).toHaveLength(3);
+    });
+
+    it.each([false, true])("pans synchronously on a small board or slide (presentation %s)", async presentation => {
+      const changes: Viewport[] = [];
+      await render(text, "normal", presentation ? cards : cards.slice(1), false, {
+        presentation, onViewportChange: v => changes.push(v),
+      });
+      await wheel(pane, 8, 24);
+      await wheel(pane, 4, 12);
+      expect(changes).toEqual([{ x: -4, y: -12, zoom: 1 }, { x: -6, y: -18, zoom: 1 }]);
+      await frame();
+      expect(changes).toHaveLength(2);
+    });
+
+    it("keeps local table scroll and cancels a queued board pan on a scope change", async () => {
+      const changes: Viewport[] = [];
+      const options = { onViewportChange: (v: Viewport) => changes.push(v) };
+      await render(scrollingTable, "first", cards, true, options);
+      expect((await wheel(".ag-root-wrapper", 0, 60)).defaultPrevented).toBe(false);
+      expect(changes).toHaveLength(0);
+      await wheel(pane, 0, 40);
+      expect((await wheel(".ag-root-wrapper", 12, 20)).defaultPrevented).toBe(true);
+      expect(changes).toEqual([{ x: 0, y: -20, zoom: 1 }]);
+      await render(scrollingTable, "second", cards, true, options);
+      await frame();
+      expect(changes).toHaveLength(1);
+      expect(flow.getViewport()).toEqual({ x: 0, y: -20, zoom: 1 });
+      expect((await wheel(".ag-root-wrapper", 0, 60)).defaultPrevented).toBe(false);
+    });
+  });
+
+  it.each([
+    { zoom: 0.5, x: 100, y: 175 },
+    { zoom: 0.625, x: -15, y: 118.75 },
+    { zoom: 1.25, x: -1030, y: -422.5 },
+  ])("centers fitting slide axes and limits wheel panning at zoom $zoom", async ({ zoom, x, y }) => {
+    await render(chart, "slide", [], false, { presentation: true, zoom });
+    await wheel(".react-flow__pane", 4000, 4000);
+    expect(flow.getViewport()).toEqual({ x, y, zoom });
+  });
+
+  function paneDrag(button: number) {
+    const pane = host.querySelector(".react-flow__pane")!;
+    return (type: string, point: number) => act(async () => {
+      const event = new MouseEvent(type, {
+        bubbles: true, cancelable: true,
+        button, buttons: type === "mouseup" ? 0 : button === 1 ? 4 : 2,
+        clientX: point, clientY: point,
+      });
+      // d3 binds mousemove to event.view. jsdom rejects Vitest's Window proxy in the constructor.
+      Object.defineProperty(event, "view", { value: window });
+      pane.dispatchEvent(event);
+    });
+  }
+
+  it.each([1, 2])("stops a slide at its margins during a mouse drag with button %i", async (button) => {
+    await render(chart, "slide", [], false, { presentation: true });
+    const drag = paneDrag(button);
+    await drag("mousedown", 500);
+    await drag("mousemove", 1500);
+    expect(flow.getViewport()).toEqual({ x: 24, y: 78, zoom: 1 });
+    await drag("mousemove", -1500);
+    await drag("mouseup", -1500);
+    expect(flow.getViewport()).toEqual({ x: -624, y: -178, zoom: 1 });
+  });
+
   it("continues vertical and diagonal board scrolling when the pointer crosses a chart", async () => {
     await render(chart);
     await wheel(".react-flow__pane", 0, 40);
@@ -745,14 +1083,56 @@ describe("board trackpad scrolling", () => {
     expect(flow.getViewport()).toEqual({ x: -20, y: -40, zoom: 1 });
   });
 
-  it("promotes the moving viewport only for the duration of a canvas gesture", async () => {
-    await render(chart);
-    const viewport = host.querySelector(".react-flow__viewport")!;
-    expect(viewport.classList.contains("board-camera-moving")).toBe(false);
-    await wheel(".react-flow__pane", 0, 40);
-    expect(viewport.classList.contains("board-camera-moving")).toBe(true);
-    await vi.waitFor(() => expect(viewport.classList.contains("board-camera-moving")).toBe(false));
-    expect(flow.getViewport().y).toBeLessThan(0);
+  it("keeps the same rasterization during mouse and wheel pans, caching only a real zoom", async () => {
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = readFileSync("src/client/board/board.css", "utf8");
+    try {
+      const zoom = 0.875;
+      await render(chart, "map", overviewCards(), false, { zoom });
+      const viewport = host.querySelector(".react-flow__viewport")!;
+      const moving = () => viewport.classList.contains("board-camera-moving");
+      const layer = () => getComputedStyle(viewport).willChange;
+      const idle = layer();
+      expect(idle).not.toBe("transform");
+      const drag = paneDrag(1);
+      await drag("mousedown", 500);
+      expect(layer()).toBe(idle);
+      await drag("mousemove", 250);
+      expect(moving()).toBe(true);
+      expect(layer()).toBe(idle);
+      await drag("mouseup", 250);
+      await vi.waitFor(() => expect(moving()).toBe(false));
+      expect(flow.getViewport()).toEqual({ x: -250, y: -250, zoom });
+      await wheel(".react-flow__pane", 20, 40);
+      expect(moving()).toBe(true);
+      expect(layer()).toBe(idle);
+      await vi.waitFor(() => expect(moving()).toBe(false));
+      expect(layer()).toBe(idle);
+      await wheel(".react-flow__pane", 0, -20, true);
+      expect(flow.getViewport().zoom).toBeGreaterThan(zoom);
+      expect(layer()).toBe("transform");
+      await vi.waitFor(() => expect(moving()).toBe(false));
+      expect(layer()).toBe(idle);
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("keeps the overview layer between pans and releases it after zooming in", async () => {
+    await render(chart, "map", overviewCards(), false, { zoom: 0.15 });
+    const canvas = host.querySelector(".react-flow")!;
+    const overview = () => canvas.hasAttribute("data-board-camera-overview");
+    expect(overview()).toBe(true);
+    await wheel(".react-flow__pane", 40, 20);
+    expect(overview()).toBe(true);
+    await vi.waitFor(() => expect(host.querySelector(".board-camera-moving")).toBeNull());
+    expect(overview()).toBe(true);
+    await act(async () => { await flow.setViewport({ x: 0, y: 0, zoom: 1 }); });
+    await vi.waitFor(() => expect(overview()).toBe(false));
+    await act(async () => { await flow.setViewport({ x: 0, y: 0, zoom: 0.4 }); });
+    await vi.waitFor(() => expect(overview()).toBe(true));
+    await render(chart, "map", [], false, { zoom: 0.4 });
+    expect(overview()).toBe(false);
   });
 
   it("uses a high-resolution grid for enlarged macOS board cards without replacing the table", async () => {
@@ -765,12 +1145,12 @@ describe("board trackpad scrolling", () => {
       await render({ ...chart, view: "table" }, "board", [], true, { zoom: 2 });
       const grid = host.querySelector<HTMLElement>(".ag-root-wrapper")!;
       const viewport = host.querySelector<HTMLElement>(".react-flow__viewport")!;
-      viewport.classList.add("board-camera-moving");
+      viewport.classList.add("board-camera-moving", "board-camera-zooming");
       expect(getComputedStyle(viewport).willChange).toBe("transform");
       expect(getComputedStyle(grid).transform).not.toBe("scale(0.5)");
       root.dataset.miracleMacos = "Test";
       expect(getComputedStyle(viewport).willChange).not.toBe("transform");
-      viewport.classList.remove("board-camera-moving");
+      viewport.classList.remove("board-camera-moving", "board-camera-zooming");
       expect(getComputedStyle(grid).transform).toBe("scale(0.5)");
       for (const zoom of [1, 1.5]) {
         await act(async () => { await flow.setViewport({ x: 0, y: 0, zoom }); });
@@ -794,8 +1174,38 @@ describe("board trackpad scrolling", () => {
     expect(resultRenders).not.toHaveBeenCalled();
   });
 
-  it("keeps a board gesture moving when it crosses a table", async () => {
+  it("lets a pan start over an unscrollable grid even when the table covers the board", async () => {
     await render({ ...chart, view: "table" });
+    const event = await wheel('.sql-table-grid[data-table-scrollable="false"] .ag-grid-viewport', 40, 60);
+    expect(event.defaultPrevented).toBe(true);
+    expect(flow.getViewport()).toEqual({ x: -20, y: -30, zoom: 1 });
+  });
+
+  it("scrolls a plain first row with the other rows and uses the same opaque table background", async () => {
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = readFileSync("src/client/board/sql-table.css", "utf8");
+    try {
+      const background = async (headerRow: boolean, scrollable: boolean) => {
+        await render({
+          ...scrollingTable,
+          visualTable: { ...scrollingTable.visualTable!, headerRow, scrollable },
+        });
+        return getComputedStyle(host.querySelector(".ag-header")!).getPropertyValue("--sql-table-header-bg");
+      };
+      const plain = await background(false, false);
+      expect(plain).toContain("--table-row-background");
+      expect(plain).toContain("--sql-table-bg");
+      expect(plain).not.toContain("transparent");
+      expect(await background(false, true)).toBe(plain);
+      expect(getComputedStyle(host.querySelector(".ag-grid-pinned-top-rows")!).position).toBe("relative");
+      expect(await background(true, false)).toContain("--table-header-background");
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("keeps a board gesture moving when it crosses a table", async () => {
+    await render(scrollingTable);
     await wheel(".react-flow__pane", 0, 40);
     const event = await wheel(".ag-root-wrapper", 40, 60);
     expect(event.defaultPrevented).toBe(true);
@@ -806,7 +1216,7 @@ describe("board trackpad scrolling", () => {
   it("returns scrolling to the table after the board gesture ends", async () => {
     vi.useFakeTimers();
     try {
-      await render({ ...chart, view: "table" });
+      await render(scrollingTable);
       await wheel(".react-flow__pane", 0, 40);
       // A long gesture remains the board's while wheel events keep arriving.
       for (let i = 0; i < 4; i++) {
@@ -826,7 +1236,7 @@ describe("board trackpad scrolling", () => {
   it.each(["blur", "board change"])(
     "releases the board gesture on %s",
     async (reason) => {
-      const table = { ...chart, view: "table" as const };
+      const table = scrollingTable;
       await render(table);
       await wheel(".react-flow__pane", 0, 40);
       if (reason === "blur") window.dispatchEvent(new Event("blur"));
@@ -870,7 +1280,7 @@ describe("board trackpad scrolling", () => {
   );
 
   it.each([
-    ["table", { ...chart, view: "table" }, ".ag-root-wrapper"],
+    ["table", scrollingTable, ".ag-root-wrapper"],
     ["note", { kind: "note", title: "Note", text: "Text" }, ".board-note-text"],
   ] as const)(
     "leaves %s scrolling inside the block",

@@ -4,12 +4,12 @@ import type { BoardNodeData } from "../../shared/types";
 import type { ShapeSpec } from "../../shared/shapes";
 
 const shapeTextKeys = [
-  "fontFamily", "fontSize", "bold", "italic", "underline", "textColor", "textAlign", "verticalAlign",
+  "fontFamily", "fontSize", "lineHeight", "bold", "italic", "underline", "textColor", "textAlign", "verticalAlign",
 ] as const;
 
 // Unset notes use the board's yellow paper or the slide surface.
 export function stickyNoteFill(color: string | undefined, presentation: boolean, update: (color?: string) => void) {
-  const paper = "#f4df88";
+  const paper = "#ffefa0";
   return {
     value: color ?? (presentation ? "transparent" : paper),
     allowTransparent: presentation,
@@ -23,7 +23,7 @@ export function stickyNoteFill(color: string | undefined, presentation: boolean,
   };
 }
 
-export function resetBlockText(data: BoardNodeData, body: Pick<TextStyleSpec, "fontSize" | "fontFamily">) {
+export function resetBlockText(data: BoardNodeData, body: Pick<TextStyleSpec, "fontSize" | "fontFamily" | "textColor">) {
   if (data.kind === "note") return { textStyle: undefined, textRuns: undefined };
   if (data.kind === "shape") {
     const shape: ShapeSpec = { type: "rectangle", ...data.shape };
@@ -54,6 +54,7 @@ export function formatTextBlock(
   const textStyle = { ...data.textStyle, ...patch };
   if ("textColor" in patch && patch.textColor === undefined) delete textStyle.textColor;
   if ("fontSize" in patch && patch.fontSize === undefined) delete textStyle.fontSize;
+  if ("lineHeight" in patch && patch.lineHeight === undefined) delete textStyle.lineHeight;
   let { textRuns } = data;
   if (textRuns?.length && data.text) {
     // Let the changed fields inherit the block style, preserving other inline styles.

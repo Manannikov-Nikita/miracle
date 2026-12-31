@@ -398,6 +398,7 @@ function Heatmap({
                   <button
                     type="button"
                     aria-label="Предыдущий период"
+                    data-shortcut="PageUp"
                     disabled={!calendar.index}
                     onClick={() => turnPage(calendar.index - 1)}
                   >
@@ -406,6 +407,7 @@ function Heatmap({
                   <button
                     type="button"
                     aria-label="Следующий период"
+                    data-shortcut="PageDown"
                     disabled={calendar.index + 1 >= calendar.pages}
                     onClick={() => turnPage(calendar.index + 1)}
                   >

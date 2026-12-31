@@ -1,5 +1,5 @@
 // Published supported installation -> candidate via the actual miracle update CLI.
-// Usage: node tests/upgrade-smoke.mjs CANDIDATE.tar.gz PUBLISHED-0.28.1.tar.gz [--public]
+// Usage: node tests/upgrade-smoke.mjs CANDIDATE.tar.gz PUBLISHED-0.28.2.tar.gz [--public]
 // The accepted archive versions below also allow historical upgrade rehearsals.
 // Every archive needs its adjacent .sha256 and rendered install.sh. No live user
 // installation or workspace is read, stopped, or modified by this test.
@@ -26,19 +26,19 @@ const [candidateArgument, previousArgument, mode, ...extraArguments] =
 const online = mode === "--public";
 if (!candidateArgument || !previousArgument || (mode !== undefined && !online) || extraArguments.length)
   throw new Error(
-    "Usage: node tests/upgrade-smoke.mjs candidate.tar.gz previous-0.28.1.tar.gz [--public] (also supports 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, 0.18.1, 0.18.2, 0.18.3, 0.18.4, 0.18.5, 0.19.0, 0.20.0, 0.21.0, 0.21.1, 0.22.0, 0.23.0, 0.24.0, 0.24.1, 0.25.0, 0.25.1, 0.25.2, 0.25.3, 0.26.0, 0.26.1, 0.27.0, and 0.28.0)",
+    "Usage: node tests/upgrade-smoke.mjs candidate.tar.gz previous-0.28.2.tar.gz [--public] (also supports 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, 0.18.1, 0.18.2, 0.18.3, 0.18.4, 0.18.5, 0.19.0, 0.20.0, 0.21.0, 0.21.1, 0.22.0, 0.23.0, 0.24.0, 0.24.1, 0.25.0, 0.25.1, 0.25.2, 0.25.3, 0.26.0, 0.26.1, 0.27.0, 0.28.0, and 0.28.1)",
   );
 const candidate = resolve(candidateArgument);
 const previousArchive = resolve(previousArgument);
 const target = `${process.platform}-${process.arch}`;
 const oldVersion = new RegExp(
-  `^miracle-(0\\.10\\.0|0\\.11\\.[01]|0\\.12\\.0|0\\.13\\.[01]|0\\.1[456]\\.0|0\\.17\\.[0-3]|0\\.18\\.[0-5]|0\\.19\\.0|0\\.20\\.0|0\\.21\\.[01]|0\\.2[23]\\.0|0\\.24\\.[01]|0\\.25\\.[0-3]|0\\.26\\.[01]|0\\.27\\.0|0\\.28\\.[01])-${target}\\.tar\\.gz$`,
+  `^miracle-(0\\.10\\.0|0\\.11\\.[01]|0\\.12\\.0|0\\.13\\.[01]|0\\.1[456]\\.0|0\\.17\\.[0-3]|0\\.18\\.[0-5]|0\\.19\\.0|0\\.20\\.0|0\\.21\\.[01]|0\\.2[23]\\.0|0\\.24\\.[01]|0\\.25\\.[0-3]|0\\.26\\.[01]|0\\.27\\.0|0\\.28\\.[0-2])-${target}\\.tar\\.gz$`,
 ).exec(basename(previousArchive))?.[1];
 assert(
   oldVersion,
-  "Previous release must be 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, 0.18.1, 0.18.2, 0.18.3, 0.18.4, 0.18.5, 0.19.0, 0.20.0, 0.21.0, 0.21.1, 0.22.0, 0.23.0, 0.24.0, 0.24.1, 0.25.0, 0.25.1, 0.25.2, 0.25.3, 0.26.0, 0.26.1, 0.27.0, 0.28.0, or 0.28.1 for this architecture",
+  "Previous release must be 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, 0.18.1, 0.18.2, 0.18.3, 0.18.4, 0.18.5, 0.19.0, 0.20.0, 0.21.0, 0.21.1, 0.22.0, 0.23.0, 0.24.0, 0.24.1, 0.25.0, 0.25.1, 0.25.2, 0.25.3, 0.26.0, 0.26.1, 0.27.0, 0.28.0, 0.28.1, or 0.28.2 for this architecture",
 );
-const oldSchema = { "0.10.0": 7, "0.18.2": 10, "0.18.3": 10, "0.18.4": 10, "0.18.5": 10, "0.19.0": 11, "0.20.0": 11, "0.21.0": 11, "0.21.1": 11, "0.22.0": 12, "0.23.0": 12, "0.24.0": 12, "0.24.1": 12, "0.25.0": 13, "0.25.1": 13, "0.25.2": 13, "0.25.3": 13, "0.26.0": 13, "0.26.1": 13, "0.27.0": 13, "0.28.0": 13, "0.28.1": 13 }[oldVersion] ?? 8;
+const oldSchema = { "0.10.0": 7, "0.18.2": 10, "0.18.3": 10, "0.18.4": 10, "0.18.5": 10, "0.19.0": 11, "0.20.0": 11, "0.21.0": 11, "0.21.1": 11, "0.22.0": 12, "0.23.0": 12, "0.24.0": 12, "0.24.1": 12, "0.25.0": 13, "0.25.1": 13, "0.25.2": 13, "0.25.3": 13, "0.26.0": 13, "0.26.1": 13, "0.27.0": 13, "0.28.0": 13, "0.28.1": 13, "0.28.2": 13 }[oldVersion] ?? 8;
 const candidateVersion = new RegExp(
   `^miracle-(\\d+\\.\\d+\\.\\d+(?:-beta\\.[1-9]\\d*)?)-${target}\\.tar\\.gz$`,
 ).exec(basename(candidate))?.[1];
@@ -710,11 +710,15 @@ try {
       assert.equal(profiles[0].id, profile.id);
       assert.equal(profiles[0].command, profile.command);
       assert.equal(profiles[0].trusted, trusted);
-      assert.deepEqual(await api(`/api/chats/${chat.id}`), savedConversation);
+      // A legacy approval for Miracle actions cannot grant native CLI permissions.
+      const { autoApprove, ...originalChat } = savedConversation.chat;
+      assert.deepEqual(await api(`/api/chats/${chat.id}`), {
+        ...savedConversation, chat: { ...originalChat, permissionMode: "manual" },
+      });
       const legacyChat = (await api("/api/chats")).find(
         (item) => item.id === chat.id,
       );
-      assert.equal(legacyChat.autoApprove, true);
+      assert.equal(legacyChat.permissionMode, "manual");
       assert.equal(legacyChat.modelSettings, undefined);
       await execute(); // Proves the encrypted password/CA remain usable.
     }

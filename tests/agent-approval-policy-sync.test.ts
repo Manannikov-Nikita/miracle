@@ -20,7 +20,7 @@ it("stale PATCH must not replace a newer SSE refresh", async () => {
     title: "chat",
     profileId: "profile",
     provider: "codex",
-    autoApprove: true,
+    permissionMode: "auto",
   };
   let release: (v: unknown) => void = () => {};
   let state: ReturnType<typeof useAgentChat>;
@@ -31,7 +31,7 @@ it("stale PATCH must not replace a newer SSE refresh", async () => {
     if (path === "/api/agent-state") return { activeTurn: null } as never;
     if (path === "/api/project") return { projectRoot: "/work" } as never;
     if (path === "/api/chats/chat" && options?.method === "PATCH") {
-      server = { ...server, autoApprove: false };
+      server = { ...server, permissionMode: "manual" };
       return new Promise((resolve) => (release = resolve)) as never;
     }
     return { chat: { ...server }, messages: [], turns: [] } as never;
@@ -51,13 +51,13 @@ it("stale PATCH must not replace a newer SSE refresh", async () => {
       ),
     ),
   );
-  expect(state!.autoApprove).toBe(true);
+  expect(state!.permissionMode).toBe("auto");
   let patch: Promise<void>;
   await act(async () => {
-    patch = state!.setAutoApprove(false);
+    patch = state!.setPermissionMode("manual");
   });
-  // Another tab enables the policy after our request was accepted but before its response arrives.
-  server = { ...server, autoApprove: true };
+  // Another tab changes the policy after our request was accepted but before its response arrives.
+  server = { ...server, permissionMode: "auto" };
   await act(async () => {
     project.emit({
       id: 2,
@@ -66,11 +66,11 @@ it("stale PATCH must not replace a newer SSE refresh", async () => {
       data: { ...server },
     });
   });
-  expect(state!.autoApprove).toBe(true);
+  expect(state!.permissionMode).toBe("auto");
   await act(async () => {
-    release({ ...server, autoApprove: false });
+    release({ ...server, permissionMode: "manual" });
     await patch;
   });
-  expect(state!.autoApprove).toBe(server.autoApprove);
+  expect(state!.permissionMode).toBe(server.permissionMode);
   await act(async () => root.unmount());
 });

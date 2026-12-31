@@ -180,6 +180,10 @@ export function assembleAgentCommand(
           "--session-id",
           "--permission-prompt-tool",
           "--permission-prompts",
+          "--tools",
+          "--allowedTools",
+          "--allowed-tools",
+          "--",
           "--mcp-config",
           "--strict-mcp-config",
           "--bare",
@@ -207,9 +211,17 @@ export function assembleAgentCommand(
       throw new Error(
         `Уберите ${flag.startsWith("-w") ? "-w" : flag} из команды Claude Code. Miracle задаёт папку проекта и источники настроек после проверки доверия.`,
       );
+    // Old profiles may contain a CLI mode. Replace it with the chat's mode
+    // at launch, without rewriting the trusted command or its preview.
+    if (provider === "claude" && [
+      "--dangerously-skip-permissions",
+      "--allow-dangerously-skip-permissions",
+      "--enable-auto-mode",
+    ].includes(flag)) continue;
     if (
       provider === "claude" &&
-      ((flag === "--model" && modelSettings?.model !== undefined) ||
+      (flag === "--permission-mode" ||
+        (flag === "--model" && modelSettings?.model !== undefined) ||
         (flag === "--effort" && modelSettings?.reasoningEffort !== undefined))
     ) {
       const previous = equal >= 0 ? arg.slice(equal + 1) : parsed.args[i++];

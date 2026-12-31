@@ -12,7 +12,7 @@ import {
   Plus,
   SortAscending,
   SortDescending,
-  Trash,
+  X,
 } from "@phosphor-icons/react";
 import { columnTypes } from "./sql-column-types";
 import { isVisualTableDecimalInput } from "./sql-table-model";
@@ -22,6 +22,7 @@ import {
 } from "../../shared/visual-table";
 import type { Column, ResultSet } from "../../shared/types";
 import type { BoardPadding } from "../../shared/board-padding";
+import { packSort, sortKeys } from "../../shared/table-sort";
 import type {
   TableColor,
   TableColumnOptions,
@@ -33,7 +34,7 @@ import {
   defaultTableColorScale,
   tableColumnWidths,
 } from "../../shared/tableTypes";
-import { decimal, formatTableCell, tableReshapeIds } from "./tableModel";
+import { decimal, formatTableCell, pivotSortCaption, tableReshapeIds } from "./tableModel";
 import ColorPicker from "../colors/ColorPicker";
 import { Select } from "../components/Select";
 import { isNumericColumn } from "./model";
@@ -515,7 +516,7 @@ function ConditionalSettings({
                     })
                   }
                 >
-                  <Trash size={16} aria-hidden="true" />
+                  <X size={16} aria-hidden="true" />
                 </button>
               </div>
             ))}
@@ -575,7 +576,7 @@ function ConditionalSettings({
                   setMappings(mappings.filter((_, i) => i !== index))
                 }
               >
-                <Trash size={16} aria-hidden="true" />
+                <X size={16} aria-hidden="true" />
               </button>
             </div>
             <TableMappingSource
@@ -914,7 +915,7 @@ function HierarchySettings({
                 disabled={disabled || levels.length === 1}
                 onClick={() => change(levels.filter((level) => level !== id))}
               >
-                <Trash size={15} aria-hidden="true" />
+                <X size={15} aria-hidden="true" />
               </button>
             </li>
           );
@@ -1109,6 +1110,111 @@ function NestingSettings({
     </div>
   );
 }
+function SortSettings({
+  sort,
+  columns,
+  transformed,
+  disabled,
+  change,
+}: {
+  sort: TableSpec["sort"];
+  columns: Option[];
+  transformed: boolean;
+  disabled: boolean;
+  change: (sort: TableSpec["sort"]) => void;
+}) {
+  const keys = sortKeys(sort);
+  const multiple = keys.length > 1;
+  const selected = new Set(keys.map((key) => key.column));
+  function update(
+    index: number,
+    column: string,
+    direction: "asc" | "desc" = "asc",
+  ) {
+    const next = [...keys];
+    if (column) next[index] = { column, direction };
+    else next.splice(index, 1);
+    change(packSort(next));
+  }
+  return (
+    <div className="table-settings-stack">
+      {multiple && (
+        <div className="table-setting-rule-heading">
+          <span>Сортировка</span>
+          <button
+            type="button"
+            className="table-setting-reset"
+            aria-label="Сбросить сортировку"
+            disabled={disabled}
+            onClick={() => change(undefined)}
+          >
+            <ArrowCounterClockwise size={15} aria-hidden="true" />
+            Сбросить
+          </button>
+        </div>
+      )}
+      {(keys.length ? keys : [undefined]).map((key, index) => {
+        const priority = multiple ? ` · Приоритет ${index + 1}` : "";
+        return (
+          <div
+            className="table-sort"
+            key={index}
+            data-priority={multiple || undefined}
+          >
+            <Choice
+              label={`Сортировать по${priority}`}
+              caption={multiple ? String(index + 1) : "Сортировка"}
+              value={key?.column ?? ""}
+              disabled={disabled}
+              placeholder={transformed ? "По заголовку таблицы" : undefined}
+              options={[
+                {
+                  value: "",
+                  label: multiple ? "Снять сортировку" : transformed ? "Нет" : "Без сортировки",
+                },
+                ...columns.filter(
+                  ({ value }) => value === key?.column || !selected.has(value),
+                ),
+              ]}
+              change={(column) => {
+                if (column !== (key?.column ?? ""))
+                  update(index, column, key?.direction);
+              }}
+            />
+            {key && (
+              <div
+                className="table-segments"
+                role="group"
+                aria-label={`Направление сортировки${priority}`}
+              >
+                {(["asc", "desc"] as const).map((direction) => {
+                  const Icon = direction === "asc" ? SortAscending : SortDescending;
+                  const label = direction === "asc" ? "По возрастанию" : "По убыванию";
+                  return (
+                    <button
+                      type="button"
+                      key={direction}
+                      aria-label={label + priority}
+                      title={label}
+                      aria-pressed={key.direction === direction}
+                      disabled={disabled}
+                      onClick={() => {
+                        if (key.direction !== direction)
+                          update(index, key.column, direction);
+                      }}
+                    >
+                      <Icon size={16} aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 function DataSettings({
   result,
   spec,
@@ -1187,7 +1293,7 @@ function DataSettings({
   const pivot = spec.pivot;
   const reshape = spec.reshape;
   const ids = tableReshapeIds(result.columns);
-  const sortColumns = pivot
+  const sortColumns: Option[] = pivot
     ? columns.filter((c) => c.value === pivot.row)
     : reshape?.kind === "pivot"
       ? columns.filter((c) => reshape.rows.includes(c.value))
@@ -1198,59 +1304,26 @@ function DataSettings({
             { value: ids.value, label: reshape.valueName ?? "Значение" },
           ]
         : columns;
+  if (pivot || reshape?.kind === "pivot") {
+    const measure = reshape?.kind === "pivot" && reshape.includeValueName
+      ? namedColumns.find(c => c.id === reshape.value)?.name
+      : undefined;
+    for (const { column } of sortKeys(spec.sort)) {
+      if (sortColumns.some(option => option.value === column)) continue;
+      const caption = pivotSortCaption(column, pivot ? "pivot:" : ids.pivotPrefix);
+      const label = spec.columns?.[column]?.label || (caption && measure ? `${measure} ${caption}` : caption);
+      if (label) sortColumns.push({ value: column, label });
+    }
+  }
   return (
     <>
-      <div className="table-sort">
-        <Choice
-          label="Сортировать по"
-          caption="Сортировка"
-          value={spec.sort?.column ?? ""}
-          disabled={disabled}
-          placeholder={pivot || reshape ? "По заголовку таблицы" : undefined}
-          options={[
-            { value: "", label: pivot || reshape ? "Нет" : "Без сортировки" },
-            ...sortColumns,
-          ]}
-          change={(column) =>
-            column !== (spec.sort?.column ?? "") &&
-            set({
-              sort: column
-                ? { column, direction: spec.sort?.direction ?? "asc" }
-                : undefined,
-            })
-          }
-        />
-
-        {spec.sort && (
-          <div
-            className="table-segments"
-            role="group"
-            aria-label="Направление сортировки"
-          >
-            {(["asc", "desc"] as const).map((direction) => {
-              const Icon = direction === "asc" ? SortAscending : SortDescending;
-              const label =
-                direction === "asc" ? "По возрастанию" : "По убыванию";
-              return (
-                <button
-                  type="button"
-                  key={direction}
-                  aria-label={label}
-                  title={label}
-                  aria-pressed={spec.sort?.direction === direction}
-                  disabled={disabled}
-                  onClick={() =>
-                    spec.sort?.direction !== direction &&
-                    set({ sort: { column: spec.sort!.column, direction } })
-                  }
-                >
-                  <Icon size={16} aria-hidden="true" />
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      <SortSettings
+        sort={spec.sort}
+        columns={sortColumns}
+        transformed={!!(pivot || reshape)}
+        disabled={disabled}
+        change={(sort) => set({ sort })}
+      />
       <div className="table-setting-section">
         <div className="table-setting-rule-heading">
           <span>Фильтры</span>
@@ -1296,7 +1369,7 @@ function DataSettings({
                   }
                 }}
               >
-                <Trash size={16} aria-hidden="true" />
+                <X size={16} aria-hidden="true" />
               </button>
             </div>
             <div className="table-filter-condition">
@@ -1405,7 +1478,9 @@ export default function TableSettings({
     if (!target || tab !== target.section) return;
     panel.current
       ?.querySelector<HTMLElement>(
-        `[aria-label="${target.section === "columns" ? "Столбец" : "Сортировать по"}"]`,
+        target.section === "columns"
+          ? '[aria-label="Столбец"]'
+          : '.table-sort [aria-label^="Сортировать по"]',
       )
       ?.focus();
   }, [target, tab]);

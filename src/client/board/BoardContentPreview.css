@@ -1,0 +1,30 @@
+.board-content-preview,
+.board-markdown-preview,
+.board-output-preview {
+  box-sizing: border-box;
+  pointer-events: none;
+  overflow: clip;
+  user-select: none;
+  tab-size: 4;
+}
+.board-markdown-preview,
+.board-output-preview {
+  height: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.board-markdown-preview {
+  padding: var(--markdown-inset, 18px);
+  font: var(--markdown-size, 15px)/1.55 var(--markdown-font, var(--font-sans));
+  color: var(--markdown-color, var(--board-text));
+  text-align: var(--markdown-align, left);
+}
+.board-markdown-preview[data-heading]::first-line {
+  font-size: 1.4em;
+  font-weight: 600;
+}
+.board-output-preview {
+  padding: 8px;
+  font: 13px/1.5 var(--font-mono);
+  color: var(--board-text);
+}

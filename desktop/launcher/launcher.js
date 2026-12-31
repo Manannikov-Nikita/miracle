@@ -10,11 +10,16 @@ if (window.__MIRACLE_BETA__ === false) {
   choose.removeAttribute("aria-describedby");
 }
 if (/Mac/.test(navigator.platform)) {
-  choose.querySelector("kbd").textContent = "⌘O";
+  choose.setAttribute("aria-keyshortcuts", "Meta+O");
+  for (const key of document.querySelectorAll(".launcher-action kbd")) key.textContent = "⌘O";
 } else if (/Win/.test(navigator.platform)) {
   document.querySelector("header p").textContent = "Откройте папку Windows или WSL 2";
-  choose.setAttribute("aria-keyshortcuts", "Control+O");
 }
+choose.addEventListener("pointerenter", () => choose.removeAttribute("data-dismissed"));
+choose.addEventListener("focus", () => choose.removeAttribute("data-dismissed"));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") choose.setAttribute("data-dismissed", "");
+});
 
 function showError(error) {
   status.classList.add("error");

@@ -62,6 +62,7 @@ import {
 const focusPreview = StateEffect.define<boolean>();
 const externalUpdate = Annotation.define<boolean>();
 const snapshotFields = { history: historyField };
+const markdownLanguage = markdown({ extensions: GFM });
 const fileLinks = Facet.define<boolean, boolean>({ combine: values => values.includes(true) });
 const wikiPlugins = [...markdownRemarkPlugins, remarkWikiLinks];
 // The syntax tree is reused across selection and focus changes.
@@ -447,8 +448,9 @@ function decorationsFor(
         const preview = part.className === "md-wiki-link";
         const attributes: Record<string, string> = {
           "data-md-wiki": part.wikiTarget,
-          title: preview ? part.wikiTarget : "⌘/Ctrl + клик для перехода к файлу",
+          "data-tooltip": preview ? part.wikiTarget : "Перейти к файлу",
         };
+        if (!preview) attributes["data-shortcut"] = "Mod+клик";
         if (preview) {
           attributes.role = "link";
           attributes.tabindex = "0";
@@ -627,7 +629,7 @@ export default function MarkdownEditor({
           EditorView.editable.of(!readOnly),
         ]),
         EditorState.allowMultipleSelections.of(true),
-        markdown({ extensions: GFM }),
+        markdownLanguage,
         history(),
         extensions ?? [],
         wikiCompartment.current.of(wikiExtension),
@@ -815,7 +817,9 @@ export default function MarkdownEditor({
   }, [resultReveal, onResultRevealed]);
 
   useLayoutEffect(() => {
-    viewRef.current?.dispatch({
+    const view = viewRef.current;
+    if (!view || view.contentDOM.getAttribute("aria-label") === ariaLabel) return;
+    view.dispatch({
       effects: labelCompartment.current.reconfigure(
         EditorView.contentAttributes.of({
           "aria-label": ariaLabel,

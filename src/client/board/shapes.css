@@ -20,11 +20,26 @@
 .board-artifact-shape .react-flow__resize-control {
   pointer-events: auto;
 }
-/* The shape is its own visible container; keep manipulation handles without
-   painting an extra card rectangle around non-rectangular silhouettes. */
-.board-artifact-shape .board-resize-line::before,
-.board-artifact-shape .shape-transform-frame {
-  display: none;
+/* Offset the dots and their hit areas together, leaving the measured endpoints
+   on the outline so connected arrows stay flush with the shape. */
+.board-artifact-shape.board-artifact-selected > .react-flow__handle.connectionindicator:not([data-attached])::before,
+.board-artifact-shape.board-artifact-selected > .react-flow__handle.connectionindicator:not([data-attached])::after {
+  translate: var(--connection-x, 0) var(--connection-y, 0);
+}
+.board-artifact-shape.board-artifact-selected > .react-flow__handle.connectionindicator:not([data-attached])::before {
+  opacity: 1;
+}
+.board-artifact-shape > .react-flow__handle[data-handleid="top"] {
+  --connection-y: calc(-10 * var(--board-resize-unit));
+}
+.board-artifact-shape > .react-flow__handle[data-handleid="bottom"] {
+  --connection-y: calc(10 * var(--board-resize-unit));
+}
+.board-artifact-shape > .react-flow__handle[data-handleid="left"] {
+  --connection-x: calc(-10 * var(--board-resize-unit));
+}
+.board-artifact-shape > .react-flow__handle[data-handleid="right"] {
+  --connection-x: calc(10 * var(--board-resize-unit));
 }
 .board-shape-content {
   position: relative;
@@ -48,6 +63,7 @@
   overflow: hidden;
 }
 .board-text-content.board-shape-text-area {
+  --board-auto-line-height: 1.2;
   position: absolute;
   width: auto;
   height: auto;
@@ -55,13 +71,32 @@
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  line-height: 1.2;
+  line-height: var(--board-auto-line-height);
   min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
-.board-shape-ellipse .board-shape-text-area {
+.board-shape-ellipse .board-shape-text-area,
+.board-shape-pill .board-shape-text-area {
   inset: 15%;
+}
+.board-shape-parallelogram .board-shape-text-area {
+  inset: 6% 21%;
+}
+.board-shape-cylinder .board-shape-text-area {
+  inset: 23% 6% 10%;
+}
+.board-shape-horizontal-cylinder .board-shape-text-area {
+  inset: 6% 17% 6% 8%;
+}
+.board-shape-document .board-shape-text-area {
+  inset: 5% 5% 23%;
+}
+.board-shape-cloud .board-shape-text-area {
+  inset: 23% 26% 7%;
+}
+.board-shape-person .board-shape-text-area {
+  inset: 62% 22% 5%;
 }
 .board-shape-triangle .board-shape-text-area {
   inset: 44% 30% 10%;

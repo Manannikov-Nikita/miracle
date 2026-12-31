@@ -7,6 +7,16 @@ export interface EditorLinkNavigation extends TextSearchRevealRequest {
   complete(requestId: string, found: boolean): void;
 }
 
+/** Read the current editor selection on demand, without sending any SQL text. */
+export function selectedWholeLine(editor: Pick<Monaco.editor.ICodeEditor, "getModel" | "getSelection">) {
+  const selection = editor.getSelection();
+  const model = editor.getModel();
+  if (!selection || !model || selection.startLineNumber !== selection.endLineNumber ||
+      selection.startColumn !== 1 || selection.endColumn !== model.getLineMaxColumn(selection.startLineNumber))
+    return;
+  return selection.startLineNumber;
+}
+
 export function revealMonacoText(editor: Monaco.editor.ICodeEditor, request: TextSearchRevealRequest) {
   const model = editor.getModel();
   if (!model) return false;

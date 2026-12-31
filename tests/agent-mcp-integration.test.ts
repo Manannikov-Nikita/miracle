@@ -16,13 +16,16 @@ import { join, resolve } from "node:path";
 import { parseEventFrames } from "../src/client/agents/events";
 import * as ssh from "../src/server/jupyter-ssh.js";
 import { buildApp } from "../src/server/app.js";
+import { exportRowsFile } from "../src/server/query-export.js";
 import { miracleTools } from "../src/server/agents/tools.js";
+import { LiveAgentSessions } from "../src/server/agents/live-sessions.js";
 import type { ActiveAgent } from "../src/server/agents/manager.js";
 import type { AgentConversation } from "../src/shared/agents.js";
 import { boardDocumentSchema } from "../src/shared/board-schema.js";
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb.js";
 import { formatSql } from "../src/shared/sql-format/index.js";
 import { createServer, type ServerResponse } from "node:http";
+import { version } from "../package.json";
 
 const cleanup: (() => Promise<unknown> | void)[] = [];
 afterEach(async () => {
@@ -83,6 +86,10 @@ async function open() {
     expect(response.ok, JSON.stringify(data)).toBe(true);
     return data as any;
   };
+  // Negative HTTP tests need a real turn capability. Observe it on the
+  // server only. The child process gets the private stdio bridge instead.
+  const take = vi.spyOn(LiveAgentSessions.prototype, "take");
+  cleanup.push(() => { take.mockRestore(); });
   const start = async (
     workflow = false,
     fixture = "miracle-mcp-agent.mjs",
@@ -103,12 +110,23 @@ async function open() {
     });
     const capabilityFile =
       fixture === "board-worker.mjs" ? "root.json" : "capability.json";
-    await until(() => existsSync(join(control, capabilityFile)), Boolean);
-    const capability = JSON.parse(
-      readFileSync(join(control, capabilityFile), "utf8"),
-    );
+    const failure = join(control, "failure.txt");
+    await until(() => existsSync(join(control, capabilityFile)) || existsSync(failure), Boolean);
+    if (existsSync(failure)) throw new Error(readFileSync(failure, "utf8"));
+    const mcpTarget = take.mock.calls.find(([id]) => id === chat.id)?.[1].mcp;
+    if (!mcpTarget) throw new Error("Missing MCP session for active chat");
+    const receipt = readFileSync(join(control, capabilityFile), "utf8");
+    expect(receipt.includes(mcpTarget.token)).toBe(false);
+    if (fixture === "miracle-mcp-agent.mjs") {
+      expect(JSON.parse(receipt)).toMatchObject({
+        transport: "stdio",
+        initialized: { serverInfo: { name: "miracle", version } },
+        toolNames: expect.arrayContaining(["search_tools", "read_tool", "call_tool"]),
+      });
+    }
+    const capability = { endpoint: mcpTarget.url, token: mcpTarget.token };
     let sequence = 0;
-    const mcpResponse = (name: string, args = {}, extraHeaders = {}) =>
+    const rpc = (method: string, params = {}, extraHeaders = {}) =>
       fetch(capability.endpoint, {
         method: "POST",
         headers: {
@@ -119,10 +137,12 @@ async function open() {
         body: JSON.stringify({
           jsonrpc: "2.0",
           id: ++sequence,
-          method: "tools/call",
-          params: { name, arguments: args },
+          method,
+          params,
         }),
       });
+    const mcpResponse = (name: string, args = {}, extraHeaders = {}) =>
+      rpc("tools/call", { name, arguments: args }, extraHeaders);
     const mcp = async (name: string, args = {}) => {
       const response = await mcpResponse(name, args);
       expect(response.status).toBe(200);
@@ -142,7 +162,7 @@ async function open() {
         throw new Error(readFileSync(join(control, "failure.txt"), "utf8"));
       return JSON.parse(readFileSync(join(control, "result.json"), "utf8"));
     };
-    return { profile, chat, turn, capability, mcpResponse, mcp, waitResult };
+    return { profile, chat, turn, capability, rpc, mcpResponse, mcp, waitResult };
   };
   const release = () => writeFileSync(join(control, "release"), "");
   return {
@@ -223,6 +243,30 @@ async function addEngine(
   });
   return { connection, executedSql };
 }
+
+it("discovers guides bundled with the running Miracle version from MCP initialize", async () => {
+  const s = await open();
+  const agent = await s.start();
+  try {
+    const protocolVersion = "2025-11-25";
+    const response = await agent.rpc("initialize", { protocolVersion });
+    const { result } = await response.json();
+    expect(result.protocolVersion).toBe(protocolVersion);
+    expect(result.serverInfo).toEqual({ name: "miracle", version });
+    expect(result.instructions).toContain('search_tools({query:"guides"})');
+    expect(result.instructions).toContain("read_tool");
+    const { items } = await agent.mcp("search_tools", { query: "guides" });
+    expect(items.length).toBeGreaterThan(0);
+    for (const { name, via } of items) {
+      expect(via).toBe("read_tool");
+      const index = await agent.mcp(via, { name, arguments: {} });
+      expect(index.miracleVersion).toBe(version);
+      expect(index.sections.length).toBeGreaterThan(0);
+    }
+  } finally {
+    s.release();
+  }
+});
 
 it("discovers authorized notebook actions while keeping SSH setup in the browser", async () => {
   const s = await open();
@@ -989,6 +1033,52 @@ it("reads only requested board items and acknowledges patches without copying ot
   s.release();
 });
 
+it("claims and verifies two cards in two MCP gateway calls without exposing their neighbor", async () => {
+  const s = await open();
+  const ids = ["north", "south"];
+  const board = await s.request("POST", "/api/boards", {
+    name: "Sales",
+    document: {
+      schemaVersion: 1,
+      edges: [],
+      nodes: [...ids, "private"].map((id, i) => ({
+        id, type: "artifact", position: { x: i * 480, y: 0 },
+        data: { kind: "text", title: id, text: i === 2 ? "PRIVATE_NEIGHBOR" : id },
+      })),
+    },
+  });
+  const agent = await s.start();
+  try {
+    const claim = await agent.mcp("call_tool", {
+      name: "begin_entity_work",
+      arguments: {
+        response: "items",
+        entities: ids.map(id => ({ kind: "board-node", boardId: board.id, id })),
+      },
+    });
+    expect(claim.revision).toBe(board.revision);
+    expect(claim.items.nodes).toEqual(board.document.nodes.slice(0, 2));
+    const edits = ["Север — 120 сделок", "Юг — 100 сделок"].map((text, i) => ({
+      id: ids[i], data: { text, textStyle: { fontSize: 28, textAlign: "center" } },
+    }));
+    const receipt = await agent.mcp("call_tool", {
+      name: "board_patch",
+      arguments: {
+        id: board.id, baseRevision: claim.revision, mutationId: randomUUID(), response: "items",
+        operations: edits.map(({ id, data }) => ({ type: "update_node", id, patch: { data } })),
+      },
+    });
+    const saved = await s.request("GET", `/api/boards/${board.id}`);
+    expect(receipt.revision).toBe(claim.revision + 1);
+    expect(saved.revision).toBe(receipt.revision);
+    expect(receipt.items.nodes).toMatchObject(edits);
+    expect(saved.document.nodes).toEqual([...receipt.items.nodes, board.document.nodes[2]]);
+    expect(JSON.stringify([claim, receipt])).not.toContain("PRIVATE_NEIGHBOR");
+  } finally {
+    s.release();
+  }
+});
+
 it("isolates a notebook writer, reviewer and their permission callbacks over HTTP MCP", async () => {
   const s = await open();
   const path = "review.ipynb";
@@ -1545,6 +1635,298 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
     expect(guide).toContain(setting);
   expect(guide).toContain("baseRevision");
   s.release();
+});
+
+it("reads DuckDB columns and gets a complete aggregate in two MCP calls without an editor", async () => {
+  const s = await open();
+  const table = "sales";
+  await exportRowsFile(
+    {
+      workspaceId: s.session.workspaceId,
+      instanceId: s.session.instanceId,
+      projectRoot: s.project,
+      dataDir: join(s.project, ".miracle"),
+    },
+    `${table}.parquet`,
+    "duckdb",
+    new AbortController().signal,
+    async (append) => {
+      const columns = [
+        { id: "region", name: "region", type: "VARCHAR" },
+        { id: "amount", name: "amount", type: "INTEGER" },
+      ];
+      append(columns, ["North", 10]);
+      append(columns, ["South", 20]);
+      append(columns, ["North", 5]);
+      return columns;
+    },
+  );
+  const agent = await s.start();
+  try {
+    const schema = await agent.mcp("read_tool", {
+      name: "read_schema",
+      arguments: {
+        connectionId: LOCAL_DUCKDB_ID, kind: "columns", schema: "main", table, limit: 64,
+      },
+    });
+    expect(schema.items).toEqual([
+      { table, name: "region", type: "VARCHAR", position: 1 },
+      { table, name: "amount", type: "INTEGER", position: 2 },
+    ]);
+    const run = await agent.mcp("call_tool", {
+      name: "run_query",
+      arguments: {
+        connectionId: LOCAL_DUCKDB_ID,
+        sql: "SELECT region, SUM(amount)::INTEGER AS revenue FROM main.sales GROUP BY region ORDER BY region",
+        mutationId: randomUUID(),
+        previewRows: 5,
+      },
+    });
+    expect(run).toMatchObject({
+      status: "completed",
+      resultSetId: expect.any(String),
+      rowCount: 2,
+      preview: {
+        result: {
+          id: run.resultSetId,
+          partial: false,
+          columns: [{ name: "region" }, { name: "revenue" }],
+        },
+        rows: [["North", 15], ["South", 20]],
+        total: 2,
+        nextOffset: null,
+        nextColumnOffset: null,
+        truncatedCells: [],
+        truncatedColumns: [],
+      },
+    });
+  } finally {
+    s.release();
+  }
+});
+
+it("returns a fast SQL preview through MCP and changes its size without rerunning the query", async () => {
+  const s = await open();
+  const { connection, executedSql } = await addEngine(s);
+  const agent = await s.start();
+  try {
+    const discovery = await agent.mcp("search_tools", {
+      query: "run_query,query_status,read_result", schema: true,
+    });
+    expect(discovery.items).toMatchObject([
+      { name: "run_query", via: "call_tool", inputSchema: { properties: { previewRows: { maximum: 64 } } } },
+      { name: "query_status", via: "read_tool", inputSchema: { properties: { waitMs: { maximum: 10000 } } } },
+      { name: "read_result", via: "read_tool" },
+    ]);
+    const source = {
+      connectionId: connection.id,
+      sql: "SELECT 'Jan' AS month, 10 AS revenue, 'North' AS region /* chart-controls */",
+      mutationId: randomUUID(),
+    };
+    const run = await agent.mcp("call_tool", {
+      name: "run_query",
+      arguments: { ...source, previewRows: 1 },
+    });
+    expect(run).toMatchObject({
+      compact: true,
+      status: "completed",
+      rowCount: 2,
+      preview: { rows: [["Jan", 10, "North"]], nextOffset: 1 },
+    });
+    const page = (limit: number) => agent.mcp("read_tool", {
+      name: "read_result",
+      arguments: { id: run.resultSetId, limit },
+    });
+    expect(run.preview).toEqual(await page(1));
+    const retry = await agent.mcp("call_tool", {
+      name: "run_query",
+      arguments: { ...source, waitMs: 0, previewRows: 2 },
+    });
+    expect(retry).toMatchObject({
+      id: run.id,
+      resultSetId: run.resultSetId,
+      status: "completed",
+      preview: { rows: [["Jan", 10, "North"], ["Jan", 20, "South"]], nextOffset: null },
+    });
+    expect(retry.preview).toEqual(await page(2));
+    const status = await agent.mcp("read_tool", {
+      name: "query_status",
+      arguments: { id: run.id, waitMs: 10000, previewRows: 1 },
+    });
+    expect(status.preview).toEqual(run.preview);
+    expect(executedSql.filter(sql => sql.includes("chart-controls"))).toHaveLength(1);
+  } finally {
+    s.release();
+  }
+});
+
+it("creates and verifies two linked charts in two gateway calls without repeating SQL", async () => {
+  const s = await open();
+  const { connection, executedSql } = await addEngine(s);
+  const agent = await s.start();
+  try {
+    const source = {
+      connectionId: connection.id,
+      sql: "SELECT 'Jan' AS month, 10 AS revenue, 'North' AS region /* chart-controls */",
+    };
+    const { resultSetId } = await agent.mcp("call_tool", {
+      name: "run_query",
+      arguments: { ...source, mutationId: randomUUID(), previewRows: 2 },
+    });
+    const table = { id: "sales", title: "Sales", x: 16, y: 32, width: 1312, height: 280 };
+    const board = await s.request("POST", "/api/boards", {
+      name: "Linked charts",
+      document: {
+        schemaVersion: 1, edges: [],
+        nodes: [{
+          id: table.id, type: "artifact", position: { x: table.x, y: table.y },
+          width: table.width, height: table.height,
+          data: { kind: "result", title: table.title, view: "table", resultSetId, source },
+        }],
+      },
+    });
+    const id = board.id;
+    const inspect = (args: object) => agent.mcp("read_tool", {
+      name: "inspect_board_charts", arguments: { id, ...args },
+    });
+    const context = await inspect({});
+    expect(context).toMatchObject({
+      id, revision: board.revision, source: table,
+      preview: { rows: [["Jan", 10, "North"], ["Jan", 20, "South"]] },
+    });
+    const column = (name: string) =>
+      context.preview.columns.find((c: { name: string }) => c.name === name).id;
+    const fields = {
+      x: column("month"), y: [column("revenue")], series: column("region"),
+      legend: true, showLabels: true,
+    };
+    const charts = [
+      { id: "bars", title: "Totals", x: 16, chart: { ...fields, kind: "bar", stacked: true } },
+      { id: "lines", title: "Trend", x: 688, chart: { ...fields, kind: "line" } },
+    ].map(item => ({ ...item, y: 344, width: 640, height: 360 }));
+    const create = {
+      name: "create_linked_charts",
+      arguments: {
+        id, sourceId: context.source.id, baseRevision: context.revision,
+        mutationId: randomUUID(), charts,
+      },
+    };
+    const receipt = await agent.mcp("call_tool", create);
+    const revision = board.revision + 1;
+    const checked = charts.map(item => ({ ...item, overlaps: [], warnings: [] }));
+    expect(receipt).toMatchObject({ id, revision, source: table, charts: checked });
+    expect(receipt.markdown).toBe(`[Открыть доску](miracle://object?kind=board&id=${id})`);
+    expect(receipt.rendering).toBe("not_checked");
+    expect(await agent.mcp("call_tool", create)).toEqual(receipt);
+    const saved = await s.request("GET", "/api/boards/" + id);
+    expect(saved.revision).toBe(revision);
+    expect(saved.document.nodes[0]).toEqual(board.document.nodes[0]);
+    expect(saved.document.nodes.slice(1)).toMatchObject(
+      charts.map(({ id, title, x, y, width, height, chart }) => ({
+        id, position: { x, y }, width, height,
+        data: { title, kind: "table", view: "chart", linkedTableId: table.id, chart },
+      })),
+    );
+    const chartIds = charts.map(item => item.id);
+    expect(await inspect({ revision, chartIds })).toMatchObject({ revision, charts: checked });
+
+    // A later inspection must use the current scene, not the creation receipt.
+    const changed = await agent.mcp("call_tool", {
+      name: "board_patch",
+      arguments: {
+        id, baseRevision: revision, mutationId: randomUUID(),
+        operations: [{ type: "add_node", node: {
+          id: "note", type: "artifact", position: { x: 640, y: 360 },
+          width: 100, height: 100,
+          data: { kind: "text", title: "Note", text: "PRIVATE_NEIGHBOR" },
+        } }],
+      },
+    });
+    const rechecked = await inspect({ chartIds });
+    expect(rechecked).toMatchObject({
+      revision: changed.revision, charts: chartIds.map(id => ({ id, overlaps: ["note"] })),
+    });
+    expect(JSON.stringify(rechecked)).not.toContain("PRIVATE_NEIGHBOR");
+    expect(await agent.mcp("call_tool", create)).toEqual(receipt);
+    expect(executedSql.filter(sql => sql.includes("chart-controls"))).toHaveLength(1);
+  } finally {
+    s.release();
+  }
+});
+
+it("rejects a bad binding or stale revision without partially writing a linked chart batch", async () => {
+  const s = await open();
+  const agent = await s.start();
+  try {
+    const discovery = await agent.mcp("search_tools", { query: "графики" });
+    expect(discovery.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "inspect_board_charts", via: "read_tool" }),
+      expect.objectContaining({ name: "create_linked_charts", via: "call_tool" }),
+    ]));
+    const { example } = await agent.mcp("read_tool", {
+      name: "table_guide", arguments: { section: "example" },
+    });
+    const board = await s.request("POST", "/api/boards", {
+      name: "Conversion",
+      document: { schemaVersion: 1, nodes: [example.node], edges: [] },
+    });
+    const chart = { kind: "bar", x: "region", y: ["orders"], legend: true };
+    const first = { id: "a", title: "Orders", x: 0, y: 380, width: 400, height: 260, chart };
+    const second = { ...first, id: "b", x: 420, title: "Visits" };
+    const attempt = async (baseRevision: number, metric: string, gateway = "call_tool") => {
+      const response = await agent.mcpResponse(gateway, {
+        name: "create_linked_charts",
+        arguments: {
+          id: board.id, sourceId: example.node.id, baseRevision, mutationId: randomUUID(),
+          charts: [first, { ...second, chart: { ...chart, y: [metric] } }],
+        },
+      });
+      const { result } = await response.json();
+      expect(result.isError).toBe(true);
+      const saved = await s.request("GET", "/api/boards/" + board.id);
+      expect(saved.revision).toBe(board.revision);
+      expect(saved.document).toEqual(board.document);
+      return JSON.parse(result.content[0].text);
+    };
+    expect(await attempt(board.revision, "visits", "read_tool")).toMatchObject({ code: "TOOL_REQUIRES_WRITE" });
+    expect(await attempt(board.revision, "missing")).toMatchObject({ code: "INVALID_CHART_DATA" });
+    expect(await attempt(board.revision - 1, "visits")).toMatchObject({ code: "REVISION_CONFLICT" });
+  } finally {
+    s.release();
+  }
+});
+
+it("asks for an explicit chart source when multiple tables are available without reading their cells", async () => {
+  const s = await open();
+  const agent = await s.start();
+  try {
+    const { example } = await agent.mcp("read_tool", {
+      name: "table_guide", arguments: { section: "example" },
+    });
+    const second = structuredClone(example.node);
+    second.id = "other";
+    second.position.y += 300;
+    second.data.visualTable.rows[0].values.region = "PRIVATE_CELL";
+    const { id, revision } = await s.request("POST", "/api/boards", {
+      name: "Choose a source",
+      document: { schemaVersion: 1, nodes: [example.node, second], edges: [] },
+    });
+    const inspect = (sourceId?: string) => agent.mcp("read_tool", {
+      name: "inspect_board_charts", arguments: { id, revision, sourceId },
+    });
+    const result = await inspect();
+    expect(result).toMatchObject({ id, revision, total: 2 });
+    expect(result.candidates.map((item: { id: string }) => item.id).sort())
+      .toEqual([example.node.id, second.id].sort());
+    expect(result).not.toHaveProperty("preview");
+    expect(JSON.stringify(result)).not.toContain("PRIVATE_CELL");
+    const selected = await inspect(example.node.id);
+    expect(selected.source.id).toBe(example.node.id);
+    expect(selected.preview.rows[0][0]).toBe("North");
+    expect(JSON.stringify(selected)).not.toContain("PRIVATE_CELL");
+  } finally {
+    s.release();
+  }
 });
 
 it("round-trips chart controls, resets and proportional sizes through MCP without re-running SQL", async () => {

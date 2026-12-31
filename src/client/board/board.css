@@ -19,12 +19,6 @@
   /* The canvas receives focus for keyboard shortcuts. */
   outline: none;
 }
-.board-workspace .board-header-icon {
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  flex-shrink: 0;
-}
 .board-screen-reader-status {
   position: absolute;
   width: 1px;
@@ -133,9 +127,14 @@
   --board-accent: var(--accent);
   color: var(--board-text);
 }
-/* Chrome releases the cached layer at rest. In WKWebView, scaling that
-   layer can leave scrolling tables rasterized at the previous zoom. */
-:root:not([data-miracle-macos]) .react-flow__viewport.board-camera-moving {
+/* Composite the dense overview at its current scale across successive pans.
+   The Z offset has no perspective and leaves XYFlow's inline transform intact. */
+:root:not([data-miracle-macos]) [data-board-camera-overview] .react-flow__viewport {
+  translate: 0 0 1px;
+}
+/* Caching at a different raster scale makes text flash on press/release.
+   Only cache while zooming. WKWebView can retain blurry grids even afterwards. */
+:root:not([data-miracle-macos]) .react-flow__viewport.board-camera-zooming {
   will-change: transform;
 }
 /* Keep the canvas background and toolbars steady when a document is revealed. */
@@ -295,6 +294,7 @@
   box-shadow: 0 3px 12px #0002;
 }
 .react-flow__node:has(> [data-canvas-table]) {
+  min-width: var(--board-table-content-width, 0);
   min-height: var(--board-table-wrapped-height, 0);
   max-height: var(--board-table-content-height, none);
 }
@@ -312,6 +312,7 @@
 .board-artifact[data-board-table-card] {
   --board-table-cell-inset: 8px;
   --board-artifact-fill: var(--board-surface);
+  background-color: var(--board-artifact-fill);
 }
 .board-table-shortcuts {
   --unit: var(--board-action-unit, 1px);
@@ -586,10 +587,25 @@
   overflow: hidden;
   border-radius: 0 0 6px 6px;
 }
-/* The node's flex body already has a definite size. Retain visited SVGs, focus
-   and searchable text, and let the browser skip offscreen layout and paint. */
+/* Keep the original editor's layout, scroll, and history. Painting the preview
+   over a live grid must not resize its viewport or blur a focused control. */
+.board-node-body[data-retained-preview] {
+  position: relative;
+}
+.board-node-body[data-retained-preview]:not(:focus-within) > :not(:is(.board-table-preview, .board-markdown-preview, .board-output-preview)) {
+  visibility: hidden;
+}
+.board-node-body[data-retained-preview] > :is(.board-table-preview, .board-markdown-preview, .board-output-preview) {
+  position: absolute;
+  inset: 0;
+}
+.board-node-body[data-retained-preview]:focus-within > :is(.board-table-preview, .board-markdown-preview, .board-output-preview) {
+  display: none;
+}
+/* Skip offscreen layout of full cards. Tracking the visibility of hundreds
+   of tiny previews costs more than painting them during a zoom. */
 .board-node-body[data-canvas-chart],
-.board-artifact:not(.presentation-artifact):is(.board-artifact-markdown, .board-artifact-note, .board-artifact-notebook-output) > .board-node-body {
+.board-artifact:not(.presentation-artifact, [data-board-overview]):is(.board-artifact-markdown, .board-artifact-note, .board-artifact-notebook-output) > .board-node-body {
   content-visibility: auto;
 }
 .board-node-body[data-chart-away]
@@ -598,45 +614,26 @@
 }
 .board-table-tool-preview {
   width: 100%;
+  height: 100%;
   border-collapse: collapse;
   color: var(--board-text);
   font-family: var(--font-table, inherit);
 }
-.board-table-tool-preview th,
 .board-table-tool-preview td {
   padding: 0 8px;
   border: 1px solid var(--board-border);
   text-align: left;
 }
 .board-artifact-note {
-  background: #f4df88;
-  border-color: var(--note-border, #d4b951);
-  border-radius: var(--block-radius);
-  color: var(--note-ink, #382f16);
-  box-shadow: 0 5px 10px #0002;
+  background: #ffefa0;
+  border: 0;
+  border-radius: 0;
+  color: var(--note-ink, #211d1a);
+  box-shadow: 0 5px 10px #0003;
 }
-.board-artifact-note.board-artifact-selected {
-  border-color: var(--board-accent);
-}
-.board-artifact-note .board-node-header {
-  height: 32px;
-  min-height: 32px;
-  justify-content: flex-end;
-  background: transparent;
-  border-bottom: 0;
-  color: var(--note-ink, #6a592a);
-  border-radius: 3px 3px 0 0;
-}
-/* Fading the toolbar changes how WebKit rasterizes the text underneath
-   for the duration of the animation. Keep the buttons keyboard accessible. */
-.board-artifact-note .board-node-toolbar {
-  transition: none;
-}
-.board-workspace .board-artifact-note .board-node-toolbar button {
-  color: var(--note-ink, #55451e);
-}
-.board-workspace .board-artifact-note .board-node-toolbar button:hover {
-  background: color-mix(in srgb, currentColor 8%, transparent);
+.board-artifact-note > .board-node-body {
+  border-radius: 0;
+  overflow: clip;
 }
 .board-sticky-editor {
   position: relative;
@@ -645,7 +642,7 @@
   justify-content: center;
   width: 100%;
   height: 100%;
-  padding: 20px;
+  transform-origin: top left;
   overflow: hidden;
   /* Resolve em once so the measuring copy and the editor wrap at the same width. */
   letter-spacing: -0.02em;
@@ -663,7 +660,6 @@
 .board-note-measure {
   position: absolute;
   top: 0;
-  inset-inline: 20px;
   /* Include the full word width even for centered and right-aligned text. */
   min-width: min-content;
   visibility: hidden;
@@ -683,6 +679,10 @@
 .board-note-text .board-text-content {
   height: auto;
 }
+.board-artifact-note:not(.presentation-artifact) :is(.board-note-measure, .board-text-content) {
+  --board-auto-line-height: 1.35;
+  line-height: var(--board-auto-line-height);
+}
 .board-artifact-markdown:not(.presentation-artifact) {
   background: transparent;
   border-color: color-mix(in srgb, var(--board-muted) 46%, var(--board-surface));
@@ -699,45 +699,43 @@
 .board-artifact-markdown .board-node-header {
   height: 30px;
   min-height: 30px;
-  padding: 3px 6px 0 12px;
+  padding: 8px 18px 0;
   background: transparent;
   border-bottom: 0;
   border-radius: inherit;
-}
-.board-artifact-markdown .board-node-toolbar {
-  margin-left: auto;
-}
-.board-workspace .board-artifact-markdown .board-node-toolbar button {
-  width: 26px;
-  min-width: 26px;
-  height: 26px;
-  min-height: 26px;
-  color: var(--board-muted);
-}
-.board-workspace .board-artifact-markdown .board-node-toolbar button:hover {
-  color: var(--board-text);
-}
-.board-markdown-grip {
-  color: var(--board-muted);
-  flex: none;
-  opacity: 0;
-}
-.board-artifact-markdown:is(:hover, :focus-within, .board-artifact-selected) .board-markdown-grip {
-  opacity: 0.8;
 }
 .board-artifact-markdown .board-node-header strong {
   font-size: 12px;
   font-weight: 500;
   color: var(--board-muted);
 }
+/* The inset and blank area below short articles belong to the card.
+   CodeMirror keeps text selection and its own scroller for long articles. */
+.board-artifact-markdown:not(.presentation-artifact) > .board-node-body {
+  display: flex;
+  flex-direction: column;
+  cursor: grab;
+}
+.board-artifact-markdown:not(.presentation-artifact) > .board-node-body:active {
+  cursor: grabbing;
+}
 .board-artifact-markdown:not(.presentation-artifact) .board-markdown-editor {
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  height: auto;
+  margin: var(--markdown-inset, 18px);
+  cursor: text;
   font-family: var(--markdown-font);
   font-size: var(--markdown-size);
   line-height: 1.55;
   color: var(--markdown-color, var(--board-text));
 }
+.board-artifact-markdown:not(.presentation-artifact) .cm-editor {
+  height: auto;
+}
 .board-artifact-markdown:not(.presentation-artifact) :is(.cm-content, .board-markdown-source) {
-  padding: var(--markdown-inset);
+  padding: 0;
   caret-color: currentColor;
   text-align: var(--markdown-align, left);
 }
@@ -1533,13 +1531,6 @@
 .select-item[data-highlighted] .linked-chart-option > * {
   color: inherit;
 }
-.linked-chart-hint {
-  max-width: 310px;
-  overflow-wrap: anywhere;
-  padding: 6px 9px;
-  border-radius: 5px;
-  font-size: 12px;
-}
 .board-inspector-section-fields label.linked-chart-month {
   display: flex;
   flex-direction: row;
@@ -1640,7 +1631,7 @@
   background: var(--board-surface);
   border: 1px solid var(--board-border);
 }
-.board-canvas:has(.board-inspector) .react-flow__minimap {
+.board-canvas:has(.board-inspector, > [data-corner-over-minimap]) .react-flow__minimap {
   visibility: hidden;
 }
 .board-workspace .react-flow__handle {
@@ -1716,7 +1707,7 @@
   border: 0;
   z-index: 4;
 }
-.board-artifact:not(.board-artifact-shape):has(> .board-resize-line)::before,
+.board-artifact[data-show-resizer]::before,
 .board-artifact[data-text-draft]::before {
   content: "";
   position: absolute;
@@ -1726,12 +1717,12 @@
   border-radius: max(var(--block-radius), calc(5 * var(--board-resize-unit)));
   z-index: 4;
 }
-.board-artifact[data-chart-fill]:has(> .board-resize-line)::before {
+.board-artifact[data-chart-fill][data-show-resizer]::before {
   border-radius: inherit;
 }
-.board-artifact.board-artifact-text:has(> .board-resize-line)::before,
+.board-artifact:is(.board-artifact-text, .board-artifact-note, .board-artifact-shape)[data-show-resizer]::before,
 .board-artifact.board-artifact-text[data-text-draft]::before,
-.board-artifact-text .shape-transform-frame {
+:is(.board-artifact-text, .board-artifact-shape) .shape-transform-frame {
   border-radius: 0;
 }
 .react-flow__node.board-flow-rotated-text > .board-artifact-text {
@@ -1788,6 +1779,7 @@
   }
 }
 .board-copy-dragging .react-flow__node,
+.board-copy-dragging .board-artifact-markdown > .board-node-body,
 .board-copy-dragging .board-node-header,
 .board-copy-dragging
   :is(.board-table-column-drag, .board-table-draggable-grid .ag-header),
@@ -1882,6 +1874,27 @@
 .presentation-workspace {
   container-type: inline-size;
 }
+.presentation-workspace .board-body {
+  position: relative;
+  isolation: isolate;
+  /* The canvas and thumbnail strip share the same moving dot pattern. */
+  --xy-background-color: transparent;
+}
+.presentation-slide-tools {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 7;
+  max-width: calc(100% - 32px);
+}
+.presentation-workspace .board-inspector {
+  --board-inspector-top: 78px;
+}
+@container board-canvas (max-width: 860px) {
+  .presentation-workspace .board-alignment-toolbar {
+    top: 78px;
+  }
+}
 .presentation-workspace .presentation-show-button {
   color: var(--board-accent);
 }
@@ -1896,61 +1909,83 @@
   box-shadow: 0 0 0 1px #0002;
 }
 .presentation-slides {
-  flex: 0 0 156px;
+  --slide-number-width: 26px;
+  --slide-inset: 4px;
+  --slide-preview-width: calc((var(--slide-thumbnail-height, 99px) - 2 * var(--slide-inset)) * 16 / 9);
+  flex: 0 0 clamp(156px, calc(var(--slide-preview-width) + var(--slide-number-width) + 3 * var(--slide-inset)), min(30%, 320px));
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border-right: 1px solid var(--board-border-subtle);
-  background: var(--board-surface);
+  gap: 8px;
+  padding: 16px 0 16px var(--slide-inset);
+  overflow: auto;
+  scrollbar-width: none;
 }
-.presentation-slide-tools {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 1px;
-  min-height: 35px;
-  padding: 2px 4px;
-  color: var(--board-muted);
-  font-size: 12px;
+.presentation-slides::-webkit-scrollbar {
+  display: none;
 }
 .presentation-slide-list {
   display: flex;
+  flex: none;
   flex-direction: column;
-  gap: 5px;
-  padding: 3px 6px 8px;
+  gap: 8px;
+  padding: 0;
   margin: 0;
   list-style: none;
-  overflow: auto;
-  scrollbar-width: thin;
+}
+.presentation-slide-item,
+.presentation-slide-add {
+  margin-left: var(--slide-number-width);
+}
+.board-workspace button.presentation-slide-add:not(.select-trigger) {
+  flex: none;
+  height: 32px;
+  padding: 0;
+  border: 1px dashed var(--board-border);
+  border-radius: 7px;
+  opacity: 0;
+}
+.board-workspace .presentation-slides:hover .presentation-slide-add:not(:disabled),
+.board-workspace .presentation-slides .presentation-slide-add:is(:focus-visible, [data-state="open"]) {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .presentation-slide-add {
+    transition: opacity 120ms ease-out;
+  }
 }
 .board-workspace .presentation-slide-thumbnail:not(.select-trigger) {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
+  position: relative;
+  display: block;
   width: 100%;
-  gap: 4px;
-  padding: 5px;
-  text-align: left;
+  padding: calc(var(--slide-inset) - 1px);
   border: 1px solid transparent;
+}
+.presentation-thumbnail-slot {
+  display: block;
 }
 .board-workspace .presentation-slide-thumbnail[aria-current="true"] {
   border-color: var(--board-accent);
   background: var(--board-hover);
 }
-.presentation-slide-thumbnail > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 11px;
-  line-height: 1.2;
-}
-.presentation-slide-thumbnail .agent-work-indicator.compact {
-  height: 1em;
-  vertical-align: middle;
-}
-.presentation-slide-thumbnail small {
+.presentation-slide-number {
+  position: absolute;
+  right: 100%;
+  top: 3px;
+  width: var(--slide-number-width);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
   color: var(--board-muted);
+  font-size: 12px;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
+}
+.presentation-slide-thumbnail[aria-current="true"] .presentation-slide-number {
+  color: var(--board-accent);
+  font-weight: 600;
 }
 :is(.board-workspace, .template-preview) .presentation-readonly-flow {
   background: transparent;
@@ -1964,21 +1999,26 @@
     flex-direction: column;
   }
   .presentation-slides {
-    flex-basis: auto;
-    border-right: 0;
-    border-bottom: 1px solid var(--board-border-subtle);
+    flex-basis: 90px;
+    flex-direction: row;
+    align-items: flex-start;
+    padding: 8px 12px;
   }
   .presentation-slide-tools {
-    min-height: 30px;
+    top: 102px;
+    right: 12px;
+  }
+  .board-workspace button.presentation-slide-add:not(.select-trigger) {
+    width: 32px;
+    height: 48px;
+    margin-left: 0;
   }
   .presentation-slide-list {
     flex-direction: row;
-    max-height: 78px;
-    padding: 0 6px 4px;
   }
   .presentation-slide-list > li {
-    flex: 0 0 78px;
-    min-width: 0;
+    width: 78px;
+    flex: none;
   }
 }
 
@@ -2027,41 +2067,49 @@
 .board-artifact-note .board-node-body[data-editable-text]:not([data-text-editing]):active {
   cursor: grabbing;
 }
-.presentation-artifact .board-text-content {
+.presentation-artifact:not(.board-artifact-text) .board-text-content {
   overflow: hidden;
 }
-.presentation-artifact .board-text-editor {
+.presentation-artifact:not(.board-artifact-text) .board-text-editor {
   max-height: 100%;
   overflow-y: auto;
 }
 
-.presentation-text-overflow {
-  position: absolute;
-  right: 3px;
-  bottom: 3px;
-  z-index: 2;
-  display: grid;
-  place-items: center;
-  width: 21px;
-  height: 21px;
-  color: #854d0e;
-  background: #fef3c7;
-  border-radius: 4px;
-  pointer-events: auto;
-  cursor: help;
-}
-
 .board-group-bounds {
   position: absolute;
+  left: 0;
+  top: 0;
   pointer-events: none;
   z-index: 4;
   outline: 1px solid var(--board-accent);
   background: var(--xy-selection-background-color);
 }
-/* Keep XYFlow's drag target, but paint just the outer bounds including arrows. */
+.board-marquee-outlines,
+.board-group-outlines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  stroke: var(--board-accent);
+  stroke-opacity: 0.95;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.board-marquee-outlines {
+  z-index: 4;
+  overflow: hidden;
+}
+/* Paint just the outer bounds including arrows. */
 .board-workspace .react-flow:has(.board-group-bounds) .react-flow__nodesselection-rect {
   background: none;
   border: none;
+}
+/* Drag selected cards directly. A group can fill the viewport after zooming,
+   so leave gaps open to pane clicks and new marquees. Keep keyboard focus. */
+.board-workspace:not(.presentation-workspace) .react-flow:has(.board-group-bounds) .react-flow__nodesselection-rect {
+  pointer-events: none;
 }
 .board-workspace .react-flow button.board-group-grip {
   position: absolute;

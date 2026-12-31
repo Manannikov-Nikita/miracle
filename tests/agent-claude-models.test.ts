@@ -37,8 +37,11 @@ function fixture(scenario = "normal", flags = "") {
     }
     createInterface({input:process.stdin}).on('line', line => {
       const request = JSON.parse(line); log({request});
-      if ((needsHooks || ${JSON.stringify(scenario)} === 'turn') && request.type === 'user') {
-        console.log(JSON.stringify({type:'system',subtype:'init',session_id:'resumed-session',claude_code_version:'2.1.257'}));
+      if ((needsHooks || ['turn','wrong-mode'].includes(${JSON.stringify(scenario)})) && request.type === 'user') {
+        const mode = ${JSON.stringify(scenario)} === 'wrong-mode'
+          ? 'bypassPermissions'
+          : process.argv[process.argv.indexOf('--permission-mode') + 1];
+        console.log(JSON.stringify({type:'system',subtype:'init',session_id:'resumed-session',claude_code_version:'2.1.257',permissionMode:mode}));
         console.log(JSON.stringify({type:'result',subtype:'success',session_id:'resumed-session',result:'fixture done'}));
         return;
       }
@@ -286,7 +289,7 @@ describe("Claude per-turn flags", () => {
     expect(catalog[catalog.indexOf("--mcp-config") + 1]).toBe('{"mcpServers":{}}');
     expect(chat[chat.indexOf("--model") + 1]).toBe("sonnet");
     expect(chat[chat.indexOf("--disallowedTools") + 1]).toBe("Agent,Task");
-    expect(chat[chat.indexOf("--tools") + 1]).toBe("Read,Glob,Grep,AskUserQuestion,WebSearch,WebFetch,TodoWrite");
+    expect(chat[chat.indexOf("--tools") + 1]).toBe("Read,Glob,Grep,Bash,AskUserQuestion,WebSearch,WebFetch,TodoWrite");
   });
 
   it("runs reset-to-profile settings without requiring catalog support or replacing custom settings", async () => {
@@ -356,7 +359,7 @@ describe("Claude per-turn flags", () => {
     ).toEqual(["--resume", "previous-session"]);
     expect(args).not.toContain("old");
   });
-  it("overrides only model and effort argv while preserving wrapper, permissions and environment", () => {
+  it("overrides the model and effort, leaving permission mode to the chat while preserving the wrapper and environment", () => {
     const command =
       "MODE=fixture wrapper agent claude --model=old --effort low --permission-mode default --model second";
     const built = buildAgentCommand("claude", command, {
@@ -365,7 +368,8 @@ describe("Claude per-turn flags", () => {
     });
     expect(built.env).toEqual({ MODE: "fixture" });
     expect(built.prefixArgs).toEqual(["agent", "claude"]);
-    expect(built.args).toContain("--permission-mode");
+    expect(built.args).not.toContain("--permission-mode");
+    expect(built.profilePreview).toContain("--permission-mode default");
     expect(built.args).not.toContain("--model=old");
     expect(built.args).not.toContain("second");
     expect(built.args.filter((value) => value === "--model")).toHaveLength(1);
@@ -396,4 +400,66 @@ describe("Claude per-turn flags", () => {
       }),
     ).toThrow();
   });
+});
+
+describe("Claude chat permissions", () => {
+  it.each([
+    ["manual", "default"],
+    ["auto", "auto"],
+    ["full", "bypassPermissions"],
+  ] as const)("applies %s across a resumed conversation, native readers and scoped workers", async (permissionMode, native) => {
+    const f = fixture("turn",
+      "--permission-mode bypassPermissions --permission-mode=acceptEdits --dangerously-skip-permissions --allow-dangerously-skip-permissions --enable-auto-mode");
+    for (const workerMode of [undefined, "read", "edit"] as const) {
+      const turn = startClaudeTurn({
+        provider: "claude",
+        command: f.command,
+        cwd: f.cwd,
+        prompt: "Check data",
+        resumeSessionId: workerMode ? undefined : "resumed-session",
+        nativeReads: true,
+        permissionMode,
+        workerMode,
+        mcp: { url: "http://127.0.0.1/fixture-mcp", token: "fixture-token" },
+        onEvent() {},
+      });
+      await expect(turn.completion).resolves.toEqual({ sessionId: "resumed-session" });
+      const args: string[] = readFileSync(f.trace, "utf8").trim().split("\n")
+        .map(line => JSON.parse(line).args).filter(Boolean).at(-1);
+      expect(args.filter(arg => arg.startsWith("--permission-mode"))).toEqual(["--permission-mode"]);
+      expect(args[args.indexOf("--permission-mode") + 1]).toBe(native);
+      expect(args.some(arg => /dangerously-skip-permissions|--enable-auto-mode/.test(arg))).toBe(false);
+      expect(args[args.indexOf("--permission-prompt-tool") + 1]).toBe("mcp__miracle__permission_prompt");
+      const tools = args[args.indexOf("--tools") + 1].split(",");
+      if (workerMode) {
+        expect(tools).toEqual(["AskUserQuestion"]);
+        expect(args).not.toContain("--agents");
+      } else {
+        expect(tools).toContain("Bash");
+        const roles = JSON.parse(args[args.indexOf("--agents") + 1]);
+        expect(roles["miracle-main"].tools).toContain("Bash");
+        expect(roles["miracle-reader"].tools).not.toContain("Bash");
+        expect(roles["miracle-reader"]).not.toHaveProperty("permissionMode");
+      }
+    }
+  });
+
+  it("rejects a more permissive mode reported by the provider", async () => {
+    const f = fixture("wrong-mode");
+    const turn = startClaudeTurn({
+      provider: "claude",
+      command: f.command,
+      cwd: f.cwd,
+      prompt: "Check data",
+      mcp: { url: "http://127.0.0.1/fixture-mcp", token: "fixture-token" },
+      onEvent() {},
+    });
+    await expect(turn.completion).rejects.toMatchObject({ code: "AGENT_PERMISSION_MODE_UNAVAILABLE" });
+  });
+
+  it.each(["--tools Bash", "--allowedTools=Bash", "--allowed-tools Bash", "--"])(
+    "prevents a profile from overriding chat tool permissions with %s", flag => {
+      expect(() => buildAgentCommand("claude", "claude " + flag)).toThrow(/managed by Miracle/);
+    },
+  );
 });

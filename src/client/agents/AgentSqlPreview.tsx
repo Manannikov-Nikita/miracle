@@ -150,7 +150,6 @@ export default function AgentSqlPreview({
           <button
             type="button"
             className="agent-icon-button agent-sql-preview-open"
-            title="Открыть в редакторе"
             aria-label="Открыть в редакторе"
             aria-busy={busy}
             disabled={busy}

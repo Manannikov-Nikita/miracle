@@ -1,0 +1,25 @@
+.agent-composer-toolbar .agent-permissions[data-mode="auto"] {
+  color: var(--accent);
+}
+.agent-composer-toolbar .agent-permissions[data-mode="full"] {
+  color: var(--agent-warning, #e3c48b);
+}
+.agent-menu.agent-permission-menu {
+  width: 290px;
+}
+.agent-menu.agent-permission-menu [role="menuitemradio"] {
+  gap: 6px;
+  padding: 6px 10px;
+  line-height: 1.4;
+}
+.agent-permission-menu [data-state="checked"] > [data-state="checked"] {
+  color: var(--accent);
+}
+.agent-permission-menu small,
+.agent-permission-menu .agent-menu-hint {
+  display: block;
+  line-height: 1.4;
+  color: var(--agent-muted);
+  font-size: 11px;
+  max-width: none;
+}

@@ -220,9 +220,12 @@ export function migrate(db: Database, initialize?: () => void) {
  PRAGMA user_version=3;
  `);
     db.sqlite.exec(projectSchema);
-    db.query("INSERT INTO app_settings(key,value) VALUES('workspace_id',?1)", [
-      randomUUID(),
-    ]);
+    // Only a newly initialized workspace opts in. Existing projects and
+    // completed setups both have no pending flag.
+    db.query(
+      "INSERT INTO app_settings(key,value) VALUES('workspace_id',?1),('onboarding-pending','1')",
+      [randomUUID()],
+    );
     initialize();
   });
 }

@@ -33,19 +33,24 @@ const series = chartSeries(
   ],
   spec,
 );
+const tableRender = vi.hoisted(() => vi.fn());
 vi.mock("../src/client/board/ResultView", async () => {
   const { default: BoardChartPlot } =
     await import("../src/client/board/BoardChartPlot");
   return {
-    default: ({ view }: { view: string }) =>
-      view === "chart"
-        ? createElement(BoardChartPlot, {
-            spec,
-            label: "Продажи",
-            columns,
-            series,
-          })
-        : createElement(view === "custom" ? "iframe" : "button"),
+    default: (props: { view: string }) => {
+      if (props.view === "custom") return createElement("iframe");
+      if (props.view === "table") {
+        tableRender(props);
+        return createElement("div", { role: "grid" });
+      }
+      return createElement(BoardChartPlot, {
+        spec,
+        label: "Продажи",
+        columns,
+        series,
+      });
+    },
   };
 });
 const board: Board = {
@@ -111,6 +116,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   onClose.mockClear();
+  tableRender.mockClear();
 });
 const key = (target: Element, key: string) =>
   act(async () => {
@@ -148,7 +154,18 @@ it("renders gradients in presentation show mode", () => {
   );
 });
 
-it("keeps charts keyboard-inspectable, while static table and custom content stay inert", async () => {
+it("allows scrolling tables without exposing editing controls in the show", () => {
+  const grid = dialog().querySelector('article[aria-label="table"] [role="grid"]')!;
+  expect(grid.closest("[inert]")).toBeNull();
+  expect(tableRender).toHaveBeenLastCalledWith(expect.objectContaining({
+    formattingActive: false,
+    onVisualTableChange: undefined,
+    onTableChange: undefined,
+    onInspectSettings: undefined,
+  }));
+});
+
+it("keeps charts keyboard-inspectable while custom content stays inert", async () => {
   const plot = chart();
   const buttons = [
     ...dialog().querySelectorAll<HTMLButtonElement>(".bk-legend button"),
@@ -164,11 +181,6 @@ it("keeps charts keyboard-inspectable, while static table and custom content sta
   expect(
     dialog()
       .querySelector('article[aria-label="custom"] iframe')!
-      .closest("[inert]"),
-  ).toBeTruthy();
-  expect(
-    dialog()
-      .querySelector('article[aria-label="table"] button')!
       .closest("[inert]"),
   ).toBeTruthy();
   await act(async () => {
@@ -406,6 +418,13 @@ it("shows notes only in the presenter window and synchronizes its navigation", a
     const next = popup.document.querySelector<HTMLButtonElement>(
       '[aria-label="Следующий слайд"]',
     )!;
+    next.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(popup.document.querySelector('[role="tooltip"] kbd')?.textContent).toBe("→");
+    });
+    expect(document.querySelector('[role="tooltip"] kbd')).toBeNull();
+    next.dispatchEvent(new MouseEvent("pointerout", { bubbles: true }));
+    expect(popup.document.querySelector('[role="tooltip"]')).toBeNull();
     await act(async () => next.click());
     expect(dialog().querySelector('[role="status"]')?.textContent).toContain(
       "План",

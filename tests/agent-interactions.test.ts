@@ -13,6 +13,7 @@ import {
 } from "../src/server/agents/manager";
 import { startAgentTurn } from "../src/server/agents/adapter";
 import { callMiracleTool } from "../src/server/agents/tools";
+import { toolDiagnostic } from "../src/server/agents/tool-diagnostics";
 import type { AgentWindow } from "../src/shared/agent-windows";
 import { formatAgentObjectLink } from "../src/shared/agent-object-link";
 import { unified } from "unified";
@@ -66,7 +67,7 @@ beforeEach(async () => {
     provider: "codex",
     command: "codex",
   });
-  chatId = store.createChat({ profileId: profile.id, autoApprove: true }).id;
+  chatId = store.createChat({ profileId: profile.id, permissionMode: "auto" }).id;
   sent = [];
   answers = [];
   steer = async (value) => {
@@ -120,12 +121,14 @@ function independentProcess() {
 it("isolates simultaneous transcripts, steering, native interactions and cancellation by chat", async () => {
   const a = independentProcess();
   const b = independentProcess();
-  manager.updateChat(chatId, { autoApprove: false });
-  const other = store.createChat({ profileId: store.chat(chatId).profileId });
+  manager.updateChat(chatId, { permissionMode: "manual" });
+  const other = store.createChat({ profileId: store.chat(chatId).profileId, permissionMode: "full" });
   const first = manager.start(chatId, input("First task"));
   const second = manager.start(other.id, input("Second task"));
   await Promise.resolve();
   const [[left], [right]] = vi.mocked(startAgentTurn).mock.calls.slice(-2);
+  expect(left.permissionMode).toBe("manual");
+  expect(right.permissionMode).toBe("full");
   const auth = (token: string) => manager.authenticate(`Bearer ${token}`);
   const ownerA = auth(left.mcp.token);
   const ownerB = auth(right.mcp.token);
@@ -138,7 +141,11 @@ it("isolates simultaneous transcripts, steering, native interactions and cancell
   right.onEvent({ type: "message", text: "Second answer" });
   for (const options of [left, right])
     options.onEvent({ type: "approval", id: "native-id", message: "Proceed?" });
-  manager.updateChat(other.id, { autoApprove: true });
+  expect(() => manager.updateChat(other.id, { permissionMode: "manual" })).toThrow(
+    expect.objectContaining({ statusCode: 409, code: "AGENT_BUSY" }),
+  );
+  expect(b.respond).not.toHaveBeenCalled();
+  manager.respond([...ownerB.approvals.keys()][0], "allow");
   expect(a.respond).not.toHaveBeenCalled();
   expect(b.respond).toHaveBeenCalledWith("native-id", "allow");
   expect(store.turn(first.id).status).toBe("waiting");
@@ -277,7 +284,7 @@ it.each(["codex", "claude"] as const)("schedules overlapping %s writers across c
   expect(store.work.snapshot().locks).toEqual([]);
 });
 
-it("keeps Codex worker approvals scoped to Miracle even in an auto-approved chat", async () => {
+it("keeps Codex worker approvals scoped to Miracle even in auto mode", async () => {
   independentProcess();
   const writer = independentProcess();
   const reader = independentProcess();
@@ -293,8 +300,8 @@ it("keeps Codex worker approvals scoped to Miracle even in an auto-approved chat
   const task = manager.startBoardTask(active, { ...assignment, mutationId: randomUUID() });
   manager.startBoardTask(active, { ...assignment, proposalOnly: true, mutationId: randomUUID() });
   const [write, read] = vi.mocked(startAgentTurn).mock.calls.slice(-2).map(([call]) => call);
-  expect(write).toMatchObject({ workerMode: "edit", managedFiles: true });
-  expect(read).toMatchObject({ workerMode: "read", managedFiles: true });
+  expect(write).toMatchObject({ workerMode: "edit", managedFiles: true, permissionMode: "auto" });
+  expect(read).toMatchObject({ workerMode: "read", managedFiles: true, permissionMode: "auto" });
   const request = (id: string, method = "mcpServer/elicitation/request", serverName = "miracle") => ({
     type: "approval" as const, id, message: "Confirm write", details: { method, serverName },
   });
@@ -305,7 +312,6 @@ it("keeps Codex worker approvals scoped to Miracle even in an auto-approved chat
   expect(writer.respond.mock.calls).toEqual([["external", "deny"], ["native", "deny"], ["shell", "deny"]]);
   expect(reader.respond).toHaveBeenCalledWith("read-only", "deny");
   expect(active.approvals.size).toBe(0);
-  manager.updateChat(chatId, { autoApprove: false });
   write.onEvent(request("pending"));
   expect(writer.respond).not.toHaveBeenCalledWith("pending", "allow");
   const approval = store.conversation(chatId).messages.find(m => m.role === "approval")!;
@@ -400,7 +406,69 @@ it("uses the saved Jupyter profile associated with the connection when building 
   expect(manager.services.jupyter.agentAction).not.toHaveBeenCalled();
 });
 
-it("waits for the reader between steps even with auto approval and across completed turns", async () => {
+it("filters the requested pane before pagination and reports the observed SQL selection", async () => {
+  manager.start(chatId, { ...input(), context: { browserViewId: viewId } });
+  await Promise.resolve();
+  const active = manager.active!;
+  const sql = { ...boardWindow, windowId: "editor:one", kind: "sql" as const, selectedLine: 3, column: 2 as const };
+  vi.spyOn(manager.windows, "list").mockResolvedValue([{ ...boardWindow, column: 1 }, sql]);
+  const list = (args: object) => callMiracleTool(manager, active, "list_open_windows", args);
+  await expect(list({ column: 2, limit: 1 })).resolves.toMatchObject({total:1, items:[sql]});
+  await expect(list({ column: 5 })).rejects.toThrow();
+});
+
+it("routes one layout to its initiating browser and rejects unknown messages or invalid moves first", async () => {
+  const turn = manager.start(chatId, { ...input(), context: { browserViewId: viewId } });
+  await Promise.resolve();
+  const active = manager.active!;
+  const tool = manager.availableTools(active).find((t) => t.name === "arrange_windows");
+  expect(tool?.annotations).toMatchObject({ readOnlyHint: false, openWorldHint: false });
+  const target = {
+    windows: [
+      { column: 1, windowId: boardWindow.windowId },
+      { column: 2, target: { kind: "file", path: "sales.sql", line: 3 } },
+    ],
+  };
+  const receipt = {
+    arranged: true as const,
+    canRestore: true,
+    windows: [
+      boardWindow,
+      {
+        ...boardWindow,
+        kind: "sql" as const,
+        pane: "sql" as const,
+        focused: false,
+        windowId: "editor:sales",
+        documentId: "sales",
+        path: "sales.sql",
+      },
+    ],
+  };
+  const navigate = vi.spyOn(manager.windows, "navigate").mockResolvedValue(receipt);
+  const arrange = (args: object) => callMiracleTool(manager, active, "arrange_windows", args);
+  await expect(arrange({ ...target, messageId: randomUUID() })).rejects.toMatchObject({
+    code: "WINDOW_MESSAGE_UNAVAILABLE",
+  });
+  await expect(arrange({ ...target, closeWindowId: "editor:1" })).rejects.toThrow();
+  const invalid = await arrange({ moveWindowId: "private-name" }).catch((error) =>
+    toolDiagnostic(active, error, "arrange_windows"),
+  );
+  expect(invalid).toMatchObject({
+    code: "VALIDATION_ERROR",
+    error: expect.stringMatching(/moveWindowId and toWindowId/),
+  });
+  expect(JSON.stringify(invalid)).not.toContain("private-name");
+  expect(navigate).not.toHaveBeenCalled();
+  await expect(arrange({ ...target, messageId: active.rootMessageId })).resolves.toEqual(receipt);
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(
+    viewId,
+    { kind: "arrange", target, turnId: turn.id },
+    expect.any(Function),
+  );
+});
+
+it("waits for the reader between steps in auto mode and across completed turns", async () => {
   const message = await openWalkthrough();
   const active = manager.active!;
   expect(message.details!.walkthrough).toMatchObject({
@@ -416,6 +484,11 @@ it("waits for the reader between steps even with auto approval and across comple
       windowId: boardWindow.windowId,
     }),
   ).rejects.toThrow();
+  await expect(
+    callMiracleTool(manager, active, "arrange_windows", {
+      closeWindowId: boardWindow.windowId,
+    }),
+  ).rejects.toMatchObject({ code: "WALKTHROUGH_ACTIVE" });
   vi.mocked(manager.windows.list).mockRejectedValue(
     new Error("Browser closed"),
   );
@@ -614,7 +687,7 @@ it("allows a user to decline an MCP link even in automatic mode and drops the li
   expect(store.turn(turn.id).status).toBe("running");
 });
 
-it("waits for an actual question answer even with auto approval and deduplicates answer retries", async () => {
+it("waits for an actual question answer even in auto mode and deduplicates answer retries", async () => {
   const turn = await start();
   const active = manager.active!;
   const file = { kind: "file" as const, id: "waiting.md" };
@@ -652,7 +725,7 @@ it("cancels questions on turn completion and rejects late answers", async () => 
     manager.answerQuestion(id, { answers: { q: ["Chart"] } }),
   ).toThrow();
 });
-it("routes Claude AskUserQuestion through a question callback rather than automatic approval", async () => {
+it("routes Claude AskUserQuestion through a question callback in auto mode", async () => {
   await start();
   const original = {
     questions: [
@@ -792,22 +865,21 @@ it("does not retry ambiguous delivery and retains the failed receipt", async () 
     store.conversation(chatId).messages.at(-1)?.details?.steer.status,
   ).toBe("failed");
 });
-it("cannot auto-approve native edits outside file ownership", async () => {
+it("rejects malformed Bash requests and native edits outside file ownership in full mode", async () => {
+  manager.updateChat(chatId, { permissionMode: "full" });
   await start();
-  manager.updateChat(chatId, { autoApprove: true });
   for (const tool_name of ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"])
     await expect(manager.requestPermission(manager.active!, { tool_name, input: {} }))
       .resolves.toMatchObject({ behavior: "deny" });
 });
-it("keeps a question waiting when automatic approval resolves another request", async () => {
+it("keeps a question waiting when the user confirms a different request", async () => {
   const turn = await start();
-  manager.updateChat(chatId, { autoApprove: false });
   emit({ type: "question", id: "native-q", questions: [question] });
   const permission = manager.requestPermission(manager.active!, {
     tool_name: "Read",
     input: { file_path: "report.md" },
   });
-  manager.updateChat(chatId, { autoApprove: true });
+  manager.respond([...manager.active!.approvals.keys()][0], "allow");
   await permission;
   expect(store.turn(turn.id).status).toBe("waiting");
   expect(pendingQuestion().details!.question.status).toBe("pending");

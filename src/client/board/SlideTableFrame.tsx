@@ -38,7 +38,7 @@ function sameReport(a?: SlideTableReport, b?: SlideTableReport) {
     a.header === b.header &&
     a.row === b.row &&
     a.summary === b.summary &&
-    a.tooWide === b.tooWide &&
+    a.scrollable === b.scrollable &&
     a.heights?.length === b.heights?.length &&
     (!a.heights ||
       Array.from(a.heights).every((height, i) => height === b.heights?.[i]))
@@ -81,18 +81,36 @@ export default function SlideTableFrame(props: FrameProps) {
   const report = useCallback((next?: SlideTableReport) => {
     setInfo((prev) => (sameReport(prev, next) ? prev : next));
   }, []);
-  const page = info && slideTableLayout(height, info, info.total, range, start);
-  const maxHeight = !selected && page?.overflow ? page.pageHeight : undefined;
+  const page = info && slideTableLayout(height, info, info.total, range, start, props.top);
+  const paged = info?.scrollable === undefined && page?.overflow;
+  const maxHeight = !selected && paged ? page.pageHeight : undefined;
   const limit =
     range?.limit === undefined ? undefined : range.limit - (start - first);
-  const context = useMemo(
-    () => ({ start, limit, style, maxHeight, report, editor }),
-    [start, limit, style, maxHeight, report, editor],
-  );
-  const [input, setInput] = useState("");
-  const [open, setOpen] = useState(false);
+  const [input, setInput] = useState<string | null>(null);
+  const open = input !== null;
   const limited = !!first || range?.limit !== undefined;
-  const warning = page?.overflow || info?.tooWide;
+  // The plain caption is row one of a manual table. Slide ranges store
+  // only data rows, and a slice starting later repeats the caption separately.
+  const captionRows = Number(
+    !first &&
+    data.visualTable?.headerRow === false &&
+    !data.visualTable.sourceResultSetId &&
+    !data.table?.pivot && !data.table?.reshape && !data.table?.nesting,
+  );
+  const total = (info?.total ?? 0) + captionRows;
+  const count = (page?.count ?? 0) + captionRows;
+  const visible = (page?.visible ?? 0) + captionRows;
+  const warning = page?.overflow && !info?.scrollable;
+  const showRange = selected && (limited || page?.overflow);
+  // The context menu can open the same controls without a permanent counter.
+  const initialLimit = page && (range?.limit ?? (page.visible || page.count)) + captionRows;
+  const context = useMemo(
+    () => ({
+      start, limit, style, maxHeight, report, editor,
+      openRows: editor && initialLimit !== undefined ? () => setInput(String(initialLimit)) : undefined,
+    }),
+    [start, limit, style, maxHeight, report, editor, initialLimit],
+  );
   const font =
     info &&
     page?.overflow &&
@@ -103,48 +121,43 @@ export default function SlideTableFrame(props: FrameProps) {
       data.table?.appearance,
       data.table?.density === "comfortable",
     );
+  const dataLimit = Number(input) - captionRows;
   const validLimit =
     info &&
-    /^\d+$/.test(input) &&
-    Number(input) >= 1 &&
-    Number(input) <= Math.min(1_000_000, info.total - first);
+    input !== null && /^\d+$/.test(input) &&
+    dataLimit >= 1 &&
+    dataLimit <= Math.min(1_000_000, info.total - first);
   const applyLimit = () => {
     if (!validLimit) return;
-    update({ slideTable: { ...range, limit: Number(input) } });
-    setOpen(false);
+    update({ slideTable: { ...range, limit: dataLimit } });
+    setInput(null);
   };
   return (
     <SlideTableContext.Provider value={context}>
       {props.children}
-      {editor && info && page && (selected || warning || open) && (
+      {editor && info && page && (showRange || warning || open) && (
         <Menu.Root
           open={open}
-          onOpenChange={(value) => {
-            if (value)
-              setInput(String(range?.limit ?? (page.visible || page.count)));
-            setOpen(value);
-          }}
+          onOpenChange={(value) => value ? context.openRows?.() : setInput(null)}
         >
           <Menu.Trigger asChild>
             <button
               type="button"
               className="slide-table-trigger nodrag nopan nokey"
               data-warning={warning || undefined}
-              style={{ transform: `scale(${1 / props.zoom})` }}
+              style={{ transform: `scale(${1 / props.zoom})`, marginBlock: 8 / props.zoom }}
               data-below={props.top * props.zoom < 36 || undefined}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => event.stopPropagation()}
               title="Размещение таблицы на слайде"
             >
               {warning && <Warning size={15} />}
-              {info.tooWide
-                ? "Столбцы не помещаются"
-                : page.overflow
-                  ? `Видно ${page.visible} из ${page.count} строк`
-                  : limited
-                    ? `Строки ${page.count ? first + 1 : 0}–${page.count ? page.end : 0} из ${info.total}`
-                    : `Строки · ${info.total}`}
-              <CaretDown size={12} />
+              {page.overflow
+                ? `Видно ${visible} из ${count} строк`
+                : limited
+                  ? `Строки ${count ? first + 1 : 0}–${count ? first + count : 0} из ${total}`
+                  : `Строки · ${total}`}
+              <CaretDown size={14} />
             </button>
           </Menu.Trigger>
           <Menu.Portal>
@@ -157,14 +170,9 @@ export default function SlideTableFrame(props: FrameProps) {
               onPointerDown={(event) => event.stopPropagation()}
             >
               <Menu.Label>Строки на слайде</Menu.Label>
-              {info.tooWide && (
-                <p>
-                  Расширьте блок или скройте часть столбцов в свойствах таблицы.
-                </p>
-              )}
               {page.overflow && (
                 <p>
-                  На слайде видно {page.visible} из {page.count} строк.
+                  На слайде видно {visible} из {count} строк.
                 </p>
               )}
               <Menu.Item
@@ -222,9 +230,9 @@ export default function SlideTableFrame(props: FrameProps) {
                   <input
                     aria-label="Число строк на слайде"
                     type="number"
-                    min={1}
-                    max={Math.max(1, info.total - first)}
-                    value={input}
+                    min={1 + captionRows}
+                    max={Math.max(1 + captionRows, total - first)}
+                    value={input ?? ""}
                     onKeyDown={(event) => {
                       if (event.key !== "Escape") event.stopPropagation();
                     }}
@@ -252,7 +260,7 @@ export default function SlideTableFrame(props: FrameProps) {
           </Menu.Portal>
         </Menu.Root>
       )}
-      {!editor && page?.overflow && (
+      {!editor && paged && (
         <div
           className="slide-table-page"
           style={{

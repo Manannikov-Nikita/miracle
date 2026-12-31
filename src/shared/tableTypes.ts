@@ -1,12 +1,13 @@
 import type { Cell, Column } from "./types.js";
 import type { BoardPadding } from "./board-padding.js";
 import type { TextStyleSpec } from "./text-style.js";
+import type { SortOrder, TableSortKey } from "./table-sort.js";
 
 export const tableFontSize = { min: 8, max: 48, default: 12 } as const;
 
 export const tableColumnWidths = {
   snapshot: { min: 80, max: 800 },
-  visual: { min: 60, max: 2000 },
+  visual: { min: 48, max: 2000 },
 } as const;
 
 export function normalizeTableColumnWidth(
@@ -113,7 +114,7 @@ export interface TableSpec {
   columns?: Record<string, TableColumnOptions>;
   order?: string[];
   filters?: TableFilter[];
-  sort?: { column: string; direction: "asc" | "desc" };
+  sort?: SortOrder<TableSortKey>;
   pivot?: {
     row: string;
     column: string;

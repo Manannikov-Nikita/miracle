@@ -33,7 +33,7 @@ export function NotebookCellCorner({
       : <Clock size={16} aria-hidden="true" />;
 
   return (
-    <div className="jupyter-cell-corner" title={title || undefined}>
+    <div className="jupyter-cell-corner" data-tooltip={title || undefined}>
       {status ? (
         <>
           <span className="sr-only" role="status">{status}</span>
@@ -53,7 +53,8 @@ export function NotebookCellCorner({
         <AgentWorkIndicator work={work} compact />
       ) : onFormat ? (
         <IconButton
-          label="Форматировать SQL в тройных кавычках (⌥⌘L / Ctrl+Alt+L)"
+          label="Форматировать SQL в тройных кавычках"
+          data-shortcut="Mod+Alt+L"
           onMouseDown={(event) => event.preventDefault()}
           onClick={onFormat}
         >

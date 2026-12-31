@@ -16,6 +16,25 @@
   background: var(--agent-surface);
   padding: 8px;
 }
+.agent-pending-interactions > .agent-shell-approval {
+  padding: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.agent-shell-approval .agent-approval-row,
+.agent-shell-approval .agent-command-preview {
+  color: var(--agent-text);
+}
+.agent-shell-approval .agent-command-preview {
+  margin: 8px 0;
+  padding: 8px 10px;
+  max-height: none;
+  background: var(--agent-bg);
+  font-family: var(--font-mono, monospace);
+}
+.agent-shell-approval .agent-approval-actions {
+  margin-top: 10px;
+}
 .agent-message.agent-question {
   border: 1px solid var(--agent-line);
   border-radius: 12px;

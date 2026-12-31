@@ -4,6 +4,8 @@ import type { AgentEntityWork } from "../../shared/agent-work";
 import type { RoleColors } from "../../shared/color-roles";
 import type { BoardArtifactEdit, BoardNodeData, ResultSet } from "../../shared/types";
 import type { ResizeSides, ResizeSize } from "./resize-snapping";
+import type { DisplayedTableColumn } from "./table-edge-resize";
+import type { TableDividerDrag } from "./table-column-resize";
 import type { SlideTablePage } from "./slide-table-layout";
 import type { ShapeTransformPatch } from "./ShapeTransformControls";
 import type { LayerMove } from "./board-layers";
@@ -37,14 +39,16 @@ export function cardPlacementTrigger(
   };
 }
 
+// Selection must not invalidate every editor and card menu on the canvas.
+export const BoardSelectionIds = createContext<ReadonlySet<string> | null>(null);
+
 // Keep the provider and all node renderers on the same context when a
 // component is replaced by Fast Refresh during a canvas edit.
 export const BoardActions = createContext<{
   boardId: string;
   editable: boolean;
   visible?: boolean;
-  multipleSelection?: boolean;
-  pendingNoteEdit?: RefObject<string | null>;
+  pendingTextEdit?: RefObject<string | null>;
   clearTableSelection?: RefObject<(() => void) | null>;
   presentation?: boolean;
   inspectPresentationCharts?: boolean;
@@ -89,8 +93,14 @@ export const BoardActions = createContext<{
     sides: ResizeSides,
     raw: ResizeParams,
     tableSize?: ResizeSize,
+    tableMinimumWidth?: number,
+    tableMinimumHeight?: number,
+    tableColumns?: readonly DisplayedTableColumn[],
   ) => void;
   resize: (id: string, raw: ResizeParams, moved: boolean, tableSize?: ResizeSize) => void;
+  startTableDivider?: (
+    id: string, columnId: string, width: number, columns: readonly DisplayedTableColumn[],
+  ) => TableDividerDrag | undefined;
   fitTableHeight?: (id: string, height: number) => void;
   splitTable?: (id: string, pages: SlideTablePage[]) => void;
   shapeTransformStart?: (id: string) => boolean;

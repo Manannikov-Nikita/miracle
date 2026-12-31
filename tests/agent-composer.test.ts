@@ -107,6 +107,8 @@ it("switches one button between steer and stop as the draft changes", async () =
     host.querySelector('button[aria-label="Направить агента"]'),
   ).not.toBeNull();
   const button = host.querySelector<HTMLButtonElement>(".agent-send")!;
+  expect(button.dataset.shortcut).toBe("Mod+Enter");
+  expect(button.dataset.tooltip).toBe("Уточнить задачу без остановки");
   expect(host.querySelectorAll(".agent-composer-submit button")).toHaveLength(1);
   expect(button.type).toBe("submit");
   await render(value, send, { draft: "" });
@@ -115,6 +117,8 @@ it("switches one button between steer and stop as the draft changes", async () =
   expect(host.querySelector(".agent-stop")).toBe(button);
   expect(button.type).toBe("button");
   expect(button.getAttribute("aria-label")).toBe("Остановить");
+  expect(button.dataset.shortcut).toBeUndefined();
+  expect(button.dataset.tooltip).toBe("Остановить задачу");
   await render(value, send, { draft: "Ещё одно уточнение" });
   expect(host.querySelector(".agent-send")).toBe(button);
   await act(async () => button.click());

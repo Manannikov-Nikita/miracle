@@ -1,9 +1,12 @@
 import { z } from "zod";
+import type { AgentTargetContext } from "../../shared/agents.js";
 import { problem } from "../project-store.js";
 import { toolAnnotations, toolInputSchema } from "./tool-schema.js";
 import {
   notebookEditingInstructions,
   notebookInstructions,
+  sqlAnalysisInstructions,
+  sqlEngine,
   sqlInstructions,
   markdownInstructions,
 } from "./prompt.js";
@@ -33,7 +36,7 @@ const callInput = z.strictObject({
 const discovery = {
   name: "search_tools",
   description:
-    "Find available Miracle actions by topic (English or Russian), or query 'all' for the catalog. Pass nextOffset as offset for more. Use an exact name with schema:true for its schema. Call the indicated gateway with {name,arguments}.",
+    "Find actions by topic (EN/RU) or 'all'. For schema:true use exact names separated by commas. Page with offset=nextOffset.",
   inputSchema: toolInputSchema(searchInput),
   annotations: toolAnnotations("read", false),
 };
@@ -42,27 +45,37 @@ const gateways = [
   {
     name: "read_tool",
     description:
-      "Run a read-only Miracle action by name. Discover names and arguments via search_tools.",
+      "Run a read-only action from search_tools.",
     inputSchema: toolInputSchema(callInput),
     annotations: toolAnnotations("read", true),
   },
   {
     name: "call_tool",
     description:
-      "Run a Miracle action that can change state. Discover names and arguments via search_tools. A mutationId is a fresh UUID per mutation, reused only on identical retries.",
+      "Run a state-changing action from search_tools. Pass a fresh UUID per change only if the action declares mutationId. Reuse it only on identical retries.",
     inputSchema: toolInputSchema(callInput),
     annotations: toolAnnotations("destructive", true),
   },
 ];
+
+const isAction = (tool: Entry) =>
+  tool.name !== "permission_prompt" && !gateways.some(g => g.name === tool.name);
+const canWrite = (tools: readonly Entry[]) =>
+  tools.some(t => isAction(t) && !t.annotations.readOnlyHint);
+
+function gatewayHint(writable: boolean) {
+  return "Find actions with search_tools({query, schema:true}). " +
+    "Use read_tool({name, arguments}) for reads" +
+    (writable ? ", call_tool({name, arguments}) for writes" : "") +
+    ". Pass an action name, never a gateway.";
+}
 
 // Provider clients cache tools/list. Keep it stable and independent of the last search,
 // including when a parent and two workers are making calls concurrently.
 export function exposedTools(available: readonly Entry[], claude: boolean) {
   const callback =
     claude && available.find((t) => t.name === "permission_prompt");
-  const actions = available.some(
-    (t) => t.name !== "permission_prompt" && !t.annotations.readOnlyHint,
-  )
+  const actions = canWrite(available)
     ? gateways
     : gateways.filter((t) => t.name !== "call_tool");
   const external = available.some((t) => t.annotations.openWorldHint);
@@ -84,7 +97,7 @@ export function resolveMcpCall(
   if (name !== "read_tool" && name !== "call_tool") return { name, input };
   const request = callInput.parse(input);
   const entry = available.find(
-    (t) => t.name === request.name && t.name !== "permission_prompt",
+    (t) => t.name === request.name && isAction(t),
   );
   if (!entry)
     throw problem(
@@ -92,12 +105,7 @@ export function resolveMcpCall(
       "Unknown or unavailable action. Use search_tools.",
       "TOOL_NOT_FOUND",
     );
-  if (
-    name === "call_tool" &&
-    !available.some(
-      (t) => t.name !== "permission_prompt" && !t.annotations.readOnlyHint,
-    )
-  )
+  if (name === "call_tool" && !canWrite(available))
     throw problem(
       403,
       "Read-only assignment. Use read_tool.",
@@ -120,7 +128,7 @@ const research = [
   "4. presentation — select only decision-critical findings. One evidence-backed takeaway per slide. Use copy_board_items to transfer verified charts without reconstructing the data. Show units, period, uncertainty and a concrete recommendation. Link the source board from a Markdown block. Add concise speaker notes. Verify every slide, then return clickable links to the artifacts.",
 ].join("\n");
 const parallelResearch =
-  "\nParallel work: call delegate_review on a saved result or notebook as soon as evidence exists, while you work on the next step. Collect via board_task_status. Split independent chart/table or slide groups with delegate_board_task once their nodes exist. Reconcile results before drawing conclusions. Never parallelize dependent kernel cells or make competing writes.";
+  "\nOptional independent analysis: use native read-only helpers when available. For a check restricted to one saved result, board or notebook use delegate_review. Keep dependent kernel cells sequential.";
 
 const groups = {
   board: [
@@ -163,6 +171,8 @@ const groups = {
     "board_spatial",
   ],
   chart: [
+    "inspect_board_charts",
+    "create_linked_charts",
     "render_widget",
     "inspect_board_view",
     "get_color_palette",
@@ -231,10 +241,12 @@ const groups = {
   ],
   ui: [
     "list_open_windows",
+    "arrange_windows",
     "focus_window",
     "open_object",
     "show_panel",
     "start_walkthrough",
+    "search_project",
     "get_object_link",
   ],
   project: [
@@ -253,6 +265,7 @@ const groups = {
   ],
   parallel: [
     "inspect_entity_work",
+    "list_worker_models",
     "delegate_notebook_task",
     "delegate_board_task",
     "delegate_review",
@@ -262,18 +275,39 @@ const groups = {
   markdown: ["render_widget", "get_color_palette", "read_project_file", "write_project_file", "get_object_link", "begin_entity_work", "end_entity_work"],
   palette: ["get_color_palette"],
 };
+// Match navigation against whole words, including Cyrillic. Leave bare document
+// types and in-document actions to their own analysis and editing topics.
+const workspaceTerms = [
+  /\b(?:ui|windows?(?! functions?)|tabs?|panes?|focus|panels?|terminal|chats?|agent profiles?)\b/u,
+  /(?:^| )(?:интерфейс|вкладк[а-я]*|окн[а-я]*|окон|фокус[а-я]*|панел[а-я]*|профил[а-я]* агент[а-я]*|терминал[а-я]*|чат(?:а|ов|ы|е)?)(?: |$)/u,
+  /^(?:help|справка|settings|настройки)$|(?:^| )(?:история запросов|query history)(?: |$)/u,
+  /(?:^| )(?:guided tour|walkthrough|walk me through|показ|покажи[а-я]* по шагам)(?: |$)/u,
+  /^(?:what(?: is| s)?(?: currently)? (?:open|visible|on (?:the )?screen)|что (?:сейчас )?(?:открыто|видно|на экране))$/u,
+  /\b(?:active|current|visible) documents?\b|(?:^| )(?:активн|текущ|видим)[а-я]* документ/u,
+  /^(?:split|side by side)$|split (?:screen|view)|(?:restore|workspace) layout|(?:раздел|разб)[а-я]* экран|раскладк[а-я]*/u,
+  /\b(?:open|show|reveal|close|switch to|go to|navigate to) (?:the |a |an )?(?:boards?|presentations?|slides?|(?:sql )?(?:files?|editors?)|(?:jupyter )?notebooks?|documents?|saved quer(?:y|ies)|settings|connections|sources|search|help)\b/u,
+  /(?:^| )(?:открой(?:те)?|открыть|покажи(?:те)?|показать|закрой(?:те)?|закрыть|переключ[а-я]*|перей[а-я]*) (?:мне |для меня )?(?:на |в |к )?(?:доск|презентаци|слайд|(?:sql )?(?:файл|редактор)|ноутбук|документ|сохран[а-яё]* запрос|настройк|подключени|источник|поиск|справк)/u,
+];
+function asksForWorkspace(parts: string[]) {
+  const words = parts.join(" ");
+  if (workspaceTerms.some(pattern => pattern.test(words))) return true;
+  // Distinguish placing documents together from placing shapes on one board.
+  if (!/(?:^| )(?:рядом|слева|справа|side by side|left|right|split|alongside)(?: |$)/u.test(words)) return false;
+  const document = /^(?:доск[а-я]*|презентаци[а-я]*|файл[а-я]*|редактор[а-я]*|ноутбук[а-я]*|документ[а-я]*|boards?|presentations?|files?|editors?|notebooks?|documents?|sql)$/u;
+  return parts.filter(word => document.test(word)).length >= 2 ||
+    parts.some((word, i) => document.test(word) && /^(?:two|две|два|2)$/u.test(parts[i - 1]));
+}
+
 const aliases: [RegExp, keyof typeof groups | "all" | "guides" | "jupyter" | "research"][] = [
   [/^(?:all|все|всё|все действия|все инструменты)$/u, "all"],
-  [/^(?:guides?|справка|справочники?|руководства?)$/u, "guides"],
+  [/^(?:guides?|справочники?|руководства?)$/u, "guides"],
   [/research|исслед|ресерч|end.to.end|workflow|анализ данных/u, "research"],
-  [
-    /\bui\b|window|\btabs?\b|focus|panel|walkthrough|terminal|\bchats?\b|agent profiles?|интерфейс|вкладк|окн|панел|профил[а-я]* агент|терминал|(?:^|\s)(?:окон|показ|чат(?:а|ов|ы|е)?)(?=\s|$)/u,
-    "ui",
-  ],
   [/тип и sql[- ]выражен|таблиц.*ячейк|ячейк.*таблиц|табличн[а-я]* ячейк|диапазон|заливк[а-я]* яче|форматир[а-я]* яче|порядок строк|перенос (строк|текста)|\b(cell range|cell styles?|row order|wrap text)\b/u, "table"],
   [/jupyter|notebook|kernel|ноутбук|юпитер|ядр|запуск яче|выполн[а-я]* яче|python.*ячейк|ячейк.*python/u, "jupyter"],
+  [/inspect_board_charts|create_linked_charts|(?:проверк|проверить|создать|добавить|связанн).*?(?:график|диаграм)|\blinked charts?\b/u, "chart"],
+  [sqlEngine, "sql"],
   [
-    /\bsql\b|query|queries|schema|запрос|схем|соединен|источник|duckdb|\beda\b/u,
+    /\bsql\b|query|queries|schema|запрос|схем|соединен|источник|\beda\b/u,
     "sql",
   ],
   [/\bimage|изображ|картин/u, "image"],
@@ -308,9 +342,10 @@ export function searchTools(
   available: readonly Entry[],
   input: unknown,
   worker = false,
+  targets: AgentTargetContext = {},
 ) {
   const { query, schema, offset = 0 } = searchInput.parse(input);
-  const tools = available.filter((t) => t.name !== "permission_prompt");
+  const tools = available.filter(isAction);
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const text = query.toLowerCase().replace(/^(?:select|all):\s*/, "");
   const exact = byName.get(text);
@@ -328,22 +363,30 @@ export function searchTools(
       optional: [...keys].filter(key => !required.includes(key)),
     };
   };
-  if (exact)
-    return {
-      ...describe(exact),
-      description: exact.description,
-      ...(schema && {
-        inputSchema: exact.inputSchema,
-        annotations: exact.annotations,
-      }),
-    };
-  const parts = text.split(/[,\s]+/).filter(Boolean);
+  const details = (t: Entry) => ({
+    ...describe(t),
+    description: t.description,
+    ...(schema && { inputSchema: t.inputSchema, annotations: t.annotations }),
+  });
+  if (exact) return details(exact);
+  const parts = text.match(/[\p{L}\p{N}_]+/gu) ?? [];
+  const names = parts.filter(p => byName.has(p) || /^[a-z]+(?:_[a-z0-9]+)+$/u.test(p));
+  const gateway = gateways.some(g => names.includes(g.name) &&
+    (g.name !== "call_tool" || canWrite(tools))) ||
+    /^(?:how (?:to|do i) (?:use|call|invoke) (?:a )?tools?|как (?:вызвать|использовать) инструменты?)[?.!]?$/u.test(text);
+  const help = gateway && !offset ? { hint: gatewayHint(canWrite(tools)) } : {};
   // An absent exact action (e.g. delegate_review in economical mode)
   // must not return unrelated actions from a matching topic.
-  const named = parts.length > 0 && parts.every(p => byName.has(p) || /^[a-z]+(?:_[a-z0-9]+)+$/u.test(p));
-  const topic = !named
+  const named = gateway || (names.length > 0 && names.length === parts.length);
+  let topic = !named
     ? aliases.find(([pattern]) => pattern.test(text))?.[1]
     : undefined;
+  if (!named && topic !== "research" && asksForWorkspace(parts))
+    topic = "ui";
+  // A scoped metadata lookup can include the word "research" without
+  // needing the full cross-document research workflow.
+  if (topic === "research" && sqlEngine.test(text) && /schema|columns?|схем|столбц|колонк/u.test(text))
+    topic = "sql";
   const helpers = byName.has("board_task_status");
   if (topic === "research" && !worker)
     return { workflow: helpers ? research + parallelResearch : research };
@@ -352,7 +395,7 @@ export function searchTools(
   else if (topic === "guides") matches = tools.filter(t => t.name.endsWith("_guide"));
   else if (topic === "jupyter")
     matches = tools.filter(t => t.name.startsWith("jupyter_") || t.name === "delegate_notebook_task");
-  else if (named) matches = parts.flatMap(name => byName.get(name) ?? []);
+  else if (named) matches = names.flatMap(name => byName.get(name) ?? []);
   else if (topic && topic !== "research")
     matches = groups[topic].flatMap(name => byName.get(name) ?? []);
   else {
@@ -360,53 +403,77 @@ export function searchTools(
       (t.name + " " + t.description.toLowerCase()).includes(p),
     ));
   }
+  // Only scoped actions consume offsets. Gateway help and unavailable names
+  // never take the place of a requested schema.
+  if (schema && named && (gateway || matches.length === names.length)) {
+    // Keep a large schema intact, but never combine several large schemas in one page.
+    const items = [];
+    let bytes = Buffer.byteLength(JSON.stringify({ ...help, items: [], nextOffset: matches.length }));
+    for (const action of matches.slice(offset, offset + 8)) {
+      const item = details(action);
+      bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
+      if (items.length && bytes > 12 * 1024) break;
+      items.push(item);
+    }
+    const nextOffset = offset + items.length;
+    return { ...help, items, ...(nextOffset < matches.length && { nextOffset }) };
+  }
   if (
     schema &&
-    (!matches.length || worker || (parts.length === 1 && text.includes("_")))
+    (!matches.length || worker || named || text.includes(",") ||
+      (parts.length === 1 && text.includes("_")))
   )
     throw problem(
       400,
-      "For schema:true supply one exact action name available in this scope.",
+      "Use only exact action names available in this scope.",
     );
   const items = matches.slice(offset, offset + 20).map(describe);
+  // The turn prompt already includes instructions for its attached documents.
+  const sql = targets.editorDocumentId ? undefined : sqlInstructions;
+  const notebook = targets.jupyterNotebook || targets.jupyterNotebooks?.length
+    ? ""
+    : (helpers ? notebookInstructions : notebookEditingInstructions) + " ";
   const guidance =
     !worker && !offset && topic
       ? (
           {
-            sql: sqlInstructions,
-            editor: sqlInstructions,
-            board: helpers ? boardDiscovery : boardDiscoveryBase,
+            sql: sql && sqlEngine.test(text) ? sqlAnalysisInstructions(text) : sql,
+            editor: sql,
+            board: targets.boardId
+              ? "board_patch merges data shallowly. Search table for cell formatting or chart for chart specs."
+              : helpers ? boardDiscovery : boardDiscoveryBase,
             presentation: "Read presentation_guide sections as needed: templates for presentation_template, layouts for editable slides, positioning for geometry, text for styled headings. List slides with read_board_scene({id}), then read each slideId separately. Use slideId on every slide node and edge. Verify saved bounds.",
             text: "Read presentation_guide with section text, sticky, shapes or typography, also for boards. Use get_text_styles for named presets and get_color_palette for colors. Read existing fields before board_patch; replace nested objects and textRuns in full. Ranges use UTF-16 offsets, end excluded.",
             layout: "Read presentation_guide section positioning. Use read_board_scene for painted bounds in document pixels (+x right, +y down); request includeContents:true with nodeIds before group/frame edits. board_spatial place uses painted top-left, move uses dx/dy. Check overlap and slide limits at the saved revision.",
-            jupyter: (helpers ? notebookInstructions : notebookEditingInstructions) +
-              " To browse a remote directory use jupyter_list_files and advance offset by entries.length until total. Project file actions only accept local project paths.",
-            ui: "When window tools are available use list_open_windows on the initiating page. The optional column identifies one of up to four groups. Check visible and focused separately. Use the exact windowId with focus_window for an existing tab, including a chat or terminal. Use open_object for a closed document or show_panel to reveal a panel such as agents, without changing settings. Only navigate on request. Pass the steer messageId when provided.",
+            jupyter: notebook +
+              "To browse a remote directory use jupyter_list_files and advance offset by entries.length until total. Project file actions only accept local project paths.",
+            ui: "Navigate only on request. Get windowIds on the initiating page via list_open_windows or closed targets via search_project. Tile in one arrange_windows({windows:[{column:1,windowId:a},{column:2,windowId:b}]}) with optional row, line or focus. Also supports move, resize, close and restore. Verify directly from the returned windows (gridColumn, row, visible, focused, selectedLine for SQL) and confirmed targets. Use focus_window for one tab, open_object for a document, show_panel for panels or start_walkthrough for guided steps. Pass the steer messageId when provided.",
             project: "Browse a project directory with list_project_files. Follow nextOffset for listings and text. Save complete text with write_project_file using the latest revision as baseRevision or null for a new file. Use dedicated actions for managed documents. For remote paths search jupyter.",
             guides: "Omit section for each guide's index. Request a section by name. When json is returned, concatenate pages using nextOffset as offset until null, then parse the result.",
             markdown: markdownInstructions,
             chart:
-              "Use get_color_palette for named colors and chart palettes. Read chart_guide controls for axes, formatting and series. See research for composed, percent stack and sparkline KPI examples. Check custom render status separately.",
+              "On boards use inspect_board_charts({id,sourceId?}) then create_linked_charts for one checked batch. Verify saved native charts with inspect_board_charts({id,chartIds}). Use get_color_palette for named colors. Read chart_guide controls for axes, formatting and series. See research for composed, percent stack and sparkline KPI examples. Check custom render status separately.",
             palette:
               paletteGuidance + " Series use chart palette HEX values.",
             table:
               "Get stable IDs via preview_board_table. Read table_guide section formatting for board_table_format (ranges, wrapping and row order), edit for board_table_patch (values, formulas, columns). Verify values and format:'styles' at the saved revision.",
             parallel: helpers
-              ? "Launch up to two independent assignments before waiting. Use delegate_review for read-only checks. Board and notebook helpers share your reservations and edit assigned IDs unless proposalOnly:true. Assign disjoint IDs. Use inspect_entity_work to identify other chats. Collect board_task_status with waitMs:10000 until all settle, then verify work even on failure. For chat tabs search ui."
+              ? "Native helpers are for reading only. For parallel changes, managed helpers share reservations and edit assigned disjoint IDs unless proposalOnly:true. Limit: two concurrent jobs per project. For a scoped check use delegate_review. Finish your own work and end your response. Miracle resumes you with results automatically. Do not poll. Verify saved changes even on failure. For chat tabs search ui."
               : "Helpers are unavailable in this mode. Use inspect_entity_work to identify other chats. For chat tabs search ui.",
           } as Partial<Record<string, string>>
         )[topic]
       : undefined;
   return {
+    ...help,
     ...(items.length && guidance ? { guidance } : {}),
     ...(schema && {
-      hint: "Use schema:true with one exact action name for its schema.",
+      hint: "Use schema:true with exact action names separated by commas.",
     }),
     items,
     ...(offset + items.length < matches.length && {
       nextOffset: offset + items.length,
     }),
-    ...(!matches.length && {
+    ...(!matches.length && !gateway && {
       hint: worker
         ? "Search an assigned action by name."
         : "Try a topic or an exact action name. Use research for a multi-step study.",

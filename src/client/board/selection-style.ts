@@ -49,7 +49,10 @@ export function hasSelectionStyle({ data, slideId }: BoardNode) {
 
 function commonTextStyle(data: BoardNodeData, base: TextValues): TextValues {
   if (!data.textRuns?.length) return base;
-  const styles = data.textRuns.map((run) => ({ ...base, ...run }));
+  const styles = data.textRuns.map(({ lineHeight, ...run }) => ({
+    ...base, ...run,
+    lineHeight: lineHeight === "auto" ? undefined : lineHeight ?? base.lineHeight,
+  }));
   const covered = data.textRuns.reduce((length, run) => length + run.end - run.start, 0);
   return commonValues<TextValues>(covered === data.text?.length ? styles : [base, ...styles]);
 }
@@ -96,7 +99,7 @@ export function selectionText(
   return commonTextStyle(data, base);
 }
 
-export function noteInk(value: string | undefined, colors: RoleColors, fallback = "#382f16") {
+export function noteInk(value: string | undefined, colors: RoleColors, fallback = "#211d1a") {
   const fill = value && resolveRoleColor(value, colors);
   return fill && /^#[\da-f]{6}$/i.test(fill) ? chartSurfaceColors(fill).text : fallback;
 }
@@ -165,13 +168,14 @@ export function applySelectionStyle(node: BoardNode, edit: SelectionStyle, ink: 
         return { ...node, data: { ...data, textStyle: { ...data.textStyle, ...patch } } };
       }
       if (data.kind === "note" && data.text && !patch.textAlign && !patch.verticalAlign) {
+        if ("lineHeight" in patch) return { ...node, data: { ...data, ...formatTextBlock(data, patch) } };
         const textRuns = applyTextRunStyle(data.text, data.textRuns, 0, data.text.length, patch);
         return { ...node, data: { ...data, textRuns } };
       }
       if (data.kind !== "text" && !shape) return node;
       const next = { ...data, ...(shape ? formatShapeText(data, patch) : formatTextBlock(data, patch)) };
       const updated = { ...node, data: next };
-      return patch.fontFamily || patch.fontSize || patch.bold !== undefined || patch.italic !== undefined
+      return patch.fontFamily || patch.fontSize || "lineHeight" in patch || patch.bold !== undefined || patch.italic !== undefined
         ? fitTextBlock(updated)
         : updated;
     }

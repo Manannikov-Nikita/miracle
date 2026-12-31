@@ -116,6 +116,72 @@ describe("shape transform controls", () => {
     );
   }
 
+  it.each([false, true])("turns the cursor and keeps the signed angle upright only while dragging (text=%s)", async (text) => {
+    await render(0, 0.6, text);
+    const handle = host.querySelector<HTMLButtonElement>('[aria-label^="Повернуть"]')!;
+    const badge = () => host.querySelector<HTMLElement>(".shape-rotation-angle");
+    expect(badge()).toBeNull();
+    expect(handle.style.cursor).toContain("data:image/svg+xml");
+    await pointer(handle, "pointerdown", 200, 80);
+    expect(badge()?.textContent).toBe("0°");
+    await pointer(window, "pointermove", 150, 100);
+    expect(current.rotation).toBe(315);
+    expect(decodeURIComponent(handle.style.cursor)).toContain("rotate(-45 12 12)");
+    expect(badge()?.textContent).toBe("-45°");
+    expect(badge()?.style.transform).toContain("rotate(-315deg)");
+    expect(badge()?.closest("[data-rotating]")).toBeTruthy();
+    await pointer(window, "pointermove", 250, 100);
+    expect(badge()?.textContent).toBe("45°");
+    await pointer(window, "pointerup", 250, 100);
+    expect(badge()).toBeNull();
+    expect(host.querySelector("[data-rotating]")).toBeNull();
+  });
+
+  it.each([false, true])("suppresses the corner tooltip and releases the snap on continued movement (text=%s)", async (text) => {
+    await render(0, 1, text);
+    const handle = host.querySelector<HTMLButtonElement>('[aria-label^="Повернуть"]')!;
+    expect(handle.getAttribute("data-tooltip")).toBe("");
+    expect(handle.title).toBe("");
+    await pointer(handle, "pointerdown", 200, 80);
+    await pointer(window, "pointermove", 248, 100);
+    expect(current.rotation).toBe(45);
+    expect(host.querySelector(".shape-rotation-angle")?.textContent).toBe("45°");
+    await pointer(window, "pointermove", 258, 100);
+    expect(current.rotation).toBeCloseTo(49.2364, 3);
+    await pointer(window, "pointermove", 198, 80);
+    expect(current.rotation).toBe(0);
+    await pointer(window, "pointerup", 198, 80);
+  });
+
+  it.each([false, true])("rotates from every corner with one keyboard stop (text=%s)", async (text) => {
+    await render(0, 1, text);
+    const handles = host.querySelectorAll<HTMLButtonElement>(
+      text ? ".text-rotation-handle" : ".shape-rotation-handle",
+    );
+    expect(handles).toHaveLength(4);
+    expect([...handles].filter((handle) => handle.tabIndex === 0)).toHaveLength(1);
+    for (const [corner, x, y, offset] of [
+      ["top-left", 90, 90, 90],
+      ["top-right", 310, 90, 180],
+      ["bottom-right", 310, 210, -90],
+      ["bottom-left", 90, 210, 0],
+    ] as const) {
+      const handle = host.querySelector<HTMLButtonElement>(`[data-corner="${corner}"]`)!;
+      expect(handle.getAttribute("data-tooltip")).toBe("");
+      expect(decodeURIComponent(handle.style.cursor)).toContain(`rotate(${offset} 12 12)`);
+      await pointer(handle, "pointerdown", x, y);
+      await pointer(window, "pointermove", x, y);
+      expect(current.rotation).toBe(0);
+      // Rotate the pointer 90 degrees about the same center, from any quadrant.
+      await pointer(window, "pointermove", 200 - (y - 150), 150 + (x - 200));
+      expect(current.rotation).toBe(90);
+      expect(decodeURIComponent(handle.style.cursor)).toContain(`rotate(${90 + offset} 12 12)`);
+      expect(host.querySelectorAll(".shape-rotation-angle")).toHaveLength(1);
+      await pointer(window, "pointerup", 200 - (y - 150), 150 + (x - 200));
+      await key(handles[0], "keydown", "Home");
+    }
+  });
+
   it("uses the lower left text control as the starting angle and allows keyboard reset", async () => {
     await render(0, 2, true);
     const handle = host.querySelector<HTMLButtonElement>('[aria-label="Повернуть текст"]')!;
@@ -175,6 +241,7 @@ describe("shape transform controls", () => {
       await pointer(window, "pointermove", 200, 220);
       expect(changes).toHaveLength(count);
       expect(endings).toEqual([true]);
+      expect(host.querySelector("[data-rotating], .shape-rotation-angle")).toBeNull();
     },
   );
 
@@ -200,6 +267,7 @@ describe("shape transform controls", () => {
     )!;
     expect(right).not.toBeNull();
     await pointer(right, "pointerdown", 200, 250);
+    expect(host.querySelector("[data-rotating], .shape-rotation-angle")).toBeNull();
     await pointer(window, "pointermove", 200, 330);
     expect(current.rectangle.x).toBeCloseTo(-10);
     expect(current.rectangle.y).toBeCloseTo(40);

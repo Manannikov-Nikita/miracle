@@ -1,6 +1,7 @@
 import { tableToMarkdown } from "../../shared/markdown-table";
 import {
   VISUAL_TABLE_LIMITS,
+  visualTableCaption,
   type VisualTableResult,
   type VisualTableSpec,
 } from "../../shared/visual-table";
@@ -41,7 +42,7 @@ export async function visualTableMarkdown(
     }
   }
   return tableToMarkdown(
-    visibleColumns.map((column) => column.name),
+    visibleColumns.map((column) => visualTableCaption(table, column)),
     rows,
   );
 }

@@ -429,6 +429,15 @@ export function useCanvasTabs(
   }
   return {
     layout: scope.layout,
+    placeTabs(placements: {id: string; slot: CanvasSlot}[]) {
+      let next = scope.layout;
+      for (const {id, slot} of placements) {
+        const doc = next.tabs.find(tab => tab.id === id);
+        if (!doc) throw new Error("Вкладка доски уже закрыта.");
+        next = putCanvasTab(next, doc, doc.kind, slot);
+      }
+      persist(next);
+    },
     documentBodies,
     create,
     createDialog,

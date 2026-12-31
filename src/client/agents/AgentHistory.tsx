@@ -40,12 +40,13 @@ export default function AgentHistory({
             <Dialog.Close
               className="agent-icon-button"
               aria-label="Закрыть историю"
+              data-shortcut="Escape"
             >
               <X size={18} />
             </Dialog.Close>
           </div>
           <div className="agent-history-search search-field">
-            <MagnifyingGlass size={17} />
+            <MagnifyingGlass size={17} data-tooltip="Найти чат" aria-hidden />
             <input
               aria-label="Найти чат"
               placeholder="Найти чат…"

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
 import {
   mkdtempSync,
   mkdirSync,
@@ -53,6 +54,84 @@ afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
+const finishOnboarding = (app: Awaited<ReturnType<typeof open>>, headers: Record<string, string>) =>
+  app.inject({ method: "POST", url: "/api/onboarding/finish", headers });
+
+it("keeps onboarding pending across restarts and creates one empty board even for concurrent finishes", async () => {
+  const dataDir = dir();
+  const first = await open(dataDir);
+  expect((await session(first)).body.onboardingPending).toBe(true);
+  await first.close();
+  const app = await open(dataDir);
+  const { body, headers } = await session(app);
+  expect(body.onboardingPending).toBe(true);
+  expect((await finishOnboarding(app, { host: headers.host })).statusCode).toBe(401);
+  expect((await finishOnboarding(app, { host: headers.host, cookie: headers.cookie })).statusCode).toBe(403);
+  expect((await app.inject({ url: "/api/boards", headers })).json()).toEqual([]);
+  const [a, b] = await Promise.all([finishOnboarding(app, headers), finishOnboarding(app, headers)]);
+  expect(a.statusCode, a.body).toBe(200);
+  expect(b.statusCode, b.body).toBe(200);
+  const { id } = a.json().board;
+  expect(a.json()).toEqual({ board: { id, name: "Новая доска" } });
+  expect(b.json()).toEqual(a.json());
+  expect((await app.inject({ url: "/api/boards", headers })).json()).toEqual([
+    expect.objectContaining({ id, kind: "board" }),
+  ]);
+  const board = (await app.inject({ url: `/api/boards/${id}`, headers })).json();
+  expect(board.document).toMatchObject({ nodes: [], edges: [] });
+  await app.close();
+  const reopened = await open(dataDir);
+  const next = await session(reopened);
+  expect(next.body.onboardingPending).toBe(false);
+  expect((await finishOnboarding(reopened, next.headers)).json()).toEqual(a.json());
+  const removal = await reopened.inject({
+    method: "DELETE", url: `/api/boards/${id}`, headers: next.headers,
+    payload: { baseRevision: board.revision, mutationId: randomUUID() },
+  });
+  expect(removal.statusCode, removal.body).toBe(200);
+  expect((await finishOnboarding(reopened, next.headers)).json()).toEqual({ board: null });
+});
+
+it("reuses a board added during onboarding without updating it or selecting a presentation", async () => {
+  const app = await open();
+  const { headers } = await session(app);
+  const create = (kind: string, name: string) => app.inject({
+    method: "POST", url: "/api/boards", headers, payload: { kind, name },
+  });
+  const board = (await create("board", "Мой план")).json();
+  expect((await create("presentation", "Отчёт")).statusCode).toBe(201);
+  const previous = await session(app);
+  expect((await finishOnboarding(app, headers)).json()).toEqual({
+    board: { id: board.id, name: "Мой план" },
+  });
+  expect((await session(app)).body).toMatchObject({
+    onboardingPending: false, eventCursor: previous.body.eventCursor,
+  });
+});
+
+it("does not start onboarding or create boards in a legacy workspace without a pending flag", async () => {
+  const dataDir = dir();
+  const original = await open(dataDir);
+  original.miracle.db.query("DELETE FROM app_settings WHERE key='onboarding-pending'");
+  await original.close();
+  const app = await open(dataDir);
+  const { body, headers } = await session(app);
+  expect(body.onboardingPending).toBe(false);
+  expect((await finishOnboarding(app, headers)).json()).toEqual({ board: null });
+  expect((await app.inject({ url: "/api/boards", headers })).json()).toEqual([]);
+});
+
+it("keeps onboarding available when saving the board fails", async () => {
+  const app = await open();
+  const { headers } = await session(app);
+  app.miracle.db.sqlite.exec(`CREATE TEMP TRIGGER fail_board BEFORE INSERT ON boards
+    BEGIN SELECT RAISE(ABORT, 'save failed'); END`);
+  expect((await finishOnboarding(app, headers)).statusCode).toBe(500);
+  expect((await session(app)).body.onboardingPending).toBe(true);
+  app.miracle.db.sqlite.exec("DROP TRIGGER fail_board");
+  expect((await finishOnboarding(app, headers)).json().board.name).toBe("Новая доска");
+});
+
 it("opens directly, persists workspace and JSON content across restart, and rejects stale revisions", async () => {
   const dataDir = dir();
   let app = await open(dataDir);

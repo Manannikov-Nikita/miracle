@@ -10,6 +10,19 @@ const corners: ResizeSides[] = [
   { right: true, bottom: true },
 ];
 describe("proportional corner resize", () => {
+  it("balances opposing pointer movement without jumping between shrink and growth", () => {
+    const scale = (height: number) => preserveResizeAspect(
+      { ...start, width: 750, height },
+      start,
+      corners[0],
+      { width: 40, height: 40 },
+      "movement",
+    );
+    expect(scale(300)).toEqual(start);
+    expect(scale(299).height).toBeCloseTo(399);
+    expect(scale(301).height).toBeCloseTo(401);
+  });
+
   it("keeps small shape proportions with their own resize minimum", () => {
     const shape = { x: 20, y: 30, width: 120, height: 80 };
     expect(

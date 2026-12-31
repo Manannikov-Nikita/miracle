@@ -541,7 +541,7 @@ const conflict = () =>
   );
 const binaryControls = /[\u0000-\u0008\u000b\u000e-\u001f\u007f]/;
 
-function readProjectBytes(context: FileContext, path: string, image = false) {
+function readProjectBytes(context: FileContext, path: string, image = false, singleLink = false) {
   const maxBytes = image ? BOARD_IMAGE_MAX_BYTES : MAX_PROJECT_FILE_BYTES;
   const overLimit = image
     ? () => problem(413, "Изображение больше 5 МиБ.", "INVALID_BOARD_IMAGE")
@@ -557,10 +557,10 @@ function readProjectBytes(context: FileContext, path: string, image = false) {
     const current = inspectExplorerEntry(context, path, false).info;
     if (!info.isFile() || !sameEntry(fstatSync(fd, { bigint: true }), current))
       throw conflict();
-    if (image && info.nlink !== 1)
+    if ((image || singleLink) && info.nlink !== 1)
       throw problem(
         403,
-        "Выберите обычный файл изображения.",
+        image ? "Выберите обычный файл изображения." : "Для команды нужен файл без жёстких ссылок.",
         "INVALID_FILE_PATH",
       );
     if (info.size > maxBytes) throw overLimit();
@@ -602,8 +602,8 @@ export function readProjectImageBytes(context: FileContext, path: string) {
   }
 }
 
-function readText(context: FileContext, path: string) {
-  const { absolute, info, bytes } = readProjectBytes(context, path);
+function readText(context: FileContext, path: string, singleLink = false) {
+  const { absolute, info, bytes } = readProjectBytes(context, path, false, singleLink);
   let content: string;
   try {
     // Preserve an optional UTF-8 BOM so an unchanged save is byte-for-byte stable.
@@ -641,9 +641,10 @@ export function readProjectFile(
   context: FileContext,
   path: string,
   bind?: BindFileEditor,
+  singleLink = false,
 ): ProjectTextFile {
   try {
-    const { document, identity } = readText(context, path);
+    const { document, identity } = readText(context, path, singleLink);
     return bind ? bind(document, identity) : document;
   } catch (error) {
     fileError(error);

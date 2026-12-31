@@ -2,14 +2,16 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TextStyleRun, TextStyleSpec } from "../../shared/types";
 import { textSegments } from "../../shared/text-runs";
 import { useBoardFont } from "../font-preferences";
-import { maxNoteFont, observeNoteFit } from "./sticky-note-fit";
+import { maxNoteFont, notePadding, noteSide, observeNoteFit } from "./sticky-note-fit";
 import { renderTextSegments, textLineLayout } from "./text-block-layout";
 import { fontStack } from "./text-fonts";
+import { formattedListText } from "./text-list";
 import TextBlockContent, { type TextEdit, type TextFormatTarget } from "./TextBlockContent";
 
 /** Fit unstyled text to the note while preserving explicit sizes on styled runs. */
 export default function StickyNoteEditor({
   value,
+  size,
   block,
   textStyle,
   textRuns,
@@ -21,6 +23,7 @@ export default function StickyNoteEditor({
   measureOnMount = true,
 }: {
   value: string;
+  size?: { width: number; height: number };
   block?: TextFormatTarget;
   textStyle?: TextStyleSpec;
   textRuns?: TextStyleRun[];
@@ -37,11 +40,21 @@ export default function StickyNoteEditor({
   const defaultFont = useBoardFont("text");
   const {
     fontFamily = defaultFont, fontSize: limit = maxNoteFont, bold, italic, underline,
-    textAlign = "center", verticalAlign = "middle", textColor,
+    textAlign = "center", verticalAlign = "middle", textColor, lineHeight,
   } = textStyle ?? {};
   const [fontSize, setFontSize] = useState(limit);
   const [overflow, setOverflow] = useState(false);
-  const runs = useMemo(() => textSegments(value, textRuns), [value, textRuns]);
+  const runs = useMemo(() => {
+    const formatted = formattedListText(value, textRuns);
+    return textSegments(formatted.text, formatted.textRuns);
+  }, [value, textRuns]);
+  // Fit auto text in a fixed coordinate system. Resizing a corner then only
+  // scales the rendered lines, avoiding reflow from integer font rounding.
+  const sized = runs.some(run => run.fontSize !== undefined);
+  const side = size ? Math.min(size.width, size.height) : noteSide;
+  const autoScale = !!size && side > 0 && textStyle?.fontSize === undefined && !sized;
+  const scale = autoScale ? side / noteSide : 1;
+  const padding = autoScale ? notePadding : Math.min(notePadding, Math.floor(side / 10));
 
   useLayoutEffect(() => {
     const container = host.current;
@@ -49,32 +62,42 @@ export default function StickyNoteEditor({
     if (!measureText || !container || !mirror) return;
     // Plain text needs only a font-size change per probe. For mixed sizes
     // match the editor's line boxes, including breaks after a styled run.
-    const sized = runs.some(run => run.fontSize !== undefined);
     if (!sized) {
-      renderTextSegments(mirror, { runs, fontSize: limit, trailingSize: undefined }, false);
+      renderTextSegments(mirror, { ...textLineLayout(runs, limit, { fontFamily, lineHeight }), trailingSize: undefined }, false);
       if (!value || value.endsWith("\n")) mirror.append(mirror.ownerDocument.createElement("br"));
     }
     return observeNoteFit(container, mirror, (next) => {
       setFontSize(next.fontSize);
       setOverflow(next.overflow);
-    }, limit, sized ? size => {
-      const layout = textLineLayout(runs, size);
-      mirror.style.fontSize = layout.fontSize + "px";
-      renderTextSegments(mirror, layout, false);
-    } : undefined);
-  }, [value, runs, fontFamily, bold, italic, textAlign, limit, measureText]);
+    }, {
+      limit, padding, autoScale,
+      setSize: sized ? size => {
+        const layout = textLineLayout(runs, size, { fontFamily, lineHeight });
+        mirror.style.fontSize = layout.fontSize + "px";
+        renderTextSegments(mirror, layout, false);
+      } : undefined,
+    });
+  }, [value, runs, fontFamily, bold, italic, textAlign, lineHeight, limit, measureText, sized, padding, autoScale]);
 
   return (
     <div className="board-sticky-editor" ref={host}
-      style={{ alignItems: verticalAlign === "top" ? "flex-start" : verticalAlign === "bottom" ? "flex-end" : "center" }}
+      style={{
+        padding,
+        ...(size && scale !== 1 && {
+          width: size.width / scale, height: size.height / scale, transform: `scale(${scale})`,
+        }),
+        alignItems: verticalAlign === "top" ? "flex-start" : verticalAlign === "bottom" ? "flex-end" : "center",
+      }}
     >
       {measureText && (
         <div
           className="board-note-measure"
           ref={measure}
           style={{
+            insetInline: padding,
             fontFamily: fontStack(fontFamily), fontWeight: bold ? 700 : 400,
             fontStyle: italic ? "italic" : "normal", textAlign,
+            lineHeight: runs.some(run => run.lineHeight) ? 1 : lineHeight,
           }}
           aria-hidden="true"
         />
@@ -87,7 +110,7 @@ export default function StickyNoteEditor({
           textRuns={textRuns}
           textStyle={{
             fontFamily, fontSize: Math.min(fontSize, limit), bold, italic, underline,
-            textAlign, verticalAlign, textColor: textColor ?? block?.ink ?? "#382f16",
+            textAlign, verticalAlign, lineHeight, textColor: textColor ?? block?.ink ?? "#211d1a",
           }}
           editable={!readOnly}
           active={active}

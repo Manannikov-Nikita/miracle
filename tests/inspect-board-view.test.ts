@@ -157,6 +157,87 @@ it("reports text geometry and only visible axis labels, with the wire limits", (
   ]);
 });
 
+function inspectLabels(labels: string, rect = "100,100,200,100") {
+  document.body.innerHTML = canvas(
+    node(
+      "chart",
+      '<div class="board-chart bk-chart"><div class="bk-plot">' +
+        `<svg role="img" data-rect="${rect}">${labels}</svg></div></div>`,
+      rect,
+    ),
+  );
+  const [result] = inspectBoardView("one", ["chart"], [board]);
+  return agentNodeObservation.parse(result);
+}
+
+it("counts distinct overlapping and truncated chart labels without exposing values or titles", () => {
+  const result = inspectLabels(`
+    <text class="bk-axis-name" data-rect="102,100,30,12">Месяц</text>
+    <text class="bk-value" data-rect="102,100,30,12">secret</text>
+    <text class="bk-value" data-rect="115,105,30,12">secret</text>
+    <text class="bk-value" data-rect="127,110,30,12">secret</text>
+    <text class="bk-inside bk-stack-value" data-rect="150,140,35,12">42 ш…<title>42 шт.</title></text>
+    <text class="bk-stack-total" data-rect="185,140,35,12">secret<title>secret…</title></text>
+    <text class="bk-value" data-rect="275,150,40,12">secret</text>
+    <text class="bk-value" data-rect="330,150,40,12">outside</text>
+    <text class="bk-inside" style="opacity:0">hidden</text>
+    <g style="display:none"><text class="bk-value">hidden</text></g>
+  `);
+  expect(result).toHaveProperty("chart", {
+    axisNames: ["Месяц"],
+    labelsChecked: 6,
+    overlappingLabels: 3,
+    truncatedLabels: 2,
+  });
+  expect(JSON.stringify(result)).not.toMatch(/secret|42|hidden|outside/);
+});
+
+it("excludes unseen labels and distinguishes panning from chart clipping", () => {
+  expect(
+    inspectLabels(
+      '<text class="matrix-value" data-rect="30,110,40,10">a</text>' +
+        '<text class="matrix-value" data-rect="30,110,15,10">b</text>',
+      "20,100,200,100",
+    ),
+  ).toMatchObject({
+    partlyOutside: true,
+    chart: { labelsChecked: 1, overlappingLabels: 0, truncatedLabels: 0 },
+  });
+  expect(
+    inspectLabels('<text class="bk-value" style="visibility:hidden">a</text>'),
+  ).toHaveProperty("chart", { axisNames: [] });
+});
+
+it("uses the SVG of each visible sparkline for clipping", () => {
+  const result = inspectLabels(`
+    <text class="trend-value" data-rect="102,105,30,12">one</text>
+    </svg><svg role="img" data-rect="100,150,80,40">
+    <text class="trend-value" data-rect="160,162,30,12">two</text>
+  `);
+  expect(result).toHaveProperty("chart", {
+    axisNames: [],
+    labelsChecked: 2,
+    overlappingLabels: 0,
+    truncatedLabels: 1,
+  });
+});
+
+it("bounds geometry reads on dense charts and indicates sampled counts", () => {
+  const result = inspectLabels(
+    '<text class="bk-value" data-rect="140,120,20,10">one</text>'.repeat(500),
+  );
+  expect(result).toHaveProperty("chart", {
+    axisNames: [],
+    labelsChecked: 160,
+    overlappingLabels: 160,
+    truncatedLabels: 0,
+    labelsSampled: true,
+  });
+  expect(
+    vi.mocked(Element.prototype.getBoundingClientRect).mock.calls.length,
+  ).toBeLessThan(170);
+});
+
 it("measures sticky text against the scrollable note even when the inner text grows", () => {
   document.body.innerHTML = canvas(
     node(

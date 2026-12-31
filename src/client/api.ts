@@ -1,4 +1,5 @@
 import type { TableSpec } from "../shared/tableTypes";
+import { sortKeys } from "../shared/table-sort";
 import type { JupyterProfile } from "../shared/jupyter";
 import type { SharedSettingsState } from "../shared/shared-settings";
 import { setProjectSettings } from "./project-settings";
@@ -34,6 +35,7 @@ export class ApiRequestError extends Error {
   }
 }
 export interface LocalSession {
+  onboardingPending?: boolean;
   sharedSettings?: SharedSettingsState;
   eventCursor: number;
   workspaceId: string;
@@ -347,7 +349,8 @@ export async function evaluateVisualTable(
 type ResultOrder = NonNullable<TableSpec["sort"]>;
 export function resultSortQuery(sort: ResultOrder | ResultOrder[]) {
   const params = new URLSearchParams();
-  for (const { column, direction } of Array.isArray(sort) ? sort : [sort]) {
+  const keys = Array.isArray(sort) ? sort.flatMap(item => sortKeys(item)) : sortKeys(sort);
+  for (const { column, direction } of keys) {
     params.append("sort", column);
     params.append("direction", direction);
   }

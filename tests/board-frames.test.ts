@@ -136,6 +136,12 @@ describe("board frame membership", () => {
       boardDocumentSchema.parse(JSON.parse(JSON.stringify(input))),
     ).toEqual(input);
   });
+  it("allows all 999 other blocks on a full board to share one frame", () => {
+    const children = Array.from({ length: 999 }, (_, i) => note(String(i)));
+    const ids = children.map(child => child.id);
+    const input = doc(frame("root", ids), ...children);
+    expect(boardDocumentSchema.parse(input).nodes[0]).toEqual(input.nodes[0]);
+  });
   it("rejects dangling, duplicated, cyclic and cross-slide membership", () => {
     for (const nodes of [
       [frame("a", ["b"])],

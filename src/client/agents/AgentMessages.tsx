@@ -1,23 +1,18 @@
+import { useId, useState } from "react";
+import MessageContent from "./AgentMessageContent";
 import AgentWidget from "./AgentWidget";
-import { memo, useId, useState, type ReactNode } from "react";
-import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
-import { markdownRemarkPlugins, markdownRehypePlugins } from "../markdown-math";
-import "katex/dist/katex.min.css";
 import { CaretRight, ShieldCheck } from "@phosphor-icons/react";
 import type { AgentMessage, AgentNotebookReference } from "../../shared/agents";
-import {
-  parseAgentObjectLink,
-  type AgentObjectLink,
-} from "../../shared/agent-object-link";
 import type { AgentChatState } from "./useAgentChat";
 import AgentActivity from "./AgentActivity";
+import AgentHelpers from "./AgentHelpers";
+import { splitAgentQuote, type AgentQuote } from "./agent-quote";
 import { AgentRunUsage } from "./AgentRunUsage";
 import { transcriptTurns } from "./agent-transcript";
 import { AgentContextChips } from "./AgentFileMentions";
 import AgentMessageImages from "./AgentMessageImages";
 import AgentQuestion, { isPendingQuestion } from "./AgentQuestion";
 import AgentWalkthrough from "./AgentWalkthrough";
-import { openAgentObjectLink } from "./AgentWindowBridge";
 
 function MessageReferences({ context }: { context: unknown }) {
   if (!context || typeof context !== "object") return null;
@@ -80,81 +75,6 @@ function MessageReferences({ context }: { context: unknown }) {
   );
 }
 
-function ObjectLink({
-  target,
-  children,
-}: {
-  target: AgentObjectLink;
-  children: ReactNode;
-}) {
-  const [error, setError] = useState("");
-  const errorId = useId();
-  async function open() {
-    setError("");
-    try {
-      await openAgentObjectLink(target);
-    } catch (reason) {
-      if (reason instanceof Error && reason.name === "AbortError") return;
-      setError(
-        reason instanceof Error && reason.message
-          ? reason.message
-          : "Не удалось открыть объект.",
-      );
-    }
-  }
-  return (
-    <>
-      <button
-        type="button"
-        role="link"
-        className="agent-object-link"
-        aria-describedby={error ? errorId : undefined}
-        onClick={open}
-      >
-        {children}
-      </button>
-      {error && (
-        <span id={errorId} role="status" className="agent-object-link-error">
-          {error}
-        </span>
-      )}
-    </>
-  );
-}
-
-const messageComponents: Components = {
-  img: ({ alt }) => <span>{alt || "Изображение"}</span>,
-  a: ({ children, href = "" }) => {
-    const target = parseAgentObjectLink(href);
-    if (target)
-      return <ObjectLink key={href} target={target}>{children}</ObjectLink>;
-    const safeHref = defaultUrlTransform(href);
-    if (!safeHref) return <>{children}</>;
-    return (
-      <a href={safeHref} target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
-    );
-  },
-};
-
-const MessageContent = memo(function MessageContent({ content }: { content: string }) {
-  return (
-    <div className="agent-markdown">
-      <Markdown
-        remarkPlugins={markdownRemarkPlugins}
-        rehypePlugins={markdownRehypePlugins}
-        urlTransform={(url, key, node) =>
-          node.tagName === "a" && key === "href" ? url : defaultUrlTransform(url)
-        }
-        components={messageComponents}
-      >
-        {content}
-      </Markdown>
-    </div>
-  );
-});
-
 function SteerReceipt({ value }: { value: unknown }) {
   if (!value) return null;
   const receipt =
@@ -214,6 +134,40 @@ function Approval({
     worker && typeof worker === "object" && "name" in worker && typeof worker.name === "string"
       ? worker.name.trim()
       : "";
+  const { command, reason, cwd, tool, input } = message.details ?? {};
+  const bash = tool === "Bash" && input && typeof input === "object" ? input : undefined;
+  const script = command ?? (bash && "command" in bash ? bash.command : undefined);
+  const explanation = reason ?? (bash && "description" in bash ? bash.description : undefined);
+  const hasCommand = typeof script === "string" && script.length > 0;
+  const actions = pending && (
+    <div className="agent-approval-actions">
+      <button type="button" disabled={state.interactionBusy}
+        onClick={() => void state.approve(approvalId, "allow").catch(() => {})}>
+        {hasCommand ? "Разрешить один раз" : "Разрешить"}
+      </button>
+      <button type="button" disabled={state.interactionBusy}
+        onClick={() => void state.approve(approvalId, "deny").catch(() => {})}>
+        Отклонить
+      </button>
+    </div>
+  );
+  if (pending && hasCommand) {
+    return (
+      <article className="agent-message approval pending agent-shell-approval">
+        <div className="agent-approval-row">
+          <ShieldCheck size={16} aria-hidden />
+          <strong>Выполнить команду?</strong>
+          {workerName && <span className="agent-approval-worker">
+            Помощник «<bdi>{workerName}</bdi>»
+          </span>}
+        </div>
+        {typeof explanation === "string" && explanation !== script && <div>{explanation}</div>}
+        <pre className="agent-command-preview" dir="ltr">{script}</pre>
+        {typeof cwd === "string" && cwd && <div>Папка запуска · <bdi>{cwd}</bdi></div>}
+        {actions}
+      </article>
+    );
+  }
   return (
     <article
       className={`agent-message approval ${pending ? "pending" : "resolved"}`}
@@ -236,28 +190,7 @@ function Approval({
             </span>
           )}
         </button>
-        {pending && (
-          <div className="agent-approval-actions">
-            <button
-              type="button"
-              disabled={state.interactionBusy}
-              onClick={() =>
-                void state.approve(approvalId, "allow").catch(() => {})
-              }
-            >
-              Разрешить
-            </button>
-            <button
-              type="button"
-              disabled={state.interactionBusy}
-              onClick={() =>
-                void state.approve(approvalId, "deny").catch(() => {})
-              }
-            >
-              Отклонить
-            </button>
-          </div>
-        )}
+        {actions}
       </div>
       <div id={detailsId} hidden={!expanded} className="agent-approval-content">
         {expanded && (
@@ -347,7 +280,10 @@ export function AgentPendingInteractions({ state }: { state: AgentChatState }) {
   );
 }
 
-export default function AgentMessages({ state }: { state: AgentChatState }) {
+export default function AgentMessages({ state, onQuote }: {
+  state: AgentChatState;
+  onQuote?: (quote: AgentQuote) => void;
+}) {
   const conversation = state.conversation;
   const active =
     state.active?.chatId === conversation?.chat.id ? state.active : null;
@@ -387,10 +323,17 @@ export default function AgentMessages({ state }: { state: AgentChatState }) {
                   />
                 );
               const user = message.role === "user";
+              const assistant = message.role === "assistant";
+              const author = user ? "Вы" : conversation?.chat.provider === "claude" ? "Claude" : "Codex";
+              const quoted = user ? splitAgentQuote(message.content) : undefined;
+              const content = quoted?.content ?? message.content;
+              const canQuote = (user || assistant) && conversation?.chat.id === state.selected;
               return (
                 <article
                   key={message.id}
                   className={`agent-message ${message.role}`}
+                  data-agent-message={message.id}
+                  tabIndex={canQuote ? -1 : undefined}
                 >
                   <small
                     className={
@@ -399,13 +342,7 @@ export default function AgentMessages({ state }: { state: AgentChatState }) {
                         : "sr-only"
                     }
                   >
-                    {user
-                      ? "Вы"
-                      : message.role === "assistant"
-                        ? conversation?.chat.provider === "claude"
-                          ? "Claude"
-                          : "Codex"
-                        : "Уведомление"}
+                    {user || assistant ? author : "Уведомление"}
                   </small>
                   {user && (
                     <>
@@ -416,15 +353,25 @@ export default function AgentMessages({ state }: { state: AgentChatState }) {
                         }
                       />
                       <AgentMessageImages images={message.details?.images} />
+                      {quoted && (
+                        <blockquote className="agent-quoted-message">
+                          <strong>{quoted.author}</strong>
+                          <span>{quoted.text}</span>
+                        </blockquote>
+                      )}
                     </>
                   )}
-                  {message.role === "assistant" && message.details?.widget ? (
+                  {assistant && message.details?.widget ? (
                     <AgentWidget key={message.id} widget={message.details.widget} />
-                  ) : <MessageContent content={message.content} />}
+                  ) : (
+                    <MessageContent content={content} messageId={message.id}
+                      author={author} onQuote={canQuote ? onQuote : undefined} />
+                  )}
                 </article>
               );
             })}
             <Approvals messages={approvals} state={state} />
+            {group.turn && <AgentHelpers messages={group.messages} turn={group.turn} />}
             {hasActivity && (
               <AgentActivity messages={group.messages} turn={group.turn} />
             )}

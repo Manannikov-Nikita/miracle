@@ -31,11 +31,20 @@ console.log(
       actions: { total: actions.length, read: reads, write: actions.length - reads, economical: economical.length },
       codex: size(exposedTools(miracleTools, false)),
       claude: size(exposedTools(miracleTools, true)),
-      instructions: size(sessionInstructions),
+      instructions: size(sessionInstructions()),
       boardInstructions: size(boardAgentInstructions),
       boardTopic: size(board),
+      topicsWithAttachedDocument: Object.fromEntries(
+        Object.entries({
+          sql: { editorDocumentId: "editor" },
+          board: { boardId: "board" },
+          jupyter: { jupyterNotebook: { connectionId: "connection", path: "analysis.ipynb" } },
+        }).map(([query, context]) => [
+          query, size(searchTools(miracleTools, { query }, false, context)),
+        ]),
+      ),
       otherTopics: Object.fromEntries(
-        ["text", "table", "layout", "presentation"].map(query =>
+        ["sql", "jupyter", "text", "table", "layout", "presentation"].map(query =>
           [query, size(searchTools(miracleTools, { query }))]),
       ),
       boardActions: board.items.map(({ name }) => name),

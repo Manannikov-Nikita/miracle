@@ -89,7 +89,7 @@ export function AgentLaunchFields({
           autoComplete="off"
           placeholder={
             provider === "claude"
-              ? "Например, --permission-mode auto"
+              ? "Например, --model sonnet"
               : "Например, --model gpt-5"
           }
           onChange={(event) => edit({ args: event.target.value })}

@@ -25,8 +25,9 @@ export interface SqlSourceRequest {
 export type SqlExplorerTarget =
   { file: ProjectTextFile } | { queryId: string } | { source: QuerySource };
 export interface SqlExplorerEditor {
-  windows(): Array<{ id: string; name: string; kind: "sql" | "markdown" | "file"; path?: string; queryId?: string; deleted?: boolean; column: SqlColumnId }>;
+  windows(): Array<{ id: string; name: string; kind: "sql" | "markdown" | "file"; path?: string; queryId?: string; deleted?: boolean; column: SqlColumnId; selectedLine?: number }>;
   select(id: string, column: SqlColumnId, focus?: boolean): boolean;
+  place(id: string, column: SqlColumnId): boolean;
   active(column: SqlColumnId): string | undefined;
   open(
     target: SqlExplorerTarget,
@@ -39,6 +40,7 @@ export interface SqlExplorerEditor {
     column: SqlColumnId,
     replacementId?: string,
     signal?: AbortSignal,
+    onlyClean?: boolean,
   ): Promise<boolean>;
 }
 export interface SqlWorkspaceProps {

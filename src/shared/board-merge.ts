@@ -129,18 +129,34 @@ function ordered<T extends Entity>(
   primary: T[],
   secondary: T[],
 ): T[] {
-  const ids = primary.map((item) => item.id).filter((id) => values.has(id));
-  for (let i = 0; i < secondary.length; i++) {
-    const id = secondary[i].id;
-    if (!values.has(id) || ids.includes(id)) continue;
-    const successor = secondary
-      .slice(i + 1)
-      .find((item) => ids.includes(item.id));
-    if (successor) ids.splice(ids.indexOf(successor.id), 0, id);
-    else ids.push(id);
+  // IDs are unique in each document. Group a whole run of additions by
+  // its next surviving neighbor instead of searching ahead for each one.
+  const anchors = new Set(primary.map((item) => item.id));
+  const before = new Map<string, T[]>();
+  let pending: T[] = [];
+  for (const { id } of secondary) {
+    const item = values.get(id);
+    if (!item) continue;
+    if (!anchors.has(id)) pending.push(item);
+    else if (pending.length) {
+      before.set(id, pending);
+      pending = [];
+    }
   }
-  for (const id of values.keys()) if (!ids.includes(id)) ids.push(id);
-  return ids.map((id) => values.get(id)!);
+  const result: T[] = [];
+  for (const { id } of primary) {
+    const item = values.get(id);
+    if (!item) continue;
+    const additions = before.get(id);
+    if (additions) result.push(...additions);
+    result.push(item);
+  }
+  result.push(...pending);
+  if (result.length < values.size) {
+    const placed = new Set(result.map((item) => item.id));
+    for (const [id, item] of values) if (!placed.has(id)) result.push(item);
+  }
+  return result;
 }
 
 /** Three-way entity merge. Conflicts retain the remote value; callers must surface/preserve local drafts. */

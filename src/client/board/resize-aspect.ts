@@ -13,6 +13,7 @@ export function preserveResizeAspect(
   start: ResizeRectangle,
   sides: ResizeSides,
   minimum: { width: number; height: number } = { width: 280, height: 180 },
+  driver: "extent" | "movement" = "extent",
 ): ResizeRectangle {
   const corner =
     Boolean(sides.left) !== Boolean(sides.right) &&
@@ -42,11 +43,14 @@ export function preserveResizeAspect(
   // Imported extreme ratios can make the minimum and maximum incompatible.
   // Keep their valid starting geometry instead of distorting or oversizing it.
   if (minScale > maxScale) return { ...start };
-  // Match corner resizing: the larger relative extent drives the other axis.
-  const scale = Math.min(
-    maxScale,
-    Math.max(minScale, raw.width / start.width, raw.height / start.height),
-  );
+  const sx = raw.width / start.width;
+  const sy = raw.height / start.height;
+  // Sticky notes shrink even on a horizontal or vertical drag. Opposing
+  // movements cancel smoothly instead of jumping between growth and shrinkage.
+  const requested = driver === "movement"
+    ? Math.min(1, sx, sy) + Math.max(0, sx - 1, sy - 1)
+    : Math.max(sx, sy);
+  const scale = Math.min(maxScale, Math.max(minScale, requested));
   // Multiplication can overshoot a bound by one ULP (e.g. 10000.000000000002).
   const width = Math.min(10000, Math.max(minimum.width, start.width * scale));
   const height = Math.min(

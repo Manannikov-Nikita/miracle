@@ -81,12 +81,12 @@
   text-align: inherit;
   font: inherit;
 }
-.table-header-sort span {
+.table-header-sort span:not(.table-sort-indicator) {
   overflow: hidden;
   text-overflow: ellipsis;
   flex: 1;
 }
-[data-canvas-table] .table-view .table-header-sort > span {
+[data-canvas-table] .table-view .table-header-sort > span:not(.table-sort-indicator) {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -108,19 +108,15 @@
   color: inherit;
   opacity: 1;
 }
-.table-header-sort svg {
-  flex-shrink: 0;
-  color: var(--board-accent);
-}
 .table-view .board-table-scroll th:has(.table-header-direction) {
-  padding-inline-end: 25px;
+  padding-inline-end: 30px;
 }
 .table-view .board-table-scroll th > .table-header-direction {
   position: absolute;
   inset: 0 2px 0 auto;
   margin: auto;
   min-width: 20px;
-  width: 20px;
+  width: 26px;
   height: 24px;
   padding: 0;
   color: inherit;
@@ -132,6 +128,23 @@
 .table-view .board-table-scroll th:is(:hover, :focus-within, [aria-sort="ascending"], [aria-sort="descending"])
   > .table-header-direction {
   opacity: 1;
+}
+[data-board-table-card]:not(.board-artifact-selected) :is(.table-header-direction, .table-sort-indicator) {
+  visibility: hidden;
+}
+.table-sort-indicator {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 1px;
+  font: 600 14px/1 var(--font-sans);
+}
+.table-view .table-sort-indicator.is-sorted {
+  color: var(--slide-accent, var(--board-accent));
+}
+.table-sort-indicator b {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .table-cell-text {
   position: relative;

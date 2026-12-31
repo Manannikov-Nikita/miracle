@@ -5,13 +5,15 @@ import {
 } from "@phosphor-icons/react";
 import type { RefObject } from "react";
 import ColorPicker from "../colors/ColorPicker";
+import TextListMenu from "./TextListMenu";
+import LineSpacingMenu from "./LineSpacingMenu";
 import TextStyleMenu from "./TextStyleMenu";
 import type { TextStyleRun, TextStyleSpec } from "../../shared/text-style";
 import type { ShapeSpec } from "../../shared/shapes";
 import type { TextEditorSelection } from "./text-editor-selection";
+import type { ListKind } from "./text-list";
 import TextFormatBar from "./TextFormatBar";
 import ShapeFormatControls from "./ShapeFormatControls";
-import { textAlignments } from "./text-alignment";
 import { stickyNoteFill } from "./text-format";
 
 type InlineStyle = Omit<TextStyleRun, "start" | "end">;
@@ -25,9 +27,9 @@ export const selectionMarks = [
 type Alignment = Required<Pick<TextStyleSpec, "textAlign" | "verticalAlign">>;
 
 export default function TextSelectionToolbar({
-  anchor, toolbar, selection, baseColor, color, mixedColor, fontSize, fontFamily,
+  anchor, toolbar, selection, baseColor, color, mixedColor, styleColor, fontSize, fontFamily,
   marks, canReset, onReset, onChange, onReturnToEditor, onFinish, background,
-  alignment, shape, shapeShortSide, ink, onShapeChange, note,
+  alignment, shape, shapeShortSide, ink, onShapeChange, note, listKind, onListChange, lineHeight, mixedLineHeight, onLineHeightChange,
 }: {
   anchor: RefObject<HTMLDivElement | null>;
   toolbar: RefObject<HTMLDivElement | null>;
@@ -35,6 +37,7 @@ export default function TextSelectionToolbar({
   baseColor: string;
   color?: string;
   mixedColor: boolean;
+  styleColor?: string;
   fontSize?: number;
   fontFamily: InlineStyle["fontFamily"];
   marks: Pick<InlineStyle, (typeof selectionMarks)[number]["style"]>;
@@ -42,6 +45,11 @@ export default function TextSelectionToolbar({
   onReset: () => void;
   onChange: (patch: TextStyleSpec & { strikethrough?: boolean }) => void;
   onReturnToEditor?: (collapse?: boolean) => void;
+  listKind?: ListKind;
+  onListChange: (kind: ListKind) => void;
+  lineHeight?: TextStyleSpec["lineHeight"];
+  mixedLineHeight?: boolean;
+  onLineHeightChange: (height: TextStyleSpec["lineHeight"]) => void;
   onFinish: () => void;
   background?: string;
   note?: { color?: string; presentation?: boolean; autoSize: boolean; onChange: (color?: string) => void };
@@ -76,6 +84,7 @@ export default function TextSelectionToolbar({
       <TextStyleMenu
         fontFamily={fontFamily}
         fontSize={fontSize}
+        textColor={styleColor}
         autoSize={note?.autoSize}
         selection={!!selection}
         onChange={onChange}
@@ -92,7 +101,7 @@ export default function TextSelectionToolbar({
             aria-label={name}
             aria-pressed={marks[style] ?? "mixed"}
             aria-keyshortcuts={onReturnToEditor ? `Meta+${key} Control+${key}` : undefined}
-            title={onReturnToEditor ? `${name} (⌘/Ctrl+${key})` : name}
+            data-shortcut={onReturnToEditor ? `Mod+${key}` : undefined}
             onClick={() => onChange({ [style]: marks[style] !== true })}
           >
             <Icon size={16} weight={style === "bold" ? "bold" : "regular"} aria-hidden="true" />
@@ -135,21 +144,22 @@ export default function TextSelectionToolbar({
           <PaintBucket size={16} aria-hidden="true" />
         </span>
       )}
-      {!selection && textAlignments.map(axis => (
+      {!selection && (
         <AlignmentMenu
-          key={axis.field}
-          axis={axis}
-          value={alignment[axis.field]}
+          value={alignment}
           onChange={onChange}
           onReturnToEditor={onReturnToEditor}
         />
-      ))}
+      )}
+      <TextListMenu value={listKind} onChange={onListChange} onReturnToEditor={onReturnToEditor} />
+      <LineSpacingMenu value={lineHeight} mixed={mixedLineHeight} onChange={onLineHeightChange} onReturnToEditor={onReturnToEditor} />
       <button
         type="button"
         className="board-text-format-action"
         aria-label="Сбросить форматирование"
         aria-disabled={!canReset}
-        title={selection ? "Вернуть стиль блока" : shape || note ? "Сбросить оформление текста" : "Сбросить форматирование"}
+        data-tooltip={selection ? "Вернуть стиль блока" : shape || note ? "Сбросить оформление текста" : undefined}
+        data-shortcut={onReturnToEditor ? "Mod+Backslash" : undefined}
         onClick={onReset}
       >
         <Eraser size={16} aria-hidden="true" />

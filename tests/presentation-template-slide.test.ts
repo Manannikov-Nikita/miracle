@@ -114,12 +114,13 @@ describe("inserting a template slide", () => {
       (_, index) => ({ ...first, id: String(index) })));
     expect(insert).toThrow(/слайдов/);
     target.slides!.pop();
-    target.nodes = Array.from({ length: 200 }, (_, index) => note(String(index), first.id));
-    expect(insert).toThrow(/200 блоков/);
+    target.nodes = Array.from({ length: 1000 }, (_, index) => note(String(index), first.id));
+    expect(insert).toThrow(/1000 блоков/);
     target.nodes.pop();
+    expect(insert().document.nodes).toHaveLength(1000);
     source.slides![0].background = "invalid";
     expect(insert).toThrow(/разместить блоки/);
-    expect(target.nodes).toHaveLength(199);
+    expect(target.nodes).toHaveLength(999);
     expect(target.slides).toHaveLength(PRESENTATION_MAX_SLIDES - 1);
   });
 });

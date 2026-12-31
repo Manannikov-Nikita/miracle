@@ -131,9 +131,9 @@ export const presentationGuide = {
   typography: {
     fonts: fontGuide,
     settings:
-      "Read get_text_styles with kind 'board' or 'presentation'. Match the requested name in styles. Copy fontSize and any fontFamily into data.textStyle for text/notes, data.shape for labels or data.textRuns for a selection. Never store the preset name. New text and shape labels use styles[1] for body copy with defaults.text or defaults.shape as the fallback family. For a size-only edit preserve the current font.",
+      "Read get_text_styles with kind 'board' or 'presentation'. Match the requested name in styles. Copy fontSize and any explicit fontFamily and textColor into data.textStyle for text/notes, data.shape for labels or data.textRuns for a selection. Never store the preset name. New text and shape labels use styles[1] for body copy with defaults.text or defaults.shape as the fallback family. For a size-only edit preserve the current font and color.",
     color:
-      "The example assumes a light slide. Match savedColors by name in get_color_palette and use the exact HEX. Omit textColor on theme-dependent boards unless requested or matched.",
+      "The example assumes a light slide. Match savedColors by name in get_color_palette and use the exact HEX. Omit textColor on theme-dependent boards unless requested, matched or supplied by the preset.",
     example: {
       fontFamily: "display",
       fontSize: 64,

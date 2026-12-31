@@ -463,6 +463,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const pendingRunErrors = useRef(new Set<string>());
   // Polls outlive tab switches. Each mounted column reports the query it shows.
   const visibleQueries = useRef(new Set<string>());
+  const selectedLines = useRef(new Map<string, () => number | undefined>());
   // Only an explicit full-source execution in this window can replace the
   // snapshot. Restored runs, history tabs and selected snippets are previews.
   const sourceRuns = useRef(new Map<string, BoardSqlSource>());
@@ -2049,12 +2050,18 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
           id: tab.id, name: byId.get(tab.id)?.name ?? tab.name, kind: "sql" as const,
           path: byId.get(tab.id)?.path ?? tab.projectPath, deleted: byId.get(tab.id)?.deleted,
           queryId: tab.projectPath ? tab.queryId : undefined, column: columnOf(tab.id),
+          selectedLine: selectedLines.current.get(tab.id)?.(),
         })),
         ...textFiles.map((file) => ({
           id: file.id, name: file.name, path: file.path, deleted: file.deleted, column: columnOf(file.id),
           kind: isMarkdownFile(file.path) ? "markdown" as const : "file" as const,
         })),
       ];
+    },
+    place(id, column) {
+      if (![...sqlTabs, ...textFiles].some(tab => tab.id === id)) return false;
+      selectDocument(id, column, null);
+      return true;
     },
     select(id, column, focus) {
       if (![...sqlTabs, ...textFiles].some((tab) => tab.id === id) ||
@@ -2178,7 +2185,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
           await releaseUnopenedTab(incoming, column, Boolean(signal?.aborted));
       }
     },
-    async close(id, column, replacementId, signal) {
+    async close(id, column, replacementId, signal, onlyClean) {
       const inGroup = () => sqlDocumentColumn(placementRef.current, id) === column;
       if (id === replacementId || signal?.aborted || !canReplace(id, column))
         return false;
@@ -2187,7 +2194,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       if (
         file &&
         projectDraftContent(file, before) !== file.savedContent &&
-        !(await saveProjectFile(id, true))
+        (onlyClean || !(await saveProjectFile(id, true)))
       )
         return false;
       if (!mounted.current || !inGroup() || signal?.aborted) return false;
@@ -2240,6 +2247,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   return {
     explorerEditor,
     visibleQueries,
+    selectedLines,
     editTextFile,
     insertResultIntoFile,
     editorOverlays,

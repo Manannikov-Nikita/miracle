@@ -514,13 +514,10 @@ describe("chart source SQL tabs", () => {
     await readyEditor();
     expect(tabs()[0].title).toBe("queries/query_1.sql");
     await editSql("select 42");
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
-        )!
-        .click(),
-    );
+    const save = container.querySelector<HTMLButtonElement>('[aria-label="Сохранить SQL-файл"]')!;
+    expect(save.dataset.shortcut).toBe("Mod+S");
+    expect(container.querySelector(".run-button")?.getAttribute("data-shortcut")).toBe("Mod+Enter");
+    await act(async () => save.click());
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     const saved = await (await backend("/api/editor-documents")).json();
     expect(saved).toEqual([
@@ -1039,7 +1036,7 @@ describe("chart source SQL tabs", () => {
       await act(async () =>
         container
           .querySelector<HTMLButtonElement>(
-            '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
+            '[aria-label="Сохранить SQL-файл"]',
           )!
           .click(),
       );
@@ -2296,7 +2293,7 @@ describe("chart source SQL tabs", () => {
       await act(async () =>
         container
           .querySelector<HTMLButtonElement>(
-            `[aria-label="${extension === "sql" ? "Сохранить SQL-файл" : "Сохранить файл"} (⌘S / Ctrl+S)"]`,
+            `[aria-label="${extension === "sql" ? "Сохранить SQL-файл" : "Сохранить файл"}"]`,
           )!
           .click(),
       );
@@ -2414,7 +2411,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить SQL-файл"]',
         )!
         .click(),
     );
@@ -2476,7 +2473,7 @@ describe("chart source SQL tabs", () => {
       });
       await editSql("select latest draft");
       const save = container.querySelector<HTMLButtonElement>(
-        `[aria-label="${extension === "sql" ? "Сохранить SQL-файл" : "Сохранить файл"} (⌘S / Ctrl+S)"]`,
+        `[aria-label="${extension === "sql" ? "Сохранить SQL-файл" : "Сохранить файл"}"]`,
       )!;
       expect(save.disabled).toBe(true);
       await act(async () => save.click());
@@ -2854,14 +2851,14 @@ describe("chart source SQL tabs", () => {
     expect(container.textContent).toContain("Скачать мой черновик");
     expect(container.textContent).not.toContain("Загрузить с диска");
     const save = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
+      '[aria-label="Сохранить SQL-файл"]',
     )!;
     expect(save.disabled).toBe(true);
     await act(async () => save.click());
     await clickTab("notes.md (черновик)");
     expect(
       container.querySelector<HTMLButtonElement>(
-        '[aria-label="Сохранить файл (⌘S / Ctrl+S)"]',
+        '[aria-label="Сохранить файл"]',
       )?.disabled,
     ).toBe(true);
     await act(async () =>
@@ -2958,7 +2955,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить SQL-файл"]',
         )!
         .click(),
     );
@@ -3171,7 +3168,7 @@ describe("chart source SQL tabs", () => {
       }
       return backend(url, opts);
     });
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]')!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Сохранить SQL-файл"]')!.click());
     const retry = [...container.querySelectorAll("button")].find(button => button.textContent === "Повторить сохранение");
     expect(retry).toBeTruthy();
     await act(async () => retry!.click());
@@ -3482,7 +3479,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить файл"]',
         )!
         .click(),
     );
@@ -3571,7 +3568,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить SQL-файл"]',
         )!
         .click(),
     );
@@ -3610,7 +3607,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить файл"]',
         )!
         .click(),
     );
@@ -3662,7 +3659,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить SQL-файл"]',
         )!
         .click(),
     );
@@ -3704,7 +3701,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить файл"]',
         )!
         .click(),
     );
@@ -3714,7 +3711,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить файл"]',
         )!
         .click(),
     );
@@ -3809,7 +3806,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить SQL-файл"]',
         )!
         .click(),
     );
@@ -3847,7 +3844,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить SQL-файл"]',
         )!
         .click(),
     );
@@ -3896,7 +3893,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить SQL-файл"]',
         )!
         .click(),
     );
@@ -4022,7 +4019,7 @@ describe("chart source SQL tabs", () => {
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
+          '[aria-label="Сохранить SQL-файл"]',
         )!
         .click(),
     );

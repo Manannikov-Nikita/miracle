@@ -91,6 +91,28 @@ describe("agent model picker", () => {
     expect(radio("Высокий")).toBeTruthy();
   });
 
+  it("keeps the reasoning column directly accessible with a long model list", async () => {
+    vi.mocked(api).mockResolvedValueOnce({
+      ...catalog, models: [...catalog.models, ...Array.from({ length: 60 }, (_, i) =>
+        ({ id: "extra-" + i, name: "Extra " + i, reasoningEfforts: [] }))],
+    });
+    await render({ settings: { model: "model-a", reasoningEffort: "high" } });
+    await open();
+    expect(host.querySelectorAll(".agent-model-column")).toHaveLength(2);
+    expect(radio("Extra 59")).toBeTruthy();
+    const key = async (target: HTMLElement, key: string) => {
+      await act(async () => {
+        target.focus();
+        target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      });
+    };
+    await key(radio("Extra 59"), "ArrowRight");
+    expect(document.activeElement).toBe(radio("Высокий"));
+    await key(radio("Высокий"), "ArrowLeft");
+    expect(document.activeElement).toBe(radio("Model A"));
+    expect(change).not.toHaveBeenCalled();
+  });
+
   it("changes model without carrying an unsupported previous reasoning effort", async () => {
     await render({ settings: { model: "model-a", reasoningEffort: "high" } });
     await open();

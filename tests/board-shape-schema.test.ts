@@ -56,6 +56,25 @@ const styledShape = {
 };
 
 describe("saved shapes", () => {
+  it("persists spacing on text, notes and shapes and rejects unsupported line heights", () => {
+    for (const kind of ["text", "note", "shape"]) {
+      const block = shapeDocument();
+      const document = (lineHeight: number) => ({
+        ...block,
+        nodes: block.nodes.map(node => ({
+          ...node,
+          data: { kind, title: "", text: "Один\nДва", ...(kind === "shape"
+            ? { shape: { type: "rectangle", lineHeight } }
+            : { textStyle: { lineHeight } }) },
+        })),
+      });
+      for (const height of [1, 1.15, 1.5, 2])
+        expect(boardDocumentSchema.parse(document(height))).toEqual(document(height));
+      for (const height of [0, -1, 3])
+        expect(boardDocumentSchema.safeParse(document(height)).success).toBe(false);
+    }
+  });
+
   it.each(["onest", "arialBlack", "local:Альфа (Book)"])(
     "keeps the shape font %s",
     (fontFamily) => {
@@ -89,9 +108,16 @@ describe("saved shapes", () => {
     "rectangle",
     "rounded-rectangle",
     "ellipse",
+    "pill",
     "triangle",
     "diamond",
     "hexagon",
+    "parallelogram",
+    "cylinder",
+    "horizontal-cylinder",
+    "document",
+    "cloud",
+    "person",
     "arrow",
   ])("persists all style fields for %s", (type) => {
     const input = shapeDocument({ ...styledShape, type });
@@ -204,14 +230,14 @@ describe("saved shapes", () => {
     expect(boardDocumentSchema.parse(input)).toEqual(input);
   });
 
-  it("retains the 200000-character text and 200-node document limits", () => {
+  it("enforces the 200000-character text and 1000-node document limits", () => {
     const input = shapeDocument();
     input.nodes[0].data.text = "a".repeat(200000);
     expect(boardDocumentSchema.safeParse(input).success).toBe(true);
     input.nodes[0].data.text += "a";
     expect(boardDocumentSchema.safeParse(input).success).toBe(false);
     input.nodes[0].data.text = "";
-    input.nodes = Array.from({ length: 200 }, (_, index) => ({
+    input.nodes = Array.from({ length: 1000 }, (_, index) => ({
       ...input.nodes[0],
       id: `shape-${index}`,
     }));

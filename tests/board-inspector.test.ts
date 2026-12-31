@@ -1139,6 +1139,25 @@ describe("board inspector settings integration", () => {
     expect(current.data.table?.reshape).toMatchObject({ rows: ["platform"], column: "dau", value: "day" });
   });
 
+  it("keeps pivot sort priorities when changing only its aggregate", async () => {
+    const node = fixture("table");
+    node.data.table = {
+      ...createTableSpec(reshapeResult.columns),
+      pivot: { row: "month", column: "category", value: "revenue", aggregate: "sum" },
+      sort: {
+        column: "pivot:string:West", direction: "desc",
+        thenBy: [{ column: "month", direction: "asc" }],
+      },
+    };
+    await render(node, { result: reshapeResult });
+    await click(button("Данные"));
+    await choose("Расчёт сводной", "Среднее");
+    expect(current.data.table?.pivot?.aggregate).toBe("avg");
+    expect(current.data.table?.sort).toEqual(node.data.table.sort);
+    await choose("Столбцы сводной", "Расход");
+    expect(current.data.table?.sort).toBeUndefined();
+  });
+
   it("switches table forms without losing source formatting or filters", async () => {
     const node = fixture("table");
     node.data.table = {

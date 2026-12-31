@@ -21,7 +21,8 @@ import { AlignmentGuides } from "./AlignmentGuides";
 import type { CanvasHandle } from "../canvas-workspace";
 import type { CardPlacementKind, StartCardPlacement } from "./board-actions";
 import type { CanvasPoint } from "./canvas-tools";
-import { visibleTableHeight } from "./flow-nodes";
+import { visibleTableSize, type TableMeasurements } from "./flow-nodes";
+import { boardView } from "./board-window";
 import ChartSkeleton from "./ChartSkeleton";
 import "./chart-loading.css";
 
@@ -73,14 +74,14 @@ export default function CardPlacement({
   ref,
   active,
   nodes,
-  tableHeights,
+  tables,
   canvas,
   onPlace,
 }: {
   ref: Ref<StartCardPlacement>;
   active: boolean;
   nodes: readonly BoardNode[];
-  tableHeights?: Map<string, number>;
+  tables?: TableMeasurements;
   canvas: RefObject<CanvasHandle | null>;
   onPlace: (id: string, kind: CardPlacementKind, position: CanvasPoint) => void;
 }) {
@@ -88,8 +89,8 @@ export default function CardPlacement({
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const flow = useStoreApi();
   const targets = useMemo(
-    () => (placement ? boardSnapTargets(nodes) : []),
-    [placement, nodes],
+    () => (placement ? boardSnapTargets(nodes, tables) : []),
+    [placement, nodes, tables],
   );
   const anchor = useRef<HTMLDivElement>(null);
   // A press on a second pane can activate it and pick up a card at once.
@@ -102,15 +103,13 @@ export default function CardPlacement({
     () => (sourceId, kind, event) => {
       const source = nodes.find((node) => node.id === sourceId);
       if (!source) return;
+      const visible = visibleTableSize(source, tables?.heights, tables?.widths);
       const size =
         kind === "chart"
           ? linkedChartSize
           : {
-              width: source.width ?? 480,
-              height:
-                visibleTableHeight(source, tableHeights) ??
-                source.height ??
-                300,
+              width: visible?.width ?? source.width ?? 480,
+              height: visible?.height ?? source.height ?? 300,
             };
       const card = { sourceId, kind, size, alt: event.altKey };
       if ("pointerId" in event) {
@@ -133,7 +132,7 @@ export default function CardPlacement({
           });
       }
     },
-    [nodes, tableHeights],
+    [nodes, tables],
   );
 
   const place = useEffectEvent(onPlace);
@@ -145,11 +144,14 @@ export default function CardPlacement({
       const { width, height } = size;
       const x = center.x - width / 2;
       const y = center.y - height / 2;
+      const state = flow.getState();
+      const area = state.width && state.height ? boardView(state) : undefined;
       const { dx, dy, guides } = alt
         ? { dx: 0, dy: 0, guides: [] }
         : snapBoardBounds(
             { x, y, right: x + width, bottom: y + height },
-            targets,
+            area ? targets.filter(({ bounds }) => bounds.right > area.x && bounds.bottom > area.y &&
+              bounds.x < area.right && bounds.y < area.bottom) : targets,
             zoom,
           );
       return {

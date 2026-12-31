@@ -171,7 +171,7 @@ export default function ProjectTextEditor({
         <div className="sql-toolbar-context">
           <span
             className="project-file-path"
-            title={file.path}
+            data-tooltip={file.path}
             style={{
               overflow: "hidden",
               textOverflow: "ellipsis",
@@ -193,7 +193,8 @@ export default function ProjectTextEditor({
           />
         )}
         <IconButton
-          label="Сохранить файл (⌘S / Ctrl+S)"
+          label="Сохранить файл"
+          data-shortcut="Mod+S"
           disabled={readOnly || file.deleted || saving || Boolean(work)}
           onClick={saveFile}
         >

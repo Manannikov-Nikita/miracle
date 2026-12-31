@@ -15,6 +15,7 @@ import { SAVED_PALETTES_STORAGE_KEY } from "../src/client/colors/saved-palettes"
 import { SQL_FORMAT_STORAGE_KEY } from "../src/client/sql-format-preferences";
 import { setProjectSettings } from "../src/client/project-settings";
 import { parseSharedSettings } from "../src/shared/shared-settings";
+import { defaultTextStyles } from "../src/shared/font-preferences";
 
 const palettes = {
   colors: [{ id: "sky", name: "Небо", color: "#78A9FF" }],
@@ -121,6 +122,21 @@ it("shows only the shared libraries, locks all five font roles and lets users br
   await click("Шрифты");
   expect(button("Интерфейс").disabled).toBe(false);
   expect(readFonts()).toEqual(defaultFonts);
+  expect(localStorage.length).toBe(0);
+});
+
+it("displays project text colors without enabling local edits", async () => {
+  const board = defaultTextStyles.map((style, index) =>
+    index === 1 ? { ...style, textColor: "role:accent" } : style);
+  await act(async () => setProjectSettings({
+    source: ".mir",
+    settings: { ...settings, colorRoles: { accent: "#209aff" }, fonts: { ...fonts, textStyles: { board } } },
+  }));
+  await click("Шрифты");
+  const body = button("Цвет текста стиля «Body»");
+  expect(body.disabled).toBe(true);
+  expect(body.textContent).toBe("#209AFF");
+  expect(button("Цвет текста стиля «Small»").textContent).toBe("Авто");
   expect(localStorage.length).toBe(0);
 });
 

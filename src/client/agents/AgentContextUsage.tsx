@@ -23,6 +23,7 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { CaretUp, Info, X } from "@phosphor-icons/react";
 import * as Tooltip from "@radix-ui/react-tooltip";
+import { TOOLTIP_DELAY } from "../shortcuts";
 import type { AgentContextSnapshot } from "../../shared/agent-context";
 import {
   contextBreakdown,
@@ -52,6 +53,7 @@ function ContextHint({ label, children }: { label: string; children: string }) {
         ref={button}
         type="button"
         className="agent-context-hint"
+        data-tooltip=""
         aria-label={label}
         onClick={(event) => {
           // Radix normally closes a tooltip on click. Also let touch users open it.
@@ -418,6 +420,7 @@ export default function AgentContextUsage({
       <button
         type="button"
         className="agent-context-trigger"
+        data-shortcut={open ? "Escape" : undefined}
         ref={trigger}
         aria-expanded={open}
         aria-controls={id}
@@ -443,7 +446,7 @@ export default function AgentContextUsage({
         />
       </button>
       {open && (
-        <Tooltip.Provider delayDuration={0}>
+        <Tooltip.Provider delayDuration={TOOLTIP_DELAY} skipDelayDuration={0}>
           <section
             className="agent-context-panel"
             id={id}
@@ -459,6 +462,7 @@ export default function AgentContextUsage({
                 type="button"
                 className="agent-context-close"
                 aria-label="Закрыть сведения о контексте"
+                data-shortcut="Escape"
                 onClick={() => {
                   setOpen(false);
                   trigger.current?.focus({ preventScroll: true });

@@ -4,7 +4,7 @@ import {
   ArrowUp,
   CaretDown,
   CaretRight,
-  Trash,
+  X,
 } from "@phosphor-icons/react";
 import type {
   ChartMarkCondition,
@@ -439,7 +439,7 @@ export default function ChartMarkRules({
                 disabled={disabled}
                 onClick={() => remove(index)}
               >
-                <Trash aria-hidden="true" />
+                <X aria-hidden="true" />
               </button>
             </div>
             {active && (

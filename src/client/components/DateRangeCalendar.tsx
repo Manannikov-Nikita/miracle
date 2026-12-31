@@ -327,6 +327,7 @@ export default function DateRangeCalendar({
       <div className="range-calendar-toolbar">
         <IconButton
           label={monthMode ? "Предыдущий год" : "Предыдущий месяц"}
+          data-shortcut="PageUp"
           onClick={() => move(-1)}
           disabled={disabled || windowStart === minPanel}
         >
@@ -343,6 +344,7 @@ export default function DateRangeCalendar({
         </span>
         <IconButton
           label={monthMode ? "Следующий год" : "Следующий месяц"}
+          data-shortcut="PageDown"
           onClick={() => move(1)}
           disabled={disabled || windowStart + panelCount - 1 === maxPanel}
         >

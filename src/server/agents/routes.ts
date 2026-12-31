@@ -6,6 +6,8 @@ import { callMiracleTool } from "./tools.js";
 import { resolveMcpCall } from "./tool-search.js";
 import { toolDiagnostic } from "./tool-diagnostics.js";
 import { readAgentImage } from "./images.js";
+import { subagentIdPattern } from "./subagent-stop.js";
+import { miracleVersion } from "./guide-pages.js";
 
 export function registerAgentRoutes(
   app: FastifyInstance,
@@ -57,6 +59,16 @@ export function registerAgentRoutes(
     need(req);
     return manager.cancel(id(req));
   });
+  app.post("/api/chats/:chatId/turns/:turnId/workers/:workerId/cancel", async (req) => {
+    need(req);
+    const { chatId, turnId, workerId } = z.object({
+      chatId: z.uuid(),
+      turnId: z.uuid(),
+      workerId: z.string().regex(subagentIdPattern),
+    }).parse(req.params);
+    const { stopId } = z.strictObject({ stopId: z.uuid() }).parse(req.body);
+    return manager.cancelSubagent(chatId, turnId, workerId, stopId);
+  });
   app.post(
     "/api/agent-turns/:id/steer",
     { bodyLimit: 29 * 1024 * 1024 },
@@ -104,6 +116,7 @@ export function registerAgentRoutes(
       id: body.id,
       result,
     });
+    const readerSocket = req.headers["x-miracle-reader"] === "1";
     switch (body.method) {
       case "initialize":
         return response({
@@ -116,14 +129,14 @@ export function registerAgentRoutes(
             ? body.params!.protocolVersion
             : "2025-03-26",
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "miracle", version: "1.0.0" },
+          serverInfo: { name: "miracle", version: miracleVersion },
           instructions:
-            "Use tools to work with the current Miracle project. Never edit its internal database files.",
+            'Use Miracle tools for this project. Never edit its internal database files. For guides bundled with this version, use search_tools({query:"guides"}), then read_tool with the guide name. Omit section for the index.',
         });
       case "ping":
         return response({});
       case "tools/list":
-        return response({ tools: manager.exposedTools(active) });
+        return response({ tools: manager.exposedTools(active, readerSocket) });
       case "tools/call": {
         let diagnosticName = body.params?.name;
         const activityId = randomUUID();
@@ -134,9 +147,15 @@ export function registerAgentRoutes(
               arguments: z.record(z.string(), z.unknown()).optional(),
             })
             .parse(body.params);
+          const claudeReader = params.name === "read_as_helper" && active.nativeReaders?.provider === "claude";
+          const reader = claudeReader || manager.nativeReader(active, body.params?._meta, readerSocket);
+          const threadId = (body.params?._meta as { threadId?: unknown } | undefined)?.threadId;
+          const children = active.nativeReaders?.children;
+          const readerId = claudeReader && children?.size === 1 ? [...children][0]
+            : reader && active.nativeReaders?.provider === "codex" && typeof threadId === "string" ? threadId : undefined;
           const action = resolveMcpCall(
-            manager.availableTools(active),
-            params.name,
+            manager.availableTools(active, reader),
+            claudeReader ? "read_tool" : params.name,
             params.arguments,
           );
           diagnosticName = action.name;
@@ -146,10 +165,13 @@ export function registerAgentRoutes(
             action.name,
             action.input,
             activityId,
+            reader,
+            readerId,
           );
           return response({
             content: [{ type: "text", text: JSON.stringify(value) }],
             isError: false,
+            _meta: { "miracle/activityId": activityId },
           });
         } catch (error) {
           return response({

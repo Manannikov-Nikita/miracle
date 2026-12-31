@@ -5,6 +5,10 @@ import {
 
 export interface MiracleToolSummary {
   summary?: string;
+  schemaTable?: string;
+  addedNodes?: number;
+  queryStatus?: string;
+  rowCount?: number;
   resources?: { id: string; label: string }[];
 }
 
@@ -62,14 +66,17 @@ const queryStatuses: Record<string, string> = {
   completed: "выполнен",
   failed: "ошибка",
   cancelled: "отменён",
+  interrupted: "прерван",
 };
 
 /** Only deliberately selected public metadata reaches the activity journal. */
 export function miracleToolSummary(
   name: string,
   value: unknown,
+  input?: unknown,
 ): MiracleToolSummary {
   const result = record(value);
+  const args = record(input);
   const entries = Array.isArray(value) ? value : result?.items;
   if (listLabels[name] && Array.isArray(entries))
     return {
@@ -77,12 +84,15 @@ export function miracleToolSummary(
       ...resources(entries),
     };
   if (documentTools.has(name)) {
+    const additions = name === "board_patch" && Array.isArray(args?.operations)
+      ? args.operations.filter(op => record(op)?.type === "add_node").length : 0;
     const title = text(result?.name);
     const revision =
       Number.isSafeInteger(result?.revision) && Number(result?.revision) >= 0
         ? `Версия ${result!.revision}`
         : undefined;
     return {
+      ...(additions > 0 && { addedNodes: additions }),
       summary:
         [title, revision].filter(Boolean).join(" · ") || "Документ получен",
       ...resources([value]),
@@ -124,11 +134,21 @@ export function miracleToolSummary(
         ? `Файлов для проверки — ${result.files.length}` : "Нет файлов для PR" };
     case "search_project":
       return { summary: "Поиск по документам завершён" };
+    case "arrange_windows":
+      return { summary: result?.closedWindowId ? "Вкладка закрыта"
+        : result?.restored ? "Расположение окон восстановлено"
+        : "Расположение окон изменено" };
+    case "focus_window":
     case "open_object":
+      return { summary: result?.focused === false ? "Вкладка показана без фокуса" : "Открыто в рабочей области" };
     case "show_panel":
       return { summary: "Открыто в рабочей области" };
     case "preview_board_table":
       return { summary: "Получены данные для отображения" };
+    case "inspect_board_charts":
+      return { summary: result?.charts ? "Проверены данные и расположение графиков" : "Проверен источник графиков" };
+    case "create_linked_charts":
+      return { summary: "Созданы связанные графики" };
     case "inspect_board_view":
       return { summary: "Проверена видимая область доски" };
     case "delegate_review":
@@ -144,8 +164,6 @@ export function miracleToolSummary(
       return { summary: "Состояние исполнителей получено" };
     case "cancel_board_task":
       return { summary: "Исполнитель остановлен" };
-    case "run_query":
-      return { summary: "Запрос запущен", ...resources([value], "SQL-запрос") };
     case "render_widget":
       return { summary: result?.destination === "markdown" ? "Виджет добавлен в Markdown" : result?.destination === "board" ? "Карточка добавлена на доску" : "Виджет в чате" };
     case "materialize_result":
@@ -154,16 +172,22 @@ export function miracleToolSummary(
       return { summary: "Получены подробности ошибки" };
     case "export_query_file":
       return { summary: text(result?.path) || "Результат сохранён в Parquet" };
+    case "run_query":
     case "query_status":
     case "cancel_query": {
       const status =
         typeof result?.status === "string"
           ? queryStatuses[result.status]
           : undefined;
+      let summary = status ? `Статус запроса: ${status}` : "Статус запроса получен";
+      if (name === "run_query") {
+        if (result?.status === "running") summary = "Запрос запущен";
+        if (result?.status === "completed") summary = "Запрос выполнен";
+      }
       return {
-        summary: status
-          ? `Статус запроса: ${status}`
-          : "Статус запроса получен",
+        summary,
+        ...(status && { queryStatus: String(result?.status) }),
+        ...(Number.isSafeInteger(result?.rowCount) && Number(result?.rowCount) >= 0 && { rowCount: Number(result?.rowCount) }),
         ...resources([value], "SQL-запрос"),
       };
     }
@@ -174,10 +198,14 @@ export function miracleToolSummary(
           : {}),
         ...resources([result?.result], "Результат запроса"),
       };
-    case "read_schema":
-      return Array.isArray(result?.items)
-        ? { summary: `Получено объектов: ${result.items.length}` }
-        : {};
+    case "read_schema": {
+      const table = text(args?.table);
+      const schemaTable = table && [text(args?.catalog), text(args?.schema), table].filter(Boolean).join(".");
+      return {
+        ...(schemaTable && { schemaTable }),
+        ...(Array.isArray(result?.items) && { summary: `Получено объектов: ${result.items.length}` }),
+      };
+    }
     case "inspect_entity_work":
       return { summary: "Проверено, кто редактирует объекты" };
     case "begin_entity_work":

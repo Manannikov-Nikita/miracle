@@ -188,7 +188,7 @@ it.each([
       recovered.miracle.db
         .query("SELECT key FROM app_settings ORDER BY key")
         .rows.map((row) => row.key),
-    ).toEqual(["encryption_key_check", "workspace_id"]);
+    ).toEqual(["encryption_key_check", "onboarding-pending", "workspace_id"]);
     if (key) expect(readFileSync(keyPath, "utf8")).toBe(key);
   },
   10000,

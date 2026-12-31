@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
-export type ToolDragPoint = { x: number; y: number; altKey?: boolean };
+export type ToolDragPoint = { x: number; y: number; altKey?: boolean; shiftKey?: boolean };
 
 type ToolDragOptions<T> = {
   onDrop: (tool: T, point: ToolDragPoint) => void;
   onMove?: (tool: T, point: ToolDragPoint, picked: boolean) => void;
   canPlace?: (point: ToolDragPoint) => boolean;
+  startDrawing?: (tool: T, point: ToolDragPoint) => boolean;
+  onCancelPick?: () => void;
   onStart?: (tool: T) => void;
   onEnd?: () => void;
   disabled?: boolean;
@@ -15,12 +17,31 @@ type ToolDragOptions<T> = {
 
 type ToolDragGesture<T> = {
   tool: T;
-  mode: "pressed" | "dragging" | "picked";
+  mode: "pressed" | "dragging" | "picked" | "drawing";
   cleanup: () => void;
 };
 
 const DRAG_THRESHOLD = 6;
 const CLICK_SUPPRESSION_MS = 350;
+
+// The click after a stroke must not deselect a new shape, move its caret, or
+// activate whatever was under a cancelled stroke.
+function swallowDrawingClick() {
+  const clear = () => {
+    window.removeEventListener("click", swallow, true);
+    window.removeEventListener("pointerdown", clear, true);
+    clearTimeout(timer);
+  };
+  const swallow = (event: MouseEvent) => {
+    if (!event.detail || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    clear();
+  };
+  const timer = setTimeout(clear, CLICK_SUPPRESSION_MS);
+  window.addEventListener("click", swallow, true);
+  window.addEventListener("pointerdown", clear, true);
+}
 
 export function useToolDrag<T>(options: ToolDragOptions<T>) {
   const callbacks = useRef(options);
@@ -75,8 +96,7 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
     [clearSuppressionTimer, expireSuppression],
   );
 
-  // A press starts a possible drag. A toolbar click picks up the tool until
-  // the next canvas click, sharing the drag's preview, snapping and cleanup.
+  // Drag from the toolbar, or pick a tool and click or draw on the canvas.
   const track = useCallback(
     (tool: T, press?: ReactPointerEvent) => {
       if (
@@ -88,7 +108,7 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
       clearSuppressionTimer();
       suppressed.current = false;
       const origin = press && { x: press.clientX, y: press.clientY };
-      const pointerId = press?.pointerId;
+      let pointerId = press?.pointerId;
       const current: ToolDragGesture<T> = {
         tool,
         mode: origin ? "pressed" : "picked",
@@ -98,14 +118,15 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
       let pointer: ToolDragPoint | undefined = origin;
       const previewAt = (point: ToolDragPoint) => {
         pointer = point;
-        callbacks.current.onMove?.(tool, point, current.mode === "picked");
+        callbacks.current.onMove?.(tool, point, current.mode === "picked" || current.mode === "drawing");
       };
       const position = (event: MouseEvent) => ({
         x: event.clientX, y: event.clientY, ...(event.altKey && { altKey: true }),
+        ...(event.shiftKey && { shiftKey: true }),
       });
       const move = (next: PointerEvent) => {
         if (gesture.current !== current || next.isPrimary === false ||
-            (origin && next.pointerId !== pointerId))
+            (pointerId !== undefined && next.pointerId !== pointerId))
           return;
         const point = position(next);
         if (current.mode === "pressed" && origin) {
@@ -126,15 +147,24 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
       // Take the whole click before XYFlow or an underlying table can select,
       // drag or edit anything. Leave clicks on other tools and panels alone.
       const down = (next: PointerEvent) => {
+        if (current.mode === "drawing") return;
+        const point = position(next);
         if (next.button !== 0 || next.isPrimary === false ||
-            callbacks.current.canPlace?.(position(next)) === false) {
+            callbacks.current.canPlace?.(point) === false) {
           finish();
           return;
         }
         next.preventDefault();
         next.stopPropagation();
+        if (callbacks.current.startDrawing?.(tool, point)) {
+          current.mode = "drawing";
+          pointerId = next.pointerId;
+          callbacks.current.onStart?.(tool);
+          previewAt(point);
+        }
       };
       const click = (next: MouseEvent) => {
+        if (current.mode === "drawing") return;
         if (next.button !== 0 || !next.detail) {
           finish();
           return;
@@ -150,23 +180,34 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
           return;
         }
         if (next.pointerId !== pointerId) return;
+        if (current.mode === "drawing") {
+          next.preventDefault();
+          next.stopPropagation();
+          swallowDrawingClick();
+        }
         if (current.mode === "dragging") next.preventDefault();
         finish(position(next));
       };
       const cancel = (next: PointerEvent) => {
-        if (!origin || next.pointerId === pointerId) finish();
+        if (pointerId === undefined || next.pointerId === pointerId) finish();
       };
       const key = (next: KeyboardEvent) => {
         if (gesture.current !== current) return;
-        if (current.mode !== "pressed" && pointer && next.key === "Alt" && !!pointer.altKey !== next.altKey)
-          previewAt({ x: pointer.x, y: pointer.y, altKey: next.altKey });
+        if (current.mode !== "pressed" && pointer &&
+            ((next.key === "Alt" && !!pointer.altKey !== next.altKey) ||
+             (current.mode === "drawing" && next.key === "Shift" && !!pointer.shiftKey !== next.shiftKey)))
+          previewAt({ ...pointer, altKey: next.altKey, shiftKey: next.shiftKey });
         if (next.key !== "Escape" || next.type !== "keydown") return;
         next.preventDefault();
         next.stopPropagation();
+        if (current.mode === "picked") callbacks.current.onCancelPick?.();
+        if (current.mode === "drawing") swallowDrawingClick();
         finish();
       };
       const blur = (next: FocusEvent) => {
-        if (next.target === next.currentTarget) finish();
+        if (next.target !== next.currentTarget) return;
+        if (current.mode === "picked") callbacks.current.onCancelPick?.();
+        finish();
       };
       current.cleanup = () => {
         window.removeEventListener("pointerdown", down, true);

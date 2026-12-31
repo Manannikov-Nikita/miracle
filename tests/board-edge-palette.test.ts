@@ -34,7 +34,6 @@ describe("compact arrow color palette", () => {
           setAppearance((old) => ({ ...old, ...patch }));
         },
         onEdit() {},
-        onDelete() {},
         onClose: closeToolbar,
       });
     }

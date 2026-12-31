@@ -110,7 +110,7 @@ export function AlignmentToolbar({
         <button
           type="button"
           aria-label="Сгруппировать"
-          title="Сгруппировать (Ctrl/⌘ + G)"
+          data-shortcut="Mod+G"
           onClick={() => onGroup(true)}
           disabled={locked}
         >
@@ -121,7 +121,7 @@ export function AlignmentToolbar({
         <button
           type="button"
           aria-label="Разгруппировать"
-          title="Разгруппировать (Ctrl/⌘ + Shift + G)"
+          data-shortcut="Mod+Shift+G"
           onClick={() => onGroup(false)}
           disabled={locked}
         >

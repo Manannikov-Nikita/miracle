@@ -28,6 +28,7 @@ import { formatVisualTableCell } from "../shared/visual-table-cells.js";
 import { createTableFormatLookup } from "../shared/visual-table-format.js";
 import type { AgentToolServices } from "./agents/manager.js";
 import { boundedRowPreview } from "./agents/result-preview.js";
+import { checkChartProjection } from "./agents/chart-data.js";
 import { checkTableSourceMetadata } from "./custom-chart-data.js";
 import { problem } from "./project-store.js";
 import type { EvaluateVisualTableInput } from "./visual-table.js";
@@ -44,6 +45,7 @@ interface PreviewInput {
   columnOffset: number;
   columnLimit: number;
 }
+type TablePage = Pick<PreviewInput, "format" | "offset" | "limit" | "validateAll">;
 
 // The UI may repair missing bindings automatically. Flag stale saved IDs so
 // the author can explicitly choose the intended metric after a reshape.
@@ -89,7 +91,7 @@ function bindingWarnings(
 async function visualRows(
   table: VisualTableSpec,
   source: EvaluateVisualTableInput["source"],
-  args: PreviewInput,
+  args: TablePage,
   reshape: boolean,
   nested: boolean,
   slot: TableSlot,
@@ -131,10 +133,12 @@ async function visualRows(
   return { rows, total, rowIds };
 }
 
-export async function previewTableData(
-  services: Pick<AgentToolServices, "result" | "rows">,
+type TableReader = Pick<AgentToolServices, "result" | "rows">;
+
+async function previewSource(
+  services: TableReader,
   data: BoardNodeData,
-  args: PreviewInput,
+  slide?: boolean,
 ) {
   if (data.kind !== "result" && data.kind !== "table")
     throw problem(
@@ -142,7 +146,6 @@ export async function previewTableData(
       "Выберите блок с таблицей или графиком.",
       "BOARD_TABLE_REQUIRED",
     );
-  const { id, nodeId, revision, format, offset, limit } = args;
   const snapshot =
     data.kind === "result" && data.resultSetId
       ? await services.result(data.resultSetId)
@@ -150,51 +153,30 @@ export async function previewTableData(
   const grid =
     data.view === "custom"
       ? undefined
-      : savedBoardSqlTable(data, snapshot, data.kind === "result" && args.slide);
+      : savedBoardSqlTable(data, snapshot, data.kind === "result" && slide);
   const columns = grid
     ? visualTableResultColumns(grid, snapshot?.columns)
     : snapshot?.columns;
   if (!columns) throw problem(422, "У блока нет источника таблицы.");
-  const sourceSchema = tableSourceSchema(columns);
-  if (format === "schema") {
-    if (
-      offset > sourceSchema.length ||
-      (offset &&
-        /^[\uDC00-\uDFFF]/u.test(sourceSchema.slice(offset, offset + 1)))
-    )
-      throw problem(400, "Неверное смещение фрагмента", "INVALID_BOARD_OFFSET");
-    // Up to 900 code units including escapes in the JSON string.
-    const chunk = sourceSchema
-      .slice(offset, offset + 900)
-      .replace(/[\uD800-\uDBFF]$/u, "");
-    return {
-      id,
-      nodeId,
-      revision,
-      offset,
-      sourceSchema: chunk,
-      nextOffset:
-        offset + chunk.length < sourceSchema.length
-          ? offset + chunk.length
-          : null,
-    };
-  }
-  const layout = grid
-    ? evaluatedVisualTableLayout(
-        grid,
-        data.table,
-        snapshot?.columns,
-        data.visibleColumns,
-      )
-    : (data.view ?? "table") === "table" && data.visibleColumns
-      ? selectedTableLayout(columns, data.table, data.visibleColumns)
-      : data.table;
-  const reshape = Boolean(layout?.pivot || layout?.reshape);
-  if (format === "styles" && reshape)
-    throw problem(422, "После преобразования таблицы у ячеек нет исходных ID.", "BOARD_TABLE_INVALID");
-  const nested = !args.validateAll && !reshape && !!layout?.nesting;
-  const allRows = reshape || nested || Boolean(layout?.sort || layout?.filters?.length);
-  return withTableSlot(undefined, async (slot) => {
+  // Both previews and chart checks need the same projection, before truncating
+  // cells or columns to fit the MCP envelope. Keep schema reads metadata-only.
+  const read = async (slot: TableSlot, args: TablePage) => {
+    const { format, offset, limit } = args;
+    const layout = grid
+      ? evaluatedVisualTableLayout(
+          grid,
+          data.table,
+          snapshot?.columns,
+          data.visibleColumns,
+        )
+      : (data.view ?? "table") === "table" && data.visibleColumns
+        ? selectedTableLayout(columns, data.table, data.visibleColumns)
+        : data.table;
+    const reshape = Boolean(layout?.pivot || layout?.reshape);
+    if (format === "styles" && reshape)
+      throw problem(422, "После преобразования таблицы у ячеек нет исходных ID.", "BOARD_TABLE_INVALID");
+    const nested = !args.validateAll && !reshape && !!layout?.nesting;
+    const allRows = reshape || nested || Boolean(layout?.sort || layout?.filters?.length);
     let rows: Cell[][] = [];
     let rowIds: string[] | undefined;
     let total = 0;
@@ -236,6 +218,71 @@ export async function previewTableData(
     if (rowIds && allRows) rowIds = rowIds.slice(offset, offset + limit);
     if (snapshot && !grid && !reshape)
       rowIds = selected.map((_, i) => `${snapshot.id}:${table.sourceRowIndexes?.[offset + i] ?? offset + i}`);
+    return { table, selected, total, rowIds, nested, reshape };
+  };
+  return { snapshot, columns, grid, read };
+}
+
+export async function checkChartData(
+  services: TableReader,
+  data: BoardNodeData,
+  args: Pick<PreviewInput, "id" | "nodeId" | "revision" | "slide">,
+  specs: ChartSpec[],
+) {
+  const { snapshot, read } = await previewSource(services, data, args.slide);
+  return withTableSlot(undefined, async (slot) => {
+    const { table, selected, total } = await read(slot, {
+      format: "rows", offset: 0, limit: 512,
+    });
+    const source = { ...table, rows: selected };
+    return {
+      rows: total,
+      checkedRows: selected.length,
+      ...(snapshot && { partial: snapshot.partial ?? null }),
+      checks: specs.map((spec) => {
+        // projectChart checks the mark limit AFTER local filtering/grouping.
+        // A flat chart can also be rejected from the exact total alone.
+        const reducesRows = spec.analysis?.filter || spec.analysis?.aggregate;
+        const warnings = bindingWarnings(spec, table.columns, reducesRows ? 0 : total);
+        return checkChartProjection(source, spec, selected.length === total, warnings);
+      }),
+    };
+  });
+}
+
+export async function previewTableData(
+  services: TableReader,
+  data: BoardNodeData,
+  args: PreviewInput,
+) {
+  const { id, nodeId, revision, format, offset } = args;
+  const { snapshot, columns, grid, read } = await previewSource(services, data, args.slide);
+  const sourceSchema = tableSourceSchema(columns);
+  if (format === "schema") {
+    if (
+      offset > sourceSchema.length ||
+      (offset &&
+        /^[\uDC00-\uDFFF]/u.test(sourceSchema.slice(offset, offset + 1)))
+    )
+      throw problem(400, "Неверное смещение фрагмента", "INVALID_BOARD_OFFSET");
+    // Up to 900 code units including escapes in the JSON string.
+    const chunk = sourceSchema
+      .slice(offset, offset + 900)
+      .replace(/[\uD800-\uDBFF]$/u, "");
+    return {
+      id,
+      nodeId,
+      revision,
+      offset,
+      sourceSchema: chunk,
+      nextOffset:
+        offset + chunk.length < sourceSchema.length
+          ? offset + chunk.length
+          : null,
+    };
+  }
+  return withTableSlot(undefined, async (slot) => {
+    const { table, selected, total, nested, reshape, rowIds } = await read(slot, args);
     const parentOffsets = nested ? selected.map((): number | null => null) : undefined;
     if (parentOffsets) {
       for (const { root, children } of table.rowGroups ?? [])

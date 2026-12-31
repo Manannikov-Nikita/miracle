@@ -3,6 +3,7 @@ import type { Cell, Column } from "../src/shared/types";
 import {
   buildTable,
   createTableSpec,
+  snapshotTableSpec,
   formatTableCell,
   tableBarPercent,
   tableScaleTint,
@@ -80,6 +81,53 @@ describe("table transformation", () => {
       { ...spec(), sort: { column: "v", direction: "asc" } },
     );
     expect(result.rows.map((r) => r[0])).toEqual(["y", "x", "z"]);
+  });
+  it("uses each sort key on ties, preserving exact numbers, nulls and source indexes", () => {
+    const data: Cell[][] = [
+      [null, "b", "7"],
+      ["A", "b", "9007199254740993"],
+      ["A", "b", "9007199254740992"],
+      ["A", "a", "9007199254740993"],
+      ["A", "a", "9007199254740993"],
+      ["A", "a", null],
+      [null, "a", "8"],
+    ];
+    const result = buildTable(columns, data, {
+      ...spec(),
+      sort: { column: "r", direction: "asc", thenBy: [
+        { column: "v", direction: "desc" },
+        { column: "k", direction: "asc" },
+      ] },
+    }, false, true);
+    const order = [3, 4, 1, 2, 5, 6, 0];
+    expect(result.sourceRowIndexes).toEqual(order);
+    expect(result.rows).toEqual(order.map((i) => data[i]));
+  });
+  it("orders generated pivot columns while skipping a missing pivot category", () => {
+    const data: Cell[][] = [
+      ["A", "one", "2"], ["B", "one", "2"], ["C", "one", "1"],
+      ["A", "two", "1"], ["B", "two", "3"], ["C", "two", "2"],
+    ];
+    const [, one, two] = buildTable(columns, data, pivot()).columns;
+    const result = buildTable(columns, data, {
+      ...pivot(),
+      sort: { column: one.id, direction: "asc", thenBy: [
+        { column: "pivot:missing", direction: "asc" },
+        { column: two.id, direction: "desc" },
+      ] },
+    });
+    expect(result.rows.map((row) => row[0])).toEqual(["C", "B", "A"]);
+  });
+  it("retains the remaining priorities when the snapshot replaces a sort column", () => {
+    const changed = snapshotTableSpec([columns[2], columns[1]], {
+      ...spec(),
+      sort: { column: "r", direction: "asc", thenBy: [
+        { column: "k", direction: "desc" }, { column: "v", direction: "asc" },
+      ] },
+    });
+    expect(changed.sort).toEqual({
+      column: "k", direction: "desc", thenBy: [{ column: "v", direction: "asc" }],
+    });
   });
   it("orders and hides columns after sorting", () => {
     const result = buildTable(columns, rows, {
@@ -233,6 +281,9 @@ describe("table transformation", () => {
   it.each([
     { filters: [{ column: "missing", op: "eq", value: "A" }] },
     { sort: { column: "missing", direction: "asc" } },
+    { sort: { column: "r", direction: "asc", thenBy: [{ column: "missing", direction: "asc" }] } },
+    { sort: { column: "r", direction: "asc", thenBy: [{ column: "r", direction: "desc" }] } },
+    { sort: { column: "r", direction: "asc", thenBy: [{ column: "v", direction: "bad" }] } },
     { pivot: { row: "r", column: "r", value: "v", aggregate: "sum" } },
     { pivot: { row: "r", column: "k", value: "r", aggregate: "sum" } },
     { columns: { v: { decimals: 13 } } },

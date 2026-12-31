@@ -58,6 +58,8 @@
 .board-workspace .table-format-layer button.table-format-grip[data-movable]:active {
   cursor: grabbing;
 }
+/* AG Grid handles unscaled headers. Scaled headers and body dividers use pointer capture. */
+:is(.board-canvas, .board-table-surface-expanded):has(.ag-column-resizing, [data-resizing-column]) > .table-format-layer,
 .table-format-layer[data-moving] :is(.table-format-outline, .table-format-bar, .table-format-grip:not(:active)) {
   visibility: hidden;
 }

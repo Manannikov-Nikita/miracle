@@ -10,7 +10,6 @@ import {
   Check,
   ImageSquare,
   Plus,
-  ShieldCheck,
   X,
 } from "@phosphor-icons/react";
 import type { AgentChatState } from "./useAgentChat";
@@ -25,8 +24,11 @@ import { waitingForAnswer } from "./AgentQuestion";
 import AgentModelSettings from "./AgentModelSettings";
 import AgentContextUsage from "./AgentContextUsage";
 import AgentChatMenu, { type ActivitySection } from "./AgentChatMenu";
+import AgentPermissions from "./AgentPermissions";
 import { matchAgentCommands, type AgentCommand } from "./AgentSlashCommands";
 import { AgentPendingInteractions } from "./AgentMessages";
+import { AgentQuotePreview } from "./AgentMessageActions";
+import type { AgentQuote } from "./agent-quote";
 
 function* contextHistory(messages: AgentMessage[]) {
   for (let i = messages.length - 1; i >= 0; --i) {
@@ -41,6 +43,8 @@ export interface ComposerProps {
   selectedProfile: string;
   onProfileChange: (id: string) => void;
   draft: string;
+  quote?: AgentQuote;
+  onQuote?: (quote?: AgentQuote) => void;
   onDraftChange: (value: string) => void;
   onSend: (command?: "/compact") => Promise<void>;
   onSettings: () => void;
@@ -83,6 +87,8 @@ function ComposerControls({
   onOpenRun,
   onProfileChange,
   draft,
+  quote,
+  onQuote,
   onDraftChange,
   onSend,
   onSettings,
@@ -220,6 +226,7 @@ function ComposerControls({
   const canSend =
     !stopping &&
     !state.busy &&
+    !state.approvalBusy &&
     !state.modelSettingsBusy &&
     (!active || steering) &&
     !imagesLoading &&
@@ -245,9 +252,9 @@ function ComposerControls({
       : steering
         ? {
             label: "Направить агента",
-            title: "Уточнить задачу без остановки · ⌘ / Ctrl + Enter",
+            title: "Уточнить задачу без остановки",
           }
-        : { label: "Отправить сообщение", title: "Отправить · ⌘ / Ctrl + Enter" };
+        : { label: "Отправить сообщение", title: "Отправить сообщение" };
   const submit = () => {
     if (!canSubmit) return;
     if (commands?.exact) runCommand(commands.exact);
@@ -369,6 +376,9 @@ function ComposerControls({
             Загружаем изображения…
           </p>
         )}
+        {quote && (
+          <AgentQuotePreview key={quote.messageId} state={state} quote={quote} onRemove={() => onQuote?.()} />
+        )}
         <AgentFileMentions
           messageId={messageId}
           commands={commands}
@@ -408,7 +418,6 @@ function ComposerControls({
                   type="button"
                   className="agent-icon-button agent-composer-control"
                   aria-label="Добавить вложение"
-                  title="Добавить вложение"
                   disabled={!onImagesAdd || state.busy}
                 >
                   <Plus size={18} />
@@ -442,33 +451,7 @@ function ComposerControls({
               onNewChat={onNewChat && newChat}
               onHistory={openHistory}
             />
-            <button
-              type="button"
-              role="switch"
-              aria-label="Автоматически разрешать действия"
-              aria-checked={Boolean(state.autoApprove)}
-              className="agent-composer-control agent-auto-approve"
-              disabled={
-                state.busy ||
-                state.approvalBusy ||
-                Boolean(
-                  state.selected &&
-                  state.conversation?.chat.id !== state.selected,
-                )
-              }
-              title={state.autoApprove
-                ? "Действия в этом чате разрешаются автоматически. Нажмите, чтобы снова запрашивать разрешение."
-                : "Включить автоматическое разрешение действий в этом чате, включая уже ожидающие"}
-              onClick={() =>
-                void state.setAutoApprove(!state.autoApprove).catch(() => {})
-              }
-            >
-              <ShieldCheck
-                size={18}
-                weight={state.autoApprove ? "fill" : "regular"}
-                aria-hidden="true"
-              />
-            </button>
+            <AgentPermissions key={state.selected} state={state} />
           </div>
           <div className="agent-composer-model">
             {state.setModelSettings && (
@@ -557,7 +540,8 @@ function ComposerControls({
                 type={showStop ? "button" : "submit"}
                 className={`agent-composer-control ${showStop ? "agent-stop" : "agent-send"}`}
                 aria-label={action.label}
-                title={action.title}
+                data-tooltip={action.title}
+                data-shortcut={showStop ? undefined : "Mod+Enter"}
                 aria-busy={stopping || undefined}
                 disabled={showStop ? stopping || state.interactionBusy : !canSubmit}
                 onClick={showStop ? stop : undefined}

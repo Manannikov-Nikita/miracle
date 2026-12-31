@@ -30,7 +30,7 @@ describe("per-chat agent model preferences", () => {
     title: id,
     profileId: "profile",
     provider: "codex",
-    autoApprove: false,
+    permissionMode: "manual",
     createdAt: "now",
     updatedAt: "now",
     ...(modelSettings ? { modelSettings } : {}),
@@ -63,9 +63,9 @@ describe("per-chat agent model preferences", () => {
       if (path === "/api/chats") return structuredClone(chats) as never;
       const id = path.match(/^\/api\/chats\/([^/]+)$/)?.[1];
       if (id && options.method === "PATCH") {
-        const settings = JSON.parse(options.body as string).modelSettings;
+        const patch = JSON.parse(options.body as string);
         chats = chats.map((chat) =>
-          chat.id === id ? { ...chat, modelSettings: settings } : chat,
+          chat.id === id ? { ...chat, ...patch } : chat,
         );
         const chat = structuredClone(chats.find((chat) => chat.id === id)!);
         return (
@@ -193,6 +193,30 @@ describe("per-chat agent model preferences", () => {
     expect(state.modelSettings).toEqual({ model: "new" });
   });
 
+  it("waits for a permission change before sending and resets new chats to manual", async () => {
+    chats = [{ ...makeChat("chat"), permissionMode: "full" }];
+    delayPatch = true;
+    await open();
+    expect(state.permissionMode).toBe("full");
+    let patch!: Promise<void>, sending!: Promise<void>;
+    await act(async () => {
+      patch = state.setPermissionMode("manual");
+      sending = state.send("hello", "profile", "request");
+    });
+    expect(requests("POST", "/messages")).toHaveLength(0);
+    await act(async () => {
+      patchRelease!(structuredClone(chats[0]));
+      await Promise.all([patch, sending]);
+    });
+    expect(requests("POST", "/messages")).toHaveLength(1);
+    expect(state.permissionMode).toBe("manual");
+    await act(async () => state.setSelected(""));
+    await act(async () => state.setPermissionMode("full"));
+    await act(async () => state.setSelected("chat"));
+    await act(async () => state.setSelected(""));
+    expect(state.permissionMode).toBe("manual");
+  });
+
   it("does not let a delayed PATCH response overwrite newer SSE preferences", async () => {
     chats = [makeChat("chat", { model: "old" })];
     delayPatch = true;
@@ -237,6 +261,7 @@ describe("per-chat agent model preferences", () => {
       await expect(
         state.setModelSettings({ model: "new" }, "profile"),
       ).rejects.toThrow("завершения");
+      await expect(state.setPermissionMode("full")).rejects.toThrow("завершения");
     });
     expect(requests("PATCH", "/chat")).toHaveLength(0);
     expect(state.modelSettings).toEqual({ model: "old" });

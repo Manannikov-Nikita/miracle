@@ -1,5 +1,10 @@
+import type { VisualTableColumn } from "../../shared/visual-table";
 import type { TableFormatStyle } from "../../shared/visual-table-format";
 import { fontStack } from "./text-fonts";
+
+export function visualTableColumnWidth(column: VisualTableColumn) {
+  return column.width ?? (column.formula ? 210 : 160);
+}
 
 /** Use the original proportions every time the card grows or shrinks.
  * Round boundaries, not individual widths, so the final edge is exact. */
@@ -7,6 +12,22 @@ export function fillTableColumnWidths(available: number, basis: number[]) {
   const total = basis.reduce((sum, width) => sum + width, 0);
   const budget = Math.floor(available);
   if (!total || budget <= total) return;
+  return proportionalWidths(budget, basis, total);
+}
+
+/** Reserve each visible column's minimum, then divide the spare space
+ * proportionally to the original widths above those minima. */
+export function shrinkTableColumnWidths(available: number, basis: number[], minimums: number[]) {
+  const budget = Math.floor(available);
+  if (budget <= 0 || budget >= basis.reduce((sum, width) => sum + width, 0)) return;
+  const remaining = budget - minimums.reduce((sum, width) => sum + width, 0);
+  if (remaining <= 0) return minimums;
+  const spare = basis.map((width, i) => Math.max(0, width - minimums[i]));
+  const shares = proportionalWidths(remaining, spare, spare.reduce((sum, width) => sum + width, 0));
+  return minimums.map((width, i) => width + shares[i]);
+}
+
+function proportionalWidths(budget: number, basis: number[], total: number) {
   let cumulative = 0;
   let edge = 0;
   return basis.map((width) => {

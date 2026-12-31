@@ -260,6 +260,7 @@ export default function PresentationShow({
             >
               <button
                 aria-label="Предыдущий слайд"
+                data-shortcut="ArrowLeft"
                 onClick={() => {
                   if (index === 1)
                     content.current?.focus({ preventScroll: true });
@@ -271,6 +272,7 @@ export default function PresentationShow({
               </button>
               <button
                 aria-label="Следующий слайд"
+                data-shortcut="ArrowRight"
                 onClick={() => {
                   if (index === slides.length - 2)
                     content.current?.focus({ preventScroll: true });
@@ -292,7 +294,7 @@ export default function PresentationShow({
                     <CornersOut size={17} />
                   </button>
                 )}
-              <button aria-label="Закрыть показ" onClick={onClose}>
+              <button aria-label="Закрыть показ" data-shortcut="Escape" onClick={onClose}>
                 <X size={17} />
               </button>
             </div>

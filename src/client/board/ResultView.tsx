@@ -11,6 +11,7 @@ import {
 import { Info } from "@phosphor-icons/react";
 import InspectorSection from "./InspectorSection";
 import * as Tooltip from "@radix-ui/react-tooltip";
+import { TOOLTIP_DELAY } from "../shortcuts";
 import type { VisualTableSpec } from "../../shared/visual-table";
 import type {
   Cell,
@@ -457,10 +458,11 @@ function ChartAxisSection({
 function ChartDataHint({ spec }: { spec: ChartSpec }) {
   const [open, setOpen] = useState(false);
   return (
-    <Tooltip.Provider delayDuration={100}>
+    <Tooltip.Provider delayDuration={TOOLTIP_DELAY} skipDelayDuration={0}>
       <Tooltip.Root open={open} onOpenChange={setOpen}>
         <Tooltip.Trigger
           type="button"
+          data-tooltip=""
           className="board-chart-data-info"
           aria-label="О данных графика"
           onClick={(event) => {

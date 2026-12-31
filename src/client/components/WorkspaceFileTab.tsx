@@ -197,7 +197,11 @@ export function WorkspaceCanvasTab({
   );
   const [saving, setSaving] = useState(false);
   async function close(trigger: HTMLButtonElement) {
-    if (saving || !registry) return;
+    if (saving) return;
+    if (!registry) {
+      onError("Не удалось закрыть вкладку. Рабочая область недоступна.");
+      return;
+    }
     setSaving(true);
     try {
       if (await registry.flushDocument(canvasKind, boardId)) onClose();

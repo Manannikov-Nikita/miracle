@@ -94,7 +94,7 @@ export function Modal({
             </div>
             {headerContent}
             <Dialog.Close asChild>
-              <IconButton label="Закрыть" disabled={!dismissible}>
+              <IconButton label="Закрыть" data-shortcut={dismissible ? "Escape" : undefined} disabled={!dismissible}>
                 <X size={18} />
               </IconButton>
             </Dialog.Close>

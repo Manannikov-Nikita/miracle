@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "miracle-desktop"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "objc2-app-kit",
  "objc2-foundation",

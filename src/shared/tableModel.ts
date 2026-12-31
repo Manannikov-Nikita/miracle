@@ -12,6 +12,7 @@ import type {
 } from "./tableTypes.js";
 import { isDateColumn, isNumericColumn } from "./column-types.js";
 import { compareDateValues } from "./date-values.js";
+import { packSort, sortKeys } from "./table-sort.js";
 
 // SQL values can exceed IEEE-754 precision. Only display percentages become Number.
 const D = Decimal.clone({
@@ -155,7 +156,7 @@ export function snapshotTableSpec(
     nesting: saved.nesting && present(saved.nesting.column) &&
       saved.nesting.groupBy.every(present) ? saved.nesting : undefined,
     filters: saved.filters?.filter((filter) => present(filter.column)),
-    sort: sort && present(sort.column) ? sort : undefined,
+    sort: packSort(sortKeys(sort).filter((key) => present(key.column))),
     pivot: pivotFields?.every(present) ? pivot : undefined,
     reshape: reshapeFields?.every(present) ? reshape : undefined,
   };
@@ -380,12 +381,17 @@ function validateSpec(columns: Column[], spec: TableSpec): void {
       );
     validateReshape(columns, spec.reshape);
   }
-  if (
-    spec.sort &&
-    (!["asc", "desc"].includes(spec.sort.direction) ||
-      typeof spec.sort.column !== "string")
-  )
-    fail("недопустимая сортировка.");
+  if (spec.sort) {
+    if (spec.sort.thenBy !== undefined && !Array.isArray(spec.sort.thenBy))
+      fail("недопустимая сортировка.");
+    const seen = new Set<string>();
+    for (const key of sortKeys(spec.sort)) {
+      if (!key || !["asc", "desc"].includes(key.direction) ||
+          typeof key.column !== "string" || seen.has(key.column))
+        fail("недопустимая сортировка.");
+      seen.add(key.column);
+    }
+  }
 }
 function validateReshape(columns: Column[], reshape: TableReshape): void {
   if (
@@ -588,6 +594,23 @@ function typedKey(value: Cell): string {
     ]);
   return JSON.stringify([typeof value, value]);
 }
+
+/** The inspector only has source metadata. Read scalar pivot captions from
+ * their generated IDs without loading all the rows again. */
+export function pivotSortCaption(id: string, prefix: string): string | undefined {
+  if (!id.startsWith(prefix)) return;
+  try {
+    const key: unknown = JSON.parse(id.slice(prefix.length));
+    if (!Array.isArray(key)) return;
+    const [type, value] = key;
+    if (type === "null") return "NULL";
+    if (typeof value === type && (type === "string" || type === "number" || type === "boolean"))
+      return String(value);
+  } catch {
+    // Older and user-supplied IDs can lack a serialized key.
+  }
+}
+
 function pivotTable(
   columns: Column[],
   rows: Cell[][],
@@ -910,52 +933,47 @@ export function buildTable(
   for (const id of [...Object.keys(spec.columns ?? {}), ...(spec.order ?? [])])
     if (!validReference(id)) fail(`неизвестный столбец «${id}» в настройках.`);
   if (spec.sort) {
-    const { column: id, direction } = spec.sort,
-      index = transformed.columns.findIndex((c) => c.id === id);
-    if (index < 0 && !dynamicPivotReference(id))
-      fail(`столбец сортировки «${id}» отсутствует после преобразования.`);
-    if (index >= 0) {
-      const column = transformed.columns[index],
-        sign = direction === "asc" ? 1 : -1;
+    const keys = sortKeys(spec.sort).flatMap(({ column: id, direction }) => {
+      const index = transformed.columns.findIndex((c) => c.id === id);
+      if (index < 0) {
+        if (dynamicPivotReference(id)) return [];
+        fail(`столбец сортировки «${id}» отсутствует после преобразования.`);
+      }
+      const column = transformed.columns[index];
       const byDate = isDateColumn(column, column.options.dataType);
-      const numeric = !byDate && isNumericColumn(column);
-      const sorted = transformed.rows
-        .map((row, original) => ({
-          row,
-          original,
-          key: numeric && row[index] !== null ? decimal(row[index]) : null,
-        }))
-        .sort((a, b) => {
-          const left = a.row[index],
-            right = b.row[index];
-          if (left === null || right === null)
-            return left === right
-              ? a.original - b.original
-              : left === null
-                ? 1
-                : -1;
-          if (byDate)
-            return (
-              compareDateValues(left, right, direction) ||
-              a.original - b.original
-            );
+      // Parse exact numbers only for rows that tie on all previous keys.
+      const numbers: Decimal[] | undefined = !byDate && isNumericColumn(column) ? [] : undefined;
+      return [{ index, column, direction, byDate, numbers }];
+    });
+    if (keys.length) {
+      const sorted = transformed.rows.map((_, index) => index).sort((a, b) => {
+        for (const { index, column, direction, byDate, numbers } of keys) {
+          const left = transformed.rows[a][index], right = transformed.rows[b][index];
+          if (left === right) continue;
+          if (left === null || right === null) return left === null ? 1 : -1;
           let comparison: number;
-          if (numeric)
-            comparison = (
-              a.key ?? fail(`«${column.name}»: недопустимое число.`)
-            ).cmp(b.key ?? fail(`«${column.name}»: недопустимое число.`));
-          else {
+          if (byDate) {
+            comparison = compareDateValues(left, right, direction);
+            if (comparison) return comparison;
+            continue;
+          } else if (numbers) {
+            const l = numbers[a] ??= decimal(left) ?? fail(`«${column.name}»: недопустимое число.`);
+            const r = numbers[b] ??= decimal(right) ?? fail(`«${column.name}»: недопустимое число.`);
+            comparison = l.cmp(r);
+          } else {
             const l = rawText(left),
               r = rawText(right);
             comparison = l === r ? 0 : l < r ? -1 : 1;
           }
-          return comparison * sign || a.original - b.original;
-        });
+          if (comparison) return direction === "asc" ? comparison : -comparison;
+        }
+        return a - b;
+      });
       if (sourceRowIndexes) {
         const originalIndexes = sourceRowIndexes;
-        sourceRowIndexes = sorted.map(({ original }) => originalIndexes[original]);
+        sourceRowIndexes = sorted.map((original) => originalIndexes[original]);
       }
-      transformed.rows = sorted.map(({ row }) => row);
+      transformed.rows = sorted.map((original) => transformed.rows[original]);
     }
   }
   const ranked = new Map((spec.order ?? []).map((id, i) => [id, i]));

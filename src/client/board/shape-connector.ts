@@ -7,7 +7,7 @@ import type { BoardDocument, BoardEdge, BoardNode } from "../../shared/types";
 export function shapeConnector(
   node: BoardNode,
   id: string,
-  mode: "insert" | "convert",
+  mode: "insert" | "draw" | "convert",
 ): BoardEdge {
   const shape = resolveShape(node.data.shape);
   if (node.data.kind !== "shape" || (shape.type !== "line" && shape.type !== "arrow"))

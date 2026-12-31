@@ -146,7 +146,8 @@ export default function WorkspaceRail({
 
       {onSearch && (
         <IconButton
-          label="Поиск по проекту (⌘K / Ctrl+K)"
+          label="Поиск по проекту"
+          data-shortcut="Mod+K"
           aria-keyshortcuts="Meta+K Control+K"
           onClick={onSearch}
         >

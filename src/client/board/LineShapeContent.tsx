@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { resolveShape, type ShapeSpec } from "../../shared/shapes";
+import { resolveShape, type ResolvedShape, type ShapeSpec } from "../../shared/shapes";
 import { getLineGeometry, type Point } from "./shape-geometry";
 import "./LineShapeContent.css";
 
@@ -36,6 +36,14 @@ export default function LineShapeContent({ shape, ink, anchor }: {
     return () => observer.disconnect();
   }, [content]);
 
+  return <LineSurface spec={spec} size={size} content={content} />;
+}
+
+export function LineSurface({ spec, size, content }: {
+  spec: ResolvedShape;
+  size: { width: number; height: number };
+  content?: RefObject<HTMLDivElement | null>;
+}) {
   const { start, end, shaftStart, shaftEnd, startHead, endHead } =
     getLineGeometry(spec, size.width, size.height);
   const dash =

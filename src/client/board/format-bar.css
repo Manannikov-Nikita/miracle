@@ -6,7 +6,8 @@
   pointer-events: none;
 }
 /* Keep measuring the moving block so the bar returns at the drop position. */
-.board-canvas[data-dragging-nodes] > .canvas-format-layer {
+.board-canvas[data-dragging-nodes] > .canvas-format-layer,
+.board-canvas:has(.shape-transform-controls[data-rotating]) > .canvas-format-layer {
   visibility: hidden;
 }
 .canvas-format-bar {

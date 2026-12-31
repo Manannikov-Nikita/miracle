@@ -608,12 +608,28 @@ export async function buildApp(
         workspaceBinding,
         instanceId,
         projectRoot,
+        onboardingPending: db.query(
+          "SELECT 1 FROM app_settings WHERE key='onboarding-pending'",
+        ).rowCount > 0,
         sharedSettings: readProjectSettings(projectStore.context),
         visualTableApi: 2,
         queryRunSummary: true,
         csrfToken: browserSession.csrf,
         eventCursor: projectStore.eventCursor(),
       };
+    });
+    app.post("/api/onboarding/finish", async (req) => {
+      need(req);
+      return projectStore.atomic(() => {
+        // Consume once, in the same transaction as the first board. Retries
+        // can reopen a board but must never recreate a deleted one.
+        const pending = db.query(
+          "DELETE FROM app_settings WHERE key='onboarding-pending'",
+        ).rowCount;
+        const board = operations.boards("board")[0] ??
+          (pending ? operations.createBoard({ name: "Новая доска" }) : null);
+        return { board: board && { id: board.id, name: board.name } };
+      });
     });
     app.post("/api/local/control", async (req, reply) => {
       const authorization = req.headers.authorization;

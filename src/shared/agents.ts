@@ -7,6 +7,19 @@ import type {
 } from "./agent-interactions.js";
 
 export type AgentProvider = "codex" | "claude";
+export type AgentAuthStatus = "signed-in" | "signed-out" | "unknown";
+export interface AgentProviderInfo {
+  provider: AgentProvider;
+  command: string;
+  status: AgentAuthStatus | "missing";
+  version?: string;
+}
+export interface AgentLauncher {
+  command: string;
+  provider?: AgentProvider;
+  source: "path" | "alias" | "history";
+  alias?: string;
+}
 export const AGENT_IMAGE_MAX_COUNT = 4;
 export const AGENT_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const AGENT_IMAGE_MIME_TYPES = [
@@ -87,12 +100,14 @@ export interface AgentModelCatalog {
   defaultModel?: string;
   defaultReasoningEffort?: string;
 }
+export const agentPermissionModes = ["manual", "auto", "full"] as const;
+export type AgentPermissionMode = (typeof agentPermissionModes)[number];
 export interface AgentChat {
   id: string;
   title: string;
   profileId: string;
   provider: AgentProvider;
-  autoApprove?: boolean;
+  permissionMode?: AgentPermissionMode;
   modelSettings?: AgentModelSettings;
   createdAt: string;
   updatedAt: string;
@@ -123,6 +138,7 @@ export interface AgentTargetContext {
 }
 export interface AgentSpendRow extends AgentTokenDetails {
   name: string;
+  subagentId?: string;
   model?: string;
   partial: boolean;
   elapsedMs?: number;
@@ -136,7 +152,7 @@ export interface AgentSpend {
 }
 export interface AgentTurn {
   usage?: AgentSpend;
-  activitySummary?: { count: number; hasFailures: boolean };
+  activitySummary?: { count: number; hasFailures: boolean; subagentCount?: number };
   id: string;
   chatId: string;
   status: AgentTurnStatus;

@@ -172,6 +172,8 @@ describe("standalone text blocks", () => {
     [{ start: 1, end: 1, bold: true }],
     [{ start: 0, end: 24, bold: true }],
     [{ start: 0, end: 1, fontSize: 200 }],
+    [{ start: 0, end: 1, lineHeight: 0 }],
+    [{ start: 0, end: 1, lineHeight: "normal" }],
     [{ start: 0, end: 1, textColor: "red" }],
     [{ start: 0, end: 1, fontFamily: "unsupported" }],
     [{ start: 0, end: 1, italic: "false" }],
@@ -193,6 +195,8 @@ describe("standalone text blocks", () => {
       { start: 1, end: 2, italic: false },
       { start: 2, end: 3, underline: false },
       { start: 3, end: 4, strikethrough: false },
+      { start: 4, end: 5, lineHeight: 1.15 },
+      { start: 5, end: 6, lineHeight: "auto" },
     );
     expect(boardDocumentSchema.parse(document)).toEqual(document);
   });

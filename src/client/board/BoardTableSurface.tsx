@@ -106,7 +106,7 @@ export default function BoardTableSurface({
           type="button"
           onClick={onClose}
           aria-label="Вернуться на доску"
-          title="Вернуться на доску (Esc)"
+          data-shortcut="Escape"
         >
           <ArrowLeft size={16} aria-hidden="true" />
           Вернуться на доску

@@ -7,10 +7,12 @@ import type {
   IRowNode,
 } from "ag-grid-community";
 import { subscribeFonts } from "../font-preferences";
+import { isDraggingTableDivider } from "./table-column-resize";
 import {
   fillTableColumnWidths,
   fitTableColumnWidths,
   measureTableColumns,
+  shrinkTableColumnWidths,
 } from "./table-column-widths";
 
 const measurements = new WeakMap<
@@ -25,7 +27,7 @@ const measurements = new WeakMap<
 // Only suspend flex while the title needs the space. The marker expires
 // when the grid replaces the definition or a user changes the actual width.
 const heldWidths = new WeakMap<ColDef, number>();
-// Fixed widths remain the authored values. Only their display expands, so
+// Fixed widths remain the authored values. Only their display changes, so
 // re-opening a board, shrinking it or resizing again never compounds rounding.
 const stretched = new WeakMap<ColDef, { basis: number; width: number }>();
 const resizingCards = new WeakMap<HTMLElement, { fit?: () => void }>();
@@ -64,6 +66,46 @@ export function naturalColumnWidth(column: Column) {
   const actual = column.getActualWidth();
   const fill = stretched.get(column.getColDef());
   return fill?.width === actual ? fill.basis : actual;
+}
+
+/** Ignore spare space from flex and board fill so narrowing or hiding a
+ * column can release space again. Pinned columns sit outside the flex area. */
+export function tableColumnContentWidths(columns: Column[]) {
+  let minimumWidth = 0;
+  let preferredWidth = 0;
+  let defaultWidth = 0;
+  for (const column of columns) {
+    if (hasAutomaticWidth(column) && !column.isPinned()) {
+      const minimum = minimumColumnWidth(column);
+      defaultWidth += column.getColDef().width ?? minimum;
+      minimumWidth += minimum;
+      preferredWidth += Math.min(
+        column.getMaxWidth(),
+        Math.max(minimum, preferredColumnWidth(column)),
+      );
+    } else {
+      const width = naturalColumnWidth(column);
+      minimumWidth += width;
+      preferredWidth += width;
+      defaultWidth += width;
+    }
+  }
+  return { minimumWidth, preferredWidth, defaultWidth };
+}
+
+export function syncTableMinimumWidth(article: HTMLElement, host: HTMLElement, api: GridApi) {
+  const node = article.parentElement;
+  if (!node?.classList.contains("react-flow__node")) return;
+  const property = "--board-table-content-width";
+  if (host.dataset.tableScrollable !== "false") {
+    node.style.removeProperty(property);
+    return;
+  }
+  if (!host.offsetWidth || api.isDestroyed()) return;
+  const chrome = Math.max(0, article.offsetWidth - host.offsetWidth);
+  // Use the same natural size as fit-to-content, including values outside the viewport.
+  const { defaultWidth, preferredWidth } = tableColumnContentWidths(api.getAllDisplayedColumns());
+  node.style.setProperty(property, Math.ceil(Math.max(defaultWidth, preferredWidth) + chrome) + "px");
 }
 
 export function syncColumnWidth<T>(
@@ -116,7 +158,7 @@ function measurePage<T>(
     const value = (rowNode: IRowNode<T>) =>
       api.getCellValue({ rowNode, colKey: column, useFormatter: true }) ?? "";
     return {
-      name: definition.headerName ?? "",
+      name: header?.manualCaption ?? definition.headerName ?? "",
       extraWidthEm: extraWidthEm ? (i: number) => extraWidthEm(rows[i].data) : undefined,
       headerFormat: format && header?.format,
       cellFormat: format ? (i: number) => rows[i].data && format(rows[i].data) : undefined,
@@ -141,19 +183,20 @@ function measurePage<T>(
     preferredLimit ?? automatic[0].getMaxWidth(),
   );
   if (!widths) return;
+  const canWrapHeader = widths.wrapped && host.dataset.tableScrollable !== "false";
   widths.preferred.forEach((width, index) => {
     const column = automatic[index];
-    // Keep an automatic column wide enough for the formatted total as the
-    // card narrows. Slides have a fixed frame and permit wrapped captions.
+    // A scroll-free slide can grow with its captions and totals. Only a
+    // fixed slide viewport needs to squeeze automatic headers into 3 lines.
     const min = column.getMinWidth();
     measurements.set(column, {
-      minimum: widths.wrapped ? min : Math.max(min, widths.headers[index], widths.summaries[index]),
+      minimum: canWrapHeader ? min : Math.max(min, widths.headers[index], widths.summaries[index]),
       preferred: Math.max(min, width),
       wrapped: widths.wrapped?.[index],
     });
   });
   // Frozen columns sit outside the flex viewport.
-  if (widths.wrapped) return;
+  if (canWrapHeader) return;
   const pinned = automatic.filter((column) => column.isPinned());
   if (pinned.length)
     holdColumnWidths(
@@ -165,23 +208,37 @@ function measurePage<T>(
     );
 }
 
-/** A board resize (including board_spatial and board_patch) changes only the
- * card. Share spare room proportionally, except where a manual width controls
- * line breaks and automatic neighbours can take up the remaining space. */
-function fillBoardColumns<T>(api: GridApi<T>, centerWidth: number) {
+type CardSizing = "board" | "slide" | "scrollable-slide";
+
+/** Project the authored widths onto the card without persisting the result.
+ * Always restore fixed widths when a slide switches back to auto-growth. */
+function fitCardColumns<T>(api: GridApi<T>, centerWidth: number, mode: CardSizing) {
   const columns = api.getAllDisplayedColumns();
-  const preserveWrap = columns.some(column => column.getColDef().wrapText && !hasAutomaticWidth(column)) &&
-    columns.some(column => !column.isPinned() && hasAutomaticWidth(column));
+  const shrinkToSlide = mode === "scrollable-slide";
+  const leaveSpaceToFlex = mode === "board"
+    ? columns.some(column => !column.isPinned() && hasAutomaticWidth(column)) &&
+      columns.some(column => column.getColDef().wrapText && !hasAutomaticWidth(column))
+    : columns.some(hasAutomaticWidth);
+  if (mode !== "board" && columns.every(column => !column.isPinned() && hasAutomaticWidth(column)))
+    return false;
   let available = centerWidth;
   const basis = columns.map((column) => {
     if (column.isPinned()) available += column.getActualWidth();
-    else if (hasAutomaticWidth(column)) return preferredColumnWidth(column);
+    else if (hasAutomaticWidth(column)) {
+      const preferred = preferredColumnWidth(column);
+      // Reserve room for a new automatic column next to manually sized ones.
+      // Long values alone should not force those neighbours to shrink.
+      return shrinkToSlide ? Math.min(preferred, column.getColDef().width ?? preferred) : preferred;
+    }
     return naturalColumnWidth(column);
   });
   // A wide frozen column can temporarily consume the entire viewport on
   // shrink. Release the previous expansion before fitting the center.
-  const widths = centerWidth > 0 && !preserveWrap
-    ? fillTableColumnWidths(available, basis) : undefined;
+  const compressed = shrinkToSlide
+    ? shrinkTableColumnWidths(available, basis, columns.map(column => column.getMinWidth()))
+    : undefined;
+  const widths = compressed ?? (centerWidth > 0 && !leaveSpaceToFlex
+    ? fillTableColumnWidths(available, basis) : undefined);
   const state: ColumnState[] = [];
   columns.forEach((column, i) => {
     const colId = column.getColId();
@@ -206,10 +263,10 @@ function fillBoardColumns<T>(api: GridApi<T>, centerWidth: number) {
 }
 
 /** Automatic widths are local to the viewport and never become authored widths. */
-function fitColumns<T>(api: GridApi<T>, resizing: boolean, boardCard: boolean) {
-  if (boardCard && !resizing) {
+function fitColumns<T>(api: GridApi<T>, resizing: boolean, mode?: CardSizing) {
+  if (mode && !resizing) {
     const { left, right } = api.getHorizontalPixelRange();
-    if (fillBoardColumns(api, right - left)) return;
+    if (fitCardColumns(api, right - left, mode)) return;
   }
   const center = api.getDisplayedCenterColumns();
   const automatic = center.filter(hasAutomaticWidth);
@@ -272,16 +329,27 @@ export function observeTableColumnWidths<T>(
   const view = host.ownerDocument.defaultView;
   if (!view) return;
   const card = host.closest<HTMLElement>("[data-board-table-card]");
+  const slide = !card && host.closest<HTMLElement>("article[data-canvas-table]");
   const fit = () => {
-    if (api.isDestroyed()) return;
+    // A divider preview already specifies every painted width. Fitting to
+    // the previous viewport would redistribute its delta to the neighbours.
+    if (api.isDestroyed() || isDraggingTableDivider(api)) return;
     const pending = card && resizingCards.get(card);
     if (pending) pending.fit = fit;
-    fitColumns(api, !!pending, !!card);
+    // A side drag fixes the displayed widths. A subsequent corner drag
+    // should still fill the slide card even when no flex column is left.
+    const mode = card ? "board" : slide
+      ? host.dataset.tableScrollable === "true" ? "scrollable-slide" : "slide"
+      : undefined;
+    fitColumns(api, !!pending, mode);
   };
   const measure = () => {
     if (api.isDestroyed()) return;
     measurePage(host, api, preferredLimit);
     fit();
+    // A changed caption or total can release space without resizing a flex column.
+    const article = host.closest<HTMLElement>("article[data-canvas-table]");
+    if (article) syncTableMinimumWidth(article, host, api);
   };
   const frame = view.requestAnimationFrame(measure);
   const unsubscribe = subscribeFonts(measure);

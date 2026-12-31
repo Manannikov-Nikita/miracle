@@ -88,8 +88,10 @@ it("returns focus to the alignment button on Escape without applying a command",
 });
 
 it("keeps alignment hidden for an existing group", async () => {
+  await render(3);
+  expect(host.querySelector('button[aria-label="Сгруппировать"]')?.getAttribute("data-shortcut")).toBe("Mod+G");
   await render(3, true);
-  expect(host.querySelector('button[aria-label="Разгруппировать"]')).toBeTruthy();
+  expect(host.querySelector('button[aria-label="Разгруппировать"]')?.getAttribute("data-shortcut")).toBe("Mod+Shift+G");
   expect(trigger()).toBeNull();
   expect(host.querySelector('button[aria-label^="Выровнять"]')).toBeNull();
 });

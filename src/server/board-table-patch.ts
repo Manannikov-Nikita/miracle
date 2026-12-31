@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { slideTableSchema } from "../shared/board-schema.js";
+import { surfacePaddingSchema } from "../shared/board-padding.js";
 import { linkedGridLayout, resolveChart } from "../shared/linked-charts.js";
 import {
   applyVisualTableLayout,
@@ -186,7 +187,9 @@ export const tablePatchInputSchema = toolInputSchema(tablePatch, {
     .registry<z.core.JSONSchemaMeta>()
     .add(appearance.headerFontFamily.unwrap(), { id: "font" })
     .add(appearance.headerColor.unwrap(), { id: "hex" })
-    .add(layout.order.unwrap().element, { id: "field" })
+    .add(surfacePaddingSchema.options[0], { id: "px" })
+    .add(layout.order.unwrap().element, { id: "col" })
+    .add(layout.nesting.unwrap().shape.groupBy, { id: "cols" })
     .add(key, { id: "key" })
     .add(scalar, { id: "cell" }),
 });

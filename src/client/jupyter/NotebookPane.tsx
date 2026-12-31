@@ -956,6 +956,8 @@ function NotebookCells({
         <button
           type="button"
           className="button small jupyter-add-cell"
+          data-tooltip="Добавить ячейку Python в конец ноутбука"
+          data-shortcut={!cells.length || selected === cells.length - 1 ? "B" : undefined}
           disabled={!writable}
           onClick={() => insert(cells.length)}
         >

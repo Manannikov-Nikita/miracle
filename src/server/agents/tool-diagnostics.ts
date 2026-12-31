@@ -134,6 +134,8 @@ export function isBoardValidationTool(name: unknown) {
     [
       "create_board",
       "board_patch",
+      "inspect_board_charts",
+      "create_linked_charts",
       "board_spatial",
       "board_table_patch",
       "board_table_format",
@@ -266,6 +268,8 @@ export function toolDiagnostic(
         )
         .join(".");
       let reason: string = issue.code;
+      if (issue.code === "custom" && tool === "arrange_windows" && issue.params?.publicWindowRule === true)
+        reason = issue.message;
       if (issue.code === "invalid_type") reason = "expected " + issue.expected;
       if (issue.code === "too_small")
         reason += " (minimum " + String(issue.minimum) + ")";

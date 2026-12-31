@@ -23,13 +23,14 @@ import {
   type TextRunPatch,
 } from "../../shared/text-runs";
 import type { BoardArtifactEdit, BoardNodeData } from "../../shared/types";
-import { resolveShape } from "../../shared/shapes";
+import { resolveShape, SHAPE_OPTIONS, type ShapeKind } from "../../shared/shapes";
 import { formatShapeText, formatTextBlock, resetBlockText } from "./text-format";
 import { rgbToHex } from "../colors/color-values";
 import { resolveRoleColor } from "../../shared/color-roles";
 import { BoardActions } from "./board-actions";
 import {
   blockFont,
+  markerStyle,
   renderTextSegments,
   runAppearance,
   shapeTextInset,
@@ -46,9 +47,15 @@ import {
   type TextEditorSelection,
 } from "./text-editor-selection";
 import TextSelectionToolbar, { selectionMarks } from "./TextSelectionToolbar";
+import { requestCanvasTextEdit } from "./canvas-text-edit";
+import {
+  editTextList, formatListMarkers, formattedListText, indentTextList, lineStart,
+  selectedListKind, textListMarkers, toggleTextList, type ListKind,
+} from "./text-list";
 import "./text-block.css";
 
 const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
+const defaultShapeTitle = (type: ShapeKind) => SHAPE_OPTIONS.find(option => option.type === type)!.label;
 type InlineStyle = Omit<TextStyleRun, "start" | "end">;
 const resetPatch: TextRunPatch = Object.fromEntries(
   textRunStyleKeys.map((key) => [key, null]),
@@ -69,19 +76,71 @@ export type TextFormatTarget = {
   selected: boolean;
   ink?: string;
 };
-export type TextEdit = Pick<BoardArtifactEdit, "text" | "textRuns" | "textStyle" | "shape" | "color">;
+export type TextEdit = Pick<BoardArtifactEdit, "title" | "text" | "textRuns" | "textStyle" | "shape" | "color">;
+
+// Panning can reveal a shape before its editor mounts. Both paths need the
+// same line boxes, list columns and inline styles to avoid reflow on arrival.
+export function textBlockView(
+  spec: ReturnType<typeof resolveTextStyle>,
+  textStyle: TextStyleSpec | undefined,
+  shapeText: ReturnType<typeof resolveShape> | undefined,
+  segments: ReturnType<typeof textSegments>,
+  layout = textLineLayout(segments, spec.fontSize, spec),
+) {
+  const contentStyle = {
+    ...textInsets(textStyle?.padding, layout.lineHeight ?? spec.lineHeight),
+    fontSize: layout.fontSize,
+    lineHeight: layout.lineHeight,
+  };
+  // CSS cannot undo a decoration painted by a parent on just one child.
+  const inlineUnderline =
+    spec.underline && segments.some((run) => run.underline !== undefined);
+  const appearance: CSSProperties = {
+    inset: shapeText && shapeTextInset(shapeText),
+    color: textStyle?.textColor ?? "var(--board-text)",
+    ...blockFont(spec),
+    backgroundColor: textStyle?.background,
+    textDecoration: spec.underline && !inlineUnderline ? "underline" : "none",
+    textAlign: spec.textAlign,
+    justifyContent:
+      spec.verticalAlign === "top"
+        ? "flex-start"
+        : spec.verticalAlign === "bottom"
+          ? "flex-end"
+          : "center",
+  };
+  function renderParts(runs: typeof segments) {
+    return runs.map(segment => inlineUnderline || styled(segment)
+      ? <span style={runAppearance(segment, inlineUnderline)} key={segment.start}>{segment.text}</span>
+      : <Fragment key={segment.start}>{segment.text}</Fragment>);
+  }
+  function renderValue() {
+    return (
+      <div key="preview" className={shapeText ? "board-text-value board-shape-text" : "board-text-value"} style={contentStyle}>
+        {layout.groups.map(({ runs, marker, indent, markerWidth }) => marker && indent ? (
+          <span key={marker[0].start} className="board-text-list-item" style={{ paddingInlineStart: indent }}>
+            <span className="board-text-list-marker" style={markerStyle(markerWidth ?? indent)}>{renderParts(marker)}</span>
+            {renderParts(runs)}
+          </span>
+        ) : <Fragment key={runs[0]?.start ?? 0}>{renderParts(runs)}</Fragment>)}
+        {layout.trailingSize !== undefined && <br style={{ fontSize: layout.trailingSize }} />}
+      </div>
+    );
+  }
+  return { appearance, contentStyle, inlineUnderline, renderValue };
+}
 
 export default function TextBlockContent({
   block,
   shapeText,
   shapeShortSide,
-  text,
+  text: sourceText,
   label = "Текст блока",
   textStyle,
-  textRuns,
+  textRuns: sourceRuns,
   editable,
   active = false,
-  onChange,
+  onChange: commit,
   onFinishEditing,
   onHistory,
 }: {
@@ -98,6 +157,13 @@ export default function TextBlockContent({
   onFinishEditing?: () => void;
   onHistory?: (redo: boolean) => void;
 }) {
+  const { text, textRuns } = useMemo(
+    () => formattedListText(sourceText, sourceRuns), [sourceText, sourceRuns],
+  );
+  // Persist upgraded list labels together with the first edit, never on open.
+  function onChange(patch: TextEdit) {
+    commit(text === sourceText ? patch : { text, textRuns, ...patch });
+  }
   const fonts = useFonts();
   const fontFamily = textStyle?.fontFamily ?? fonts.text;
   const spec = resolveTextStyle({ ...textStyle, fontFamily });
@@ -110,6 +176,7 @@ export default function TextBlockContent({
   const beforeEdit = useRef<TextEditorSelection | undefined>(undefined);
   const pendingSelection = useRef<TextEditorSelection | undefined>(undefined);
   const [selection, setSelection] = useState<TextEditorSelection>();
+  const [caretLine, setCaretLine] = useState(0);
   const lastSelection = useRef<TextEditorSelection | undefined>(undefined);
   const segments = useMemo(
     () => textSegments(text, textRuns),
@@ -124,19 +191,19 @@ export default function TextBlockContent({
           ? { ...s, textColor: resolveRoleColor(s.textColor, roleColors) }
           : s)
       : segments;
-    return textLineLayout(painted, spec.fontSize);
-  }, [segments, spec.fontSize, roleColors]);
-  const contentStyle = {
-    ...textInsets(textStyle?.padding),
-    fontSize: layout.fontSize,
-  };
-  // CSS cannot undo a decoration painted by a parent on just one child.
-  const inlineUnderline =
-    spec.underline && segments.some((run) => run.underline !== undefined);
+    return textLineLayout(painted, spec.fontSize, { lineHeight: spec.lineHeight, fontFamily });
+  }, [segments, spec.fontSize, spec.lineHeight, fontFamily, roleColors]);
+  const { appearance, contentStyle, inlineUnderline, renderValue } =
+    textBlockView(spec, textStyle, shapeText, segments, layout);
 
   useLayoutEffect(() => {
-    if (isEditing) editor.current?.focus({ preventScroll: true });
-    else {
+    if (isEditing) {
+      // Avoid matching every artifact against its descendants during layout.
+      const card = root.current?.closest(".board-artifact");
+      card?.setAttribute("data-editing-label", "");
+      editor.current?.focus({ preventScroll: true });
+      return () => card?.removeAttribute("data-editing-label");
+    } else {
       setEditing(false);
       setSelection(undefined);
       composing.current = false;
@@ -180,7 +247,10 @@ export default function TextBlockContent({
     )
       return;
     const current = readTextSelection(input);
-    if (current) lastSelection.current = current;
+    if (current) {
+      lastSelection.current = current;
+      setCaretLine(lineStart(text, current.start));
+    }
     setSelection((previous) => {
       if (!current || current.start === current.end) return undefined;
       return previous?.start === current.start &&
@@ -197,7 +267,7 @@ export default function TextBlockContent({
     input.ownerDocument.addEventListener("selectionchange", syncSelection);
     return () =>
       input.ownerDocument.removeEventListener("selectionchange", syncSelection);
-  }, [isEditing]);
+  }, [isEditing, text]);
 
   function finishEditing(focusCanvas = false) {
     setSelection(undefined);
@@ -225,13 +295,19 @@ export default function TextBlockContent({
 
   function applyStyle(patch: TextRunPatch) {
     if (!editable || !selection) return;
-    const nextRuns = applyTextRunStyle(
-      text,
-      textRuns,
-      selection.start,
-      selection.end,
-      patch,
-    );
+    const { start, end } = selection;
+    const { lineHeight, ...inline } = patch;
+    let nextRuns = textRuns;
+    if (Object.keys(inline).length)
+      nextRuns = applyTextRunStyle(text, nextRuns, start, end, inline);
+    if (lineHeight !== undefined) {
+      // The final break belongs to the selected paragraph. A selection
+      // ending at the start of the next paragraph must leave it untouched.
+      const newline = text.indexOf("\n", end - 1);
+      nextRuns = applyTextRunStyle(text, nextRuns, lineStart(text, start),
+        newline < 0 ? text.length : newline + 1, { lineHeight });
+    }
+    if (!nextRuns) return;
     if (nextRuns.length || textRuns?.length)
       onChange({ textRuns: nextRuns.length ? nextRuns : undefined });
   }
@@ -246,11 +322,14 @@ export default function TextBlockContent({
       }
       return;
     }
-    const nextRuns = updateTextRuns(text, next, textRuns, range);
+    const runs = updateTextRuns(text, next, textRuns, range);
+    const formatted = formatListMarkers(next, runs, pendingSelection.current ?? { start: next.length, end: next.length });
+    if (formatted) pendingSelection.current = formatted.selection;
+    const nextRuns = formatted ? formatted.patch.textRuns : runs;
     onChange({
-      text: next,
-      ...(textRuns?.length || nextRuns.length
-        ? { textRuns: nextRuns.length ? nextRuns : undefined }
+      text: formatted?.patch.text ?? next,
+      ...(textRuns?.length || nextRuns?.length
+        ? { textRuns: nextRuns?.length ? nextRuns : undefined }
         : {}),
     });
   }
@@ -291,11 +370,48 @@ export default function TextBlockContent({
     changeText(input.textContent ?? "", range);
   }
 
+  function applyList(edit: NonNullable<ReturnType<typeof toggleTextList>>) {
+    beforeEdit.current = undefined;
+    if (isEditing || !text) {
+      pendingSelection.current = edit.selection;
+      setSelection(edit.selection.start === edit.selection.end ? undefined : edit.selection);
+      setCaretLine(lineStart(edit.patch.text, edit.selection.start));
+      if (isEditing) editor.current?.focus({ preventScroll: true });
+      else if (!requestCanvasTextEdit(root.current?.closest(".board-artifact")))
+        setEditing(true);
+    } else {
+      root.current?.closest<HTMLElement>(".board-workspace")?.focus({ preventScroll: true });
+    }
+    onChange(edit.patch);
+  }
+
+  function changeList(kind: ListKind) {
+    const offsets = isEditing
+      ? selection ?? lastSelection.current ?? { start: text.length, end: text.length }
+      : { start: 0, end: text.length };
+    const edit = toggleTextList(text, textRuns, offsets, kind);
+    if (edit) applyList(edit);
+    else focusEditor();
+  }
+
   useLayoutEffect(() => {
     const input = editor.current;
     if (!isEditing || !input) return;
     const handleBeforeInput = (event: InputEvent) => {
       const kind = event.inputType;
+      const action = kind === "insertParagraph" ? "enter"
+        : kind === "deleteContentBackward" ? "backspace"
+        : kind === "deleteContentForward" ? "delete"
+        : kind === "insertText" && event.data === " " ? "space" : undefined;
+      if (action && !composing.current && !event.isComposing) {
+        const offsets = readTextSelection(input);
+        const edit = offsets && editTextList(text, textRuns, offsets, action);
+        if (edit) {
+          event.preventDefault();
+          applyList(edit);
+          return;
+        }
+      }
       if (kind === "insertParagraph" || kind === "insertLineBreak") {
         event.preventDefault();
         insertText("\n");
@@ -331,20 +447,6 @@ export default function TextBlockContent({
     return () => input.removeEventListener("beforeinput", handleBeforeInput);
   });
 
-  const appearance: CSSProperties = {
-    inset: shapeText && shapeTextInset(shapeText),
-    color: textStyle?.textColor ?? "var(--board-text)",
-    ...blockFont(spec),
-    backgroundColor: textStyle?.background,
-    textDecoration: spec.underline && !inlineUnderline ? "underline" : "none",
-    textAlign: spec.textAlign,
-    justifyContent:
-      spec.verticalAlign === "top"
-        ? "flex-start"
-        : spec.verticalAlign === "bottom"
-          ? "flex-end"
-          : "center",
-  };
   const range = isEditing ? selection : undefined;
   const showBar = editable && (block ? (block.selected || isEditing) : !!range);
   const selectedSegments = range
@@ -374,25 +476,31 @@ export default function TextBlockContent({
     underline: common("underline", spec.underline),
     strikethrough: common("strikethrough", false),
   };
+  const spacing = common("lineHeight", spec.lineHeight ?? "auto");
+  function changeSpacing(lineHeight: TextStyleSpec["lineHeight"]) {
+    if (!range || (block && !partialSelection)) changeBlock({ lineHeight });
+    else applyStyle({ lineHeight: lineHeight === spec.lineHeight ? null : lineHeight ?? "auto" });
+  }
   const body = bodyTextStyle(fonts, shape ? "shape" : "text", presentation);
   const canReset = range ? selectedSegments.some(styled)
     : note ? !!textRuns?.length || !!note.textStyle
     : !!textRuns?.length ||
     spec.fontSize !== body.fontSize || spec.fontFamily !== body.fontFamily ||
-    spec.bold || spec.italic || spec.underline || !!rawStyle?.textColor ||
+    spec.bold || spec.italic || spec.underline || spec.lineHeight !== undefined || rawStyle?.textColor !== body.textColor ||
     spec.textAlign !== (shape ? "center" : "left") ||
     spec.verticalAlign !== (shape ? "middle" : "top") || !!block?.data.textStyle?.background;
 
   function changeBlock(patch: TextStyleSpec) {
     if (!editable || !block) return;
-    onChange(shape ? formatShapeText(block.data, patch) : formatTextBlock(block.data, patch));
+    const data = { ...block.data, text, textRuns };
+    onChange(shape ? formatShapeText(data, patch) : formatTextBlock(data, patch));
   }
   function changeFormat(patch: TextStyleSpec & { strikethrough?: boolean }) {
     if (note && "fontSize" in patch && patch.fontSize === undefined) {
       // A fragment inherits the note size. Selecting all also releases the note's size limit.
       if (partialSelection) applyStyle({ fontSize: null });
       else changeBlock(patch);
-    } else if (range) applyStyle("textColor" in patch ? { textColor: patch.textColor ?? null } : patch);
+    } else if (range) applyStyle("textColor" in patch ? { ...patch, textColor: patch.textColor ?? null } : patch);
     else changeBlock(patch);
   }
   function resetStyle() {
@@ -502,15 +610,17 @@ export default function TextBlockContent({
             if (event.key === "Escape") {
               event.preventDefault();
               finishEditing(true);
-            } else if (
-              event.key === "Tab" &&
-              !event.shiftKey &&
-              toolbar.current
-            ) {
-              event.preventDefault();
-              toolbar.current
-                .querySelector<HTMLButtonElement>("button")
-                ?.focus();
+            } else if (event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey) {
+              const offsets = readTextSelection(event.currentTarget);
+              const markers = textListMarkers(text);
+              if (offsets && markers.has(lineStart(text, offsets.start))) {
+                event.preventDefault();
+                const edit = indentTextList(text, textRuns, offsets, event.shiftKey ? -1 : 1, markers);
+                if (edit) applyList(edit);
+              } else if (!event.shiftKey && toolbar.current) {
+                event.preventDefault();
+                toolbar.current.querySelector<HTMLButtonElement>("button")?.focus();
+              }
             }
           }}
           onKeyUp={(event) => {
@@ -534,23 +644,7 @@ export default function TextBlockContent({
             insertText(event.clipboardData?.getData("text/plain") ?? "");
           }}
         />
-      ) : (
-        <div key="preview" className={shapeText ? "board-text-value board-shape-text" : "board-text-value"} style={contentStyle}>
-          {layout.runs.map((segment) =>
-            inlineUnderline || styled(segment) ? (
-              <span
-                style={runAppearance(segment, inlineUnderline)}
-                key={segment.start}
-              >
-                {segment.text}
-              </span>
-            ) : (
-              <Fragment key={segment.start}>{segment.text}</Fragment>
-            ),
-          )}
-          {layout.trailingSize !== undefined && <br style={{ fontSize: layout.trailingSize }} />}
-        </div>
-      )}
+      ) : renderValue()}
       {showBar && (
         <TextSelectionToolbar
           anchor={root}
@@ -558,11 +652,19 @@ export default function TextBlockContent({
           selection={range}
           baseColor={baseColor}
           color={firstColor}
+          styleColor={common("textColor", (block ? rawStyle?.textColor : textStyle?.textColor) ?? "") || undefined}
           mixedColor={selectedSegments.some(run =>
             (run.textColor ?? (range ? undefined : rawStyle?.textColor)) !== firstColor)}
           fontSize={common("fontSize", note?.textStyle?.fontSize ?? spec.fontSize)}
           fontFamily={common("fontFamily", spec.fontFamily)}
           alignment={spec}
+          lineHeight={spacing === "auto" ? undefined : spacing}
+          mixedLineHeight={spacing === undefined}
+          onLineHeightChange={changeSpacing}
+          listKind={selectedListKind(text, range ?? (isEditing
+            ? { start: caretLine, end: caretLine }
+            : { start: 0, end: text.length }))}
+          onListChange={changeList}
           background={block?.data.textStyle?.background}
           note={note && {
             color: note.color,
@@ -574,7 +676,10 @@ export default function TextBlockContent({
           shape={shape}
           shapeShortSide={shapeShortSide}
           ink={block?.ink}
-          onShapeChange={(shape) => onChange({ shape })}
+          onShapeChange={next => {
+            const rename = shape && next.type !== shape.type && block?.data.title === defaultShapeTitle(shape.type);
+            onChange(rename ? { shape: next, title: defaultShapeTitle(next.type) } : { shape: next });
+          }}
           marks={marks}
           canReset={canReset}
           onReset={resetStyle}

@@ -375,7 +375,7 @@ export default function useEdgeGestures(options: Options) {
         if (current.edge.labelOffset) patch.labelOffset = undefined;
       }
     } else if (kind === "bend") {
-      if (key === "Delete" || key === "Backspace") {
+      if (key === "Delete") {
         patch = { bend: undefined };
       } else {
         if (

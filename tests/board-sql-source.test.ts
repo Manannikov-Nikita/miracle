@@ -4,9 +4,37 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { buildApp } from "../src/server/app.js";
+import { refreshedSqlCard } from "../src/server/board-sql-source.js";
+import type { BoardNode } from "../src/shared/types.js";
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb.js";
 import { createResultVisualTable } from "../src/shared/visual-table.js";
 import { createTableSpec } from "../src/shared/tableModel.js";
+
+it.each(["table", "grid"])("guards secondary %s sort keys on refresh of a linked SQL result", kind => {
+  const columns = [
+    { id: "a", name: "City", type: "String" },
+    { id: "b", name: "Revenue", type: "Int64" },
+  ];
+  const source = { sql: "select city, revenue", connectionId: LOCAL_DUCKDB_ID };
+  const owner: BoardNode = {
+    id: "owner", type: "artifact", position: { x: 0, y: 0 },
+    data: { kind: "result", title: "", resultSetId: randomUUID(), source },
+  };
+  const table = createTableSpec(columns);
+  const link: BoardNode = {
+    id: "link", type: "artifact", position: { x: 300, y: 0 },
+    data: { kind: "table", title: "", linkedTableId: owner.id, linkedView: kind === "table"
+      ? { table: { ...table, sort: { column: "a", direction: "asc", thenBy: [{ column: "b", direction: "desc" }] } } }
+      : { table, grid: { sort: { columnId: "a", direction: "asc", thenBy: [{ columnId: "b", direction: "desc" }] } } },
+    },
+  };
+  const document = { schemaVersion: 1 as const, nodes: [owner, link], edges: [] };
+  const result = { id: randomUUID(), source, columns, rowCount: 2, byteCount: 128 };
+  expect(refreshedSqlCard(document, owner, columns, result).data.resultSetId).toBe(result.id);
+  expect(() => refreshedSqlCard(document, owner, columns, {
+    ...result, columns: [columns[0], { ...columns[1], name: "Quantity" }],
+  })).toThrow(/Состав столбцов изменился/);
+});
 
 it("refreshes only the addressed card, preserving formulas, editor drafts and other copies", async () => {
   const projectRoot = mkdtempSync(join(tmpdir(), "miracle-board-source-"));

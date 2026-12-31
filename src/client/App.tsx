@@ -9,8 +9,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { WorkspaceGrid, resetGridSizes } from "./components/WorkspaceGrid";
+import { WorkspaceGrid, resetGridSizes, type WorkspaceGridHandle } from "./components/WorkspaceGrid";
 import type {
+  Board,
   BoardKind,
   Connection,
   QueryDocument,
@@ -38,6 +39,7 @@ import { Brand, ErrorBox, Spinner, Toasts, type ToastItem } from "./components/U
 import { deferredDocument } from "./components/DeferredContent";
 import { prepareSqlEditor } from "./components/DeferredEditor";
 import Connections from "./components/Connections";
+import ProjectOnboarding from "./components/ProjectOnboarding";
 import Explorer, {
   type ExplorerSourceView,
   type ProjectExplorerView,
@@ -54,6 +56,8 @@ import {
 } from "./canvas-tabs";
 import { ProjectSyncProvider, useProjectSync } from "./agents/ProjectSync";
 import { AgentWindowBridge, visibleAgentTarget, type WindowRevealTarget } from "./agents/AgentWindowBridge";
+import type { WindowControls, WindowSnapshot } from "./agents/window-arrangement";
+import { requireWindow, windowPosition } from "./agents/window-layout";
 import type { AgentPanel, AgentWindow } from "../shared/agent-windows";
 import type { AgentObjectLink } from "../shared/agent-object-link";
 import type { EditorLinkNavigation } from "./components/text-editor-reveal";
@@ -433,6 +437,7 @@ export default function App() {
   const [explorer, setExplorer] = useState<RailSection | null>("sources");
   const [explorerDrawer, setExplorerDrawer] = useState(false);
   const [connectionsOpen, setConnectionsOpen] = useState(false);
+  const [onboarding, setOnboarding] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sharedSettingsAvailable, setSharedSettingsAvailable] = useState(false);
@@ -818,6 +823,7 @@ export default function App() {
     setLoadError(undefined);
     try {
       const session = await openLocalSession();
+      setOnboarding(!chatWindow && !!session.onboardingPending);
       setSharedSettingsAvailable(!!session.sharedSettings);
       setInitialEventCursor(session.eventCursor);
       acceptWorkspace(workspaceStorageId(session));
@@ -858,6 +864,13 @@ export default function App() {
       notify((e as Error).message, "error");
     }
   }, [workspaceId, notify]);
+  function connectionChanged(id?: string) {
+    if (id) {
+      metadata.invalidate(id);
+      sourceViews.delete(id);
+    }
+    void loadConnections();
+  }
   useEffect(() => {
     if (workspaceId) void loadConnections();
     else {
@@ -1055,7 +1068,130 @@ export default function App() {
     await afterOpenRender();
     signal.throwIfAborted();
   }
+  const gridRef = useRef<WorkspaceGridHandle>(null);
+  const windowHistory = useMemo<WindowSnapshot[]>(() => [], [workspaceId]);
+  const windowControls: WindowControls = {
+    history: windowHistory,
+    view: paneView,
+    floatingKey: agents.floating?.key,
+    grid: () => gridRef.current,
+    async preflight(item, target, signal) {
+      if ((item.kind !== "board" && item.kind !== "presentation") ||
+          (!target.nodeId && !target.edgeId && !target.slideId)) return;
+      const id = "documentId" in item ? item.documentId : item.id;
+      // Use the live document first. It can contain unsaved changes.
+      const doc = canvasRegistry.current?.getCanvas(item.kind, id)?.currentDocument?.() ??
+        (await api<Board>("/api/boards/" + encodeURIComponent(id), {signal})).document;
+      const node = target.nodeId && doc.nodes.find(n => n.id === target.nodeId);
+      const edge = target.edgeId && doc.edges.find(e => e.id === target.edgeId);
+      if ((doc.kind ?? "board") !== item.kind ||
+          (target.nodeId && !node) || (target.edgeId && !edge) ||
+          (target.slideId && (!doc.slides?.some(slide => slide.id === target.slideId) ||
+            (node && node.slideId !== target.slideId) || (edge && edge.slideId !== target.slideId))))
+        throw new Error("Выбранный объект больше не доступен на этой доске или слайде.");
+    },
+    async apply({ view, placements }, signal, restore) {
+      signal.throwIfAborted();
+      const available = listWorkspaceWindows();
+      const canvas: {id:string; slot:CanvasSlot}[] = [];
+      const chats: {key:string; slot:ChatPane | null}[] = [];
+      for (const {windowId, pane} of placements) {
+        if (isChatPane(pane)) {
+          const tab = agents.tabs.find(t => "chat:" + t.key === windowId);
+          if (!tab) throw new Error("Вкладка чата уже закрыта.");
+          chats.push({key: tab.key, slot: restore?.floatingKey === tab.key ? null : pane});
+          continue;
+        }
+        const item = requireWindow(available, windowId);
+        const id = item.documentId;
+        if (isCanvasSlot(pane)) {
+          canvas.push({id, slot:pane});
+          continue;
+        }
+        const group = editorIndex(pane);
+        if (item.kind === "terminal") {
+          setTerminals(prev => prev.map(t => t.id === id ? {...t, column:group} : t));
+          selectTerminal(group, id);
+        } else if (item.kind === "remote-file") {
+          const tab = remote.tabs.find(t => "remote:" + t.windowKey === windowId);
+          if (!tab) throw new Error("Файл уже закрыт.");
+          remote.move(tab.id, group);
+          selectRemote(group, tab.id);
+        } else {
+          const notebook = item.kind === "notebook";
+          if (notebook) notebooks.open(id, group, true);
+          else if (!sqlExplorer.current?.place(id, group))
+            throw new Error("Вкладка редактора уже закрыта.");
+          selectNotebook(group, notebook);
+        }
+      }
+      canvases.placeTabs(canvas);
+      if (chats.length) agents.placeTabs(chats);
+      // The floating chat must not cover the documents a user has asked to compare.
+      if (!restore && agents.launcher && !chats.some(t => t.key === agents.launcher?.key))
+        agents.handles.current.get(agents.launcher.key)?.collapse();
+      if (restore) {
+        for (const p of orderedPanes(view))
+          if (isEditorPane(p) && !restore.windows.some(w => w.visible && w.pane === p))
+            emptyEditors.current.add(p);
+      }
+      setPaneView(view);
+      await afterOpenRender();
+      signal.throwIfAborted();
+      if (restore) {
+        const chat = restore.windows.find(w => w.visible && w.kind === "chat" && !w.column);
+        if (chat) agents.handles.current.get(chat.windowId.slice(5))?.open();
+        if (view.focusedPane && !chat?.focused) focusPaneContent(view.focusedPane);
+        await afterOpenRender();
+      }
+    },
+    async close(item, signal) {
+      const id = item.documentId;
+      const group = isEditorPane(item.pane) ? editorIndex(item.pane) : 0;
+      const blocked = () => new Error("Вкладка занята или содержит несохранённые данные. Завершите работу с ней перед закрытием.");
+      signal.throwIfAborted();
+      switch (item.kind) {
+        case "board":
+        case "presentation": {
+          const handle = canvasRegistry.current?.getCanvas(item.kind, id);
+          if (handle && handle.tabSaveState?.() !== "clean") throw blocked();
+          canvases.close(id);
+          closed.remember({kind:item.kind, id, name:item.name});
+          break;
+        }
+        case "terminal":
+          // Closing a terminal also ends its process, which is not a layout change.
+          throw new Error("Закройте терминал вручную. Это может остановить работающий процесс.");
+        case "notebook": {
+          const tab = notebookTabs.find(t => t.id === id);
+          if (!tab || tab.dirty || tab.busy || tab.work) throw blocked();
+          await closeNotebook(id);
+          break;
+        }
+        case "remote-file": {
+          const tab = remote.tabs.find(t => "remote:" + t.windowKey === item.windowId);
+          if (!tab || tab.dirty || tab.work) throw blocked();
+          await closeRemoteFile(tab.id, group, true);
+          break;
+        }
+        case "chat": {
+          const tab = agents.tabs.find(t => "chat:" + t.key === item.windowId);
+          if (!tab || agents.handles.current.get(tab.key)?.hasDraft() ||
+              agents.catalog.activeTurns.some(turn => turn.chatId === tab.chatId)) throw blocked();
+          if (tab.slot) agents.remove(tab);
+          else agents.handles.current.get(tab.key)?.collapse();
+          break;
+        }
+        default:
+          if (!await sqlExplorer.current?.close(id, group, undefined, signal, true)) throw blocked();
+          if (item.queryId && item.path) closed.remember({kind:"query", id:item.queryId, path:item.path});
+          else if (item.path) closed.remember({kind:"file", path:item.path});
+      }
+      await afterOpenRender();
+    },
+  };
   function listWorkspaceWindows(): AgentWindow[] {
+    const sizes = gridRef.current?.sizes() ?? {};
     const windows: AgentWindow[] = [];
     const chatting = document.activeElement?.closest(".agent-panel");
     const add = (data: Omit<AgentWindow, "visible" | "focused" | "column">, selected: boolean) => {
@@ -1063,13 +1199,14 @@ export default function App() {
       const visible = selected && visiblePanes.includes(data.pane);
       windows.push({ ...data, name: data.name.slice(0, 512), visible,
         focused: visible && !chatting && data.pane === (focusedPane ?? visiblePanes[0]),
-        column: windowNumbers[index] });
+        column: windowNumbers[index], ...windowPosition(paneView, data.pane, sizes) });
     };
     const editors = sqlExplorer.current;
     const active = sqlColumnValues(i => editors?.active(i));
     for (const tab of editors?.windows() ?? [])
       add({ windowId: "editor:" + tab.id, documentId: tab.id, name: tab.name, kind: tab.kind,
-        pane: editorPanes[tab.column], path: tab.path, queryId: tab.queryId, deleted: tab.deleted }, !selectedTerminal[tab.column] && !remoteActive(tab.column) && !notebookActive(tab.column) && active[tab.column] === tab.id);
+        pane: editorPanes[tab.column], path: tab.path, queryId: tab.queryId, deleted: tab.deleted,
+        selectedLine: tab.selectedLine }, !selectedTerminal[tab.column] && !remoteActive(tab.column) && !notebookActive(tab.column) && active[tab.column] === tab.id);
     for (const tab of terminals)
       add(
         {
@@ -1103,6 +1240,7 @@ export default function App() {
         focused: visible && (chatting ? chatting.getAttribute("data-agent-window") === windowId
           : !!tab.slot && tab.slot === activePane),
         column: windowNumbers[column],
+        ...(tab.slot && column >= 0 ? windowPosition(paneView, tab.slot, sizes) : {}),
       });
     }
     return windows;
@@ -1164,20 +1302,21 @@ export default function App() {
     });
   }
 
-  async function revealAgentWindow(item: AgentWindow, target: WindowRevealTarget, signal: AbortSignal, fromLink = false) {
+  async function revealAgentWindow(item: AgentWindow, target: WindowRevealTarget, signal: AbortSignal, fromLink = false, keepLayout = false) {
     const { pane, kind, documentId } = item;
     if (kind === "chat") {
       const tab = agents.tabs.find(t => "chat:" + t.key === item.windowId);
       if (!tab) throw new Error("Вкладка чата уже закрыта.");
-      if (tab.slot) agents.open({ key: tab.key });
+      if (tab.slot && !keepLayout) agents.open({ key: tab.key });
       else agents.handles.current.get(tab.key)?.open();
+      await afterOpenRender();
       return visibleAgentTarget(item.windowId, "", signal);
     }
     const group = isEditorPane(pane) ? editorIndex(pane) : 0;
     const overlay = agents.launcher;
     const chatPane = agents.currentPane;
     const showOverlay = !chatPane && overlay && agents.handles.current.get(overlay.key)?.isOpen();
-    if (showOverlay) agents.open({ key: overlay.key });
+    if (!keepLayout && showOverlay) agents.open({ key: overlay.key });
     if (kind === "board" || kind === "presentation") {
       const tab = canvases.layout.tabs.find(
         (tab) => tab.id === documentId && tab.kind === kind,
@@ -1198,11 +1337,11 @@ export default function App() {
       showEditor(group, false);
       selectRemote(group, tab.id);
     } else {
-      if (!sqlExplorer.current?.select(documentId, group, !fromLink))
+      if (!sqlExplorer.current?.select(documentId, group, !fromLink && !target.line))
         throw new Error("Вкладка уже закрыта.");
       showEditor(group, false);
     }
-    if (chatPane || showOverlay) {
+    if (!keepLayout && (chatPane || showOverlay)) {
       // Keep the text and Next button alongside the object, also when starting from a floating chat.
       setPaneView((view) => {
         const pair = chatPane
@@ -1234,7 +1373,7 @@ export default function App() {
       } else {
         notebook.querySelector<HTMLElement>('[data-selected="true"]')?.focus({ preventScroll: true });
       }
-    } else if (fromLink && (kind === "board" || kind === "presentation")) {
+    } else if (kind === "board" || kind === "presentation") {
       await canvasRegistry.current?.waitForCanvas(kind, documentId, signal);
       child = " .board-workspace";
     }
@@ -1243,8 +1382,10 @@ export default function App() {
     if (child === " .board-workspace" && element instanceof HTMLElement)
       element.focus({ preventScroll: true });
     if (target.cellId) element.scrollIntoView({ block: "nearest" });
-    if (fromLink && (kind === "file" || kind === "sql" || kind === "markdown" || kind === "remote-file"))
+    if ((fromLink || target.line) && (kind === "file" || kind === "sql" || kind === "markdown" || kind === "remote-file"))
       await revealLinkedEditor(item.windowId, target.line, signal);
+    else if (!child) focusPaneContent(pane);
+    await afterOpenRender();
     return element;
   }
   function fileWikiLinks(location: WikiLocation, column: EditorGroup): MarkdownFileLinks {
@@ -2064,7 +2205,7 @@ export default function App() {
       initialEventCursor={initialEventCursor}
       reloadRequired={!!workspaceError}
     >
-      <AgentWindowBridge panel={showAgentPanel} list={listWorkspaceWindows} reveal={revealAgentWindow} open={openAgentDocument} jupyterConnection={jupyter.connection} />
+      <AgentWindowBridge controls={windowControls} panel={showAgentPanel} list={listWorkspaceWindows} reveal={revealAgentWindow} open={openAgentDocument} jupyterConnection={jupyter.connection} />
       {notebooks.controllers}
       {terminals.map(({ id, column }) => {
         const active = selectedTerminal[column] === id && visiblePanes.includes(editorPanes[column]);
@@ -2431,6 +2572,7 @@ export default function App() {
                   }}
                 />
                 <WorkspaceGrid
+                  gridRef={gridRef}
                   workspaceId={workspaceId}
                   view={paneView}
                   dividerLabel={PANE_DIVIDER_LABEL[canvases.visibleMode as PairMode] ?? "Ширина колонок"}
@@ -2618,6 +2760,21 @@ export default function App() {
             </div>
           </main>
         </div>
+        {onboarding && !workspaceError && (
+          <ProjectOnboarding
+            key={`onboarding:${workspaceId}`}
+            agents={agents.catalog}
+            connections={connections}
+            jupyter={jupyter}
+            savedJupyter={jupyterProfiles}
+            onChanged={connectionChanged}
+            onNotify={notify}
+            onFinish={(board) => {
+              if (board) canvases.openDocument(board, "board", "board");
+              setOnboarding(false);
+            }}
+          />
+        )}
         <Connections
           key={workspaceId}
           jupyter={jupyter}
@@ -2629,13 +2786,7 @@ export default function App() {
           open={connectionsOpen}
           onClose={() => setConnectionsOpen(false)}
           connections={connections}
-          onChanged={(id) => {
-            if (id) {
-              metadata.invalidate(id);
-              sourceViews.delete(id);
-            }
-            void loadConnections();
-          }}
+          onChanged={connectionChanged}
           onNotify={notify}
         />
         {sharedSettingsAvailable && !workspaceError && <ProjectSettingsSync settingsOpen={settingsOpen} />}

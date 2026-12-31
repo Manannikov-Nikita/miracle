@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
+import { moveWorkspaceMount } from "../src/client/components/workspace-mount";
 import {
   customChartShell,
   readChartMessage,
   mountCustomChartFrame,
+  type FrameIdentity,
 } from "../src/client/board/custom-chart-runtime";
 
 const spec = {
@@ -163,6 +165,48 @@ describe("custom chart sandbox protocol", () => {
     expect(dom.window.document.getElementById("chart-root")?.textContent).toBe(
       '[[["9007199254740993"]],[["9M"]],[["red"]]]',
     );
+    dom.window.close();
+  });
+
+  it("restarts a detached chart on a split change without accepting stale replies or navigation", () => {
+    const dom = new JSDOM('<div id="cell"><div id="mount"><div id="host"></div></div></div>');
+    const { document, Event, MessageEvent } = dom.window;
+    const mount = document.getElementById("mount")!;
+    const host = document.getElementById("host")!;
+    const onStatus = vi.fn();
+    const dispose = mountCustomChartFrame({
+      host, spec, onStatus,
+      data: { columns: [], rows: [] },
+      width: 300, height: 200, theme: "dark",
+    });
+    const connect = (frame: HTMLIFrameElement) => {
+      const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+      frame.dispatchEvent(new Event("load"));
+      return post.mock.calls[0][0] as FrameIdentity;
+    };
+    const first = host.querySelector("iframe")!;
+    const previous = connect(first);
+    document.getElementById("cell")!.remove();
+    moveWorkspaceMount(mount, document.body);
+    const second = host.querySelector("iframe")!;
+    expect(second).not.toBe(first);
+    expect(second.getAttribute("sandbox")).toBe("allow-scripts");
+    const current = connect(second);
+    expect(current.generation).not.toBe(previous.generation);
+    const reply = (identity: FrameIdentity, type: string) => dom.window.dispatchEvent(
+      new MessageEvent("message", { source: second.contentWindow, data: { ...identity, type } }),
+    );
+    reply(current, "ready");
+    reply(previous, "rendered");
+    expect(onStatus).toHaveBeenLastCalledWith({ status: "rendering" });
+    reply(current, "rendered");
+    expect(onStatus).toHaveBeenLastCalledWith({ status: "rendered" });
+    moveWorkspaceMount(mount, document.body);
+    expect(host.querySelector("iframe")).toBe(second);
+    second.dispatchEvent(new Event("load"));
+    expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ stage: "navigation" }));
+    expect(host.querySelector("iframe")).toBeNull();
+    dispose();
     dom.window.close();
   });
 

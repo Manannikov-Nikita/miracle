@@ -1,3 +1,15 @@
+.board-text-format button.shape-format-type[type="button"] {
+  display: inline-flex;
+  justify-content: center;
+  gap: 3px;
+  width: 38px;
+}
+.shape-format-type > svg:last-child {
+  color: var(--board-muted);
+}
+.menu-surface.text-format-menu:has(.shape-picker-options) {
+  width: max-content;
+}
 .menu-surface.shape-field-menu {
   z-index: 1551;
   padding: 7px;

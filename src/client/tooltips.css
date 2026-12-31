@@ -1,0 +1,51 @@
+.control-tooltip {
+  position: fixed;
+  z-index: 11000;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: min(340px, 100vw - 12px);
+  max-height: min(40vh, 240px);
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  padding: 5px 9px;
+  border: 1px solid var(--tooltip-border, var(--menu-border));
+  border-radius: 7px;
+  background: var(--tooltip-bg, var(--surface-raised));
+  color: var(--tooltip-ink, var(--menu-text));
+  box-shadow:
+    0 3px 12px rgb(0 0 0 / 19%),
+    0 1px 3px rgb(0 0 0 / 9%);
+  font: 450 12px/17px var(--font-sans, system-ui, sans-serif);
+}
+.control-tooltip > span {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.control-tooltip > kbd {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--tooltip-muted, var(--muted));
+  font: inherit;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.control-tooltip > kbd[hidden] {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .control-tooltip {
+    animation: control-tooltip-in 90ms ease-out;
+  }
+  @keyframes control-tooltip-in {
+    from {
+      opacity: 0;
+    }
+  }
+}

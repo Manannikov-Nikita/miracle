@@ -33,10 +33,12 @@ function revealCaret(editor: HTMLElement) {
 /** Edit the existing caption so the text keeps its alignment and line breaks. */
 export function editTableColumnName(
   button: HTMLButtonElement,
-  click: MouseEvent,
+  trigger: MouseEvent | KeyboardEvent,
   name: string,
   rename: (name: string) => boolean,
+  manualCaption?: string,
 ) {
+  const initial = manualCaption ?? name;
   const editor = button.querySelector("span");
   if (!editor || editor.hasAttribute("contenteditable")) return;
   const listeners = new AbortController();
@@ -50,7 +52,7 @@ export function editTableColumnName(
 
   const finish = (commit: boolean, returnFocus: boolean) => {
     const next = singleLine(editor.textContent ?? "").trim();
-    const changed = commit && next.length > 0 && next !== name;
+    const changed = commit && next !== initial && (next.length > 0 || manualCaption !== undefined);
     const saved = changed && rename(next);
     if (changed && !saved && returnFocus) {
       editor.setAttribute("aria-invalid", "true");
@@ -67,7 +69,7 @@ export function editTableColumnName(
       "tabindex",
     ])
       editor.removeAttribute(attr);
-    editor.textContent = saved ? next : name;
+    editor.textContent = saved ? next : initial;
     editor.scrollTop = editor.scrollLeft = 0;
     if (returnFocus) button.focus({ preventScroll: true });
   };
@@ -115,6 +117,12 @@ export function editTableColumnName(
       signal,
     });
   editor.focus({ preventScroll: true });
-  placeCaret(editor, click);
+  if (trigger instanceof KeyboardEvent) {
+    // Match the text editor: typing replaces the value, F2 appends and
+    // Enter selects the current text.
+    if (trigger.key !== "Enter" && trigger.key !== "F2") editor.textContent = trigger.key;
+    const end = editor.textContent?.length ?? 0;
+    restoreTextSelection(editor, { start: trigger.key === "Enter" ? 0 : end, end });
+  } else placeCaret(editor, trigger);
   revealCaret(editor);
 }

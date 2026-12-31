@@ -81,7 +81,8 @@ it("opens once while pending and reports completion only after opening succeeds"
       createElement(AgentSqlPreview, { sql: "SELECT 1", onOpen, onOpened }),
     ),
   );
-  expect(openButton().title).toBe("Открыть в редакторе");
+  expect(openButton().getAttribute("aria-label")).toBe("Открыть в редакторе");
+  expect(openButton().hasAttribute("title")).toBe(false);
   await act(async () => {
     openButton().click();
     openButton().click();

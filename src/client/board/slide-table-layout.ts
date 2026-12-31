@@ -1,4 +1,4 @@
-import { PRESENTATION_MAX_SLIDES } from "../../shared/presentation";
+import { PRESENTATION_HEIGHT, PRESENTATION_MAX_SLIDES } from "../../shared/presentation";
 import { paddingSides } from "../../shared/board-padding";
 import type { SlideTableSpec, TableAppearance } from "../../shared/tableTypes";
 import { tableTextHeight } from "./table-appearance";
@@ -12,7 +12,8 @@ export type SlideTableMetrics = {
   row: number;
   summary: number;
   heights?: number[];
-  tooWide: boolean;
+  /** Editable grids own their viewport. Other views use the page footer. */
+  scrollable?: boolean;
 };
 
 export function slideTableLayout(
@@ -21,6 +22,7 @@ export function slideTableLayout(
   total: number,
   range: SlideTableSpec = {},
   start = range.offset ?? 0,
+  tableTop = 0,
 ) {
   const offset = range.offset ?? 0;
   const end = Math.min(total, offset + (range.limit ?? total));
@@ -29,7 +31,12 @@ export function slideTableLayout(
   const fixed = metrics.header + metrics.summary;
   const { top, bottom } = paddingSides(slideTablePadding(range.surface));
   const insets = top + bottom;
-  const innerHeight = Math.max(0, height - insets);
+  // An auto-sized table can extend below the slide. Measure split pages
+  // against the available space without shrinking the table itself.
+  const available = metrics.scrollable === false
+    ? Math.min(height, PRESENTATION_HEIGHT - tableTop)
+    : height;
+  const innerHeight = Math.max(0, available - insets);
   function fit(from: number, room: number) {
     let used = 0;
     let size = 0;
@@ -44,7 +51,8 @@ export function slideTableLayout(
   const whole = fit(start, innerHeight - fixed);
   const overflow = whole.size < remaining || start > offset;
   // The range caption belongs to the slide, so never paint it over a cell.
-  const page = overflow ? fit(start, innerHeight - fixed - slideTableFooter) : whole;
+  const footer = overflow && metrics.scrollable === undefined ? slideTableFooter : 0;
+  const page = footer ? fit(start, innerHeight - fixed - footer) : whole;
   const pages: SlideTablePage[] = [];
   if (overflow && start === offset) {
     let from = offset;
@@ -70,7 +78,7 @@ export function slideTableLayout(
     innerHeight,
     pageHeight: Math.min(
       fixed + page.used,
-      Math.max(0, innerHeight - (overflow ? slideTableFooter : 0)),
+      Math.max(0, innerHeight - footer),
     ),
   };
 }

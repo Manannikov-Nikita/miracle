@@ -16,7 +16,15 @@ export function snapRotation(angle: number, shift = false): number {
     : normalized;
 }
 
-/** Clockwise degrees with the rotation handle's resting position (above) at zero. */
+/** Only the corner has a magnetic zone. Line endpoints must follow the pointer. */
+export function snapCornerRotation(angle: number, shift = false): number {
+  if (shift) return snapRotation(angle, true);
+  const rotation = normalizeRotation(angle);
+  const nearest = Math.round(rotation / 45) * 45;
+  return Math.abs(rotation - nearest) <= 3 ? normalizeRotation(nearest) : rotation;
+}
+
+/** Clockwise degrees from the top of the object. */
 export function pointerRotation(center: Point, pointer: Point): number {
   if (center.x === pointer.x && center.y === pointer.y) return 0;
   return normalizeRotation(

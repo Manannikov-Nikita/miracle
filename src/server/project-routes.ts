@@ -25,6 +25,7 @@ import {
   AgentLaunchError,
   diagnoseMissingExecutable,
 } from "./agents/executable.js";
+import { AgentProviderDiscovery } from "./agents/provider-discovery.js";
 
 export function registerProjectRoutes(
   app: FastifyInstance,
@@ -292,6 +293,26 @@ export function registerProjectRoutes(
     need(req);
     return store.deleteEditor(id(req), req.body);
   });
+  let discovery: AgentProviderDiscovery | undefined;
+  const providers = () => discovery ??= new AgentProviderDiscovery(store.context.projectRoot);
+  app.get("/api/agent-providers", async (req, reply) => {
+    need(req);
+    reply.header("Cache-Control", "no-store");
+    const { refresh } = z.object({ refresh: z.literal("1").optional() }).parse(req.query);
+    return providers().list(refresh === "1");
+  });
+  app.get("/api/agent-launchers", async (req, reply) => {
+    need(req);
+    reply.header("Cache-Control", "no-store");
+    return providers().launchers();
+  });
+  app.post("/api/agent-launchers/history", async (req, reply) => {
+    need(req);
+    reply.header("Cache-Control", "no-store");
+    if (!z.strictObject({ readHistory: z.literal(true) }).safeParse(req.body).success)
+      throw problem(400, "Подтвердите поиск команд в истории терминала.");
+    return providers().history();
+  });
   app.get("/api/agent-profiles", async (req) => {
     need(req);
     return store.profiles();
@@ -337,14 +358,23 @@ export function registerProjectRoutes(
       );
     const { validateAgentCommand } = await import("./agents/adapter.js");
     try {
-      return await validateAgentCommand(
+      const result = await validateAgentCommand(
         profile.provider,
         profile.command,
         store.context.projectRoot,
         profile.mcpSettings,
         verifyProject,
       );
+      const authStatus = await providers().profileAuth(profile.provider, profile.command, result.version);
+      verifyProject?.();
+      reply.header("Cache-Control", "no-store");
+      return { ...result, authStatus };
     } catch (error) {
+      // Wrapper diagnostics can contain arbitrary stdout/stderr, including credentials.
+      if (error instanceof Error && "code" in error && error.code === "AGENT_CLI_INCOMPATIBLE") {
+        const protocol = profile.provider === "codex" ? "Codex app-server" : "Claude stream-json";
+        throw problem(400, `Не удалось подтвердить поддержку ${protocol}. Проверьте выбранный CLI и убедитесь, что команда передаёт аргументы --version и --help.`, error.code);
+      }
       if (
         !(error instanceof AgentLaunchError) ||
         error.reason !== "ENOENT" ||

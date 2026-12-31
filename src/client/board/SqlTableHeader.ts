@@ -1,13 +1,19 @@
 import type { IHeaderParams } from "ag-grid-community";
 import type { TableFormatStyle } from "../../shared/visual-table-format";
+import type { SortPriority } from "../../shared/table-sort";
+import { ariaSort, sortArrow, sortDescription } from "./table-sort-display";
+import { formatShortcut } from "../shortcuts";
 import { formatInk, tableVerticalAlign } from "./table-format-view";
 import { fontStack } from "./text-fonts";
-import { bindScaledColumnResize } from "./board-table-grid";
+import { bindScaledColumnResize } from "./table-column-resize";
 import { editTableColumnName } from "./table-column-rename";
 
 export type SqlTableHeaderOptions = {
   definition: { id: string; name: string; width?: number };
   editable: boolean;
+  plain?: boolean;
+  /** Manual first-row cells can be empty even when the column has a formula name. */
+  manualCaption?: string;
   sortable?: boolean;
   /** Slide selection toggles editing without changing the caption's line breaks. */
   reserveActions?: boolean;
@@ -17,7 +23,7 @@ export type SqlTableHeaderOptions = {
   referenced?: boolean;
   align?: "left" | "center" | "right";
   format?: TableFormatStyle;
-  direction?: "asc" | "desc";
+  order?: SortPriority;
   openEditor?: () => void;
   rename?: (name: string) => boolean;
   openAction?: (trigger: HTMLButtonElement) => void;
@@ -47,6 +53,11 @@ export class SqlTableHeader {
     this.element.addEventListener("pointerdown", (event) =>
       event.stopPropagation(),
     );
+    this.title.addEventListener("dblclick", (event) => {
+      if (!this.params.plain || !this.params.rename || !(this.name instanceof HTMLButtonElement)) return;
+      event.stopPropagation();
+      editTableColumnName(this.name, event, this.params.definition.name, this.params.rename, this.params.manualCaption);
+    });
     this.buildTitle();
     this.sync();
     params.register?.(this);
@@ -55,7 +66,6 @@ export class SqlTableHeader {
     const params = this.params;
     this.action = undefined;
     this.sort = undefined;
-    // Slide measurement observes the title element across selection changes.
     const title = document.createDocumentFragment();
     this.name = document.createElement(params.editable ? "button" : "span");
     this.name.className = "sql-table-column-name";
@@ -70,9 +80,10 @@ export class SqlTableHeader {
         if (!rename || (event.altKey && openEditor)) {
           event.stopPropagation();
           openEditor?.();
-        } else {
-          // Let the first click activate the table just like a body cell.
-          editTableColumnName(button, event, definition.name, rename);
+        } else if (!this.params.plain || !event.detail) {
+          // In a plain row, pointer clicks select the cell. Keyboard
+          // activation and the explicit Rename command still edit directly.
+          editTableColumnName(button, event, definition.name, rename, this.params.manualCaption);
         }
       });
     }
@@ -102,7 +113,6 @@ export class SqlTableHeader {
       const sort = (this.sort = document.createElement("button"));
       sort.type = "button";
       sort.className = "sql-table-column-action sql-table-column-sort nodrag";
-      sort.title = "Сортировка по столбцу";
       sort.addEventListener("click", () => this.params.sort());
       title.append(sort);
     } else {
@@ -113,23 +123,25 @@ export class SqlTableHeader {
   }
   private sync() {
     const column = this.params.definition;
-    this.element.dataset.caption = column.name;
+    const caption = this.params.manualCaption ?? column.name;
+    this.element.dataset.caption = caption;
     this.element.toggleAttribute(
       "data-auto-width",
       column.width === undefined && !this.params.reserveActions,
     );
     if (
       !this.caption.hasAttribute("contenteditable") &&
-      this.caption.textContent !== column.name
+      this.caption.textContent !== caption
     )
-      this.caption.textContent = column.name;
-    this.name.title = column.name;
+      this.caption.textContent = caption;
+    this.name.title = caption;
     const format = this.params.format ?? {};
     const cell = this.params.eGridHeader.style;
     cell.backgroundColor = format.background ?? "";
     cell.setProperty("--table-header-color", formatInk(format) ?? "");
     cell.setProperty("--table-header-font-family", format.fontFamily ? fontStack(format.fontFamily) : "");
     cell.setProperty("--table-header-font-size", format.fontSize ? `${format.fontSize}px` : "");
+    cell.setProperty("--table-header-line-height", format.lineHeight?.toString() ?? "");
     cell.setProperty("--table-header-weight", format.bold ? "700" : "");
     this.name.style.fontStyle = format.italic ? "italic" : "";
     this.name.style.textDecoration = format.underline ? "underline" : "";
@@ -154,9 +166,9 @@ export class SqlTableHeader {
     );
     if (this.name instanceof HTMLButtonElement) {
       if (this.params.rename) {
-        this.name.title = this.params.openEditor
-          ? `${column.name} · Клик — переименовать, Alt + клик — настройки`
-          : `${column.name} · Клик — переименовать`;
+        const gesture = this.params.plain ? "Двойной клик" : "Клик";
+        const settings = this.params.openEditor ? `, ${formatShortcut("Alt+клик")} — настройки` : "";
+        this.name.title = caption ? `${caption} · ${gesture} — переименовать${settings}` : "Двойной клик — ввести текст";
       }
       this.name.setAttribute(
         "aria-label",
@@ -182,22 +194,19 @@ export class SqlTableHeader {
         : label;
     }
     if (this.sort) {
-      this.sort.classList.toggle("is-sorted", Boolean(this.params.direction));
-      this.params.eGridHeader.setAttribute(
-        "aria-sort",
-        this.params.direction === "asc"
-          ? "ascending"
-          : this.params.direction === "desc"
-            ? "descending"
-            : "none",
-      );
-      this.sort.textContent =
-        this.params.direction === "asc"
-          ? "↑"
-          : this.params.direction === "desc"
-            ? "↓"
-            : "↕";
+      const { order } = this.params;
+      this.sort.classList.toggle("is-sorted", !!order);
+      this.params.eGridHeader.setAttribute("aria-sort", ariaSort(order));
+      this.sort.textContent = sortArrow(order);
+      if (order?.priority !== undefined) {
+        const number = document.createElement("b");
+        number.setAttribute("aria-hidden", "true");
+        number.textContent = String(order.priority);
+        this.sort.append(number);
+      }
       this.sort.setAttribute("aria-label", `Сортировка: ${column.name}`);
+      this.sort.setAttribute("aria-description", sortDescription(order));
+      this.sort.dataset.tooltip = `${column.name} · ${sortDescription(order)}`;
     }
   }
   getGui() {
@@ -208,7 +217,17 @@ export class SqlTableHeader {
       this.name.click();
   }
   handleKeyboard(event: KeyboardEvent) {
-    if (!this.action && !this.sort) return false;
+    if (!this.action && !this.sort && !this.params.plain) return false;
+    const { manualCaption, rename, eGridHeader, definition } = this.params;
+    if (manualCaption !== undefined && rename && this.name instanceof HTMLButtonElement &&
+        (event.target === eGridHeader || event.target === this.name) &&
+        !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
+        !event.ctrlKey && !event.metaKey && !event.altKey &&
+        (event.key === "Enter" || event.key === "F2" || [...event.key].length === 1)) {
+      event.preventDefault();
+      editTableColumnName(this.name, event, definition.name, rename, manualCaption);
+      return true;
+    }
     const buttons = Array.from(
       this.element.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
     );

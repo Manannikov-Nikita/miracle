@@ -8,6 +8,16 @@ import {
 } from "../src/shared/text-runs";
 
 describe("text block runs", () => {
+  it("uses one spacing for the marker, mixed runs and break without leaking to the next line", () => {
+    const text = "1. abc\n2. def";
+    const runs = [{ start: 3, end: 7, bold: true, lineHeight: 2 as const }];
+    const parts = textSegments(text, runs);
+    expect(parts.map(part => [part.text, part.lineHeight])).toEqual([
+      ["1. ", 2], ["abc\n", 2], ["2. def", undefined],
+    ]);
+    const next = updateTextRuns(text, "1. abc\nx2. def", runs, { start: 7, end: 7 });
+    expect(next.find(run => run.end > 7)?.lineHeight).toBeUndefined();
+  });
   const overrides = {
     fontFamily: "caveat",
     fontSize: 24,

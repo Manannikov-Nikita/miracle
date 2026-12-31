@@ -6,10 +6,10 @@ import {
   Copy,
   PencilSimple,
   ChartBar,
+  Rows,
   Table,
   Code,
   SlidersHorizontal,
-  Trash,
 } from "@phosphor-icons/react";
 import {
   hasBoardCardHeading,
@@ -18,12 +18,13 @@ import {
 import type { BoardNodeData } from "../../shared/types";
 import type { BoardActions } from "./board-actions";
 import LayerMenuItems from "./LayerMenuItems";
+import { useSlideTable } from "./slide-table-context";
 import {
   BoardTableMenuCommands,
   BoardTableMenuContext,
   createTableMenuRegistry,
   TableMenuItems,
-  type BoardColumnMenu,
+  type BoardTableMenuTarget,
 } from "./board-table-menu";
 
 const menuLabels = {
@@ -48,13 +49,23 @@ export default function BoardCardMenu({
 }) {
   const editable = actions.editable && (actions.canEditNode?.(id) ?? true);
   const table = isBoardTableCard(data);
+  const openRows = useSlideTable()?.openRows;
   const frame = data.kind === "frame";
   let labels = menuLabels.block;
   if (frame) labels = menuLabels.frame;
   else if (table) labels = menuLabels.table;
   else if (hasBoardCardHeading(data)) labels = menuLabels.chart;
   const [tableMenu] = useState(createTableMenuRegistry);
-  const [columnMenu, setColumnMenu] = useState<BoardColumnMenu>();
+  const [opened, setOpened] = useState(false);
+  const [target, setTarget] = useState<BoardTableMenuTarget>();
+  const columnMenu = target?.columnMenu;
+  const removals = editable ? target?.removals : undefined;
+  const removeCard = () => ({
+    label: frame ? "Удалить фрейм" : table ? "Удалить таблицу" : "Удалить блок",
+    danger: true,
+    disabled: !editable || !(actions.canRemoveNode?.(id) ?? true),
+    onSelect: () => actions.remove(id),
+  });
   const trigger = useRef<HTMLElement>(null);
   const focusAfterClose = useRef<
     "properties" | "source" | "card" | "text" | "chat" | null
@@ -63,8 +74,9 @@ export default function BoardCardMenu({
     <ContextMenu.Root
       modal={false}
       onOpenChange={(open) => {
+        if (open) setOpened(true);
         if (open) focusAfterClose.current = null;
-        else setColumnMenu(undefined);
+        else setTarget(undefined);
       }}
     >
       <BoardTableMenuContext.Provider value={table ? tableMenu : null}>
@@ -74,20 +86,14 @@ export default function BoardCardMenu({
           data-board-card-menu={id}
           aria-haspopup="menu"
           onContextMenu={(event) => {
-            const header =
-              table && editable && event.target instanceof Element
-                ? event.target.closest(".ag-header-cell[col-id]")
-                : null;
-            const columnId = header?.getAttribute("col-id");
-            setColumnMenu(
-              columnId ? tableMenu.getColumnMenu(columnId) : undefined,
-            );
+            if (table && editable && event.target instanceof Element)
+              setTarget(tableMenu.getTarget(event.target));
           }}
         >
           {children}
         </ContextMenu.Trigger>
       </BoardTableMenuContext.Provider>
-      <ContextMenu.Portal>
+      {opened && <ContextMenu.Portal>
         <ContextMenu.Content
           aria-label={
             columnMenu ? `Столбец «${columnMenu.name}»` : labels.actions
@@ -168,6 +174,12 @@ export default function BoardCardMenu({
                   {labels.properties}
                 </ContextMenu.Item>
               )}
+              {table && editable && openRows && (
+                <ContextMenu.Item onSelect={openRows}>
+                  <Rows size={16} aria-hidden="true" />
+                  Строки на слайде
+                </ContextMenu.Item>
+              )}
               {actions.editable && actions.layerMove && (
                 <LayerMenuItems
                   actions={actions}
@@ -241,7 +253,7 @@ export default function BoardCardMenu({
               {actions.editable && (
                 <>
                   <ContextMenu.Separator />
-                  {actions.presentation && actions.duplicate && (
+                  {(actions.presentation || data.kind === "markdown") && actions.duplicate && (
                     <ContextMenu.Item
                       disabled={!editable}
                       onSelect={() => actions.duplicate?.(id)}
@@ -250,22 +262,15 @@ export default function BoardCardMenu({
                       Дублировать
                     </ContextMenu.Item>
                   )}
-                  <ContextMenu.Item
-                    className="board-menu-danger"
-                    disabled={
-                      !editable || !(actions.canRemoveNode?.(id) ?? true)
-                    }
-                    onSelect={() => actions.remove(id)}
-                  >
-                    <Trash size={16} aria-hidden="true" />
-                    {frame ? "Удалить фрейм" : "Удалить блок"}
-                  </ContextMenu.Item>
+                  <TableMenuItems items={removals?.length
+                    ? [{ label: "Удалить", children: [...removals, { ...removeCard(), label: "Таблицу" }] }]
+                    : [removeCard()]} />
                 </>
               )}
             </>
           )}
         </ContextMenu.Content>
-      </ContextMenu.Portal>
+      </ContextMenu.Portal>}
     </ContextMenu.Root>
   );
 }

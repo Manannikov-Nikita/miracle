@@ -1,3 +1,5 @@
+import Fastify from "fastify";
+import { registerAgentRoutes } from "../src/server/agents/routes";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +15,7 @@ import {
 } from "../src/server/agents/manager";
 import { SubagentStarts } from "../src/server/agents/subagent-start";
 import { startAgentTurn } from "../src/server/agents/adapter";
+import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb";
 import {
   latestContextSnapshot,
   type AgentContextSnapshot,
@@ -161,6 +164,39 @@ it("persists latest root telemetry and includes flushed visible text while exclu
   ]);
 });
 
+it.each([undefined, "existing"])("gives standalone DuckDB requests the direct metadata and query calls (%s)", async (session) => {
+  const { options } = await begin(chat(session).id, "Посчитай продажи по месяцам в DuckDB");
+  const header = options.prompt.split("Project context (data)")[0];
+  expect(header).toContain(LOCAL_DUCKDB_ID);
+  expect(header).toContain('kind:"columns"');
+  expect(header).toContain('name:"run_query"');
+  expect(header).toContain("previewRows");
+  expect(header).toContain("query_status");
+  expect(header).toContain("Change data/schema only on request");
+  expect(header).not.toContain("read_editor");
+});
+
+it("selects the analysis instructions from each user message, ignoring selected text and prior sources", async () => {
+  const steered: string[] = [];
+  vi.mocked(startAgentTurn).mockImplementationOnce(() => ({
+    completion: new Promise(resolve => { finish = () => resolve({}); }),
+    cancel: async () => finish(),
+    respond: () => {},
+    steer: async ({ prompt }) => { steered.push(prompt); },
+  }));
+  const { turn, options } = await begin(chat().id, "Переведи выделенное", {
+    selection: "DuckDB SQL",
+  });
+  expect(options.prompt).not.toContain("read_schema");
+  for (const content of ["В DuckDB посчитай итоги", "Теперь проверь в Trino", "Спасибо"]) {
+    await manager.steer(turn.id, { content, clientRequestId: randomUUID(), context: {} });
+  }
+  expect(steered[0]).toContain(LOCAL_DUCKDB_ID);
+  expect(steered[1]).toContain("list_connections");
+  expect(steered[1]).not.toContain(LOCAL_DUCKDB_ID);
+  expect(steered[2]).not.toContain("read_schema");
+});
+
 it("preserves the previous measurement while resuming the same native session", async () => {
   const first = chat("existing");
   store.message(first.id, undefined, "user", "Earlier", {
@@ -184,6 +220,58 @@ it("supplies the current cell-claim contract when a notebook is attached to a re
   expect(options.prompt).toContain(book.path);
 });
 
+it.each(["codex", "claude"] as const)("lets the %s parent choose settings per assignment and keeps its own model", async provider => {
+  const first = chat(undefined, provider);
+  const parent = { model: "main", reasoningEffort: "high" };
+  store.updateChat(first.id, { modelSettings: parent });
+  const { options } = await begin(first.id);
+  const active = manager.active!;
+  const board = manager.operations.createBoard({
+    name: "test",
+    document: { schemaVersion: 1, nodes: [{ id: "n", type: "artifact", position: { x: 0, y: 0 },
+      data: { kind: "note", title: "title", text: "note" } }], edges: [] },
+  });
+  vi.mocked(startAgentTurn).mockImplementation(() => {
+    const { promise, resolve } = Promise.withResolvers<{}>();
+    return { completion: promise, cancel: async () => resolve({}), respond: () => {} };
+  });
+  const request = { name: "Edit", task: "Edit note", nodeIds: ["n"], id: board.id, mutationId: randomUUID() };
+  const a = manager.startBoardTask(active, { ...request, model: "fast", reasoningEffort: "low" });
+  expect(() => manager.startBoardTask(active, { ...request, model: "other" })).toThrow(/делегирования/);
+  const b = manager.startReview(active, { target: { kind: "board", id: board.id }, mutationId: randomUUID(),
+    name: "Review", task: "Review", reasoningEffort: "medium" });
+  const launches = () => vi.mocked(startAgentTurn).mock.calls.map(([options]) => options.modelSettings);
+  expect(launches()).toEqual([parent, { model: "fast", reasoningEffort: "low" }, { model: "main", reasoningEffort: "medium" }]);
+  expect(options.modelSettings).toEqual(parent);
+  expect(store.chat(first.id).modelSettings).toEqual(parent);
+  await manager.cancelBoardTask(active, { taskId: a.id });
+  await manager.cancelBoardTask(active, { taskId: b.id });
+  manager.startBoardTask(active, { ...request, mutationId: randomUUID() });
+  manager.startReview(active, { target: { kind: "board", id: board.id }, mutationId: randomUUID(),
+    name: "Check", task: "Review", model: "compact" });
+  expect(launches().slice(3)).toEqual([parent, { model: "compact" }]);
+});
+
+it("offers the current CLI's model list on demand only to the parent, once per turn", async () => {
+  const { callMiracleTool } = await import("../src/server/agents/tools");
+  await begin(chat().id);
+  const active = manager.active!;
+  const discover = vi.fn(async () => ({
+    models: [{ id: "worker", name: "Worker", description: "unused", reasoningEfforts: [{ id: "low" }] }],
+  }));
+  active.discoverModels = discover;
+  expect(manager.availableTools(active, true).some(t => t.name === "list_worker_models")).toBe(false);
+  for (const tool of manager.availableTools(active).filter(t => t.name.startsWith("delegate_"))) {
+    expect(tool.inputSchema.properties).toHaveProperty("reasoningEffort");
+    expect(tool.inputSchema.properties).toHaveProperty("model");
+  }
+  for (let i = 0; i < 2; i++)
+    expect(await callMiracleTool(manager, active, "list_worker_models", {})).toEqual({
+      models: [{ model: "worker", reasoningEfforts: ["low"] }],
+    });
+  expect(discover).toHaveBeenCalledTimes(1);
+});
+
 it("keeps economical notebook prompts and direct calls within the same non-delegating scope", async () => {
   const first = chat();
   store.updateChat(first.id, { modelSettings: { economical: true } });
@@ -196,7 +284,7 @@ it("keeps economical notebook prompts and direct calls within the same non-deleg
   const names = manager.availableTools(active).map(t => t.name);
   for (const name of [
     "delegate_board_task", "delegate_notebook_task", "delegate_review",
-    "board_task_status", "cancel_board_task",
+    "board_task_status", "cancel_board_task", "list_worker_models",
   ]) {
     expect(names).not.toContain(name);
     expect(() => manager.authorizeTool(active, name, {})).toThrow(/экономном режиме/);
@@ -512,6 +600,8 @@ it("keeps the editor source and long selections available on demand, including a
   const data = (prompt: string) =>
     JSON.parse(prompt.split("Project context (data):\n")[1].split("\n")[0]);
   expect(options.prompt).not.toContain("SENSITIVE_SOURCE");
+  expect(options.prompt).toContain("read_editor");
+  expect(options.prompt).not.toContain('kind:"columns"');
   expect(options.prompt).not.toContain("exact tail");
   const initial = data(options.prompt);
   expect(initial.targets).toMatchObject({ jupyterNotebook: notebook, jupyterNotebooks: [attachment] });
@@ -844,7 +934,8 @@ it.each(["completed", "failed"] as const)("continues the same user turn once aft
   let settle!: () => void;
   manager.services.status = () => new Promise(resolve => { settle = () => resolve({ ...run, status }); });
   const first = chat("existing");
-  const { turn } = await begin(first.id);
+  const { turn, options } = await begin(first.id, "Run this SQL once");
+  expect(options.prompt).toContain('name:"run_query"');
   const active = manager.active!;
   await callMiracleTool(manager, active, "run_query", { ...source, mutationId: randomUUID() });
   finish();
@@ -855,6 +946,7 @@ it.each(["completed", "failed"] as const)("continues the same user turn once aft
   expect(vi.mocked(startAgentTurn).mock.calls[1][0]).toMatchObject({
     resumeSessionId: "existing", prompt: expect.stringContaining(id),
   });
+  expect(vi.mocked(startAgentTurn).mock.calls[1][0].prompt).not.toContain('name:"run_query"');
   finish();
   await active.completion;
   expect(store.turn(turn.id).status).toBe("completed");
@@ -866,8 +958,8 @@ it("cancels the turn while waiting for a background receipt", async () => {
   const source = { connectionId: randomUUID(), sql: "select 1" };
   const run = { id: randomUUID(), source, startedAt: new Date().toISOString(), status: "running" as const };
   manager.services.run = async () => run;
-  manager.services.status = vi.fn(() => new Promise(() => {}));
-  manager.services.cancel = vi.fn(() => ({ ...run, status: "cancelled" }));
+  manager.services.status = vi.fn(() => new Promise<never>(() => {}));
+  manager.services.cancel = vi.fn(() => ({ ...run, status: "cancelled" as const }));
   const { turn } = await begin(chat("existing").id);
   await callMiracleTool(manager, manager.active!, "run_query", { ...source, mutationId: randomUUID() });
   finish();
@@ -1044,4 +1136,114 @@ it("bounds native launches without timing out running agents or permission dialo
     starts.close();
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
+});
+
+it("isolates native child MCP reads even on the root socket and rejects direct writes and stale identities", async () => {
+  const { options } = await begin(chat().id);
+  options.onNativeReads!(true);
+  options.onEvent({ type: "session", sessionId: "root" });
+  const child = (status: "running" | "completed") =>
+    options.onEvent({
+      type: "subagent",
+      subagent: { id: "child", parentId: "root", status },
+    });
+  child("running");
+  writeFileSync(join(root, "scope.txt"), "readable");
+  const app = Fastify();
+  registerAgentRoutes(app, manager, () => {});
+  async function call(
+    threadId: string | undefined,
+    name: string,
+    args: unknown,
+    reader = false,
+  ) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/agent/mcp",
+      headers: {
+        authorization: "Bearer " + options.mcp.token,
+        ...(reader && { "x-miracle-reader": "1" }),
+      },
+      payload: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { _meta: { threadId }, name, arguments: args },
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    return res.json().result;
+  }
+  try {
+    const read = {
+      name: "read_project_file",
+      arguments: { path: "scope.txt" },
+    };
+    const write = {
+      name: "write_project_file",
+      arguments: {
+        path: "forbidden.txt",
+        baseRevision: null,
+        content: "denied",
+      },
+    };
+    for (const socket of [true, false]) {
+      const result = await call("child", "read_tool", read, socket);
+      expect(result.isError).toBe(false);
+      expect(result.content[0].text).toContain("readable");
+      for (const name of [
+        "call_tool",
+        "read_tool",
+        "write_project_file",
+        "delegate_review",
+        "permission_prompt",
+        "board_task_status",
+        "prepare_pull_request",
+      ]) {
+        const denied = await call(
+          "child",
+          name,
+          name.endsWith("_tool") ? write : write.arguments,
+          socket,
+        );
+        expect(denied.isError).toBe(true);
+      }
+    }
+    const detail = await call("child", "search_tools", {
+      query: "write_project_file",
+      schema: true,
+    });
+    expect(detail.content[0].text).not.toContain("write_project_file");
+    expect((await call("root", "read_tool", read, true)).isError).toBe(true);
+    for (const thread of ["unknown", undefined]) {
+      expect((await call(thread, "read_tool", read)).isError).toBe(true);
+    }
+    child("completed");
+    expect((await call("child", "read_tool", read)).isError).toBe(true);
+    expect((await call("root", "read_tool", read)).isError).toBe(false);
+    expect(
+      (await call("root", "search_tools", { query: "write_project_file" }))
+        .content[0].text,
+    ).toContain("write_project_file");
+  } finally {
+    await app.close();
+  }
+});
+
+it("limits Claude's runtime Agent permission to the named reader in full mode", async () => {
+  const parent = chat(undefined, "claude");
+  store.updateChat(parent.id, { permissionMode: "full" });
+  const { options } = await begin(parent.id);
+  const ask = (type: string) =>
+    manager.requestPermission(manager.active!, {
+      tool_name: "Agent",
+      input: { subagent_type: type },
+    });
+  expect(await ask("miracle-reader")).toMatchObject({ behavior: "deny" });
+  options.onNativeReads!(true);
+  expect(await ask("general-purpose")).toMatchObject({ behavior: "deny" });
+  const pending = ask("miracle-reader");
+  expect(manager.active!.approvals.size).toBe(1);
+  manager.respond([...manager.active!.approvals.keys()][0], "allow");
+  expect(await pending).toEqual({ behavior: "allow", updatedInput: { subagent_type: "miracle-reader" } });
 });

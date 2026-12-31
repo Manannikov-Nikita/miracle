@@ -1,5 +1,4 @@
 import { useState } from "react";
-import * as Tooltip from "@radix-ui/react-tooltip";
 import {
   ArrowSquareOut,
   ArrowUUpLeft,
@@ -182,26 +181,9 @@ function LinkAction({
   onClick: () => void;
 }) {
   return (
-    <Tooltip.Root>
-      <Tooltip.Trigger
-        type="button"
-        aria-label={label}
-        disabled={disabled}
-        onClick={onClick}
-      >
-        <Icon size={16} aria-hidden="true" />
-      </Tooltip.Trigger>
-      <Tooltip.Portal>
-        <Tooltip.Content
-          className="menu-surface linked-chart-hint"
-          sideOffset={5}
-          collisionPadding={8}
-          onEscapeKeyDown={(event) => event.stopPropagation()}
-        >
-          {label}
-        </Tooltip.Content>
-      </Tooltip.Portal>
-    </Tooltip.Root>
+    <button type="button" aria-label={label} disabled={disabled} onClick={onClick}>
+      <Icon size={16} aria-hidden="true" />
+    </button>
   );
 }
 
@@ -287,72 +269,75 @@ export default function LinkedChartSettings({
   if (!source && !dependents.length) return null;
   return (
     <div className="linked-chart-settings">
-      <Tooltip.Provider delayDuration={200}>
-        <div className="linked-chart-row">
-          {source ? (
-            <>
-              <Select
-                aria-label={
-                  node.data.view === "table"
-                    ? "Источник таблицы"
-                    : "Источник графика"
-                }
-                className="linked-chart-source"
-                value={source.id}
-                disabled={checking || !editable}
-                onValueChange={(id) => void rebind(id)}
-                options={owners.map((n) => ({
-                  value: n.id,
-                  label: name(n),
-                  content: (
-                    <span className="linked-chart-option" title={name(n)}>
-                      <Table size={15} aria-hidden="true" />
-                      <span>{name(n)}</span>
-                      <span
-                        className="linked-chart-count"
-                        title={`Связанных блоков: ${counts.get(n.id) ?? 0}`}
-                      >
-                        <ChartBar size={13} aria-hidden="true" />
-                        {counts.get(n.id) ?? 0}
-                      </span>
-                    </span>
-                  ),
-                }))}
-              />
-              <LinkAction
-                label={`${source.data.sourceOnly ? "Вернуть на доску" : "Перейти к таблице"} «${name(source)}»`}
-                icon={source.data.sourceOnly ? ArrowUUpLeft : ArrowSquareOut}
-                disabled={source.data.sourceOnly && !editable}
-                onClick={() => go(source.id)}
-              />
-            </>
-          ) : (
-            <InspectorSection
-              name={
-                dependents.some((n) => n.data.view === "table")
-                  ? "Связанные блоки"
-                  : "Связанные графики"
+      <div className="linked-chart-row">
+        {source ? (
+          <>
+            <Select
+              aria-label={
+                node.data.view === "table"
+                  ? "Источник таблицы"
+                  : "Источник графика"
               }
-              value={String(dependents.length)}
-            >
-              {dependents.map((n) => (
-                <button key={n.id} type="button" onClick={() => go(n.id)}>
-                  <ArrowSquareOut size={14} aria-hidden="true" />
-                  <span>{n.data.title || (n.data.view === "table" ? "Таблица" : "График")}</span>
-                </button>
-              ))}
-            </InspectorSection>
-          )}
-          {source && editable && (
-            <LinkAction
-              label="Сделать независимым"
-              icon={LinkBreak}
-              disabled={checking}
-              onClick={() => change(detachChart(node))}
+              className="linked-chart-source"
+              value={source.id}
+              disabled={checking || !editable}
+              onValueChange={(id) => void rebind(id)}
+              options={owners.map((n) => ({
+                value: n.id,
+                label: name(n),
+                content: (
+                  <span className="linked-chart-option" title={name(n)}>
+                    <Table size={15} aria-hidden="true" />
+                    <span>{name(n)}</span>
+                    <span
+                      className="linked-chart-count"
+                      title={`Связанных блоков: ${counts.get(n.id) ?? 0}`}
+                    >
+                      <ChartBar size={13} aria-hidden="true" />
+                      {counts.get(n.id) ?? 0}
+                    </span>
+                  </span>
+                ),
+              }))}
             />
-          )}
-        </div>
-      </Tooltip.Provider>
+            <LinkAction
+              label={`${source.data.sourceOnly ? "Вернуть на доску" : "Перейти к таблице"} «${name(source)}»`}
+              icon={source.data.sourceOnly ? ArrowUUpLeft : ArrowSquareOut}
+              disabled={source.data.sourceOnly && !editable}
+              onClick={() => go(source.id)}
+            />
+          </>
+        ) : (
+          <InspectorSection
+            name={
+              dependents.some((n) => n.data.view === "table")
+                ? "Связанные блоки"
+                : "Связанные графики"
+            }
+            value={String(dependents.length)}
+          >
+            {dependents.map((n) => (
+              <button
+                key={n.id}
+                type="button"
+                data-tooltip={`Перейти к ${n.data.view === "table" ? "таблице" : "графику"}${n.data.title ? ` «${n.data.title}»` : ""}`}
+                onClick={() => go(n.id)}
+              >
+                <ArrowSquareOut size={14} aria-hidden="true" />
+                <span>{n.data.title || (n.data.view === "table" ? "Таблица" : "График")}</span>
+              </button>
+            ))}
+          </InspectorSection>
+        )}
+        {source && editable && (
+          <LinkAction
+            label="Сделать независимым"
+            icon={LinkBreak}
+            disabled={checking}
+            onClick={() => change(detachChart(node))}
+          />
+        )}
+      </div>
       {warning && (
         <p className="chart-binding-error" role="alert">
           {warning}

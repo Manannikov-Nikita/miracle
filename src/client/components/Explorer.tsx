@@ -270,10 +270,14 @@ export default function Explorer({
     >
       <div className="explorer-toolbar">
         <div className="explorer-search search-field">
-          <MagnifyingGlass size={14} aria-hidden="true" />
+          <MagnifyingGlass size={14} aria-hidden="true"
+            data-tooltip={files ? "Поиск по имени или пути" : `Поиск: ${title}`}
+            data-shortcut={files ? "Mod+F" : undefined}
+          />
           <input
             ref={searchInput}
             aria-label={`Поиск: ${title}`}
+            data-shortcut={files ? "Mod+F" : undefined}
             value={filter}
             maxLength={files ? 200 : undefined}
             onBlur={() => {
@@ -288,6 +292,7 @@ export default function Explorer({
           {filter && (
             <IconButton
               label="Очистить поиск"
+              data-shortcut={files ? "Escape" : undefined}
               onClick={() => {
                 setFilter("");
                 searchInput.current?.focus();

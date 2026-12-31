@@ -6,6 +6,7 @@ import {
   isVisualTableSourceCell,
   renameVisualTableColumn,
   setVisualTableCell,
+  visualTableCaption,
   visualTableSpecSchema,
   VISUAL_TABLE_VALUE_UNSUPPORTED,
 } from "../src/shared/visual-table";
@@ -70,9 +71,11 @@ describe("visual table document", () => {
 
   it("creates isolated editable empty rows and stores cell changes without mutating the original", () => {
     const table = createEmptyVisualTable();
-    expect(table.columns).toHaveLength(3);
-    expect(table.rows).toHaveLength(5);
-    expect(new Set(table.rows!.map((row) => row.id)).size).toBe(5);
+    expect(table.headerRow).toBe(false);
+    expect(table.columns.map(c => c.type)).toEqual(["text", "text", "text"]);
+    expect(table.rows).toHaveLength(2);
+    expect(new Set(table.rows!.map((row) => row.id)).size).toBe(2);
+    expect(table.columns.map(c => visualTableCaption(table, c))).toEqual(["", "", ""]);
     const next = setVisualTableCell(
       table,
       table.rows![0].id,
@@ -83,9 +86,28 @@ describe("visual table document", () => {
     expect(table.edits).toEqual([]);
     expect(visualTableSpecSchema.parse(next)).toEqual(next);
   });
+  it("keeps automatic names for formulas and supports entering and clearing explicit captions", () => {
+    const sheet = createEmptyVisualTable();
+    const id = sheet.columns[1].id;
+    sheet.columns[1].type = "number";
+    sheet.columns[2].type = "number";
+    sheet.columns[2].formula = '"Столбец 2" * 2';
+    const captions = (table: typeof sheet) => table.columns.map(c => visualTableCaption(table, c));
+    const named = renameVisualTableColumn(sheet, id, "Цена");
+    expect(captions(named)).toEqual(["", "Цена", ""]);
+    expect(named.columns[2].formula).toBe('"Цена" * 2');
+    const cleared = renameVisualTableColumn(named, id, "");
+    expect(captions(cleared)).toEqual(["", "", ""]);
+    expect(cleared.columns[2].formula).toBe('"Столбец 2" * 2');
+    expect(captions(renameVisualTableColumn(sheet, id, "Столбец 2"))[1]).toBe("Столбец 2");
+    expect(captions({ ...sheet, headerRow: true })).toEqual(sheet.columns.map(c => c.name));
+    const sql = createResultVisualTable({ ...result, columns: [{ id: "amount", name: "Столбец 1", type: "Int64" }] });
+    expect(captions({ ...sql, headerRow: false })).toEqual(["Столбец 1"]);
+  });
   it("anchors SQL columns and edits to the immutable snapshot", () => {
     const table = createResultVisualTable(result);
     expect(table.sourceResultSetId).toBe(result.id);
+    expect(table.columns.map(c => c.type)).toEqual(["number", "number"]);
     expect(table.rows).toBeUndefined();
     expect(table.columns.map((c) => c.sourceColumnId)).toEqual([
       "quantity",
@@ -302,6 +324,44 @@ describe("DuckDB visual transformations", () => {
       });
       expect(page.rows.map((row) => row.id)).toEqual(
         [3, 4, 0, 1].map((i) => `${result.id}:${i}`),
+      );
+    },
+  );
+  it.each(["DateTime64(9)", "String"])(
+    "applies secondary %s and tertiary numeric ordering before paging",
+    async (type) => {
+      const source = {
+        result: {
+          ...result,
+          columns: [
+            { id: "region", name: "Регион", type: "String" },
+            { id: "when", name: "Когда", type },
+            { id: "qty", name: "Число", type: "Int64" },
+          ],
+          rowCount: 8,
+        },
+        rows: [
+          ["Б", "01.01.2026", "10"],
+          ["А", "31.01.2026", "20"],
+          ["А", "01.02.2026", "9"],
+          ["А", null, "100"],
+          ["А", "2026-02-01", "10"],
+          ["А", "2026-02-01", "10"],
+          ["А", "нет даты", "11"],
+          ["А", null, "101"],
+        ],
+      };
+      const table = createResultVisualTable(source.result);
+      table.sort = {
+        columnId: "region", direction: "asc",
+        thenBy: [
+          { columnId: "when", direction: "desc", ...(type === "String" && { semanticType: "date" as const }) },
+          { columnId: "qty", direction: "desc" },
+        ],
+      };
+      const page = await evaluateVisualTable({ table, source, offset: 1, limit: 6 });
+      expect(page.rows.map((row) => row.id)).toEqual(
+        [5, 2, 1, 6, 7, 3].map((i) => `${result.id}:${i}`),
       );
     },
   );

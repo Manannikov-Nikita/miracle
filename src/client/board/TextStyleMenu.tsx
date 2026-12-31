@@ -1,14 +1,16 @@
 import { CaretDown, CaretRight, Check, MagnifyingGlass } from "@phosphor-icons/react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { useContext, useRef, useState, type PointerEvent } from "react";
+import { resolveRoleColor } from "../../shared/color-roles";
 import type { TextFont, TextStyleSpec } from "../../shared/text-style";
+import { useRoleColors } from "../colors/role-colors";
 import { textStylesFor, useFonts } from "../font-preferences";
 import { useFontChoices } from "../local-fonts";
 import { BoardActions } from "./board-actions";
 import { fontLabel, fontStack } from "./text-fonts";
 import "./text-style-menu.css";
 
-type StyleChange = (patch: Pick<TextStyleSpec, "fontSize" | "fontFamily">) => void;
+type StyleChange = (patch: Pick<TextStyleSpec, "fontSize" | "fontFamily" | "textColor">) => void;
 type MenuKind = "style" | "size";
 
 const sizes = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72, 80, 88, 96, 112, 128, 144];
@@ -121,20 +123,28 @@ function FontChoices({ family, choose }: { family?: TextFont; choose: StyleChang
 }
 
 export default function TextStyleMenu({
-  fontSize, autoSize, fontFamily, selection, onChange, onReturnToEditor,
+  fontSize, autoSize, fontFamily, textColor, hexOnly, selection, onChange, onReturnToEditor,
 }: {
   fontSize?: number;
   /** Omit for controls that only accept numeric sizes. */
   autoSize?: boolean;
   fontFamily?: TextFont;
+  textColor?: string;
+  /** Table cell formatting stores literal colors, unlike text blocks and runs. */
+  hexOnly?: boolean;
   selection: boolean;
   onChange: StyleChange;
   onReturnToEditor?: () => void;
 }) {
   const { presentation } = useContext(BoardActions);
-  const presets = textStylesFor(useFonts(), presentation);
+  const colors = useRoleColors();
+  const presets = textStylesFor(useFonts(), presentation).map(({ textColor, ...style }) => {
+    const swatch = textColor && resolveRoleColor(textColor, colors);
+    return { ...style, swatch, textColor: hexOnly ? swatch : textColor };
+  });
+  const matchesColor = (color?: string) => !color || color.toLowerCase() === textColor?.toLowerCase();
   const current = autoSize ? undefined : presets.find(preset => preset.fontSize === fontSize &&
-    (!preset.fontFamily || preset.fontFamily === fontFamily));
+    (!preset.fontFamily || preset.fontFamily === fontFamily) && matchesColor(preset.textColor));
   const [open, setOpen] = useState<{ kind: MenuKind; offset: number }>();
   const sizeTrigger = useRef<HTMLButtonElement>(null);
   const restore = useRef(false);
@@ -148,7 +158,7 @@ export default function TextStyleMenu({
   const choose: StyleChange = patch => {
     restore.current = true;
     const sizeChanged = patch.fontSize === undefined ? autoSize === false : autoSize || patch.fontSize !== fontSize;
-    if (("fontSize" in patch && sizeChanged) ||
+    if (!matchesColor(patch.textColor) || ("fontSize" in patch && sizeChanged) ||
         (patch.fontFamily !== undefined && patch.fontFamily !== fontFamily)) onChange(patch);
     setOpen(undefined);
   };
@@ -187,15 +197,17 @@ export default function TextStyleMenu({
         <Menu.Portal>
           <Menu.Content {...content}>
             <Menu.RadioGroup value={current?.name ?? ""}>
-              {presets.map(({ name, fontSize, fontFamily }) => (
+              {presets.map(({ name, fontSize, fontFamily, textColor, swatch }) => (
                 <Menu.RadioItem className="text-style-option" key={name}
                   value={name} textValue={name} aria-label={name + " " + fontSize}
-                  onSelect={() => choose({ fontSize, ...(fontFamily && { fontFamily }) })}>
+                  aria-description={swatch}
+                  onSelect={() => choose({ fontSize, ...(fontFamily && { fontFamily }), ...(textColor && { textColor }) })}>
                   <span className="text-style-name" style={{
                     fontFamily: fontFamily && fontStack(fontFamily),
                     fontSize: Math.min(19, Math.max(12, 13 + 2.3 * Math.log2(fontSize / 16))),
                   }}>{name}</span>
                   <span className="text-style-number">{fontSize}</span>
+                  {swatch && <span className="text-style-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />}
                   <Selected />
                 </Menu.RadioItem>
               ))}

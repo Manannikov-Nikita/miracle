@@ -71,6 +71,7 @@ svg {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.launcher-action { position: relative; }
 #choose {
   background: var(--accent);
   color: var(--on-accent);
@@ -81,6 +82,28 @@ svg {
 }
 #choose:enabled:hover { filter: brightness(1.07); }
 kbd { font: 500 13px system-ui; margin-left: 8px; opacity: 0.8; }
+.launcher-tip {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  z-index: 1;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  box-shadow: 0 3px 12px #0003;
+  background: var(--bg);
+  color: var(--text);
+  font: 450 12px/17px system-ui;
+  visibility: hidden;
+  pointer-events: none;
+}
+.launcher-tip kbd { font: inherit; color: var(--muted); opacity: 1; }
+#choose:not([data-dismissed]):is(:hover, :focus-visible):not(:active) + .launcher-tip {
+  visibility: visible;
+  transition: visibility 0s 500ms;
+}
 .has-recent { justify-content: flex-start; }
 .has-recent header {
   flex-direction: row;
@@ -92,6 +115,14 @@ kbd { font: 500 13px system-ui; margin-left: 8px; opacity: 0.8; }
 .has-recent img { width: 32px; height: 32px; }
 .has-recent h1 { margin: 0 auto 0 0; font-size: 22px; }
 .has-recent #choose { font-size: 13px; height: 34px; }
+.has-recent .launcher-tip { bottom: auto; top: calc(100% + 10px); }
+@media (min-width: 600px) {
+  main:not(.has-recent) .launcher-tip {
+    left: calc(100% + 10px);
+    bottom: 50%;
+    transform: translateY(50%);
+  }
+}
 #beta-notice {
   margin: 18px auto 0;
   max-width: 420px;

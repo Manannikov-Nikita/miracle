@@ -415,10 +415,32 @@ describe("agent transcript", () => {
     expect(approve).toHaveBeenCalledExactlyOnceWith("approve-1", "allow");
   });
 
-  it("keeps permission details collapsed in the pending region while its decisions remain available", async () => {
-    const permission = message("approval", "approval", "Run a local command?", {
+  it.each(["allow", "deny"])("shows the native command before a single %s decision", async decision => {
+    const command = 'cat "data/a.csv"\nprintf "<b>line two</b>"';
+    const reason = "Read sales";
+    const details = decision === "allow"
+      ? { method: "item/commandExecution/requestApproval", command, reason, cwd: "/project" }
+      : { tool: "Bash", input: { command, description: reason } };
+    await render([message("shell", "approval", "Запрос", {
+      approvalId: "once", worker: { name: "Сводка" }, ...details,
+    })], "waiting");
+    const request = host.querySelector(".agent-pending-interactions .agent-shell-approval")!;
+    expect(request.querySelector("pre")?.textContent).toBe(command);
+    expect(request.querySelector("pre b")).toBeNull();
+    expect(request.querySelector(".agent-approval-worker")?.textContent).toContain("Сводка");
+    expect(request.textContent).toContain(reason);
+    if (details.cwd) expect(request.textContent).toContain(details.cwd);
+    expect(request.textContent).not.toContain("Docker");
+    const buttons = request.querySelectorAll("button");
+    expect([...buttons].map(button => button.textContent)).toEqual(["Разрешить один раз", "Отклонить"]);
+    await act(async () => buttons[decision === "allow" ? 0 : 1].click());
+    expect(approve).toHaveBeenCalledExactlyOnceWith("once", decision);
+  });
+
+  it("keeps other permission details collapsed in the pending region while its decisions remain available", async () => {
+    const permission = message("approval", "approval", "Write a file?", {
       approvalId: "approve-1",
-      command: "npm run build",
+      path: "summary.txt",
     });
     await render(
       [permission, message("answer", "assistant", "I can check the build.")],
@@ -446,8 +468,8 @@ describe("agent transcript", () => {
     const details = document.getElementById(
       disclosure.getAttribute("aria-controls")!,
     )!;
-    expect(details.textContent).toContain("Run a local command?");
-    expect(details.textContent).toContain("npm run build");
+    expect(details.textContent).toContain("Write a file?");
+    expect(details.textContent).toContain("summary.txt");
     await act(async () => disclosure.click());
     expect(approval.querySelector(".agent-markdown")).toBeNull();
     await act(async () => deny.click());

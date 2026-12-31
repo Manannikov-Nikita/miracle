@@ -171,6 +171,7 @@ it.each([false, true])(
     );
     expect(properties.textContent).toBe("Свойства фрейма");
     expect(removeFrame.textContent).toBe("Удалить фрейм");
+    expect(removeFrame.querySelector("svg")).toBeNull();
     await act(async () => properties.click());
     expect(inspect).toHaveBeenLastCalledWith("frame");
 
@@ -357,7 +358,7 @@ it("exposes manual and snapshot table actions, including legacy results without 
   const items = await open({ data: manualTable });
   expect(items.map((item) => item.textContent)).toEqual([
     "Свойства таблицы",
-    "Удалить блок",
+    "Удалить таблицу",
   ]);
   await act(async () => items[0].click());
   expect(inspect).toHaveBeenCalledExactlyOnceWith(id);
@@ -372,7 +373,7 @@ it("exposes manual and snapshot table actions, including legacy results without 
   expect(snapshot.map((item) => item.textContent)).toEqual([
     "Свойства таблицы",
     "Открыть исходный SQL",
-    "Удалить блок",
+    "Удалить таблицу",
   ]);
   expect(
     snapshot
@@ -503,6 +504,14 @@ it("returns keyboard focus to the chart when the menu is dismissed with Escape",
       host.querySelector(".react-flow__node"),
     ),
   );
+});
+
+it("keeps the Markdown card properties and duplicate action in its board menu", async () => {
+  const duplicate = vi.fn();
+  const items = await open({ duplicate, data: { kind: "markdown", title: "" } });
+  expect(items.map(item => item.textContent)).toEqual(["Свойства блока", "Дублировать", "Удалить блок"]);
+  await act(async () => items[1].click());
+  expect(duplicate).toHaveBeenCalledExactlyOnceWith(id);
 });
 
 it.each(["text", "shape", "frame", "image", "note", "markdown"] as const)(

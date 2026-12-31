@@ -20,7 +20,6 @@ import {
   NotePencil,
   X,
   PencilSimple,
-  Trash,
 } from "@phosphor-icons/react";
 import type { BoardDocument, BoardSummary, PresentationSlide } from "../../shared/types";
 import {
@@ -205,10 +204,9 @@ export default function PresentationSlides({
       ? drag
       : null;
   };
-  const displayedSlides = useMemo(() => {
-    if (!currentDrag() || !previewOrder) return slides;
-    const byId = new Map(slides.map((slide) => [slide.id, slide]));
-    return previewOrder.map((id) => byId.get(id)!);
+  const slideNumbers = useMemo(() => {
+    const ids = currentDrag() && previewOrder ? previewOrder : slides.map(({ id }) => id);
+    return new Map(ids.map((id, index) => [id, index + 1]));
   }, [slides, previewOrder, boardId, structureEditable]);
   const cancelDrag = () => {
     dragSlide.current = null;
@@ -222,7 +220,41 @@ export default function PresentationSlides({
   const menuFocus = useRef<"thumbnail" | "notes" | "dialog" | "outside">(
     "thumbnail",
   );
+  const stripRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    const list = listRef.current;
+    if (!strip || !list) return;
+    const fitThumbnails = () => {
+      if (!strip.clientHeight) return;
+      // Include the top inset and any template label, independent of scroll position.
+      const top = list.getBoundingClientRect().top - strip.getBoundingClientRect().top + strip.scrollTop;
+      const available = strip.clientHeight - top;
+      const gap = 8;
+      // Aim for eight full slides and half of the next. In short panes keep previews legible.
+      const full = Math.max(1, Math.min(8, Math.floor((available + gap / 2) / (74 + gap) - 0.5)));
+      const height = (available - full * gap) / (full + 0.5);
+      strip.style.setProperty("--slide-thumbnail-height", `${height}px`);
+    };
+    fitThumbnails();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(fitThumbnails);
+    observer.observe(strip.parentElement!);
+    if (list.previousElementSibling) observer.observe(list.previousElementSibling);
+    return () => observer.disconnect();
+  }, [document.isTemplate]);
+
+  const previousCount = useRef(slides.length);
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    const appended = slides.length > previousCount.current && selected.id === slides.at(-1)?.id;
+    previousCount.current = slides.length;
+    if (!strip || !appended) return;
+    // Keep the new thumbnail and the add button together in either strip layout.
+    strip.scrollTop = strip.scrollHeight;
+    strip.scrollLeft = strip.scrollWidth;
+  }, [slides.length, selected.id]);
   useEffect(() => {
     cancelDrag();
   }, [boardId, orderKey, structureEditable]);
@@ -264,7 +296,7 @@ export default function PresentationSlides({
           ),
         );
     }
-  }, [displayedSlides, animationsEnabled]);
+  }, [slideNumbers, animationsEnabled]);
   const previewAt = (clientX: number, clientY: number) => {
     const drag = currentDrag();
     const list = listRef.current;
@@ -311,7 +343,8 @@ export default function PresentationSlides({
   );
   useEffect(() => {
     const list = listRef.current;
-    if (!list) return;
+    const strip = stripRef.current;
+    if (!list || !strip) return;
     const items = new Map<Element, string>(
       Array.from(list.children, (item) => [
         item,
@@ -338,7 +371,7 @@ export default function PresentationSlides({
             return next;
           });
         },
-        { root: list },
+        { root: strip },
       );
       for (const item of items.keys()) observer.observe(item);
       return () => {
@@ -349,7 +382,7 @@ export default function PresentationSlides({
 
     // Keep the fallback bounded to the scroll range too; a deck can hold 100 slides.
     const scan = () => {
-      const viewport = list.getBoundingClientRect();
+      const viewport = strip.getBoundingClientRect();
       const next = new Set<string>();
       for (const [item, id] of items) {
         const bounds = item.getBoundingClientRect();
@@ -368,17 +401,17 @@ export default function PresentationSlides({
       );
     };
     scan();
-    list.addEventListener("scroll", scan, { passive: true });
+    strip.addEventListener("scroll", scan, { passive: true });
     window.addEventListener("resize", scan);
     const observer =
       typeof ResizeObserver === "function" ? new ResizeObserver(scan) : null;
-    observer?.observe(list);
+    observer?.observe(strip);
     return () => {
-      list.removeEventListener("scroll", scan);
+      strip.removeEventListener("scroll", scan);
       window.removeEventListener("resize", scan);
       observer?.disconnect();
     };
-  }, [displayedSlides]);
+  }, [slideNumbers]);
   function focusThumbnail(id?: string) {
     const list = listRef.current;
     const target =
@@ -408,37 +441,14 @@ export default function PresentationSlides({
     setDialog({ slide, action });
   };
   const canAdd = structureEditable && slides.length < PRESENTATION_MAX_SLIDES;
-  const canSubmitDialog =
-    dialog?.slide.id === selected.id &&
-    (dialog.action === "delete"
-      ? deletionEditable && slides.length > 1
-      : metadataEditable && !!title.trim() && validBackground);
+  const canDelete = (slide: PresentationSlide) =>
+    deletionEditable && slides.length > 1 && selected.id === slide.id;
+  const canSubmitDialog = dialog?.action === "delete"
+    ? canDelete(dialog.slide)
+    : dialog?.slide.id === selected.id && metadataEditable && !!title.trim() && validBackground;
 
-  return (
-    <nav className="presentation-slides" aria-label="Слайды презентации">
-      <div
-        className="presentation-slide-tools"
-        role="group"
-        aria-label="Команды презентации"
-      >
-        {presentationActions}
-        <AgentWorkIndicator
-          work={slideWork(agentLocks, boardId, selected.id)}
-          compact
-        />
-        <PresentationGridSettings
-          key={selected.id}
-          grid={selected.grid}
-          disabled={!metadataEditable}
-          onChange={(grid) => onUpdate(selected.id, { grid })}
-        />
-        <AddSlideButton
-          disabled={!canAdd}
-          onAdd={onAdd}
-          templates={templates}
-          onInsert={onInsertTemplateSlide}
-        />
-      </div>
+  const thumbnails = (
+    <nav className="presentation-slides" aria-label="Слайды презентации" ref={stripRef}>
       {document.isTemplate && (
         <div className="presentation-template-label">
           Шаблон
@@ -469,9 +479,7 @@ export default function PresentationSlides({
           <li
             key={slide.id}
             data-slide-id={slide.id}
-            style={{
-              order: displayedSlides.findIndex(({ id }) => id === slide.id),
-            }}
+            style={{ order: slideNumbers.get(slide.id) }}
             className={`presentation-slide-item${currentDrag()?.id === slide.id ? " is-dragging" : ""}`}
           >
             <ContextMenu.Root
@@ -494,8 +502,22 @@ export default function PresentationSlides({
               <ContextMenu.Trigger
                 asChild
                 aria-haspopup="menu"
-                aria-keyshortcuts="Shift+F10 ContextMenu"
+                aria-keyshortcuts={
+                  canDelete(slide) ? "Shift+F10 ContextMenu Backspace" : "Shift+F10 ContextMenu"
+                }
                 onKeyDown={(event) => {
+                  if (event.key === "Backspace" || event.code === "Backspace") {
+                    if (
+                      event.currentTarget !== event.currentTarget.ownerDocument.activeElement ||
+                      event.defaultPrevented || event.repeat || event.nativeEvent.isComposing ||
+                      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+                      menuSlide || dialog || currentDrag() || !canDelete(slide)
+                    ) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    startDialog(slide, "delete");
+                    return;
+                  }
                   if (
                     event.key !== "ContextMenu" &&
                     !(event.shiftKey && event.key === "F10")
@@ -519,6 +541,7 @@ export default function PresentationSlides({
                   type="button"
                   className={`presentation-slide-thumbnail${slideWork(agentLocks, boardId, slide.id) ? " agent-work-active" : ""}`}
                   aria-current={slide.id === selected.id ? "true" : undefined}
+                  aria-label={`${slideNumbers.get(slide.id)}. ${slide.title}${slide.skipped ? " · Пропущен при показе" : ""}`}
                   title={
                     slide.skipped
                       ? slide.title + " · Пропущен при показе"
@@ -556,21 +579,12 @@ export default function PresentationSlides({
                   }}
                   onDragEnd={cancelDrag}
                 >
-                  <span
-                    className="presentation-thumbnail-slot"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    <small>
-                      {displayedSlides.findIndex(({ id }) => id === slide.id) +
-                        1}
-                    </small>{" "}
+                  <span className="presentation-slide-number">
+                    {slideNumbers.get(slide.id)}
                     <AgentWorkIndicator work={slideWork(agentLocks, boardId, slide.id)} compact />
-                    {slide.skipped && (
-                      <EyeSlash size={13} aria-label="Пропущен при показе" />
-                    )}{" "}
-                    {slide.title}
+                    {slide.skipped && <EyeSlash size={13} aria-hidden="true" />}
                   </span>
+                  <span className="presentation-thumbnail-slot" aria-hidden="true" />
                 </button>
               </ContextMenu.Trigger>
               {menuSlide === slide.id && (
@@ -649,14 +663,10 @@ export default function PresentationSlides({
                     <ContextMenu.Separator />
                     <ContextMenu.Item
                       className="board-menu-danger"
-                      disabled={
-                        !deletionEditable ||
-                        selected.id !== slide.id ||
-                        slides.length < 2
-                      }
+                      disabled={!canDelete(slide)}
                       onSelect={() => startDialog(slide, "delete")}
                     >
-                      <Trash size={16} aria-hidden="true" /> Удалить слайд
+                      Удалить слайд
                     </ContextMenu.Item>
                   </ContextMenu.Content>
                 </ContextMenu.Portal>
@@ -671,6 +681,35 @@ export default function PresentationSlides({
           </li>
         ))}
       </ol>
+      <AddSlideButton
+        disabled={!canAdd}
+        onAdd={onAdd}
+        templates={templates}
+        onInsert={onInsertTemplateSlide}
+      />
+    </nav>
+  );
+
+  return (
+    <>
+      <div
+        className="board-tools presentation-slide-tools"
+        role="group"
+        aria-label="Команды презентации"
+      >
+        {presentationActions}
+        <AgentWorkIndicator
+          work={slideWork(agentLocks, boardId, selected.id)}
+          compact
+        />
+        <PresentationGridSettings
+          key={selected.id}
+          grid={selected.grid}
+          disabled={!metadataEditable}
+          onChange={(grid) => onUpdate(selected.id, { grid })}
+        />
+      </div>
+      {thumbnails}
       {notesOpen &&
         listRef.current?.closest(".board-workspace") &&
         createPortal(
@@ -702,7 +741,7 @@ export default function PresentationSlides({
             <button
               type="button"
               aria-label="Закрыть заметки"
-              title="Закрыть заметки"
+              data-shortcut="Escape"
               onClick={() => {
                 setNotesOpen(false);
                 focusThumbnail();
@@ -850,6 +889,6 @@ export default function PresentationSlides({
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
-    </nav>
+    </>
   );
 }

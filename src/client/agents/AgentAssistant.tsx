@@ -2,6 +2,7 @@ import { colorScheme, useAnimationsEnabled, useAppearance } from "../appearance"
 import { useMemoryPressure } from "../memory-pressure";
 import { startPaneTabDrag } from "../components/WorkspaceColumn";
 import {
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -19,6 +20,7 @@ import type { CanvasTab } from "../canvas-tabs";
 import { ErrorBox, Spinner } from "../components/UI";
 import { TabStatusIcon, useTabCompletion, type TabStatus } from "../components/TabStatus";
 import AgentProfiles from "./AgentProfiles";
+import { useProfileChecks } from "./agent-profile-checks";
 import { turnEnded, useAgentChat } from "./useAgentChat";
 import { sameAgentNotebook, type AgentNotebookReference } from "../../shared/agents";
 import { notebookCellLockId } from "../../shared/notebook-cells";
@@ -29,10 +31,12 @@ import {
   type OpenEditorTab,
 } from "./ProjectSync";
 import { useAgentImageDrafts } from "./useAgentImageDrafts";
+import { withAgentQuote, type AgentQuote } from "./agent-quote";
 import { AgentPanelId } from "./useAgentPortalContainer";
 import type { AgentCatalog, AgentHandle, AgentTab } from "./useAgentTabs";
 import "./agents.css";
 import "./agent-images.css";
+import "./agent-quote.css";
 import { ThinkingOrb } from "thinking-orbs";
 export default function AgentAssistant({
   notebookConnectionId,
@@ -87,12 +91,14 @@ export default function AgentAssistant({
   }, [tab?.key, state.loading, state.selected, onIdentify]);
   useLayoutEffect(() => {
     onCatalog?.({
+      profiles: state.profiles,
+      refreshProfiles: state.refreshProfiles,
       chats: state.chats,
       activeTurns: state.activeTurns,
       loading: state.loading,
       error: state.connectionError,
     });
-  }, [onCatalog, state.chats, state.activeTurns, state.loading, state.connectionError]);
+  }, [onCatalog, state.profiles, state.refreshProfiles, state.chats, state.activeTurns, state.loading, state.connectionError]);
   const overlayHost = useRef<HTMLDivElement>(null);
   const [panelMount] = useState(() => {
     const element = document.createElement("div");
@@ -104,12 +110,14 @@ export default function AgentAssistant({
   const popOut = useRef(false);
   const placementButton = useRef<HTMLButtonElement>(null);
   const project = useProjectSync();
+  const profileChecks = useProfileChecks();
   const targetContext = useProjectTargetContext();
   const editorTabs = useOpenEditorTabs();
   const [settings, setSettings] = useState<"profiles" | "mcp" | null>(null),
     [settingsBusy, setSettingsBusy] = useState(false),
     [profileId, setProfileId] = useState(tab?.profileId ?? "");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [quotes, setQuotes] = useState<Record<string, AgentQuote | undefined>>({});
   const [files, setFiles] = useState<Record<string, string[]>>({});
   const [notebooks, setNotebooks] = useState<Record<string, AgentNotebookReference[]>>({});
   useEffect(() => project?.subscribe((event) => {
@@ -145,6 +153,11 @@ export default function AgentAssistant({
   const requestIds = useRef(new Map<string, { content: string; id: string }>());
   const draftKey = state.selected || "new",
     draft = drafts[draftKey] || "";
+  const quote = quotes[draftKey];
+  const changeQuote = useCallback((value?: AgentQuote) => {
+    setQuotes(items => ({ ...items, [draftKey]: value }));
+    document.getElementById(messageId)?.focus({ preventScroll: true });
+  }, [draftKey, messageId]);
   const imageDraft = useAgentImageDrafts(draftKey, state.setError);
   const draftProfile = state.profiles.some(
     (profile) => profile.id === profileId,
@@ -271,7 +284,7 @@ export default function AgentAssistant({
   }, [state.open, state.loading, messageId, inactive]);
   useImperativeHandle(composerRef, () => ({
     collapse: state.close,
-    hasDraft: () => Boolean(draft || files[draftKey]?.length || imageDraft.images.length || imageDraft.loading ||
+    hasDraft: () => Boolean(draft || quote || files[draftKey]?.length || imageDraft.images.length || imageDraft.loading ||
       notebooks[draftKey]?.length || editorTargets[draftKey] || state.busy || settingsBusy),
     isOpen: () => state.open,
     refresh: () => void state.reconnect(),
@@ -291,10 +304,10 @@ export default function AgentAssistant({
     state.close();
   };
   const send = async (command?: "/compact") => {
-    const content = command ?? draft.trim();
+    const text = command ?? draft.trim();
     const images = [...imageDraft.images];
     if (
-      (!content && !images.length) ||
+      (!text && !images.length) ||
       imageDraft.loading ||
       state.busy ||
       (state.active && state.active.chatId !== state.selected)
@@ -313,6 +326,7 @@ export default function AgentAssistant({
       }
       return;
     }
+    const content = withAgentQuote(text, quote);
     const current = project?.context() || targetContext;
     const filePaths = [...(files[draftKey] || [])];
     const attachedNotebooks = notebooks[draftKey] || [];
@@ -348,7 +362,13 @@ export default function AgentAssistant({
     // A steer can spend time waiting for the provider. Free the composer
     // immediately and never clear text typed after this submission.
     const steering = !!state.active && state.active.chatId === state.selected;
-    if (steering) setDrafts(items => ({ ...items, [draftKey]: "" }));
+    const clearSentQuote = () => {
+      if (quote) setQuotes(items => items[draftKey] === quote ? { ...items, [draftKey]: undefined } : items);
+    };
+    if (steering) {
+      setDrafts(items => ({ ...items, [draftKey]: "" }));
+      clearSentQuote();
+    }
     try {
       let createdId = "";
       await state.send(
@@ -360,7 +380,7 @@ export default function AgentAssistant({
           requestIds.current.set(id, { content: signature, id: requestId });
           setDrafts((items) => ({
             ...items,
-            [id]: items[draftKey] || content,
+            [id]: items[draftKey] || text,
           }));
           setFiles((items) => ({ ...items, [id]: filePaths }));
           setNotebooks((items) => ({ ...items, [id]: attachedNotebooks }));
@@ -377,19 +397,15 @@ export default function AgentAssistant({
         references,
         images.map(({ localId, ...image }) => image),
       );
-      if (!steering) setDrafts((items) => ({
-        ...items,
-        [draftKey]:
-          (items[draftKey] || "").trim() === content ? "" : items[draftKey],
-        ...(createdId
-          ? {
-              [createdId]:
-                (items[createdId] || "").trim() === content
-                  ? ""
-                  : items[createdId],
-            }
-          : {}),
-      }));
+      if (!steering) {
+        clearSentQuote();
+        setDrafts((items) => {
+          const next = { ...items };
+          for (const key of [draftKey, ...(createdId ? [createdId] : [])])
+            if ((items[key] || "").trim() === text) next[key] = "";
+          return next;
+        });
+      }
       setFiles((items) => ({
         ...items,
         [draftKey]: (items[draftKey] || []).filter(
@@ -419,6 +435,8 @@ export default function AgentAssistant({
       if (createdId) requestIds.current.delete(createdId);
       requestIds.current.delete(draftKey);
     } catch (error) {
+      if (steering && quote)
+        setQuotes(items => items[draftKey] ? items : { ...items, [draftKey]: quote });
       if (steering && draft) setDrafts(items => ({
         ...items,
         [draftKey]: items[draftKey] ? draft + "\n" + items[draftKey] : draft,
@@ -443,6 +461,7 @@ export default function AgentAssistant({
             state.open ? "Закрыть чат агента" : `Чат агента: ${status}`
           }
           aria-expanded={state.open}
+          data-shortcut={state.open ? "Escape" : undefined}
           aria-controls={panelId}
           onClick={state.toggle}
           disabled={settingsBusy}
@@ -492,7 +511,7 @@ export default function AgentAssistant({
               {onDockChange && (!docked || !tab) && (
                 <header className="agent-placement-bar" data-tab-status={tabStatus?.state}>
                   {state.selected && <AgentEmblem chatId={state.selected} />}
-                  <span title={tabStatus ? chatTitle + "\n" + tabStatus.label : chatTitle}>{chatTitle}</span>
+                  <span data-tooltip={tabStatus ? chatTitle + "\n" + tabStatus.label : chatTitle}>{chatTitle}</span>
                   {tabStatus && (
                     <i className="agent-window-status" role="status" aria-label={tabStatus.label} title={tabStatus.label}>
                       <TabStatusIcon state={tabStatus.state} />
@@ -503,7 +522,6 @@ export default function AgentAssistant({
                       type="button"
                       className="agent-icon-button"
                       aria-label="История чатов"
-                      title="История чатов"
                       onClick={() => onOpenHistory()}
                     >
                       <ClockCounterClockwise size={16} />
@@ -514,7 +532,6 @@ export default function AgentAssistant({
                       type="button"
                       className="agent-icon-button"
                       aria-label="Новый чат во вкладке"
-                      title="Новый чат во вкладке"
                       disabled={state.loading}
                       onClick={() => onNewChat(selectedProfile)}
                     >
@@ -526,9 +543,6 @@ export default function AgentAssistant({
                     className="agent-icon-button"
                     ref={placementButton}
                     aria-label={
-                      docked ? "Вернуть в плавающее окно" : "Открыть в колонке"
-                    }
-                    title={
                       docked ? "Вернуть в плавающее окно" : "Открыть в колонке"
                     }
                     disabled={settingsBusy}
@@ -575,6 +589,8 @@ export default function AgentAssistant({
                   selectedProfile={selectedProfile}
                   onProfileChange={setProfileId}
                   draft={draft}
+                  quote={quote}
+                  onQuote={changeQuote}
                   onDraftChange={(value) =>
                     setDrafts((items) => ({ ...items, [draftKey]: value }))
                   }
@@ -639,6 +655,7 @@ export default function AgentAssistant({
               >
                 <AgentProfiles
                   profiles={state.profiles}
+                  checks={profileChecks}
                   openMcp={settings === "mcp"}
                   currentProfileId={selectedProfile}
                   hasChat={Boolean(state.selected)}

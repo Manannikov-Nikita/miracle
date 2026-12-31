@@ -77,7 +77,7 @@ async function openMenu(label: string) {
   return document.querySelector<HTMLElement>('[role="menu"]')!;
 }
 
-it.each(["Добавить вложение", "Действия чата", "Выбрать профиль агента"])(
+it.each(["Добавить вложение", "Действия чата", "Выбрать профиль агента", "Разрешения чата"])(
   "keeps %s inside the panel on its first mount and after reopening",
   async (label) => {
     const value = props();
@@ -95,3 +95,17 @@ it.each(["Добавить вложение", "Действия чата", "Вы
     expect(document.body.style.pointerEvents).not.toBe("none");
   },
 );
+
+it("locks the single permission picker during a turn", async () => {
+  const value = props();
+  Object.assign(value.state, {
+    selected: "chat", conversation: { chat: { id: "chat" }, messages: [] },
+    active: { chatId: "chat", id: "turn", status: "running" },
+  });
+  await openPanel(value);
+  const menu = await openMenu("Разрешения чата");
+  expect(menu.querySelectorAll('[role="menuitemradio"]:not([data-disabled])')).toHaveLength(0);
+  expect(menu.querySelectorAll('[role="menuitemradio"]')).toHaveLength(3);
+  expect(menu.querySelector('[role="menuitemcheckbox"]')).toBeNull();
+  expect(menu.textContent).toContain("после завершения задачи");
+});

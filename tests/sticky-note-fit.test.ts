@@ -80,7 +80,7 @@ it("fits whole words before allowing a last letter to wrap", async () => {
   async function fit(text: string, limit?: number) {
     mirror.textContent = text;
     const apply = vi.fn();
-    const stop = observeNoteFit(box, mirror, apply, limit);
+    const stop = observeNoteFit(box, mirror, apply, { limit });
     await Promise.resolve();
     stop();
     expect(apply).toHaveBeenCalledOnce();
@@ -153,6 +153,11 @@ it("fits notes together after a gesture and recomputes for new dimensions or tex
     camera.classList.remove("board-camera-moving");
     await Promise.resolve();
     expect(firstFit).toHaveBeenLastCalledWith({ fontSize: 14, height: 60, overflow: true });
+    stopFirst();
+    boxHeight = 160;
+    stopFirst = observeNoteFit(first, a, firstFit, { autoScale: true });
+    await Promise.resolve();
+    expect(firstFit).toHaveBeenLastCalledWith({ fontSize: 12, height: 120, overflow: false });
   } finally {
     stopFirst();
     stopSecond();

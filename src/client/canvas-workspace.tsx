@@ -1,5 +1,4 @@
 import {
-  createContext,
   useContext,
   useEffect,
   useImperativeHandle,
@@ -16,6 +15,7 @@ import type {
 } from "../shared/types";
 import type { BoardFragment } from "./board/clipboard";
 import { api } from "./api";
+import { CanvasContext } from "./canvas-workspace-context";
 import {
   type CanvasCreation,
   createCanvasDocument,
@@ -25,7 +25,7 @@ import {
 import { ErrorBox, Modal, Spinner } from "./components/UI";
 import { Select } from "./components/Select";
 import type { CanvasSearchTarget } from "../shared/canvas-search-text";
-import type { CanvasTool } from "./board/canvas-tools";
+import type { CanvasTool, ShapeDrawing } from "./board/canvas-tools";
 
 export type CanvasDestination = {
   kind: BoardKind;
@@ -35,12 +35,18 @@ export type CanvasDestination = {
 type Point = { x: number; y: number };
 export type CanvasTabSaveState = "clean" | "dirty" | "saving" | "conflict" | "recovery";
 export interface CanvasHandle {
+  currentDocument?(): Board["document"] | undefined;
   tabSaveState?(): CanvasTabSaveState;
   requestRecoveryClose?(trigger: HTMLElement): void;
   save?(): Promise<void>;
   flush?(): Promise<void>;
   acceptsToolPoint?(point: Point): boolean;
-  previewTool?(drag: { tool: CanvasTool; point: Point; snap: boolean } | null): void;
+  previewTool?(drag: {
+    tool: CanvasTool;
+    point: Point;
+    snap: boolean;
+    drawing?: ShapeDrawing | "aim";
+  } | null): void;
   toolAppearance?(): {
     zoom: number;
     presentation: boolean;
@@ -51,6 +57,7 @@ export interface CanvasHandle {
     destination: CanvasDestination,
     point: Point,
     snap?: boolean,
+    drawing?: ShapeDrawing,
   ): void;
   openSearchResult?(
     target: CanvasSearchTarget,
@@ -191,7 +198,9 @@ export class CanvasWorkspace {
   }
   /** Return false when navigation must retain a local recovery tab. */
   async flushDocument(kind: BoardKind, boardId: string) {
-    const handle = await this.waitForHandle(kind, boardId);
+    // A failed load never becomes ready. Once loading ends, let the document
+    // check for pending changes or a recovery draft before closing the tab.
+    const handle = await this.waitForHandle(kind, boardId, undefined, true);
     if (handle.tabSaveState?.() === "recovery") return false;
     if (!handle.flush) throw new Error("Сохранение документа недоступно.");
     try {
@@ -376,7 +385,6 @@ export class CanvasWorkspace {
   }
 }
 
-const CanvasContext = createContext<CanvasWorkspace | null>(null);
 export const useCanvasWorkspace = () => useContext(CanvasContext);
 
 export function CanvasWorkspaceProvider({

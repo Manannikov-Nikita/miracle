@@ -6,12 +6,16 @@ import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps } from "@xyflow/react";
 import type { Board } from "../src/shared/types";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
+import { edgeGeometry } from "../src/client/board/edge-appearance";
+import { documentEdgeGeometry } from "../src/client/board/edge-geometry";
 
 // Keep the actual workspace, history and persistence; jsdom cannot perform
 // XYFlow's measured canvas drag, so deliver its documented change sequence.
 const flow = vi.hoisted(() => ({
   props: {} as ReactFlowProps,
   startMarquee: (_x: number, _y: number) => {},
+  moveMarquee: (_x: number, _y: number, _pan = 0) => {},
+  panMarquee: (_pan: number) => {},
 }));
 vi.mock("@xyflow/react", async (original) => {
   const actual = await original<typeof import("@xyflow/react")>();
@@ -25,9 +29,22 @@ vi.mock("@xyflow/react", async (original) => {
     ...actual,
     ReactFlow: (props: ReactFlowProps) => {
       const store = actual.useStoreApi();
+      flow.panMarquee = pan => store.setState({ transform: [pan, 20, 2] });
       flow.startMarquee = (x, y) => store.setState({
         userSelectionRect: { startX: x, startY: y, x, y, width: 0, height: 0 },
       });
+      flow.moveMarquee = (x, y, pan = 0) => {
+        const { startX, startY } = store.getState().userSelectionRect!;
+        flow.panMarquee(pan);
+        store.setState({
+          userSelectionActive: true,
+          userSelectionRect: {
+            startX, startY,
+            x: Math.min(startX, x) * 2 + pan, y: Math.min(startY, y) * 2 + 20,
+            width: Math.abs(x - startX) * 2, height: Math.abs(y - startY) * 2,
+          },
+        });
+      };
       flow.props = props;
       return props.children;
     },
@@ -279,6 +296,10 @@ describe("Option drag copies board blocks", () => {
     await start(["a", "b"]);
     await position(["a", "b"], 200, 300, true);
     await position(["a", "b"], 200, 300, false);
+    await act(async () => flow.props.onNodeDragStop!(
+      new MouseEvent("mouseup", { altKey: true }), nodes()[0], nodes().slice(0, 2),
+    ));
+    expect(nodes().filter(node => node.selected)).toEqual(copies());
     expect(originals().map((node) => node.position)).toEqual([
       { x: 0, y: 0 },
       { x: 600, y: 0 },
@@ -341,6 +362,99 @@ describe("Option drag copies board blocks", () => {
     ).toBe(true);
   });
 
+  it("previews the entire group at first contact, reverses and commits only on release", async () => {
+    board.document.nodes[0].groupId = board.document.nodes[1].groupId = "drawing";
+    board.document.edges.push({
+      id: "group-arrow", groupId: "drawing", sourcePoint: { x: 300, y: 200 },
+      targetPoint: { x: 500, y: 300 }, appearance: { width: 3, path: "straight" },
+    });
+    await open();
+    const begin = async (x: number, y: number) => act(async () => {
+      flow.startMarquee(x, y);
+      flow.props.onSelectionStart!(new MouseEvent("mousedown") as any);
+      flow.props.onNodesChange!([{ type: "select", id: "a", selected: true }]);
+      flow.props.onEdgesChange!([{ type: "select", id: "internal", selected: true }]);
+    });
+    const end = async (clientX: number, clientY: number) => act(async () => {
+      flow.props.onSelectionEnd!(new MouseEvent("mouseup", { clientX, clientY }) as any);
+    });
+    const selected = () => nodes().filter(n => n.selected).map(n => n.id);
+    await begin(-10, -10);
+    expect(selected()).toEqual([]);
+    expect(flow.props.edges!.some(e => e.selected)).toBe(false);
+    const preview = host.querySelector<SVGSVGElement>(".board-marquee-outlines")!;
+    const path = preview.querySelector("path")!;
+    const before = flow.props;
+    await act(async () => flow.moveMarquee(0, 5));
+    expect(preview.dataset.count).toBe("2");
+    const d = path.getAttribute("d");
+    expect(d!.match(/M/g)).toHaveLength(2);
+    // Both strokes reuse the same geometry. The wider underlay keeps the
+    // accent visible on a card whose fill is close to the theme colour.
+    const underlay = preview.querySelector("use")!;
+    expect(underlay.getAttribute("href")).toBe(`#${path.id}`);
+    expect(underlay.getAttribute("stroke-width")).toBe("3.5");
+    expect(path.getAttribute("stroke-width")).toBe("inherit");
+    expect(path.getAttribute("vector-effect")).toBe("non-scaling-stroke");
+    const links = preview.querySelector(".board-marquee-edges")!;
+    const route = (index: number) => {
+      const edge = board.document.edges[index];
+      return edgeGeometry(documentEdgeGeometry(edge, board.document.nodes)!, edge.appearance, edge.bend)[0];
+    };
+    const halos = () => [...links.querySelectorAll("path[d]")].map(p =>
+      [p.getAttribute("stroke-width"), p.getAttribute("d")]);
+    expect(halos()).toEqual([["6.5", route(0)], ["8", route(2)]]);
+    await act(async () => flow.panMarquee(30));
+    expect(links.getAttribute("transform")).toBe("translate(30 20) scale(2)");
+    expect(path.getAttribute("transform")).toBe(links.getAttribute("transform"));
+    expect(preview.dataset.count).toBe("0");
+    expect(halos()).toEqual([]);
+    await act(async () => flow.moveMarquee(5, 5, 80));
+    expect(path.getAttribute("d")).toBe(d);
+    expect(path.getAttribute("transform")).toBe("translate(80 20) scale(2)");
+    expect(selected()).toEqual([]);
+    expect(flow.props).toBe(before);
+    await act(async () => flow.moveMarquee(-1, 5));
+    expect(preview.dataset.count).toBe("0");
+    expect(path.getAttribute("d")).toBe("");
+    expect(halos()).toEqual([]);
+    await end(-1, 5);
+    expect(selected()).toEqual([]);
+    await begin(-10, -10);
+    await act(async () => flow.moveMarquee(15, 5));
+    expect(path.getAttribute("d")).toBe(d);
+    expect(halos()).toEqual([["6.5", route(0)], ["8", route(2)]]);
+    await end(15, 5);
+    expect(path.hasAttribute("d")).toBe(false);
+    expect(preview.querySelector(".board-marquee-edges path[d]")).toBeNull();
+    expect(host.querySelector(".board-group-outlines path")!.getAttribute("d")).toBe(d);
+    expect(selected()).toEqual(["a", "b"]);
+    expect(flow.props.edges!.find(e => e.id === "internal")!.data?.inSelection).toBe(true);
+    expect(flow.props.edges!.find(e => e.id === "group-arrow")!.data?.inSelection).toBe(true);
+    expect(flow.props.edges!.find(e => e.id === "external")!.data?.inSelection).toBe(false);
+    await act(async () => flow.props.onPaneClick!(new MouseEvent("click") as any));
+    // The pointer can travel beyond the most recent move by mouseup.
+    await begin(500, 300);
+    await end(-10, -10);
+    expect(selected()).toEqual(["a", "b"]);
+    expect(host.querySelectorAll(".board-group-bounds")).toHaveLength(1);
+  });
+
+  it("does not commit a cancelled marquee or swallow the next single click", async () => {
+    await open();
+    await act(async () => {
+      flow.startMarquee(-10, -10);
+      flow.props.onSelectionStart!(new MouseEvent("mousedown") as any);
+      flow.moveMarquee(30, 30);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      flow.props.onSelectionEnd!(new MouseEvent("mouseup", { clientX: 1100, clientY: 400 }) as any);
+    });
+    expect(host.querySelector(".board-marquee-outlines path[d]")).toBeNull();
+    expect(nodes().some(node => node.selected)).toBe(false);
+    await act(async () => flow.props.onNodesChange!([{ type: "select", id: "c", selected: true }]));
+    expect(nodes().filter(node => node.selected).map(node => node.id)).toEqual(["c"]);
+  });
+
   it("includes loose arrows entirely inside the marquee and moves them with their group", async () => {
     board.document.edges.push(
       { id: "inside", sourcePoint: { x: 50, y: 120 }, targetPoint: { x: 550, y: 150 } },
@@ -384,6 +498,21 @@ describe("Option drag copies board blocks", () => {
     expect(flow.props.edges![1].data?.inSelection).toBe(false);
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Разгруппировать"]')!.click());
     expect(flow.props.edges![0].data?.grouped).toBe(false);
+  });
+
+  it.each(["back to origin", "pointercancel"])("keeps the selection on drag %s", async reason => {
+    const ids = ["a", "b"];
+    await open();
+    await start(ids, false);
+    await position(ids, 200, 100, true);
+    if (reason === "pointercancel") {
+      await act(async () => window.dispatchEvent(new Event("pointercancel")));
+      await position(ids, 200, 100, false);
+    } else await position(ids, 0, 0, false);
+    await act(async () => flow.props.onNodeDragStop!(
+      new MouseEvent("mouseup"), nodes()[0], nodes().slice(0, 2),
+    ));
+    expect(nodes().filter(node => node.selected).map(node => node.id)).toEqual(ids);
   });
 
   it("does not copy on Option-click or Option keyboard moves, and normal dragging still moves the original", async () => {

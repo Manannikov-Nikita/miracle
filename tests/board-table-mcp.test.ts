@@ -129,6 +129,20 @@ it.each([true, false])("keeps the rest of a manual sheet intact across style and
   expect(read()).toStrictEqual(before);
 });
 
+it("saves all sort priorities from a table patch and previews ties in secondary order", async () => {
+  const board = example();
+  const saved = await patchBoardTable(ops, noSql, request(board, {
+    cells: [{ rowId: "r2", columnId: "region", value: "North" }],
+    sort: { column: "region", direction: "asc", thenBy: [{ column: "orders", direction: "asc" }] },
+  }));
+  expect(ops.board(board.id).document.nodes[0].data.visualTable?.sort).toEqual({
+    columnId: "region", direction: "asc", thenBy: [{ columnId: "orders", direction: "asc" }],
+  });
+  expect(await previewBoardTable(ops, noSql, {
+    id: board.id, nodeId: node.id, revision: saved.revision, limit: 2,
+  })).toMatchObject({ result: { rowIds: ["r2", "r1"] } });
+});
+
 it("clears the active sort during a row move without creating a layout", async () => {
   const { table: _table, visualTable, ...data } = node.data;
   const sorted = { ...visualTable, sort: { columnId: "orders", direction: "desc" } };

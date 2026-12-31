@@ -14,6 +14,21 @@ import {
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
 import { api } from "../src/client/api";
+import { selectedWholeLine } from "../src/client/components/text-editor-reveal";
+
+it("reports only a whole line from the live editor and clears it when the selection changes", () => {
+  const selection = { startLineNumber: 3, endLineNumber: 3, startColumn: 1, endColumn: 8 };
+  const editor = {
+    getSelection: () => selection,
+    getModel: () => ({ getLineMaxColumn: () => 8 }),
+  } as unknown as Parameters<typeof selectedWholeLine>[0];
+  expect(selectedWholeLine(editor)).toBe(3);
+  selection.endColumn = 7;
+  expect(selectedWholeLine(editor)).toBeUndefined();
+  selection.endColumn = 8;
+  selection.endLineNumber = 4;
+  expect(selectedWholeLine(editor)).toBeUndefined();
+});
 
 vi.mock("../src/client/api", () => ({ api: vi.fn() }));
 const item: AgentWindow = {
@@ -121,7 +136,9 @@ it("opens a closed slide on its originating page and confirms only the requested
   expect(api).not.toHaveBeenCalled();
   request(sync);
   request(sync);
-  await vi.waitFor(() => expect(replies()).toEqual([{ focused: true }]));
+  await vi.waitFor(() => expect(replies()).toEqual([{
+    focused: true, window: slide, target: {windowId:slide.windowId, slideId:"s1", nodeId:"chart"},
+  }]));
   expect(open).toHaveBeenCalledExactlyOnceWith(target, expect.any(AbortSignal));
   expect(reveal).toHaveBeenCalledExactlyOnceWith(
     slide,
@@ -148,7 +165,7 @@ it("opens a requested panel independently of tab selection and respects a visibl
   try {
     vi.mocked(api).mockResolvedValueOnce(action);
     request(sync);
-    await vi.waitFor(() => expect(replies()).toEqual([{ focused: true }]));
+    await vi.waitFor(() => expect(replies()).toEqual([{ focused: true, panel:"settings" }]));
     expect(panel).toHaveBeenCalledExactlyOnceWith(
       "settings",
       expect.any(AbortSignal),
@@ -228,7 +245,7 @@ it("reveals an existing terminal without opening a new document", async () => {
     remainingMs: 10000,
   });
   request(sync);
-  await vi.waitFor(() => expect(replies()).toEqual([{ focused: true }]));
+  await vi.waitFor(() => expect(replies()).toEqual([{ focused: true, window:terminal, target }]));
   expect(reveal).toHaveBeenCalledExactlyOnceWith(
     terminal,
     target,
@@ -321,7 +338,7 @@ it("cancels a slow reveal when the originating turn ends", async () => {
     vi
       .mocked(api)
       .mock.calls.some(
-        ([, options]) => options?.body === JSON.stringify({ focused: true }),
+        ([, options]) => options?.body && JSON.parse(String(options.body)).focused === true,
       ),
   ).toBe(false);
 });

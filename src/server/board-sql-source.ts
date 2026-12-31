@@ -1,5 +1,6 @@
 import { visualTableResultColumns } from "../shared/board-table-layout.js";
 import { jsonValuesEqual } from "../shared/json-values.js";
+import { sortKeys } from "../shared/table-sort.js";
 import { needsFullTableSnapshot, snapshotTableSpec, tableSourceSchema } from "../shared/tableModel.js";
 import type { BoardDocument, BoardNode, Column, ResultSet } from "../shared/types.js";
 import { createResultVisualTable, VISUAL_TABLE_LIMITS } from "../shared/visual-table.js";
@@ -32,13 +33,15 @@ export function refreshedSqlCard(
     const reshape = table.reshape;
     const fields = [
       ...Object.keys(table.columns ?? {}), ...(table.order ?? []),
-      ...(table.filters ?? []).map(filter => filter.column), table.sort?.column,
+      ...(table.filters ?? []).map(filter => filter.column),
+      ...sortKeys(table.sort).map(key => key.column),
       table.pivot?.row, table.pivot?.column, table.pivot?.value,
       table.nesting?.column, ...(table.nesting?.groupBy ?? []),
       ...(reshape?.kind === "melt" ? reshape.columns :
         reshape ? [...reshape.rows, reshape.column, reshape.value] : []),
       ...(grid?.columns ?? []).map(column => column.id),
-      ...(grid?.filters ?? []).map(filter => filter.columnId), grid?.sort?.columnId,
+      ...(grid?.filters ?? []).map(filter => filter.columnId),
+      ...sortKeys(grid?.sort).map(key => key.columnId),
     ];
     if (fields.some(id => id && changed.has(id))) throw incompatible();
   }

@@ -37,6 +37,20 @@
 .board-text-value {
   user-select: none;
 }
+.board-text-list-item {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 100%;
+  vertical-align: top;
+}
+.board-text-list-marker {
+  display: inline-block;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  /* The item padding already accounts for the literal nesting tabs. */
+  tab-size: 0;
+  white-space: pre;
+}
 .board-text-content .board-text-editor {
   margin: 0;
   padding: 0;
@@ -50,8 +64,11 @@
   cursor: text;
   user-select: text;
 }
+.board-artifact-text .board-text-editor {
+  overflow: visible;
+}
 /* Let a drag start on the first or last glyph, even at low zoom. */
-.board-workspace .board-artifact:has(.board-text-editing) > .react-flow__handle {
+.board-workspace .board-artifact[data-editing-label] > .react-flow__handle {
   visibility: hidden;
   pointer-events: none;
 }
@@ -86,17 +103,11 @@ body > .canvas-format-layer {
   margin: 0 3px;
   border-left: 1px solid var(--border);
 }
-.board-text-format-action {
-  position: relative;
+.board-text-format .board-text-format-action[aria-pressed="mixed"] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
-.board-text-format-action[aria-pressed="mixed"]::after {
-  content: "";
-  position: absolute;
-  bottom: 1px;
-  width: 10px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--accent);
+.board-text-format .board-text-format-action[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 .board-text-format .board-text-format-action[aria-disabled="true"] {
   cursor: default;

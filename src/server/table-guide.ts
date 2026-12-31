@@ -77,7 +77,7 @@ export const tableGuide = {
     cells:
       "Use appendRows for manual rows. Use result.rowIds from preview_board_table. Reduce limit if omitted. Pivot and melt rows have no source IDs. For SQL use resultSetId:originalZeroBasedIndex. Pass value:true or false for checkboxes, null for blanks and reset:true to remove an override. Converting to boolean accepts numeric and text 0/1. Apply cell styles and row moves with board_table_format (section formatting). Edit the source of a linked card.",
     layout:
-      "Set filters:[{column,op,value}], sort:{column,direction}, order:[ids], pivot, reshape or nesting. order moves listed IDs to the front, preserving the rest. filters and nesting replace previous values. Use [] to clear filters, null to clear sort, pivot, reshape or nesting. Sorting discards manual row order. See nesting for hierarchies.",
+      "Set filters:[{column,op,value}], sort:{column,direction,thenBy?:[{column,direction}]}, order:[ids], pivot, reshape or nesting. order moves listed IDs to the front, preserving the rest. filters and nesting replace previous values. Use [] to clear filters, null to clear sort, pivot, reshape or nesting. Sorting discards manual row order. See nesting for hierarchies.",
     slides:
       "On slides only, slideTable replaces data.slideTable. Read dataFields:['slideTable'] first to preserve existing settings. Example: {slideTable:{surface:{mode:'solid',color:'#172033',padding:12},offset:6,limit:6}} shows rows 7–12 after filtering, reshaping and sorting. The underlying data and preview_board_table remain complete. Omit limit to include the rest. Set slideTable:null to reset the range and surface. Automatic defaults are mode:'auto', 22 px headers and 20 px rows. Set surface.padding to 0–64 whole pixels (default 0) for auto or solid. Use mode:'transparent' for no backplate or padding.",
     exampleChanges: {
@@ -98,7 +98,7 @@ export const tableGuide = {
     contract:
       "Call board_table_format with {id,nodeId,baseRevision,mutationId,...changes}. Claim the source card first. Use preview_board_table result.rowIds and result.columns[].id, never displayed positions. Reduce limit if IDs are omitted. SQL IDs use resultSetId:originalZeroBasedIndex. Styles belong to the editable source grid. Pivot, melt, nested and chart views do not paint these overrides.",
     targets:
-      "Each formatting entry merges style into one target. Use kind:'header', 'headerCell' with columnId, 'row' with rowId, 'column' with columnId, 'cell' with both IDs or 'range' for every rowIds × columnIds pair. For the same property a cell wins, otherwise the last row/header or column write wins. style:null resets that target. A null property restores inheritance. false explicitly disables a mark.",
+      "Each formatting entry merges style into one target. Use kind:'table' for defaults across all pages and headings, 'header', 'headerCell' with columnId, 'row' with rowId, 'column' with columnId, 'cell' with both IDs or 'range' for every rowIds × columnIds pair. For each property a cell wins over the latest row/header or column write, which wins over the table default. style:null resets that target. A null property restores inheritance. false explicitly disables a mark.",
     style:
       `Use saved HEX (#RRGGBB) for background/textColor, fontFamily (appearance fonts), fontSize 8–144, bold, italic, underline, textAlign left/center/right, verticalAlign top/middle/bottom. Prefer whole axes for large sets. Each range cell uses a rule (max ${tableFormatLimit} rules and 1 MiB per grid).`,
     placement:
@@ -191,7 +191,7 @@ export const tableGuide = {
   },
   transforms: {
     filters:
-      "Combine up to 20 filters with AND. Plain SQL uses table.filters [{column,op,value}] and table.sort {column,direction}. An editable visual sheet uses visualTable.filters and visualTable.sort with columnId instead of column. After pivot or melt, place output sort/order on table. Filter values are raw strings, omitted for isNull/notNull.",
+      "Combine up to 20 filters with AND. Plain SQL uses table.filters [{column,op,value}] and table.sort {column,direction,thenBy?:[{column,direction}]}. Use distinct keys in priority order. An editable visual sheet uses visualTable.filters and visualTable.sort with columnId instead of column. After pivot or melt, place output sort/order on table. Filter values are raw strings, omitted for isNull/notNull.",
     pivot:
       "Use table.pivot:{row,column,value,aggregate} to aggregate repeated keys by sum, avg, min, max or count. For unique coordinates use table.reshape:{kind:'pivot',rows:['date'],column:'platform',value:'dau',includeValueName:true} with actual column IDs. This yields one row per date with headings like 'dau iOS'. Omit includeValueName for bare platform headings. For long form use {kind:'melt',columns:[...],keyName,valueName}. Never set both pivot and reshape. Preview again after reshaping to learn generated IDs.",
   },

@@ -189,6 +189,13 @@ describe("live presentation slide reordering", () => {
     observer.observe(list(), { childList: true, subtree: true });
     await hover(350);
     expect(order()).toEqual(["B", "C", "A", "D"]);
+    visualItems().forEach((item, index) => {
+      const number = String(index + 1);
+      expect(item.querySelector(".presentation-slide-number")?.textContent).toBe(number);
+      expect(item.textContent?.trim()).toBe(number);
+    });
+    expect(source.getAttribute("aria-label")).toContain("3");
+    expect(source.getAttribute("aria-label")).toContain("A");
     expect([...list().children]).toEqual(originalItems);
     expect(onReorder).not.toHaveBeenCalled();
     expect(deck.slides!.map((slide) => slide.id)).toEqual(["a", "b", "c", "d"]);

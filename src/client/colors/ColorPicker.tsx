@@ -322,6 +322,7 @@ export default function ColorPicker({
                 type="button"
                 className="miracle-color-icon"
                 aria-label="Закрыть выбор цвета"
+                data-shortcut="Escape"
               >
                 <X size={16} />
               </button>

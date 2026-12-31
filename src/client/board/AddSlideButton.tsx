@@ -87,14 +87,14 @@ export default function AddSlideButton({
   const template = templates.find(item => item.id === chosen) ?? templates[0];
   const button = (
     <button
-      className="board-header-icon"
+      className="presentation-slide-add"
       type="button"
       aria-label="Добавить слайд"
-      title="Добавить слайд"
+      data-shortcut="Mod+M"
       disabled={disabled}
       onClick={template && onInsert ? undefined : () => onAdd()}
     >
-      <Plus size={16} aria-hidden="true" />
+      <Plus size={18} aria-hidden="true" />
     </button>
   );
   if (!template || !onInsert || disabled) return button;

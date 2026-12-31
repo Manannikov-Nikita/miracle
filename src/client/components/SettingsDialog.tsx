@@ -17,6 +17,7 @@ import {
   Trash,
 } from "@phosphor-icons/react";
 import { ErrorBox, IconButton, Modal, Spinner } from "./UI";
+import { formatShortcut } from "../shortcuts";
 import { Select } from "./Select";
 import { useSavedPalettes } from "../colors/saved-palettes";
 import { sqlEditorItems } from "./settings-items";
@@ -338,7 +339,7 @@ function SettingsContent({ open, onOpenChange }: SettingsDialogProps) {
             }
           }}
         >
-          <MagnifyingGlass size={17} aria-hidden />
+          <MagnifyingGlass size={17} aria-hidden data-tooltip="Поиск настроек" />
           <input
             ref={input}
             aria-label="Поиск настроек"
@@ -350,7 +351,7 @@ function SettingsContent({ open, onOpenChange }: SettingsDialogProps) {
             onChange={(event) => changeSearch(event.target.value)}
           />
           {search && (
-            <IconButton label="Очистить поиск настроек" type="button" onClick={clearSearch}>
+            <IconButton label="Очистить поиск настроек" data-shortcut="Escape" type="button" onClick={clearSearch}>
               <X size={14} />
             </IconButton>
           )}
@@ -590,8 +591,8 @@ function SettingsContent({ open, onOpenChange }: SettingsDialogProps) {
             }
           />
           <p className="color-settings-note">
-            <kbd>⌘?</kbd> или <kbd>Ctrl+/</kbd> — добавить или снять комментарий. <kbd>⌥⌘/</kbd> или{" "}
-            <kbd>Ctrl+Alt+/</kbd> — другой тип.
+            <kbd>{formatShortcut("Mod+/")}</kbd> — добавить или снять комментарий.{" "}
+            <kbd>{formatShortcut("Mod+Alt+/")}</kbd> — другой тип.
           </p>
         </div>
         <div

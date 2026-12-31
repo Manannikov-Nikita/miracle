@@ -10,6 +10,16 @@
 .agent-activity-timeline-summary .agent-activity-trigger:disabled {
   cursor: default;
 }
+.agent-activity-focus {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--agent-soft);
+}
+.agent-activity-trigger:has(.agent-activity-focus) .agent-activity-label {
+  flex: none;
+}
 .agent-activity-filter {
   margin-left: auto;
   padding: 4px 8px;
@@ -35,7 +45,8 @@
 .agent-activity-details-trigger[aria-expanded="true"] > svg {
   transform: rotate(90deg);
 }
-.agent-activity-timeline {
+.agent-activity-timeline,
+.agent-activity-substeps {
   flex: 0 0 100%;
   min-width: 0;
   margin: 6px 0 4px;
@@ -43,13 +54,16 @@
   list-style: none;
   color: var(--agent-soft);
 }
+.agent-activity-substeps {
+  margin: 8px 0 0;
+}
 .agent-activity-step,
 .agent-activity-current {
   position: relative;
   display: flex;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
-  padding: 0 0 18px;
+  padding: 0 0 10px;
 }
 .agent-activity-step:last-child,
 .agent-activity-current:last-child {
@@ -58,7 +72,7 @@
 .agent-activity-step:not(:last-child)::before {
   content: "";
   position: absolute;
-  top: 24px;
+  top: 21px;
   bottom: 4px;
   left: 7px;
   width: 1px;
@@ -80,6 +94,8 @@
   display: flex;
   gap: 8px;
   align-items: baseline;
+  flex-wrap: wrap;
+  row-gap: 2px;
   min-width: 0;
 }
 .agent-activity-details-trigger {
@@ -125,10 +141,8 @@
   overflow-wrap: anywhere;
 }
 .agent-activity-step-state {
-  display: block;
-  margin-top: 2px;
   color: var(--agent-muted);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 16px;
 }
 .agent-activity-step[data-state="running"] .agent-activity-step-icon,
@@ -152,7 +166,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 8px 0 0;
+  margin: 4px 0 0;
   padding: 0;
   list-style: none;
 }
@@ -161,13 +175,15 @@
   max-width: 100%;
 }
 .agent-activity-sources a,
-.agent-activity-sources li > span {
+.agent-activity-sources li > span:not(.agent-object-link-error),
+.agent-activity-link {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   max-width: 100%;
   box-sizing: border-box;
-  padding: 3px 8px;
+  padding: 2px 7px;
+  border: 0;
   border-radius: 12px;
   background: var(--agent-hover);
   color: var(--agent-muted);
@@ -182,6 +198,58 @@
 .agent-activity-sources a:hover {
   color: var(--agent-text);
   text-decoration: underline;
+}
+.agent-activity-link {
+  cursor: pointer;
+  color: var(--agent-soft);
+  text-align: left;
+}
+.agent-activity-link:hover {
+  color: var(--agent-text);
+  text-decoration: underline;
+}
+.agent-activity-details {
+  margin-top: 6px;
+}
+.agent-activity-details .agent-plan-steps {
+  padding-inline: 0;
+}
+.agent-activity-details .agent-activity-details-trigger {
+  margin-top: 6px;
+  color: var(--agent-muted);
+  font-size: 12px;
+}
+.agent-activity-changes {
+  max-height: 180px;
+  overflow: auto;
+  padding-inline-start: 18px;
+  margin: 6px 0;
+  font-size: 12px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.agent-activity-result {
+  margin-top: 6px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.agent-activity-result table {
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-activity-result caption {
+  padding-block: 4px;
+  color: var(--agent-muted);
+  text-align: left;
+  white-space: nowrap;
+}
+.agent-activity-result :is(th, td) {
+  padding: 4px 8px;
+  border: 1px solid var(--agent-line);
+  max-width: 220px;
+  overflow-wrap: anywhere;
 }
 .agent-activity-step-raw {
   max-height: 240px;

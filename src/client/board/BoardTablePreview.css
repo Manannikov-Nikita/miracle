@@ -1,0 +1,65 @@
+.board-table-preview {
+  --preview-surface: var(--table-row-background, var(--board-artifact-fill, var(--board-bg)));
+  --preview-line: color-mix(in srgb, var(--board-border) 72%, transparent);
+  --preview-horizontal: var(--preview-line);
+  --preview-vertical: var(--preview-line);
+  --preview-rows: repeating-linear-gradient(to bottom,
+    transparent 0 calc(var(--preview-row-height) - 1px),
+    var(--preview-horizontal) calc(var(--preview-row-height) - 1px) var(--preview-row-height));
+  --preview-stripe: linear-gradient(to bottom, transparent 50%, var(--table-alternate-background, transparent) 50%);
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow: clip;
+  pointer-events: none;
+  user-select: none;
+  contain: strict;
+  color: var(--table-row-color, var(--board-text));
+  background-color: var(--preview-surface);
+  font: var(--table-row-font-size, 12px)/var(--preview-row-height) var(--table-row-font-family, var(--font-table, sans-serif));
+  text-align: var(--table-row-align, left);
+}
+.board-table-preview[data-table-horizontal-lines="false"] {
+  --preview-horizontal: transparent;
+}
+.board-table-preview[data-table-vertical-lines="false"] {
+  --preview-vertical: transparent;
+}
+.board-table-preview[data-plain-first-row] {
+  --preview-stripe: linear-gradient(to bottom, var(--table-alternate-background, transparent) 50%, transparent 50%);
+}
+.board-table-preview[data-preview-continuation]::after {
+  content: "";
+  flex: 1;
+  background-image: var(--preview-rows), repeating-linear-gradient(to right, transparent 0 159px, var(--preview-vertical) 159px 160px);
+  background-position-y: var(--preview-caption-height);
+}
+.board-table-preview > div {
+  box-sizing: border-box;
+  min-width: 0;
+  flex-shrink: 0;
+  white-space: pre;
+  overflow: clip;
+  padding-inline: 8px;
+  border-inline-end: 1px solid var(--preview-vertical);
+  background-image: var(--preview-rows), var(--preview-stripe);
+  background-size: 100% calc(var(--preview-row-height) * 2);
+  background-position-y: var(--preview-caption-height);
+}
+.board-table-preview > div > span {
+  display: block;
+  box-sizing: border-box;
+  height: var(--preview-caption-height);
+  margin-inline: -8px;
+  padding-inline: 8px;
+  overflow: clip;
+  border-bottom: 1px solid var(--preview-horizontal);
+  color: var(--table-header-color, var(--board-text));
+  background: var(--table-header-background, var(--board-artifact-fill, var(--board-bg)));
+  font: 600 var(--table-header-font-size, 12px)/var(--preview-caption-height) var(--table-header-font-family, var(--font-table, sans-serif));
+}
+.board-table-preview[data-plain-first-row] > div > span {
+  background: var(--preview-surface);
+  color: inherit;
+  font: inherit;
+}

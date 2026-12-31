@@ -56,7 +56,7 @@ export default function AgentHistoryPanel({
     <aside className="explorer chat-history-panel" aria-label="История чатов">
       <div className="explorer-toolbar">
         <div className="explorer-search search-field">
-          <MagnifyingGlass size={15} aria-hidden />
+          <MagnifyingGlass size={15} data-tooltip="Найти чат" aria-hidden />
           <input
             aria-label="Найти чат"
             placeholder="Найти чат…"
@@ -76,7 +76,7 @@ export default function AgentHistoryPanel({
             }}
           />
           {query && (
-            <IconButton label="Очистить поиск" onClick={() => setQuery("")}>
+            <IconButton label="Очистить поиск" data-shortcut="Escape" onClick={() => setQuery("")}>
               <X size={13} />
             </IconButton>
           )}
@@ -88,7 +88,7 @@ export default function AgentHistoryPanel({
         )}
       </div>
       <div className="chat-history-row chat-history-new">
-        <button type="button" onClick={() => onNew(false)}>
+        <button type="button" data-tooltip="Начать новый чат" onClick={() => onNew(false)}>
           <Plus size={16} />
           Новый чат
         </button>

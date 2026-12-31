@@ -92,6 +92,10 @@ it("filters by section, heading and field without fetching data from hidden pane
   expect(tabs().some((tab) => tab.textContent === "Хранилище")).toBe(false);
   await search("Надписи в фигурах");
   expect(selected().textContent).toBe("Шрифты");
+  await search("Цвет текста презентации");
+  expect(selected().textContent).toBe("Шрифты");
+  expect(document.querySelector('.font-style-scopes [aria-pressed="true"]')?.textContent).toBe("Презентация");
+  expect(document.querySelectorAll(".font-style-color")).toHaveLength(5);
   await search("  ЦВЕТА   сохраненные ");
   expect(selected().textContent).toBe("Палитра");
   await search("интерфейса тема");

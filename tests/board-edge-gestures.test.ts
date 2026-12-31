@@ -120,7 +120,6 @@ describe("board arrow gestures", () => {
           external(patch);
         },
         onClose: () => {},
-        onDelete: () => {},
       };
       return createElement(
         "svg",

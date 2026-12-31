@@ -127,6 +127,12 @@ it("pages complete turns from newest to oldest and leaves the full API available
       [id, chatId, randomUUID()],
     );
     store.message(chatId, id, "user", String(i));
+    if (i === 2) {
+      for (const status of ["running", "completed"] as const)
+        store.message(chatId, id, "action", "Helper", {
+          subagent: { id: "worker", status },
+        });
+    }
     if (i === 3)
       store.message(chatId, id, "action", "Bash", {
         phase: "completed",
@@ -137,6 +143,7 @@ it("pages complete turns from newest to oldest and leaves the full API available
   const recent = store.conversation(chatId, {});
   expect(recent.messages).toHaveLength(24);
   expect(recent.messages[0].content).toBe("1");
+  expect(recent.turns[1].activitySummary).toMatchObject({ count: 1, subagentCount: 1 });
   expect(recent.turns[2].activitySummary).toEqual({
     count: 1,
     hasFailures: false,
@@ -145,7 +152,7 @@ it("pages complete turns from newest to oldest and leaves the full API available
   const old = store.conversation(chatId, { before: recent.earlierThan });
   expect(old.messages.map((m) => m.content)).toEqual(["0", "done"]);
   expect(old.earlierThan).toBeUndefined();
-  expect(store.conversation(chatId).messages).toHaveLength(27);
+  expect(store.conversation(chatId).messages).toHaveLength(29);
 });
 
 it("preserves economy mode per chat without resetting an unchanged model", () => {
@@ -188,6 +195,18 @@ it("deduplicates process counters, accounts for workers and excludes earlier res
   });
 });
 
+it("attributes both partial and complete totals by worker ID even for identical display names", () => {
+  const meter = new AgentTurnMeter("claude");
+  meter.start("Сверка", false, "one").claudeRequest("a", "m", { inputTokens: 10 });
+  meter.start("Сверка", false, "two").claudeResult({ m: { inputTokens: 13, outputTokens: 4 } }, s => s);
+  meter.start("Сверка", false, "three");
+  expect(meter.report().rows).toMatchObject([
+    { subagentId: "one", inputTokens: 10, partial: true },
+    { subagentId: "two", inputTokens: 13, outputTokens: 4 },
+    { subagentId: "three", partial: true },
+  ]);
+});
+
 it("uses the last aggregate Claude report instead of adding stream and repeated totals", () => {
   const meter = new AgentTurnMeter("claude");
   const run = meter.start();
@@ -206,5 +225,38 @@ it("uses the last aggregate Claude report instead of adding stream and repeated 
     inputTokens: 19,
     outputTokens: 4,
     cachedInputTokens: 5,
+  });
+});
+
+it("reports only the current Claude turn when an existing CLI returns cumulative totals", () => {
+  const meter = new AgentTurnMeter("claude");
+  const run = meter.start(undefined, true);
+  const old = { m: { inputTokens: 11, outputTokens: 4, cacheReadInputTokens: 5 } };
+  run.claudeResult(
+    { m: { inputTokens: 18, outputTokens: 7, cacheReadInputTokens: 7 } },
+    text => text, undefined, old,
+  );
+  expect(meter.report().rows[0]).toMatchObject({
+    inputTokens: 9, outputTokens: 3, cachedInputTokens: 2,
+  });
+});
+
+it("accounts for a warm root after native children or managed task delivery without counting the previous answer", () => {
+  const meter = new AgentTurnMeter("codex");
+  const root = meter.start();
+  const total = { inputTokens: 200, outputTokens: 44, cachedInputTokens: 113 };
+  root.codex({ total }, "main");
+  root.codex({ total: { inputTokens: 31, outputTokens: 12 } }, "child", "thread");
+  const resume = meter.start(undefined, true);
+  resume.resumeCodex(root.codexTotals());
+  resume.codex({ total, last: { inputTokens: 100, outputTokens: 24 } }, "main");
+  resume.codex({ total: { inputTokens: 252, outputTokens: 53, cachedInputTokens: 144 } }, "main");
+  expect(meter.report()).toMatchObject({
+    partial: false,
+    rows: [
+      { inputTokens: 200, outputTokens: 44 },
+      { subagentId: "thread", inputTokens: 31, outputTokens: 12 },
+      { inputTokens: 52, outputTokens: 9, cachedInputTokens: 31 },
+    ],
   });
 });

@@ -11,6 +11,12 @@
   user-select: none;
   opacity: 0.8;
 }
+.canvas-tool-preview[data-shape-preview="place"] {
+  opacity: 0.55;
+}
+.canvas-tool-preview[data-shape-preview="draw"] {
+  opacity: 1;
+}
 .canvas-tool-preview,
 .canvas-tool-preview * {
   pointer-events: none !important;

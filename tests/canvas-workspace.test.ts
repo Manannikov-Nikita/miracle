@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CanvasWorkspace,
   type CanvasHandle,
@@ -110,6 +110,30 @@ describe("canvas destination routing", () => {
     loading = false;
     registry.changed();
     await expect(pending).rejects.toThrow("документ");
+  });
+
+  it("allows closing a failed load once loading ends, keeping recovery and save guards", async () => {
+    const { handle } = setup();
+    const registry = new CanvasWorkspace({ documentTabs: true, onOpen() {}, onTransfer() {} });
+    const flush = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    let loading = true;
+    let recovery = false;
+    registry.register("board", {
+      ...handle, ready: () => false, loading: () => loading, destination: () => null,
+      tabSaveState: () => recovery ? "recovery" : "clean", flush,
+    }, "failed");
+    const pending = registry.flushDocument("board", "failed");
+    await Promise.resolve();
+    expect(flush).not.toHaveBeenCalled();
+    loading = false;
+    registry.changed();
+    await expect(pending).resolves.toBe(true);
+    expect(flush).toHaveBeenCalledOnce();
+    flush.mockRejectedValueOnce(new Error("save failed"));
+    await expect(registry.flushDocument("board", "failed")).rejects.toThrow("save failed");
+    recovery = true;
+    await expect(registry.flushDocument("board", "failed")).resolves.toBe(false);
+    expect(flush).toHaveBeenCalledTimes(2);
   });
 
   it("opens the correct canvas before navigating to a search result", async () => {

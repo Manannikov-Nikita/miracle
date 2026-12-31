@@ -20,7 +20,7 @@ const statuses = new Set([
   "closed",
   "unknown",
 ]);
-type ActivitySubagent = AgentSubagent & { color?: string };
+export type ActivitySubagent = AgentSubagent & { color?: string };
 
 /** Provider snapshots can update status alone; retain the last known task/name. */
 export function agentSubagents(
@@ -53,7 +53,17 @@ export function agentSubagents(
       id: value.id,
       status: value.status as AgentSubagent["status"],
     };
-    for (const field of ["name", "task", "parentId", "message"] as const) {
+    // A native thread can start a different execution under the same id.
+    // Never carry over the previous execution's cancellation capability.
+    delete child.stopId;
+    if (activeSubagentStatuses.has(child.status)) {
+      if (typeof value.stopId === "string" && value.stopId) child.stopId = value.stopId;
+      if (previous && (!activeSubagentStatuses.has(previous.status) ||
+        (previous.stopId && child.stopId && previous.stopId !== child.stopId))) {
+        delete child.message;
+      }
+    }
+    for (const field of ["name", "task", "parentId", "message", "model", "effort"] as const) {
       if (typeof value[field] === "string") child[field] = value[field];
     }
     const worker = message.details?.worker;

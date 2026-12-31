@@ -10,7 +10,6 @@ import { resolveRoleColor } from "../../shared/color-roles";
 import { useRoleColors } from "../colors/role-colors";
 import { ColorField, NumberField, SurfacePaddingField } from "./ShapeSettings";
 import FontSelect from "../components/FontSelect";
-import { markdownInsets } from "./text-block-layout";
 
 const alignments = [
   ["left", "По левому краю", TextAlignLeft],
@@ -111,7 +110,6 @@ export default function MarkdownBlockSettings({
           <span>Внутренний отступ</span>
           <SurfacePaddingField
             value={textStyle?.padding ?? 18}
-            resolveSides={markdownInsets}
             disabled={disabled}
             onChange={(padding) => update({ padding })}
           />

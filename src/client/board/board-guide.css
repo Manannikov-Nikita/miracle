@@ -1,0 +1,345 @@
+.board-canvas-empty.board-guide {
+  container: board-guide / size;
+  display: block;
+  padding: 0;
+  z-index: 4;
+  user-select: none;
+  pointer-events: none;
+}
+.board-guide-pages {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  overflow-anchor: none;
+}
+.board-guide-overview {
+  position: relative;
+  height: 100%;
+}
+.board-guide svg {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.board-guide-center {
+  position: absolute;
+  top: 46%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(560px, 89%);
+}
+.board-guide-sketch {
+  width: min(520px, 66cqw, 69cqh);
+  margin: 0 auto;
+  color: var(--board-text);
+  stroke-width: 2.4;
+}
+.board-guide-data {
+  color: color-mix(in srgb, var(--mint) 76%, var(--board-text));
+}
+.board-guide-chart {
+  color: var(--board-accent);
+}
+.board-guide-gold {
+  color: color-mix(in srgb, #f8b94f 55%, var(--board-text));
+}
+.board-guide-pointer {
+  color: var(--board-text);
+  fill: var(--board-bg);
+}
+.board-guide text {
+  fill: currentColor;
+  stroke: none;
+  font: 600 21px "Caveat Variable", cursive;
+}
+.board-guide h2,
+.board-guide h3,
+.board-guide-hints span {
+  font-family: "Caveat Variable", cursive;
+  line-height: 1.05;
+  font-weight: 500;
+}
+.board-guide h2 {
+  margin: 10px 0 12px;
+  color: var(--board-text);
+  font-size: clamp(28px, min(8.5cqw, 6.7cqh), 50px);
+  font-weight: 600;
+  text-wrap: balance;
+}
+.board-guide p {
+  margin: 0 auto;
+  max-width: 440px;
+  font-size: 14px;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+.board-guide-hints[aria-hidden="true"] {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .board-guide-hints { transition: opacity 120ms ease-out; }
+}
+.board-guide-hints span {
+  display: block;
+  font-size: 23px;
+}
+.board-guide-hints > div {
+  position: absolute;
+}
+.board-guide-hints svg {
+  color: var(--board-accent);
+  stroke-width: 1.8;
+}
+.board-workspace .board-guide :is(.board-guide-jump, .board-guide-sample) {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: clamp(12px, 3cqh, 26px);
+  padding: 6px 11px;
+  border: 0;
+  border-radius: 20px;
+  background: transparent;
+  color: var(--board-accent);
+  font-size: 13px;
+  font-weight: 500;
+}
+.board-workspace .board-guide :is(.board-guide-jump, .board-guide-sample):hover {
+  background: color-mix(in srgb, var(--board-accent) 10%, transparent);
+}
+.board-workspace .board-guide button.board-guide-sample {
+  border: 1px solid var(--board-border);
+  white-space: normal;
+}
+.board-guide .board-guide-sample svg {
+  fill: currentColor;
+  stroke: none;
+}
+.board-guide-jump svg {
+  width: 15px;
+}
+.board-guide-nav {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+}
+.board-workspace .board-guide .board-guide-nav button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+}
+.board-guide-nav button::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .46;
+}
+.board-guide-nav button:is(:hover, [aria-current])::before {
+  color: var(--board-accent);
+  opacity: 1;
+}
+.board-guide-nav button[aria-current]::before {
+  outline: 1px solid currentColor;
+  outline-offset: 3px;
+}
+.board-canvas[data-dragging-nodes] .board-guide button {
+  pointer-events: none;
+}
+.board-guide-lesson {
+  position: relative;
+  min-height: min(82cqh, 570px);
+  padding: 64px 46px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.board-guide-lesson:last-child {
+  min-height: 100%;
+  padding-bottom: 94px;
+}
+.board-guide-lesson::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: min(64%, 570px);
+  border-top: 1px dashed color-mix(in srgb, var(--board-muted) 30%, transparent);
+}
+.board-guide h3 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--board-text);
+  margin: 0 0 clamp(20px, 4cqh, 42px);
+  font-size: clamp(26px, 4.7cqw, 40px);
+  font-weight: 600;
+  text-wrap: balance;
+}
+.board-guide h3 span {
+  position: relative;
+  flex: none;
+  width: 1.36em;
+  line-height: 1.36;
+  color: var(--board-accent);
+  font-size: .9em;
+}
+.board-guide h3 svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+}
+.board-guide ol {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4cqw;
+  width: min(100%, 930px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.board-guide li {
+  position: relative;
+}
+.board-guide-scene {
+  color: var(--board-text);
+  width: min(100%, 21cqw, 212px);
+  margin: 0 auto 18px;
+}
+.board-guide-next {
+  position: absolute;
+  width: min(6cqw, 62px);
+  top: min(6cqw, 62px);
+  left: calc(100% + 2cqw);
+  transform: translateX(-50%);
+  color: var(--board-muted);
+}
+.board-guide b {
+  color: var(--board-text);
+  font-weight: 550;
+}
+.board-guide-create {
+  display: none;
+  top: 9px;
+  gap: 7px;
+  align-items: flex-end;
+}
+.board-guide-create span {
+  transform: translateY(17px) rotate(3deg);
+  text-align: left;
+}
+.board-guide-create svg {
+  width: 65px;
+}
+.board-guide-map {
+  top: 40px;
+  right: 152px;
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+}
+.board-guide-map span {
+  transform: rotate(-6deg);
+}
+.board-guide-map svg {
+  width: 78px;
+}
+.board-guide-zoom {
+  left: 50px;
+  bottom: 71px;
+}
+.board-guide-zoom span {
+  transform: rotate(-7deg);
+  margin-left: 73px;
+}
+.board-guide-zoom svg {
+  width: 85px;
+  margin-top: 3px;
+}
+.board-guide-tools {
+  bottom: 76px;
+  left: 50%;
+  transform: translateX(-58%);
+  white-space: nowrap;
+}
+.board-guide-tools span {
+  transform: rotate(-3deg);
+}
+.board-guide-tools svg {
+  width: 47px;
+  margin: 6px auto 0;
+}
+.board-guide-chat {
+  display: none;
+  bottom: 78px;
+  right: 38px;
+}
+@container board-guide (width >= 760px) and (height >= 490px) {
+  .workspace-cell:not([data-stacked]) .board-guide-create:not([hidden]) {
+    display: flex;
+  }
+  .app-shell:has(> .agent-toggle[aria-expanded="false"]) .main-split > .workspace-cell .board-guide-chat {
+    display: block;
+  }
+}
+.board-guide-chat span {
+  transform: rotate(4deg);
+  margin-right: 66px;
+}
+.board-guide-chat svg {
+  width: 72px;
+  margin: -5px 0 0 auto;
+}
+@container board-guide (width < 760px) or (height < 490px) {
+  .board-guide .board-guide-zoom,
+  .board-guide .board-guide-map {
+    display: none;
+  }
+}
+@container board-guide (width < 690px) {
+  .board-guide-lesson {
+    padding: 50px 38px 62px 18px;
+  }
+  .board-guide ol {
+    grid-template-columns: 1fr;
+    gap: 20px;
+    max-width: 475px;
+  }
+  .board-guide li {
+    display: flex;
+    align-items: center;
+    gap: 3cqw;
+    text-align: left;
+  }
+  .board-guide-scene {
+    width: 32%;
+    margin: 0;
+  }
+  .board-guide-next { display: none; }
+  .board-guide-nav { right: 4px; }
+  .board-guide p { font-size: 13px; }
+  .board-guide-center { width: 80%; }
+}
+@container board-guide (height < 570px) {
+  .board-guide-tools { display: none; }
+  .board-guide-center { top: 44%; }
+  .board-guide-sketch { width: min(310px, 55cqw); }
+}
+@container board-guide (height < 405px) or (width < 410px) {
+  .board-guide-sketch { display: none; }
+  .board-guide-center { top: 45%; }
+  .board-guide h2 { margin: 0 0 6px; }
+  .board-guide p { font-size: 12px; }
+  .board-guide-nav { display: none; }
+}

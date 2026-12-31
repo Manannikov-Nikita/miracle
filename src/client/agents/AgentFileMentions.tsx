@@ -450,7 +450,7 @@ export function AgentContextChips({
       {notebookPath && (
         <span
           className="agent-context-chip"
-          title={"Ноутбук Jupyter · " + notebookPath}
+          data-tooltip={"Ноутбук Jupyter · " + notebookPath}
         >
           <Notebook size={14} />
           <span>Jupyter · {notebookPath}</span>
@@ -469,7 +469,7 @@ export function AgentContextChips({
         </span>
       )}
       {notebookCell && (
-        <span className="agent-context-chip" title={notebookPath}>
+        <span className="agent-context-chip" data-tooltip={notebookPath}>
           <Code size={14} />
           <span>Ячейка {notebookCell.index + 1}</span>
           {onDismissCell && (
@@ -481,7 +481,7 @@ export function AgentContextChips({
         </span>
       )}
       {notebooks.map((notebook) => (
-        <span key={JSON.stringify([notebook.connectionId, notebook.path])} className="agent-context-chip" title={"Ноутбук Jupyter · " + notebook.path}>
+        <span key={JSON.stringify([notebook.connectionId, notebook.path])} className="agent-context-chip" data-tooltip={"Ноутбук Jupyter · " + notebook.path}>
           <Notebook size={14} />
           <span>Jupyter · {notebook.path}</span>
           {onNotebooksChange && (
@@ -497,7 +497,7 @@ export function AgentContextChips({
       {editorTarget && !editorTarget.path && (
         <span
           className="agent-context-chip"
-          title={`Запрос для редактирования: ${editorTarget.name}`}
+          data-tooltip={`Запрос для редактирования: ${editorTarget.name}`}
         >
           <Code size={14} />
           <span>{editorTarget.name}</span>
@@ -522,7 +522,7 @@ export function AgentContextChips({
         onDismiss={onDismissBoardEdge}
       />
       {filePaths.map((path) => (
-        <span className="agent-context-chip" key={`file:${path}`} title={path}>
+        <span className="agent-context-chip" key={`file:${path}`} data-tooltip={path}>
           <FileText size={14} />
           <span>{path}</span>
           {onFilesChange && (
@@ -594,12 +594,13 @@ function BoardChipGroup({
     );
   return (
     <>
-      <span className="agent-context-chip" title={label}>
+      <span className="agent-context-chip" data-tooltip={label}>
         <Icon size={14} aria-hidden="true" />
         {toggle ? (
           <button
             type="button"
             className="agent-chip-count"
+            data-tooltip={expanded ? "Свернуть список объектов" : "Развернуть список объектов"}
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
           >
@@ -614,7 +615,7 @@ function BoardChipGroup({
       {toggle && expanded && ids.map((id, index) => {
         const name = `${title} №${index + 1}`;
         return (
-          <span className="agent-context-chip" key={id} title={name}>
+          <span className="agent-context-chip" key={id} data-tooltip={name}>
             <span>{name}</span>
             {dismiss([id], name)}
           </span>

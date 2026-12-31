@@ -91,6 +91,7 @@ describe("agent context disclosure", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -132,7 +133,8 @@ describe("agent context disclosure", () => {
     ).toBe("unknown");
   });
 
-  it("opens calculation hints on focus, hover and tap, and dismisses a hint before the panel on Escape", async () => {
+  it("delays mouse hints by 500 ms, keeps focus and tap immediate, and dismisses the hint first on Escape", async () => {
+    vi.useFakeTimers();
     await render({ ...snapshot, provider: "claude" });
     await act(async () => trigger().click());
     const info = hint("Как измеряется контекст");
@@ -161,6 +163,9 @@ describe("agent context disclosure", () => {
         }),
       ),
     );
+    await act(async () => { await vi.advanceTimersByTimeAsync(499); });
+    expect(tooltip()).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(tooltip()?.textContent).toContain("объём ввода");
     await act(async () => info.blur());
     expect(tooltip()).toBeNull();

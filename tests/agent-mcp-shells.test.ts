@@ -216,13 +216,15 @@ it.each(["codex", "claude"] as const)(
 );
 
 it.each([undefined, "on-request"] as const)(
-  "inherits the parent Codex approval policy (%s) without granting native editing tools",
+  "uses native commands with managed prompts over profile settings (%s) and confines scoped writers",
   async approvalPolicy => {
     const root = await launch("codex", { approvalPolicy });
+    expect(root).not.toContain("features.shell_tool=false");
+    expect(root).not.toContain("features.unified_exec=false");
     const writer = await launch("codex", { approvalPolicy, workerMode: "edit" });
     const reader = await launch("codex", { approvalPolicy, workerMode: "read" });
     const policies = (args: string[]) => args.filter(arg => arg.startsWith("approval_policy="));
-    expect(policies(root)).toEqual(approvalPolicy ? ['approval_policy="on-request"'] : []);
+    expect(policies(root).at(-1)).toBe('approval_policy="on-request"');
     expect(policies(writer)).toEqual(policies(root));
     expect(policies(reader).at(-1)).toBe('approval_policy="never"');
     for (const args of [reader, writer]) {

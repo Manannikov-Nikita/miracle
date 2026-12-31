@@ -1,6 +1,11 @@
 import pptxgen from "pptxgenjs";
 import JSZip from "jszip";
-import { getNodeLineEndpoints } from "../../shared/board-geometry";
+import {
+  CYLINDER_FACE_OPACITY,
+  getNodeLineEndpoints,
+  SHAPE_CURVES,
+  type ShapeCurveCommand,
+} from "../../shared/board-geometry";
 import { frameChildSurfaces } from "../../shared/board-frames";
 import { paddingSides, type BoardPadding } from "../../shared/board-padding";
 import { boardImageUrl } from "../../shared/board-images";
@@ -17,6 +22,7 @@ import {
   isRectangularShape,
   rectangleCornerRadii,
   resolveShape,
+  type ResolvedShape,
   type ShapeCornerRadii,
 } from "../../shared/shapes";
 import { textSegments } from "../../shared/text-runs";
@@ -31,6 +37,7 @@ import type {
   ResultSet,
 } from "../../shared/types";
 import type { TableViewColumn } from "../../shared/tableTypes";
+import { visualTableCaption } from "../../shared/visual-table";
 import {
   createTableFormatLookup,
   type TableFormatStyle,
@@ -64,6 +71,7 @@ import { edgeAppearance, edgeGeometry } from "./edge-appearance";
 import { documentEdgeGeometry } from "./edge-geometry";
 import { presentationColors } from "./presentation-colors";
 import { tableInk, tableTextHeight } from "./table-appearance";
+import { formattedListText } from "./text-list";
 import {
   acquireTableSnapshot,
   acquireVisualTableSnapshot,
@@ -119,6 +127,72 @@ function officeRectangle(
   return { points };
 }
 
+// PptxGenJS 4.0.1 supports custGeom but omits it from SHAPE_NAME.
+const customGeometry = "custGeom" as pptxgen.SHAPE_NAME;
+
+function officeCurve(
+  commands: readonly ShapeCurveCommand[],
+  w: number,
+  h: number,
+): NonNullable<pptxgen.ShapeProps["points"]> {
+  // DrawingML points use the local shape dimensions, including later subpaths.
+  return commands.map(command => {
+    if (command[0] === "Z") return { close: true };
+    if (command[0] === "C") {
+      const [, x1, y1, x2, y2, x, y] = command;
+      return {
+        x: w * x / 100, y: h * y / 100,
+        curve: {
+          type: "cubic",
+          x1: w * x1 / 100, y1: h * y1 / 100,
+          x2: w * x2 / 100, y2: h * y2 / 100,
+        },
+      };
+    }
+    return { moveTo: command[0] === "M", x: w * command[1] / 100, y: h * command[2] / 100 };
+  });
+}
+
+function addOfficeShape(
+  slide: pptxgen.Slide,
+  shape: ResolvedShape,
+  bounds: ReturnType<typeof box>,
+  line: pptxgen.ShapeLineProps,
+) {
+  const { type, fill, opacity, rotation: rotate } = shape;
+  const { w, h } = bounds;
+  const props = {
+    ...bounds, rotate, line,
+    fill: fill === "transparent"
+      ? { transparency: 100 }
+      : { color: hex(fill), transparency: (1 - opacity) * 100 },
+  };
+  if (isRectangularShape(type) || type === "pill") {
+    const rectangle = officeRectangle(w, h, shape.cornerRadius);
+    const geometry = rectangle.points ? customGeometry : rectangle.rectRadius ? "roundRect" : "rect";
+    slide.addShape(geometry, { ...props, ...rectangle });
+    return;
+  }
+  const curve = SHAPE_CURVES[type];
+  if (curve) {
+    slide.addShape(customGeometry, { ...props, points: officeCurve(curve.outline, w, h) });
+    if (curve.face) {
+      // Share the rotation centre with the body even for a vertical end cap.
+      slide.addShape(customGeometry, {
+        ...props,
+        objectName: bounds.objectName + " · торец",
+        points: officeCurve(curve.face, w, h),
+        fill: fill === "transparent"
+          ? { transparency: 100 }
+          : { color: "000000", transparency: (1 - opacity * CYLINDER_FACE_OPACITY) * 100 },
+      });
+    }
+    return;
+  }
+  const preset = type === "arrow" ? "rightArrow" : type;
+  slide.addShape(preset as pptxgen.SHAPE_NAME, props);
+}
+
 // A PowerPoint text run names one installed face; CSS fallback lists and web fonts
 // do not travel with the file. Use common Office faces for the five base roles.
 const officeFonts = {
@@ -156,6 +230,8 @@ function officeCellFormat(
     ...(color && { color: hex(color) }),
     ...(style.textAlign && { align: style.textAlign }),
     ...(style.verticalAlign && { valign: style.verticalAlign }),
+    // PptxGenJS 4 uses the same paragraph writer for cells and text boxes.
+    ...(style.lineHeight && { lineSpacingMultiple: style.lineHeight }),
     ...officeFont(style.fontFamily, style.fontSize),
     ...(style.bold !== undefined && { bold: style.bold }),
     ...(style.italic && { italic: true }),
@@ -166,7 +242,8 @@ function officeCellFormat(
 function officeRowHeight(fontSize?: number, styles?: TableFormatStyle[]) {
   let height = tableTextHeight(fontSize, 28);
   for (const style of styles ?? []) {
-    if (style.fontSize) height = tableTextHeight(style.fontSize, height);
+    if (style.fontSize || style.lineHeight)
+      height = tableTextHeight(style.fontSize ?? fontSize, height, style.lineHeight);
   }
   return height;
 }
@@ -179,6 +256,7 @@ function textOptions(
     color: hex(style.textColor),
     align: style.textAlign,
     valign: style.verticalAlign,
+    lineSpacingMultiple: style.lineHeight,
     bold: style.bold,
     italic: style.italic,
     underline: style.underline ? { style: "sng" } : undefined,
@@ -211,6 +289,7 @@ function powerPointTextRuns(
             segment.fontSize ?? style.fontSize,
           ),
           color: hex(segment.textColor ?? style.textColor),
+          lineSpacingMultiple: segment.lineHeight === "auto" ? undefined : segment.lineHeight ?? style.lineHeight,
           bold: segment.bold ?? style.bold,
           italic: segment.italic ?? style.italic,
           underline:
@@ -223,7 +302,8 @@ function powerPointTextRuns(
       });
     }
   }
-  if (result.at(-1)?.options?.breakLine) result.push({ text: "" });
+  if (result.at(-1)?.options?.breakLine)
+    result.push({ text: "", options: { lineSpacingMultiple: style.lineHeight } });
   return result;
 }
 
@@ -510,10 +590,11 @@ async function addDataset(
   const grid = savedBoardSqlTable(data, result, data.kind === "result");
   if (!grid && !result) throw new Error("Нет данных таблицы.");
   // Pivoted and grouped views have their own rows, unrelated to sheet ids.
-  const formatting =
+  const sheet =
     data.view === "chart" || data.table?.pivot || data.table?.reshape || data.table?.nesting
       ? undefined
-      : grid?.formatting;
+      : grid;
+  const formatting = sheet?.formatting;
   const formatCell = formatting && createTableFormatLookup(formatting);
   const read = grid
     ? acquireVisualTableSnapshot(grid, {
@@ -765,38 +846,57 @@ async function addDataset(
       line: { transparency: 100 },
     });
   }
-  const tableSurface = padded || backing?.mode === "solid"
-    ? (style.fill ?? surface)
-    : surface;
+  const tableSurface = style.fill ?? surface;
   const appearance = padded
     ? style.appearance
     : data.table?.appearance ?? (backing?.mode === "solid" ? {} : undefined);
   const colors = appearance ? presentationColors(tableSurface) : undefined;
   const ink = tableInk(appearance);
-  const rowColor = ink.row ?? colors?.text ?? "#182033";
+  const rowColor = ink.row ?? colors?.text ?? style.appearance.rowColor;
   const rowBackground = appearance?.rowBackground ?? tableSurface;
-  const headerBackground = appearance
-    ? (appearance.headerBackground ?? tableSurface)
-    : "#DBEAFE";
-  const headerFont = officeFont(
-    appearance?.headerFontFamily ?? tableFont,
-    appearance?.headerFontSize,
-  );
+  const stripe = appearance?.striped
+    ? (appearance.alternateBackground ??
+      mixTableColors(rowBackground, rowColor, 0.08))
+    : undefined;
   const rowFont = officeFont(
     appearance?.rowFontFamily ?? tableFont,
     appearance?.rowFontSize,
   );
+  const rowOptions = (
+    column: TableViewColumn,
+    alternate = false,
+    tint?: ReturnType<typeof tableScaleTint>,
+  ) => {
+    const fill = alternate && stripe ? stripe : rowBackground;
+    const color = tint ? mixTableColors(fill, tint.color, tint.amount) : fill;
+    return {
+      ...rowFont,
+      ...(alternate && ink.alternate && { color: hex(ink.alternate) }),
+      align: column.options.align ?? appearance?.rowAlign,
+      fill: style.fill || appearance || tint ? { color: hex(color) } : undefined,
+    };
+  };
+  const headerRow = sheet?.headerRow !== false;
+  const headerBackground = appearance
+    ? (appearance.headerBackground ?? tableSurface)
+    : "#DBEAFE";
+  const headerOptions = headerRow ? {
+    ...officeFont(appearance?.headerFontFamily ?? tableFont, appearance?.headerFontSize),
+    align: appearance?.headerAlign,
+    bold: true,
+    fill: { color: hex(headerBackground) },
+    color: hex(ink.header ?? colors?.muted ?? "#182033"),
+  } : undefined;
   const headerFormats = formatCell && table.columns.map(({ id }) =>
     formatCell({ kind: "headerCell", columnId: id }),
   );
+  const emptyCaptions = new Set(
+    sheet?.columns.filter(column => !visualTableCaption(sheet, column)).map(column => column.id),
+  );
   const header: pptxgen.TableRow = table.columns.map((col, index) => ({
-    text: col.name,
+    text: emptyCaptions.has(col.id) ? "" : col.name,
     options: {
-      ...headerFont,
-      align: appearance?.headerAlign,
-      bold: true,
-      fill: { color: hex(headerBackground) },
-      color: hex(ink.header ?? colors?.muted ?? "#182033"),
+      ...(headerOptions ?? rowOptions(col)),
       ...officeCellFormat(headerFormats?.[index]),
     },
   }));
@@ -804,7 +904,7 @@ async function addDataset(
   const cardHeight = (node.height ?? 300) - padding.top - padding.bottom;
   const headerHeight = Math.min(
     cardHeight,
-    officeRowHeight(appearance?.headerFontSize, headerFormats),
+    officeRowHeight(headerRow ? appearance?.headerFontSize : appearance?.rowFontSize, headerFormats),
   );
   // Keep the full filtered ranges for the scale even when exporting a slide slice.
   const offset = data.slideTable?.offset ?? 0;
@@ -812,10 +912,6 @@ async function addDataset(
     table.rows.length,
     offset + (data.slideTable?.limit ?? table.rows.length),
   );
-  const stripe = appearance?.striped
-    ? (appearance.alternateBackground ??
-      mixTableColors(rowBackground, rowColor, 0.08))
-    : undefined;
   const rows: pptxgen.TableRow[] = [];
   const heights: number[] = [];
   const columnFormats = formatCell && !snapshot.rowIds
@@ -831,29 +927,26 @@ async function addDataset(
     if (contentHeight + height > cardHeight) break;
     contentHeight += height;
     heights.push(height);
-    const alternate = (index - offset) % 2 === 1;
-    const fill = alternate && stripe ? stripe : rowBackground;
+    const alternate = (index - offset) % 2 === (headerRow ? 1 : 0);
     rows.push(
       table.rows[index].map((cell, i) => {
         const column = table.columns[i];
         const tint = tableScaleTint(cell, column.options, table.ranges[column.id]);
-        const color = tint ? mixTableColors(fill, tint.color, tint.amount) : fill;
         return {
           text: tableCellDisplay(cell, column).text,
           options: {
-            ...rowFont,
-            ...(alternate && ink.alternate && { color: hex(ink.alternate) }),
-            align: column.options.align ?? appearance?.rowAlign,
-            fill: appearance || tint ? { color: hex(color) } : undefined,
+            ...rowOptions(column, alternate, tint),
             ...officeCellFormat(formats?.[i]),
           },
         };
       }),
     );
   }
+  // The caption is an ordinary first row when headings are turned off.
+  const stretchCount = rows.length + Number(!headerRow);
   const extraHeight =
-    data.tableFillHeight && rows.length
-      ? (cardHeight - contentHeight) / rows.length
+    data.tableFillHeight && stretchCount
+      ? (cardHeight - contentHeight) / stretchCount
       : 0;
   const widths = table.columns.map((c) => c.options.width ?? 120);
   const total = widths.reduce((a, b) => a + b, 0);
@@ -866,10 +959,13 @@ async function addDataset(
     x: bounds.x + padding.left / units,
     y: bounds.y + padding.top / units,
     w: tableWidth,
-    h: (contentHeight + rows.length * extraHeight) / units,
+    h: (contentHeight + stretchCount * extraHeight) / units,
     colW: widths.map((w) => (tableWidth * w) / total),
     autoPage: false,
-    rowH: [headerHeight / units, ...heights.map((height) => (height + extraHeight) / units)],
+    rowH: [
+      (headerHeight + (headerRow ? 0 : extraHeight)) / units,
+      ...heights.map((height) => (height + extraHeight) / units),
+    ],
     margin: 0.02,
     fontSize: 8,
     color: hex(rowColor),
@@ -910,9 +1006,9 @@ async function buildPowerPointDeck(board: Board) {
         bounds = box(node);
       const surface = surfaces.get(node.id) ?? source.background;
       function addText(style: ReturnType<typeof resolveTextStyle>, options: pptxgen.TextPropsOptions) {
-        const text = data.text ?? "";
-        const formatted = data.textRuns?.length
-          ? powerPointTextRuns(text, data.textRuns, style)
+        const { text, textRuns } = formattedListText(data.text ?? "", data.textRuns);
+        const formatted = textRuns?.length
+          ? powerPointTextRuns(text, textRuns, style)
           : undefined;
         const runs = formatted?.length ? formatted : undefined;
         if (runs) richSlides.add(slideIndex + 1);
@@ -921,7 +1017,7 @@ async function buildPowerPointDeck(board: Board) {
           ...textOptions(style),
           // PptxGenJS inherits box flags even when a run explicitly clears
           // them. Rich text already resolves the defaults for each run.
-          ...(runs && { bold: undefined, italic: undefined, underline: undefined }),
+          ...(runs && { bold: undefined, italic: undefined, underline: undefined, lineSpacingMultiple: undefined }),
           ...options,
         });
       }
@@ -984,37 +1080,7 @@ async function buildPowerPointDeck(board: Board) {
               },
             });
           } else {
-            const types = {
-              rectangle: "rect",
-              "rounded-rectangle": "rect",
-              ellipse: "ellipse",
-              triangle: "triangle",
-              diamond: "diamond",
-              hexagon: "hexagon",
-              arrow: "rightArrow",
-              line: "line",
-            } as const;
-            const type = types[shape.type];
-            const rectangle = isRectangularShape(shape.type)
-              ? officeRectangle(bounds.w, bounds.h, shape.cornerRadius)
-              : undefined;
-            // PptxGenJS 4.0.1 supports custGeom but omits it from SHAPE_NAME.
-            const geometry = rectangle?.points
-              ? ("custGeom" as pptxgen.SHAPE_NAME)
-              : deck.ShapeType[rectangle?.rectRadius ? "roundRect" : type];
-            slide.addShape(geometry, {
-              ...rectangle,
-              ...bounds,
-              rotate: shape.rotation,
-              line,
-              fill:
-                shape.fill === "transparent"
-                  ? { transparency: 100 }
-                  : {
-                      color: hex(shape.fill),
-                      transparency: (1 - shape.opacity) * 100,
-                    },
-            });
+            addOfficeShape(slide, shape, bounds, line);
             if (data.text) addText(shape, { rotate: shape.rotation });
           }
         } else {

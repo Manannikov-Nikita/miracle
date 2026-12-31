@@ -466,7 +466,7 @@ function JupyterFilePane({
       style={workStyle(work)} ref={viewer} tabIndex={-1}>
       <div className="sql-toolbar">
         <div className="sql-toolbar-context">
-          <span className="project-file-path" title={target.path}>
+          <span className="project-file-path" data-tooltip={target.path}>
             {target.path}
           </span>
         </div>
@@ -481,7 +481,8 @@ function JupyterFilePane({
         )}
         {editable && (
           <IconButton
-            label="Сохранить файл (⌘S / Ctrl+S)"
+            label="Сохранить файл"
+            data-shortcut="Mod+S"
             disabled={readOnly || tab.saving || !isDirty(tab)}
             onClick={onSave}
           >
@@ -492,7 +493,6 @@ function JupyterFilePane({
           <a
             className="icon-button"
             href={jupyterFileUrl(target, "/download")}
-            title="Скачать файл Jupyter"
             aria-label="Скачать файл Jupyter"
             download
           >

@@ -1,4 +1,4 @@
-import { useMemo, useRef, type SVGAttributes } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import TextBlockContent, { type TextFormatTarget, type TextEdit } from "./TextBlockContent";
 import TextFormatBar from "./TextFormatBar";
 import ShapeFormatControls from "./ShapeFormatControls";
@@ -6,66 +6,21 @@ import {
   isRectangularShape,
   rectangleCornerRadii,
   resolveShape,
+  type ResolvedShape,
   type ShapeKind,
   type ShapeSpec,
 } from "../../shared/shapes";
 import { useBoardFont } from "../font-preferences";
 import "./shapes.css";
 import LineShapeContent from "./LineShapeContent";
-import { SHAPE_POLYGON_POINTS } from "./shape-geometry";
-
-const polygonPoints = (type: ShapeKind) =>
-  SHAPE_POLYGON_POINTS[type]?.map(({ x, y }) => `${x},${y}`).join(" ");
-
-function Geometry({
-  type,
-  ...appearance
-}: SVGAttributes<SVGElement> & { type: ShapeKind }) {
-  if (type === "line")
-    return <line x1="5" y1="50" x2="95" y2="50" {...appearance} />;
-  if (type === "ellipse")
-    return <ellipse cx="50" cy="50" rx="50" ry="50" {...appearance} />;
-  if (appearance.d) return <path {...appearance} />;
-  if (isRectangularShape(type))
-    return <rect width="100" height="100" {...appearance} />;
-  return <polygon points={polygonPoints(type)} {...appearance} />;
-}
-
-export function ShapeGlyph({
-  type,
-  className,
-  size = 20,
-}: {
-  type: ShapeKind;
-  className?: string;
-  size?: number;
-}) {
-  return (
-    <svg
-      className={className}
-      width={size}
-      height={size}
-      viewBox="-5 -5 110 110"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <Geometry
-        type={type}
-        {...(type === "rounded-rectangle" && { rx: 16 })}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="7"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
+import { SHAPE_CURVES, SHAPE_POLYGON_POINTS } from "./shape-geometry";
+import { curvePath, Geometry } from "./ShapeGlyph";
 
 // Fit whole periods between the midpoints of adjacent corners, including
 // half of each circular arc. One closed stroke keeps the miter at every turn.
 function rectangleDashes(
   width: number, height: number, radii: number[],
-  { strokeStyle, strokeWidth }: Required<ShapeSpec>,
+  { strokeStyle, strokeWidth }: ResolvedShape,
 ) {
   if (strokeStyle === "solid" || !strokeWidth || !width || !height) return;
   const dotted = strokeStyle === "dotted";
@@ -89,7 +44,7 @@ function rectangleDashes(
   };
 }
 
-function rectangleOutline(width: number, height: number, spec: Required<ShapeSpec>) {
+function rectangleOutline(width: number, height: number, spec: ResolvedShape) {
   const { cornerRadius, strokeWidth } = spec;
   const radii = rectangleCornerRadii(width, height, cornerRadius);
   const outer = [radii.topLeft, radii.topRight, radii.bottomRight, radii.bottomLeft];
@@ -116,7 +71,9 @@ function rectangleOutline(width: number, height: number, spec: Required<ShapeSpe
   };
 }
 
-function clipPath(type: ShapeKind) {
+function clipPath(type: ShapeKind, width: number, height: number) {
+  const curve = SHAPE_CURVES[type];
+  if (curve) return 'path("' + curvePath(curve.outline, width, height) + '")';
   if (type === "ellipse") return "ellipse(50% 50% at 50% 50%)";
   return `polygon(${SHAPE_POLYGON_POINTS[type]!.map(
     ({ x, y }) => `${x}% ${y}%`,
@@ -176,14 +133,42 @@ function TextShapeContent({
 }: ShapeContentProps) {
   const fontFamily = useBoardFont("shape", shape?.fontFamily);
   const spec = { ...resolveShape(shape, ink), fontFamily };
+  return (
+    <ShapeSurface width={width} height={height} spec={spec} isEditing={isEditing}>
+      <TextBlockContent
+        shapeText={spec}
+        shapeShortSide={Math.min(width, height)}
+        label="Текст фигуры"
+        block={block}
+        text={text}
+        textStyle={spec}
+        textRuns={block?.data.textRuns}
+        editable={!!block && (isEditing || block.selected)}
+        active={isEditing}
+        onChange={onChange}
+        onFinishEditing={onFinishEditing}
+        onHistory={onHistory}
+      />
+    </ShapeSurface>
+  );
+}
+
+export function ShapeSurface({ width, height, spec, isEditing, children }: {
+  width: number;
+  height: number;
+  spec: ResolvedShape;
+  isEditing?: boolean;
+  children?: ReactNode;
+}) {
   // A large dashed rectangle may have thousands of stroke segments. Their
   // positions stay identical while typing, dragging or changing the color.
   const rectangle = useMemo(
-    () => isRectangularShape(spec.type) ? rectangleOutline(width, height, spec) : undefined,
+    () => isRectangularShape(spec.type) || spec.type === "pill"
+      ? rectangleOutline(width, height, spec) : undefined,
     [width, height, spec.type, spec.cornerRadius, spec.strokeWidth, spec.strokeStyle],
   );
   const halfStroke = spec.strokeWidth / 2;
-  const silhouette = rectangle?.silhouette ?? clipPath(spec.type);
+  const silhouette = rectangle?.silhouette ?? (children ? clipPath(spec.type, width, height) : undefined);
   const dash =
     spec.strokeStyle === "dashed"
       ? `${spec.strokeWidth * 4} ${spec.strokeWidth * 2}`
@@ -224,25 +209,11 @@ function TextShapeContent({
           vectorEffect="non-scaling-stroke"
         />
       </svg>
-      <div
-        className="board-shape-text-clip"
-        style={{ clipPath: silhouette }}
-      >
-        <TextBlockContent
-          shapeText={spec}
-          shapeShortSide={Math.min(width, height)}
-          label="Текст фигуры"
-          block={block}
-          text={text}
-          textStyle={spec}
-          textRuns={block?.data.textRuns}
-          editable={!!block && (isEditing || block.selected)}
-          active={isEditing}
-          onChange={onChange}
-          onFinishEditing={onFinishEditing}
-          onHistory={onHistory}
-        />
-      </div>
+      {children && (
+        <div className="board-shape-text-clip" style={{ clipPath: silhouette }}>
+          {children}
+        </div>
+      )}
     </div>
   );
 }

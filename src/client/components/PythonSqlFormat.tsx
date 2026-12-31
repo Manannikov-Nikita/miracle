@@ -113,7 +113,8 @@ export default function PythonSqlFormat({
 
   return (
     <IconButton
-      label={`${label} (⌥⌘L / Ctrl+Alt+L)`}
+      label={label}
+      data-shortcut="Mod+Alt+L"
       disabled={!editor || disabled}
       onClick={() => {
         editor?.focus();

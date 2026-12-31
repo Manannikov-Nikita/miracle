@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { pressCanvasHistory } from "./helpers/canvas-history";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps } from "@xyflow/react";
 import type { Board } from "../src/shared/types";
+import { createEmptyVisualTable } from "../src/shared/visual-table";
 import { chatWorkColor } from "../src/shared/agent-work";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import PresentationScene from "../src/client/board/PresentationScene";
@@ -50,6 +52,7 @@ beforeEach(() => {
   project = new ProjectSync();
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
   if (!globalThis.CSS?.escape) {
     vi.stubGlobal("CSS", {
       ...globalThis.CSS,
@@ -137,7 +140,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-async function open(selectMoving = true) {
+async function open(selectMoving = true, expectedNotes = 2) {
   await act(async () =>
     root.render(
       createElement(
@@ -152,7 +155,7 @@ async function open(selectMoving = true) {
       ),
     ),
   );
-  expect(host.querySelectorAll(".board-note-text")).toHaveLength(2);
+  expect(host.querySelectorAll(".board-note-text")).toHaveLength(expectedNotes);
   if (selectMoving) {
     await act(async () =>
       probe.flow.onNodesChange!([
@@ -170,7 +173,7 @@ async function move(x: number, dragging = true) {
   );
 }
 
-async function dragFrom(target: HTMLElement, whileMoving?: () => void) {
+async function dragFrom(target: HTMLElement, whileMoving?: () => void, axis: "x" | "y" = "x") {
   const view = target.ownerDocument.defaultView!;
   const events = [
     [target, "mousedown", 200],
@@ -184,8 +187,8 @@ async function dragFrom(target: HTMLElement, whileMoving?: () => void) {
       const event = new MouseEvent(type, {
         bubbles: true,
         cancelable: true,
-        clientX: x,
-        clientY: 220,
+        clientX: axis === "x" ? x : 200,
+        clientY: axis === "y" ? x : 220,
       });
       // D3 uses the view to capture mouse moves outside the original target.
       // jsdom rejects Vitest's window proxy in MouseEventInit.
@@ -196,6 +199,22 @@ async function dragFrom(target: HTMLElement, whileMoving?: () => void) {
   }
   // D3 suppresses the click immediately following a drag for one tick.
   await act(() => vi.advanceTimersByTimeAsync(0));
+}
+
+async function expectToolbarDuringResize(bar: Element, drag: (whileMoving: () => void) => Promise<void>) {
+  const styles = document.head.appendChild(document.createElement("style"));
+  styles.textContent = ["format-bar", "table-format-overlay"]
+    .map(name => readFileSync(`src/client/board/${name}.css`, "utf8")).join("\n");
+  try {
+    expect(getComputedStyle(bar).visibility).toBe("visible");
+    let visibility;
+    await drag(() => { visibility = getComputedStyle(bar).visibility; });
+    expect(visibility).toBe("hidden");
+    expect(bar.isConnected).toBe(true);
+    expect(getComputedStyle(bar).visibility).toBe("visible");
+  } finally {
+    styles.remove();
+  }
 }
 
 async function click(target: HTMLElement, type: "click" | "dblclick") {
@@ -233,13 +252,21 @@ it("moves a sticky note from the text and empty space until text editing starts"
   expect(text.querySelector("[contenteditable=true]")).toBeNull();
 });
 
-it("edits a sticky note on one click and returns to display mode on blur or Escape", async () => {
+it("selects a sticky note before editing it and returns to display mode on blur or Escape", async () => {
   await open(false);
   const workspace = host.querySelector<HTMLElement>(".board-workspace")!;
   const text = workspace.querySelector<HTMLElement>(".board-note-text")!;
   const editor = () => text.querySelector<HTMLElement>('[contenteditable="true"]');
   expect(editor()).toBeNull();
   expect(text.tabIndex).toBe(-1);
+  // XYFlow may select the card between pointerdown and click.
+  await act(async () => {
+    text.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    probe.flow.onNodesChange!([{ type: "select", id: "moving", selected: true }]);
+  });
+  await act(async () => text.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+  expect(editor()).toBeNull();
+  expect(text.closest("article")?.classList.contains("board-artifact-selected")).toBe(true);
   await click(text, "click");
   expect(editor()).not.toBeNull();
   expect(document.activeElement).toBe(editor());
@@ -253,10 +280,7 @@ it("edits a sticky note on one click and returns to display mode on blur or Esca
   await act(async () => editor()!.blur());
   expect(editor()).toBeNull();
   expect(text.tabIndex).toBe(-1);
-  await click(
-    text.closest("article")!.querySelector<HTMLElement>("header")!,
-    "dblclick",
-  );
+  await click(text, "dblclick");
   expect(document.activeElement).toBe(editor());
   await act(async () =>
     editor()!.dispatchEvent(
@@ -272,7 +296,7 @@ it("edits a sticky note on one click and returns to display mode on blur or Esca
 });
 
 it("keeps a full note selection when the pointer is released outside the editor", async () => {
-  await open(false);
+  await open();
   const text = host.querySelector<HTMLElement>(".board-note-text")!;
   await click(text, "click");
   const editor = text.querySelector<HTMLElement>("[contenteditable=true]")!;
@@ -303,6 +327,42 @@ it("focuses an empty sticky note as soon as it is placed with a click", async ()
   expect(document.activeElement).toBe(editor);
 });
 
+it("keeps the first drop under the pointer without a deferred fit on an empty canvas", async () => {
+  board.document = { schemaVersion: 1, nodes: [], edges: [] };
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  await open(false, 0);
+  await act(async () => vi.advanceTimersByTimeAsync(50));
+  const canvas = host.querySelector<HTMLElement>(".board-canvas")!;
+  const fit = () => canvas.querySelector<HTMLButtonElement>(".react-flow__controls-fitview")!;
+  const viewport = canvas.querySelector<HTMLElement>(".react-flow__viewport")!;
+  const start = viewport.style.transform;
+  expect(fit().disabled).toBe(true);
+  const pages = canvas.querySelector<HTMLElement>(".board-guide-pages")!;
+  const read = new WheelEvent("wheel", { deltaY: 420, bubbles: true, cancelable: true });
+  await act(async () => canvas.querySelector(".react-flow__pane")!.dispatchEvent(read));
+  expect(read.defaultPrevented).toBe(true);
+  expect(pages.scrollTop).toBe(420);
+  expect(viewport.style.transform).toBe(start);
+  const tool = host.querySelector<HTMLElement>('[aria-label="Добавить заметку"]')!;
+  const click = () => new MouseEvent("click", {
+    bubbles: true, cancelable: true, detail: 1, clientX: 350, clientY: 210,
+  });
+  await act(async () => tool.dispatchEvent(click()));
+  expect(canvas.querySelector(".board-guide")).not.toBeNull();
+  await act(async () => canvas.dispatchEvent(click()));
+  await act(async () => measureNodes.forEach(measure => measure()));
+  await act(async () => vi.advanceTimersByTimeAsync(100));
+  expect(viewport.style.transform).toBe(start);
+  expect(fit().disabled).toBe(false);
+  expect(canvas.querySelector(".board-guide")).toBeNull();
+  expect(canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: 30, cancelable: true }))).toBe(true);
+  expect(pages.scrollTop).toBe(420);
+  expect(probe.flow.nodes![0]).toMatchObject({
+    position: { x: 281.5, y: 141.5 }, width: 137, height: 137,
+  });
+});
+
 it("renders attached and free arrows in the read-only slide scene", async () => {
   vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(360);
@@ -323,6 +383,113 @@ it("renders attached and free arrows in the read-only slide scene", async () => 
   expect(host.querySelectorAll(".react-flow__edge-path[marker-end]")).toHaveLength(2);
 });
 
+it("keeps offscreen cards out of local dragging and preserves them in the saved document", async () => {
+  const far = Array.from({ length: 998 }, (_, i) => ({
+    ...board.document.nodes[0], id: "far-" + i, position: { x: 5000 + i * 400, y: 90 },
+  }));
+  board.document.nodes.push(...far);
+  await open();
+  expect(host.querySelectorAll(".react-flow__node-artifact")).toHaveLength(2);
+  // The distant notes have a top edge within snap distance of the pointer.
+  await move(80);
+  expect(probe.flow.nodes![0].position.y).toBe(87);
+  expect(host.querySelector(".board-alignment-guides")).toBeNull();
+  await move(80, false);
+  await act(async () => vi.advanceTimersByTimeAsync(10_100));
+  expect(board.document.nodes[0].position).toEqual({ x: 80, y: 87 });
+  expect(board.document.nodes.slice(2)).toEqual(far);
+});
+
+it("releases a temporary selection after moving it so the next drag moves only its target", async () => {
+  await open();
+  await act(async () => probe.flow.onNodesChange!([
+    { type: "select", id: "stationary", selected: true },
+  ]));
+  const surface = () => host.querySelector<HTMLElement>(
+    '.react-flow__node[data-id="moving"] .board-node-body',
+  )!;
+  await dragFrom(surface(), () => {
+    expect(probe.flow.nodes!.every(node => node.selected)).toBe(true);
+    expect(probe.flow.nodes!.map(node => node.position.x)).toEqual([0, 600]);
+    const offsets = Array.from(host.querySelectorAll<HTMLElement>(".react-flow__node.selected"), el => el.style.translate);
+    expect(offsets).toHaveLength(2);
+    expect(parseFloat(offsets[0])).toBeGreaterThan(0);
+    expect(offsets[1]).toBe(offsets[0]);
+  });
+  expect(surface().closest<HTMLElement>(".react-flow__node")!.style.translate).toBe("");
+  const [first, second] = probe.flow.nodes!;
+  expect(first.position.x).toBeGreaterThan(0);
+  expect(second.position.x - first.position.x).toBe(600);
+  expect(first.selected || second.selected).toBeFalsy();
+  expect(host.querySelector(".board-group-bounds")).toBeNull();
+  await dragFrom(surface());
+  const [moved, stationary] = probe.flow.nodes!;
+  expect(moved.position.x).toBeGreaterThan(first.position.x);
+  expect(moved.selected).toBe(true);
+  expect(stationary.position).toEqual(second.position);
+  const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+  await act(async () => pressCanvasHistory(canvas));
+  expect(probe.flow.nodes!.map(node => node.position)).toEqual([first.position, second.position]);
+  await act(async () => pressCanvasHistory(canvas));
+  expect(probe.flow.nodes!.map(node => node.position)).toEqual([{ x: 0, y: 0 }, { x: 600, y: 0 }]);
+});
+
+it("snaps a group, translates its internal arrows and only reroutes the external end", async () => {
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(360);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(260);
+  board.document.nodes.push({
+    ...board.document.nodes[0], id: "anchor", position: { x: 80, y: 150 },
+    data: { kind: "shape", title: "anchor", shape: { type: "rectangle" } },
+  });
+  board.document.edges = [
+    { id: "inner", source: "moving", target: "stationary", label: "Link" },
+    { id: "outer", source: "anchor", target: "moving" },
+  ];
+  await open();
+  await act(async () => measureNodes.forEach(measure => measure()));
+  await act(async () => probe.flow.onNodesChange!([{ type: "select", id: "stationary", selected: true }]));
+  const drag = (dx: number, dragging = true) => act(async () => probe.flow.onNodesChange!(
+    ["moving", "stationary"].map((id, i) => ({
+      type: "position", id, position: { x: 600 * i + dx, y: 50 }, dragging,
+    })),
+  ));
+  const outer = () => host.querySelector('.react-flow__edge[data-id="outer"] .react-flow__edge-path')!.getAttribute("d");
+  const original = outer();
+  await drag(36);
+  await drag(78);
+  const preview = outer();
+  expect(preview).not.toBe(original);
+  expect(host.querySelector(".board-alignment-guides line")).not.toBeNull();
+  const shifted = host.querySelectorAll<HTMLElement | SVGElement>("[data-board-group-edge]");
+  expect(shifted).toHaveLength(2);
+  for (const el of shifted) expect(el.style.translate).toBe("80px 50px");
+  expect(host.querySelector<HTMLElement>('.react-flow__node[data-id="anchor"]')!.style.translate).toBe("");
+  await drag(78, false);
+  expect(outer()).toBe(preview);
+  for (const el of shifted) expect(el.style.translate).toBe("");
+  expect(probe.flow.nodes!.map(n => n.position.x)).toEqual([80, 680, 80]);
+});
+
+it.each(["Escape", "blur", "pointercancel"])("discards a group preview on %s including late mouseup", async event => {
+  await open();
+  await act(async () => probe.flow.onNodesChange!([{ type: "select", id: "stationary", selected: true }]));
+  const drag = (dragging: boolean) => act(async () => probe.flow.onNodesChange!(
+    ["moving", "stationary"].map((id, i) => ({
+      type: "position", id, position: { x: 600 * i + 50, y: 80 }, dragging,
+    })),
+  ));
+  await drag(true);
+  const card = host.querySelector<HTMLElement>(".react-flow__node.selected")!;
+  expect(card.style.translate).toBe("50px 80px");
+  await act(async () => {
+    window.dispatchEvent(event === "Escape" ? new KeyboardEvent("keydown", { key: event }) : new Event(event));
+  });
+  expect(card.style.translate).toBe("");
+  await drag(true);
+  await drag(false);
+  expect(probe.flow.nodes!.map(node => node.position)).toEqual([{ x: 0, y: 0 }, { x: 600, y: 0 }]);
+});
+
 it("moves all group members even when the drag starts with no selection", async () => {
   board.document.nodes.forEach(node => { node.groupId = "pair"; });
   await open(false);
@@ -338,7 +505,33 @@ it("moves all group members even when the drag starts with no selection", async 
   expect(host.querySelector(".board-resize-handle")).toBeNull();
 });
 
-it("keeps group bounds on short visible table rows across selection and refresh", async () => {
+it("translates grouped loose endpoints once, including a partially attached arrow", async () => {
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(360);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(260);
+  board.document.nodes.forEach(node => { node.groupId = "pair"; });
+  board.document.edges = [
+    { id: "partial", groupId: "pair", source: "moving", targetPoint: { x: 470, y: 120 } },
+    { id: "loose", groupId: "pair", sourcePoint: { x: 360, y: 90 }, targetPoint: { x: 460, y: 80 } },
+  ];
+  await open();
+  await act(async () => measureNodes.forEach(measure => measure()));
+  const paths = () => Array.from(host.querySelectorAll(".react-flow__edge-path"), el => el.getAttribute("d"));
+  const original = paths();
+  expect(original).toHaveLength(2);
+  await move(70);
+  expect(paths()).toEqual(original);
+  const shifted = host.querySelectorAll<SVGElement>("g[data-board-group-edge]");
+  expect(shifted).toHaveLength(2);
+  for (const el of shifted) expect(el.style.translate).toBe("70px 87px");
+  await move(70, false);
+  for (const el of shifted) expect(el.style.translate).toBe("");
+  await act(async () => vi.advanceTimersByTimeAsync(10_100));
+  expect(board.document.edges.map(edge => edge.targetPoint))
+    .toEqual([{ x: 540, y: 207 }, { x: 530, y: 167 }]);
+  expect(board.document.edges[1].sourcePoint).toEqual({ x: 430, y: 177 });
+});
+
+it("keeps group bounds on the visible table size across selection and refresh", async () => {
   const table = {
     ...board.document.nodes[0],
     id: "short-table",
@@ -350,28 +543,121 @@ it("keeps group bounds on short visible table rows across selection and refresh"
   board.document.nodes[0].groupId = table.groupId;
   board.document.nodes.push(table);
   await open(false);
-  const measure = async (height: number) => {
+  const measure = async (width: number, height: number) => {
     await act(async () => probe.flow.onNodesChange!([{
-      type: "dimensions", id: table.id, dimensions: { width: 360, height },
+      type: "dimensions", id: table.id, dimensions: { width, height },
     }]));
   };
-  const bounds = () => host.querySelector<HTMLElement>(".board-group-bounds")!.style.height;
-  await measure(144);
+  const bounds = () => host.querySelector<HTMLElement>(".board-group-bounds")!.style;
+  await measure(560, 144);
   await act(async () => probe.flow.onNodesChange!([
     { type: "select", id: "moving", selected: true },
   ]));
-  expect(bounds()).toBe("314px");
+  expect(bounds().height).toBe("314px");
+  expect(bounds().width).toBe("560px");
   expect(probe.flow.nodes!.find(node => node.id === table.id)).toMatchObject({
-    height: 900, measured: { height: 144 },
+    width: 360, height: 900, measured: { width: 560, height: 144 },
   });
-  await measure(193);
-  expect(bounds()).toBe("363px");
-  await measure(900);
-  expect(bounds()).toBe("1070px");
+  await measure(490, 193);
+  expect(bounds().height).toBe("363px");
+  expect(bounds().width).toBe("490px");
+  await measure(360, 900);
+  expect(bounds().height).toBe("1070px");
+  expect(bounds().width).toBe("360px");
   expect(board.revision).toBe(1);
 });
 
-it("offers targets only during an arrow drag and clears them after drop or Escape", async () => {
+it.each([550, 11_000])("keeps an auto-widened table anchored at %i and restores its authored width after a vertical resize", async width => {
+  const table = {
+    ...board.document.nodes[0], id: "wide", position: { x: 120, y: 440 },
+    data: { kind: "result" as const, title: "" },
+  };
+  board.document.nodes.push(table);
+  await open(false);
+  const wrapper = host.querySelector<HTMLElement>('.react-flow__node[data-id="wide"]')!;
+  const current = () => probe.flow.nodes!.find(node => node.id === table.id)!;
+  wrapper.style.setProperty("--board-table-content-width", `${width}px`);
+  await act(async () => probe.flow.onNodesChange!([
+    { type: "dimensions", id: table.id, dimensions: { width, height: 260 } },
+    { type: "select", id: table.id, selected: true },
+  ]));
+  await dragFrom(wrapper.querySelector<HTMLElement>(".board-resize-line.left")!);
+  expect(current()).toMatchObject({ position: table.position, width: 360, measured: { width } });
+  await dragFrom(wrapper.querySelector<HTMLElement>(".board-resize-line.bottom")!, undefined, "y");
+  expect(current()).toMatchObject({ position: table.position, width: 360, height: 305, measured: { width } });
+  wrapper.style.removeProperty("--board-table-content-width");
+  await act(async () => probe.flow.onNodesChange!([
+    { type: "dimensions", id: table.id, dimensions: { width: 360, height: 305 } },
+  ]));
+  expect(current().measured?.width).toBe(360);
+  await act(async () => project.prepare());
+  expect(board.document.nodes.find(node => node.id === table.id)).toMatchObject({ width: 360, height: 305 });
+});
+
+it("keeps a tall page anchored during vertical drags and releases its height when scrolling returns", async () => {
+  const table = {
+    ...board.document.nodes[0], id: "tall", position: { x: 120, y: 440 },
+    data: { kind: "result" as const, title: "" },
+  };
+  board.document.nodes.push(table);
+  await open(false);
+  const wrapper = host.querySelector<HTMLElement>('.react-flow__node[data-id="tall"]')!;
+  const current = () => probe.flow.nodes!.find(node => node.id === table.id)!;
+  wrapper.style.setProperty("--board-table-content-width", "320px");
+  wrapper.style.setProperty("--board-table-wrapped-height", "11000px");
+  await act(async () => probe.flow.onNodesChange!([
+    { type: "dimensions", id: table.id, dimensions: { width: 360, height: 11_000 } },
+    { type: "select", id: table.id, selected: true },
+  ]));
+  await dragFrom(wrapper.querySelector<HTMLElement>(".board-resize-line.top")!, undefined, "y");
+  await dragFrom(wrapper.querySelector<HTMLElement>(".board-resize-line.right")!);
+  expect(current()).toMatchObject({ position: table.position, width: 405, height: 260, measured: { height: 11_000 } });
+  wrapper.style.removeProperty("--board-table-content-width");
+  wrapper.style.removeProperty("--board-table-wrapped-height");
+  await act(async () => probe.flow.onNodesChange!([
+    { type: "dimensions", id: table.id, dimensions: { width: 405, height: 260 } },
+  ]));
+  await dragFrom(wrapper.querySelector<HTMLElement>(".board-resize-line.bottom")!, undefined, "y");
+  await act(async () => project.prepare());
+  expect(board.document.nodes.find(node => node.id === table.id)).toMatchObject({
+    position: table.position, width: 405, height: 305,
+  });
+});
+
+function addOffscreenNodes() {
+  for (let i = 0; i < 20; i++) board.document.nodes.push({
+    ...board.document.nodes[0], id: "far-" + i, position: { x: 5000 + i * 400, y: 0 },
+  });
+}
+
+it("keeps only attached handles when selecting a large drawing and restores single-card controls", async () => {
+  addOffscreenNodes();
+  board.document.edges = [{ id: "attached", source: "moving", target: "stationary" }];
+  await open(false);
+  await act(async () => probe.flow.onNodesChange!(["moving", "stationary"].map(id =>
+    ({ type: "select", id, selected: true }))));
+  expect(host.querySelectorAll(".react-flow__handle")).toHaveLength(2);
+  expect(host.querySelectorAll("[data-connection-role]")).toHaveLength(0);
+  expect(host.querySelectorAll(".board-group-grip")).toHaveLength(4);
+  await act(async () => probe.flow.onNodesChange!([{ type: "select", id: "moving", selected: false }]));
+  expect(host.querySelectorAll('[data-connection-role="source"]')).toHaveLength(4);
+});
+
+it("keeps both ends of a saved arrow returning to the same unselected card", async () => {
+  addOffscreenNodes();
+  board.document.edges = [{
+    id: "loop", source: "moving", target: "moving", sourceHandle: "top", targetHandle: "bottom",
+  }];
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(360);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(260);
+  await open(false);
+  await act(async () => measureNodes.forEach(measure => measure()));
+  expect(host.querySelectorAll(".react-flow__handle")).toHaveLength(2);
+  expect(host.querySelector('.react-flow__edge[data-id="loop"] .react-flow__edge-path')).toBeTruthy();
+});
+
+it.each([false, true])("offers targets only during an arrow drag and clears them after drop or Escape (dense=%s)", async (dense) => {
+  if (dense) addOffscreenNodes();
   const existing = {
     id: "attached",
     source: "moving",
@@ -380,12 +666,6 @@ it("offers targets only during an arrow drag and clears them after drop or Escap
     targetHandle: "left",
   } as const;
   board.document.edges = [existing];
-  vi.stubGlobal(
-    "DOMMatrixReadOnly",
-    class {
-      m22 = 1;
-    },
-  );
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(360);
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(260);
   const elementFromPoint = vi.fn<() => Element | null>().mockReturnValue(null);
@@ -401,6 +681,7 @@ it("offers targets only during an arrow drag and clears them after drop or Escap
     await open(false);
     await act(async () => measureNodes.forEach((measure) => measure()));
     expect(host.querySelector("[data-connection-role]")).toBeNull();
+    expect(host.querySelectorAll(".react-flow__handle")).toHaveLength(dense ? 2 : 8);
     await act(async () =>
       probe.flow.onNodesChange!([
         { type: "select", id: "moving", selected: true },
@@ -584,6 +865,75 @@ it("keeps a recovered draft's table editable after saving and restores controls 
   );
 });
 
+it("keeps a divider and card together across save acknowledgements, Escape and undo", async () => {
+  const grid = createEmptyVisualTable();
+  // jsdom cannot reflow flex widths after Escape. Give the dragged column
+  // a fixed width and leave both neighbours automatic.
+  grid.columns[0].width = 160;
+  board.document.nodes.push({
+    id: "table", type: "artifact", position: { x: 90, y: 210 }, width: 482, height: 93,
+    data: { kind: "table", title: "", visualTable: grid },
+  });
+  const boardFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", async (path: string, options?: RequestInit) =>
+    path === "/api/visual-table/evaluate"
+      ? Response.json({ ...grid, summaries: {}, sourceRowCount: 2, totalRowCount: 2, offset: 0, limit: 500 })
+      : boardFetch(path, options),
+  );
+  await import("../src/client/board/SqlTableView");
+  await open(false);
+  await act(async () => probe.flow.onNodesChange!([{ type: "select", id: "table", selected: true }]));
+  const article = host.querySelector<HTMLElement>("article[data-canvas-table]")!;
+  let firstWidth = 160;
+  Object.defineProperty(article, "offsetWidth", { configurable: true, get: () => 322 + firstWidth });
+  const header = article.querySelector<HTMLElement>(".ag-header-cell[col-id]")!;
+  vi.spyOn(header, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, firstWidth, 30));
+  const handle = header.querySelector<HTMLElement>(".ag-header-cell-resize")!;
+  const pointer = (type: string, clientX: number) => new PointerEvent(type, {
+    bubbles: true, cancelable: true, pointerId: 7, isPrimary: true, pointerType: "mouse", clientX,
+  });
+  const active = () => probe.flow.nodes!.find(n => n.id === "table")!;
+  const check = (delta: number) => {
+    expect(active()).toMatchObject({
+      position: { x: 90, y: 210 }, width: 482 + delta, height: 93,
+      data: { visualTable: { columns: delta ? [{ width: 160 + delta }, { width: 160 }, { width: 160 }] : grid.columns } },
+    });
+  };
+  await act(async () => {
+    handle.dispatchEvent(pointer("pointerdown", 160));
+    document.dispatchEvent(pointer("pointermove", 205));
+  });
+  check(45);
+  await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  check(0);
+  await act(async () => {
+    handle.dispatchEvent(pointer("pointerdown", 160));
+    document.dispatchEvent(pointer("pointermove", 110));
+  });
+  check(-50);
+  await act(async () => document.dispatchEvent(pointer("pointerup", 120)));
+  check(-40);
+  firstWidth = 120;
+  // The first drag is saved while the next one is still in progress.
+  await act(async () => {
+    handle.dispatchEvent(pointer("pointerdown", 120));
+    document.dispatchEvent(pointer("pointermove", 140));
+  });
+  check(-20);
+  await act(async () => project.prepare());
+  expect(board.document.nodes[2].width).toBe(442);
+  expect(board.document.nodes[2].data.visualTable?.columns.map(column => column.width)).toEqual([120, 160, 160]);
+  await act(async () => document.dispatchEvent(pointer("pointermove", 146)));
+  check(-14);
+  await act(async () => document.dispatchEvent(pointer("pointerup", 150)));
+  check(-10);
+  await act(async () => { pressCanvasHistory(host.querySelector<HTMLElement>(".board-workspace")!); });
+  check(-40);
+  await act(async () => { pressCanvasHistory(host.querySelector<HTMLElement>(".board-workspace")!); });
+  check(0);
+  expect(active().data.visualTable).toEqual(grid);
+});
+
 it("moves an inactive table from a cell and keeps active table drags on the title and header", async () => {
   const position = { x: 140, y: 180 };
   const snapshot = "00000000-0000-4000-8000-000000000001";
@@ -685,7 +1035,11 @@ it("moves an inactive table from a cell and keeps active table drags on the titl
     await pressCell();
     expect(node.querySelector(".board-artifact-selected")).not.toBeNull();
     expect(document.activeElement).not.toBe(cell);
-    expect(host.querySelector(".table-format-bar")).toBeNull();
+    const tableBar = () => host.querySelector('[role="toolbar"][aria-label="Форматирование таблицы"]');
+    expect(tableBar()?.querySelector('[aria-label="Стиль текста"]')).toBeTruthy();
+    expect(host.querySelector(".table-format-outline")).toBeNull();
+    const corner = node.querySelector<HTMLElement>(".board-resize-handle.bottom.right")!;
+    await expectToolbarDuringResize(tableBar()!, check => dragFrom(corner, check));
     const grid = node.querySelector<HTMLElement>(".sql-table-grid")!;
     // When the grid replaces a focused cell, the browser can deliver click
     // to the nearest surviving ancestor instead of the original cell.
@@ -695,9 +1049,25 @@ it("moves an inactive table from a cell and keeps active table drags on the titl
       grid.dispatchEvent(new MouseEvent("click", options));
     });
     const bar = host.querySelector('[aria-label="Форматирование ячейки"]')!;
+    expect(tableBar()).toBeNull();
+    const edge = node.querySelector<HTMLElement>(".board-resize-line.right")!;
+    await expectToolbarDuringResize(bar, check => dragFrom(edge, check));
+    const divider = grid.querySelector<HTMLElement>(".ag-header-cell-resize")!;
+    await expectToolbarDuringResize(bar, async check => {
+      const pointer = (type: string, clientX: number) =>
+        new PointerEvent(type, { ...options, isPrimary: true, clientX });
+      await act(async () => {
+        divider.dispatchEvent(pointer("pointerdown", 100));
+        document.dispatchEvent(pointer("pointermove", 145));
+      });
+      check();
+      await act(async () => document.dispatchEvent(pointer("pointercancel", 145)));
+    });
+    expect(host.querySelector('.table-format-outline[data-selection="cell"]')).not.toBeNull();
     expect(bar.querySelector('[aria-label="Стиль текста"]')).not.toBeNull();
-    expect(bar.querySelector('[aria-label="Выравнивание текста по горизонтали"]')).not.toBeNull();
-    expect(bar.querySelector('[aria-label="Выравнивание текста по вертикали"]')).not.toBeNull();
+    const alignment = bar.querySelectorAll('button[aria-label^="Выравнивание текста"]');
+    expect(alignment).toHaveLength(1);
+    expect(alignment[0].getAttribute("aria-label")).toBe("Выравнивание текста");
     // Simulate keyup going to another tab. The next unmodified press must
     // not toggle the entire table off when the click reaches XYFlow.
     await act(async () => {
@@ -714,11 +1084,13 @@ it("moves an inactive table from a cell and keeps active table drags on the titl
     expect(node.querySelector(".board-table-drag-handle")).toBeNull();
     await act(async () => grid.focus());
     expect((await pressFocusedKey("Escape")).defaultPrevented).toBe(true);
-    expect(host.querySelector(".table-format-bar")).toBeNull();
+    expect(tableBar()).not.toBeNull();
+    expect(host.querySelector(".table-format-outline")).toBeNull();
     expect(node.querySelector(".board-artifact-selected")).not.toBeNull();
     expect(document.activeElement).toBe(grid);
     expect((await pressFocusedKey("Escape")).defaultPrevented).toBe(true);
     expect(node.querySelector(".board-artifact-selected")).toBeNull();
+    expect(host.querySelector(".table-format-bar")).toBeNull();
     expect(document.activeElement).toBe(host.querySelector(".board-workspace"));
     await pressCell();
     await dragFrom(column, () => {
@@ -759,6 +1131,73 @@ it("moves an inactive table from a cell and keeps active table drags on the titl
   }
 });
 
+it.each([".handle.bottom.right", ".line.right"])("hides the sticky note toolbar only during resize from %s", async (selector) => {
+  await open();
+  const note = host.querySelector<HTMLElement>(".board-artifact-note.board-artifact-selected")!;
+  const handle = note.querySelector<HTMLElement>(`.react-flow__resize-control${selector}`)!;
+  const bar = host.querySelector<HTMLElement>('[aria-label="Форматирование стикера"]')!;
+  await expectToolbarDuringResize(bar, check => dragFrom(handle, check));
+  expect(note.classList.contains("board-artifact-selected")).toBe(true);
+});
+
+it("scales auto note text during resize without reflowing or reselecting it", async () => {
+  const note = board.document.nodes[0];
+  note.width = note.height = 225;
+  note.data.text = "Привет, как дела почему";
+  await open();
+  const text = host.querySelector<HTMLElement>(".board-artifact-selected .board-sticky-editor")!;
+  const resize = async (side: number, resizing: boolean) => {
+    await act(async () => probe.flow.onNodesChange!([{
+      type: "dimensions", id: note.id, resizing, setAttributes: true,
+      dimensions: { width: side, height: side },
+    }]));
+  };
+  await resize(90, true);
+  expect(text.style.transform).toBe("scale(0.4)");
+  expect(text.style.width).toBe("225px");
+  await resize(450, false);
+  expect(text.style.transform).toBe("scale(2)");
+  expect(text.style.height).toBe("225px");
+  expect(probe.flow.nodes![0].data).toEqual(note.data);
+  expect(probe.renders.get("stationary") ?? 0).toBe(0);
+});
+
+it("keeps distant cards out of the viewport and snap guides but in the saved document and undo history", async () => {
+  board.document.nodes[1].position.x = 450;
+  const distant = Array.from({ length: 998 }, (_, i) => ({
+    ...board.document.nodes[0],
+    id: `distant-${i}`,
+    // Both axes have an offscreen anchor just three units from the drag.
+    position: i === 0
+      ? { x: 126, y: 4000 }
+      : { x: 4000 + 500 * (i % 40), y: 90 + 400 * Math.floor(i / 40) },
+  }));
+  board.document.nodes.push(...distant);
+  const original = structuredClone(board.document.nodes);
+  await open();
+  const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+  const mounted = () => [...canvas.querySelectorAll<HTMLElement>(".react-flow__node")].map(node => node.dataset.id);
+  expect(mounted()).toEqual(["moving", "stationary"]);
+  // The visible neighbor at x=450 still attracts the moving card's right edge.
+  await move(87);
+  expect(canvas.querySelectorAll(".board-alignment-guides line")).toHaveLength(1);
+  expect(probe.flow.nodes!.find(node => node.id === "moving")!.position).toEqual({ x: 90, y: 87 });
+  await move(123);
+  expect(canvas.querySelector(".board-alignment-guides")).toBeNull();
+  expect(mounted()).toEqual(["moving", "stationary"]);
+  await move(123, false);
+  await act(async () => project.prepare());
+  const moved = [{ ...original[0], position: { x: 123, y: 87 } }, ...original.slice(1)];
+  expect(board.document.nodes).toEqual(moved);
+  await act(async () => pressCanvasHistory(canvas));
+  await act(async () => project.prepare());
+  expect(board.document.nodes).toEqual(original);
+  await act(async () => pressCanvasHistory(canvas, true));
+  await act(async () => project.prepare());
+  expect(board.document.nodes).toEqual(moved);
+  expect(mounted()).toEqual(["moving", "stationary"]);
+});
+
 it("keeps unchanged card contents out of position-only drag updates", async () => {
   await open();
   const notify = vi.spyOn(project, "contextChanged");
@@ -785,13 +1224,14 @@ it("keeps card actions current and displays undo changes after a drag", async ()
   await open();
   await move(123);
   await move(123, false);
-  await act(async () =>
-    host
-      .querySelector<HTMLButtonElement>(
-        'article[aria-label="stationary"] button[aria-label="Удалить блок"]',
-      )!
-      .click(),
-  );
+  const card = host.querySelector<HTMLElement>('article[aria-label="stationary"]')!;
+  await act(async () => card.dispatchEvent(
+    new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true }),
+  ));
+  const remove = document.querySelector<HTMLElement>('[role="menuitem"].board-menu-danger')!;
+  expect(remove.textContent).toBe("Удалить блок");
+  expect(remove.querySelector("svg")).toBeNull();
+  await act(async () => remove.click());
   expect(host.querySelector('article[aria-label="stationary"]')).toBeNull();
   expect(
     probe.flow.nodes!.map((n) => ({ id: n.id, position: n.position })),
@@ -863,7 +1303,7 @@ it("shows board work on the tab and blocks editing all cards until release witho
   );
   expect(host.querySelector('[role="tab"] [role="status"]')).toBeNull();
   const released = host.querySelector<HTMLElement>('article[aria-label="stationary"] .board-note-text')!;
-  await click(released, "click");
+  await click(released, "dblclick");
   expect(released.querySelector("[contenteditable=true]")).not.toBeNull();
 });
 
@@ -1010,12 +1450,13 @@ it("selects an explicitly focused connector by keyboard while a card is selected
   expect(project.context().boardNodes).toEqual([]);
 });
 
-async function pressFocusedKey(key: string) {
+async function pressFocusedKey(key: string, options: KeyboardEventInit = {}) {
   const target = document.activeElement!;
   const event = new KeyboardEvent("keydown", {
     key,
     bubbles: true,
     cancelable: true,
+    ...options,
   });
   await act(async () => target.dispatchEvent(event));
   await act(async () =>
@@ -1023,6 +1464,73 @@ async function pressFocusedKey(key: string) {
   );
   return event;
 }
+
+it.each(["line", "toolbar", "endpoint", "bend", "label editor"])(
+  "deletes only the selected arrow on Backspace after using its %s", async (focus) => {
+    const arrow = {
+      id: "connector", label: "Связь",
+      sourcePoint: { x: 100, y: 500 }, targetPoint: { x: 600, y: 500 },
+      bend: { x: 0, y: 60 },
+    };
+    const other = { id: "other", sourcePoint: { x: 0, y: 410 }, targetPoint: { x: 500, y: 410 } };
+    board.document.edges = [arrow, other];
+    const original = board.document.nodes;
+    await open();
+    const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+    const path = canvas.querySelector('[data-testid="rf__edge-connector"] .react-flow__edge-interaction')!;
+    await act(async () => path.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    const toolbar = canvas.querySelector<HTMLElement>('[aria-label="Оформление стрелки"]')!;
+    expect(toolbar).not.toBeNull();
+    expect(toolbar.querySelector('[aria-label="Удалить стрелку"]')).toBeNull();
+    if (focus === "label editor") {
+      await act(async () => toolbar.querySelector<HTMLButtonElement>('[aria-label="Изменить подпись стрелки"]')!.click());
+      expect(document.activeElement?.matches(".board-edge-input")).toBe(true);
+      expect((await pressFocusedKey("Backspace")).defaultPrevented).toBe(false);
+      expect(canvas.querySelectorAll(".react-flow__edge-path")).toHaveLength(2);
+      await pressFocusedKey("Escape");
+      expect(toolbar.contains(document.activeElement)).toBe(true);
+    } else if (focus !== "line") {
+      const selector = focus === "toolbar" ? '.board-edge-toolbar [aria-label="Тип линии"]'
+        : focus === "endpoint" ? ".board-edge-endpoint" : ".board-edge-bend";
+      await act(async () => canvas.querySelector<HTMLButtonElement>(selector)!.focus());
+    }
+    expect((await pressFocusedKey("Backspace", { metaKey: true })).defaultPrevented).toBe(false);
+    expect((await pressFocusedKey("Backspace")).defaultPrevented).toBe(true);
+    await act(async () => project.prepare());
+    expect(board.document.nodes).toEqual(original);
+    expect(board.document.edges).toEqual([other]);
+    expect(document.activeElement).toBe(canvas);
+    await act(async () => { pressCanvasHistory(canvas); });
+    await act(async () => project.prepare());
+    expect(board.document.edges).toEqual([arrow, other]);
+  },
+);
+
+it("places the caret inside the styled word at the double-click coordinates", async () => {
+  board.document.nodes.push({
+    id: "text", type: "artifact", position: { x: 200, y: 400 },
+    width: 320, height: 100,
+    data: { kind: "text", title: "", text: "Наш план", textRuns: [{ start: 4, end: 8, bold: true }] },
+  });
+  await open(false);
+  const block = host.querySelector<HTMLElement>(".board-artifact-text")!;
+  const hit = vi.fn(() => ({ offsetNode: block.querySelector(".board-text-editor span")!.firstChild, offset: 2 }));
+  const original = Object.getOwnPropertyDescriptor(document, "caretPositionFromPoint");
+  Object.defineProperty(document, "caretPositionFromPoint", { configurable: true, value: hit });
+  try {
+    await act(async () => block.querySelector(".board-text-value span")!.dispatchEvent(
+      new MouseEvent("dblclick", { bubbles: true, detail: 2, clientX: 284, clientY: 418 }),
+    ));
+  } finally {
+    if (original) Object.defineProperty(document, "caretPositionFromPoint", original);
+    else Reflect.deleteProperty(document, "caretPositionFromPoint");
+  }
+  expect(hit).toHaveBeenCalledWith(284, 418);
+  const selection = document.getSelection()!;
+  expect(selection.isCollapsed).toBe(true);
+  expect(selection.focusNode?.textContent).toBe("план");
+  expect(selection.focusOffset).toBe(2);
+});
 
 it("edits a clicked shape with Enter, keeps newlines local and returns focus on Escape", async () => {
   vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
@@ -1051,10 +1559,39 @@ it("edits a clicked shape with Enter, keeps newlines local and returns focus on 
   expect(document.activeElement).toBe(editor());
 });
 
+it("focuses the label of a drawn shape after the palette closes and the trailing click fires", async () => {
+  vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
+  await open(false);
+  const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Выбрать фигуру"]')!;
+  await act(async () => trigger.focus());
+  await pressFocusedKey("Enter");
+  const item = document.querySelector<HTMLElement>('[role="menuitem"][data-tool="rectangle"]')!;
+  const canvas = host.querySelector<HTMLElement>(".board-canvas")!;
+  const options = { bubbles: true, cancelable: true, detail: 1 };
+  await act(async () => item.dispatchEvent(new MouseEvent("click", options)));
+  for (const [type, clientX, clientY] of [
+    ["pointerdown", 250, 300], ["pointermove", 450, 450], ["pointerup", 450, 450],
+  ] as const) {
+    await act(async () => canvas.dispatchEvent(new PointerEvent(type, {
+      ...options, clientX, clientY, pointerId: 1, isPrimary: true,
+    })));
+  }
+  await act(async () => canvas.dispatchEvent(new MouseEvent("click", options)));
+  await act(() => vi.advanceTimersByTimeAsync(50));
+  const editor = canvas.querySelector<HTMLElement>(".board-artifact-selected .board-shape-editor[contenteditable=true]");
+  expect(editor?.textContent).toBe("");
+  expect(document.activeElement).toBe(editor);
+  expect(canvas.querySelector('[aria-label="Форматирование фигуры"]')).not.toBeNull();
+  await pressFocusedKey("Escape");
+  expect(canvas.querySelector(".board-shape-editor[contenteditable=true]")).toBeNull();
+  await pressFocusedKey("z", { ctrlKey: true });
+  expect(canvas.querySelector(".board-shape-content")).toBeNull();
+});
+
 it("focuses a newly inserted shape for Enter when the shape menu closes", async () => {
   vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
   await open(false);
-  const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Добавить фигуру"]')!;
+  const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Выбрать фигуру"]')!;
   await act(async () => trigger.focus());
   await pressFocusedKey("Enter");
   const item = document.querySelector<HTMLElement>('[role="menuitem"][data-tool="rectangle"]')!;
@@ -1063,6 +1600,52 @@ it("focuses a newly inserted shape for Enter when the shape menu closes", async 
   expect(host.querySelector(".board-artifact-selected .board-shape-content")).not.toBeNull();
   await pressFocusedKey("Enter");
   expect(document.activeElement?.matches(".board-shape-editor")).toBe(true);
+});
+
+it("keeps Backspace local to the sticky note editor and ignores modified keys on the board", async () => {
+  await open();
+  const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+  await act(async () => canvas.focus());
+  await pressFocusedKey("Enter");
+  expect(document.activeElement?.matches("[contenteditable=true]")).toBe(true);
+  expect((await pressFocusedKey("Backspace")).defaultPrevented).toBe(false);
+  await pressFocusedKey("Escape");
+  expect(document.activeElement).toBe(canvas);
+  for (const options of [
+    { isComposing: true },
+    { metaKey: true },
+    { ctrlKey: true },
+    { altKey: true },
+    { shiftKey: true },
+  ]) {
+    expect((await pressFocusedKey("Backspace", options)).defaultPrevented).toBe(false);
+  }
+  expect(probe.flow.nodes!.map((node) => node.id)).toEqual(["moving", "stationary"]);
+  expect((await pressFocusedKey("Backspace")).defaultPrevented).toBe(true);
+  expect(probe.flow.nodes!.map((node) => node.id)).toEqual(["stationary"]);
+});
+
+it("deletes selected notes and their connector on a quick Backspace and restores all in one undo", async () => {
+  board.document.edges = [{ id: "attached", source: "moving", target: "stationary" }];
+  const before = board.document;
+  await open();
+  const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+  await act(async () => {
+    canvas.focus();
+    probe.flow.onNodesChange!([{ type: "select", id: "stationary", selected: true }]);
+  });
+  const key = { key: "Backspace", code: "Backspace", bubbles: true, cancelable: true };
+  await act(async () => {
+    canvas.dispatchEvent(new KeyboardEvent("keydown", key));
+    canvas.dispatchEvent(new KeyboardEvent("keyup", key));
+  });
+  await act(async () => project.prepare());
+  expect(board.document.nodes).toEqual([]);
+  expect(board.document.edges).toEqual([]);
+  await act(async () => { pressCanvasHistory(canvas); });
+  await act(async () => project.prepare());
+  expect(board.document.nodes).toEqual(before.nodes);
+  expect(board.document.edges).toEqual(before.edges);
 });
 
 it.each(["Backspace", "Delete"])(

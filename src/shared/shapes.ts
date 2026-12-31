@@ -2,14 +2,25 @@ import { textStyleSchema } from "./text-style.js";
 import { roleColorSchema } from "./color-roles.js";
 import { z } from "zod";
 
-export const SHAPE_OPTIONS = [
-  { type: "rectangle", label: "Прямоугольник" },
+export const TEXT_SHAPE_OPTIONS = [
   { type: "rounded-rectangle", label: "Скруглённый прямоугольник" },
   { type: "ellipse", label: "Эллипс" },
-  { type: "triangle", label: "Треугольник" },
+  { type: "pill", label: "Капсула" },
   { type: "diamond", label: "Ромб" },
   { type: "hexagon", label: "Шестиугольник" },
+  { type: "parallelogram", label: "Параллелограмм" },
+  { type: "cylinder", label: "Цилиндр" },
+  { type: "horizontal-cylinder", label: "Горизонтальный цилиндр" },
+  { type: "document", label: "Документ" },
+  { type: "cloud", label: "Облако" },
+  { type: "person", label: "Человек" },
+  { type: "rectangle", label: "Прямоугольник" },
+  { type: "triangle", label: "Треугольник" },
   { type: "arrow", label: "Стрелка" },
+] as const;
+
+export const SHAPE_OPTIONS = [
+  ...TEXT_SHAPE_OPTIONS,
   { type: "line", label: "Линия" },
 ] as const;
 
@@ -85,6 +96,7 @@ export const shapeSpecSchema = z
     textColor: roleColorSchema.optional(),
     fontSize: z.number().finite().min(8).max(144).optional(),
     fontFamily: textStyleSchema.shape.fontFamily,
+    lineHeight: textStyleSchema.shape.lineHeight,
     bold: z.boolean().optional(),
     italic: z.boolean().optional(),
     underline: z.boolean().optional(),
@@ -95,7 +107,9 @@ export const shapeSpecSchema = z
 
 export type ShapeSpec = z.infer<typeof shapeSpecSchema>;
 
-export function resolveShape(spec?: ShapeSpec, canvasInk?: string): Required<ShapeSpec> {
+export type ResolvedShape = Required<Omit<ShapeSpec, "lineHeight">> & Pick<ShapeSpec, "lineHeight">;
+
+export function resolveShape(spec?: ShapeSpec, canvasInk?: string): ResolvedShape {
   const type = spec?.type ?? "rectangle";
   const ink = type === "line" || spec?.fill === "transparent" ? canvasInk : undefined;
   return {
@@ -109,9 +123,10 @@ export function resolveShape(spec?: ShapeSpec, canvasInk?: string): Required<Sha
     lineStart: spec?.lineStart ?? "none",
     lineEnd: spec?.lineEnd ?? "none",
     opacity: spec?.opacity ?? 1,
-    cornerRadius: spec?.cornerRadius ?? (type === "rounded-rectangle" ? 16 : 0),
+    cornerRadius: type === "pill" ? 50 : spec?.cornerRadius ?? (type === "rounded-rectangle" ? 16 : 0),
     textColor: spec?.textColor ?? ink ?? "#172033",
     fontSize: spec?.fontSize ?? 24,
+    ...(spec?.lineHeight && { lineHeight: spec.lineHeight }),
     fontFamily: spec?.fontFamily ?? "sans",
     bold: spec?.bold ?? false,
     italic: spec?.italic ?? false,

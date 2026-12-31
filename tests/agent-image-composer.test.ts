@@ -23,7 +23,7 @@ beforeEach(async () => {
     title: "Images",
     profileId: "profile",
     provider: "codex",
-    autoApprove: false,
+    permissionMode: "manual",
   };
   vi.mocked(api).mockImplementation(async (path, options) => {
     if (path.endsWith("/sql-activity"))
@@ -203,19 +203,37 @@ it("does not accept attachments during a new-chat send", async () => {
   await act(async () => release());
 });
 
-it("creates chats with the chosen approval policy and can disable it for the existing chat", async () => {
-  const toggle = () =>
-    host.querySelector<HTMLButtonElement>(
-      '[role="switch"][aria-label="Автоматически разрешать действия"]',
-    )!;
-  expect(toggle()).not.toBeNull();
-  expect(toggle().getAttribute("aria-checked")).toBe("false");
-  await act(async () => toggle().click());
-  expect(toggle().getAttribute("aria-checked")).toBe("true");
+async function openPermissions() {
+  const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Разрешения чата"]')!;
+  await act(async () => {
+    trigger.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "ArrowDown", bubbles: true, cancelable: true,
+    }));
+  });
+  return host.querySelector<HTMLElement>(".agent-permission-menu")!;
+}
+
+it.each([
+  ["Авто", "auto"],
+  ["Полный доступ", "full"],
+])("uses a single permission mode for the chat and its helpers (%s)", async (label, mode) => {
+  const menu = await openPermissions();
+  const choices = [...menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+  expect(choices.map(item => item.querySelector("span")?.firstChild?.textContent))
+    .toEqual(["Спрашивать", "Авто", "Полный доступ"]);
+  expect(menu.querySelector('[role="menuitemcheckbox"]')).toBeNull();
+  expect(menu.textContent).not.toMatch(/Docker|Bash|Терминал помощников/);
+  expect(choices[0].getAttribute("aria-checked")).toBe("true");
+  expect(choices[2].textContent).toContain("без подтверждений и изоляции");
+  await act(async () => choices.find(item => item.textContent?.startsWith(label))!.click());
   await attach();
   await send();
-  expect(created.autoApprove).toBe(true);
-  await act(async () => toggle().click());
-  expect(chat.autoApprove).toBe(false);
-  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(created).toEqual({ profileId: "profile", permissionMode: mode });
+  const reopened = await openPermissions();
+  expect(reopened.querySelector('[aria-checked="true"]')?.textContent).toContain(label);
+  const manual = reopened.querySelector<HTMLElement>('[role="menuitemradio"]')!;
+  await act(async () => manual.click());
+  const patch = vi.mocked(api).mock.calls.find(([, options]) => options?.method === "PATCH");
+  expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ permissionMode: "manual" });
+  expect(chat.permissionMode).toBe("manual");
 });

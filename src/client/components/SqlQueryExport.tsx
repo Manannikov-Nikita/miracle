@@ -82,7 +82,7 @@ export default function SqlQueryExport({
     >
       <div className="sql-query-export-heading">
         <h3 id={id}>Сохранить результат в Parquet</h3>
-        <IconButton label="Закрыть экспорт" disabled={busy} onClick={onClose}>
+        <IconButton label="Закрыть экспорт" data-shortcut="Escape" disabled={busy} onClick={onClose}>
           <X size={15} />
         </IconButton>
       </div>

@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .local/
+.miracle/
 desktop/target/
 desktop/runtime/
 desktop/gen/

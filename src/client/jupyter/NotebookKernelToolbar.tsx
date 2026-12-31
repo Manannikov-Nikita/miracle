@@ -80,7 +80,7 @@ export function NotebookKernelToolbar({
           aria-description={label}
           aria-haspopup="dialog"
           aria-expanded={choosing}
-          title={label}
+          data-tooltip={`Выбрать ядро Python · ${label}`}
           onClick={() => {
             setSelection(kernelName);
             chooseLocalHints(workspace.localHints ?? false);
@@ -93,7 +93,7 @@ export function NotebookKernelToolbar({
         </button>
         <IconButton
           label="Выполнить выбранную ячейку"
-          title="Выполнить выбранную ячейку (Ctrl+Enter)"
+          data-shortcut="Ctrl+Enter"
           className="jupyter-run-cell"
           disabled={!canRunSelected}
           onMouseDown={(event) => event.preventDefault()}
@@ -117,6 +117,7 @@ export function NotebookKernelToolbar({
         </IconButton>
         <IconButton
           label={stopLabel}
+          data-shortcut={executing ? "I I" : undefined}
           disabled={executing ? interrupting : !!busy || !hasKernel}
           onClick={() => {
             if (executing) void workspace.interrupt();
@@ -136,6 +137,7 @@ export function NotebookKernelToolbar({
         </IconButton>
         <IconButton
           label="Перезапустить ядро"
+          data-shortcut="0 0"
           disabled={!hasKernel || (!!busy && !executing)}
           onClick={() => confirmKernelRestart(workspace)}
         >
@@ -153,16 +155,17 @@ export function NotebookKernelToolbar({
           )}
           <IconButton
             label="Сохранить ноутбук"
-            title={workspace.saveStatus === "error" && workspace.canSave
-              ? "Повторить сохранение в Jupyter (⌘S / Ctrl+S)"
-              : "Сохранить в Jupyter (⌘S / Ctrl+S)"}
+            data-shortcut="Mod+S"
+            data-tooltip={workspace.saveStatus === "error" && workspace.canSave
+              ? "Повторить сохранение в Jupyter"
+              : "Сохранить в Jupyter"}
             disabled={!workspace.canSave || !workspace.dirty}
             onClick={() => void workspace.save()}
           >
             {workspace.saveStatus === "saving" ? <Spinner /> : <FloppyDisk size={16} />}
           </IconButton>
           <NotebookSaveStatus workspace={workspace} />
-          <IconButton label="Сочетания клавиш ноутбука" onClick={onHelp}>
+          <IconButton label="Сочетания клавиш ноутбука" data-shortcut="H" onClick={onHelp}>
             <Keyboard size={16} />
           </IconButton>
         </div>

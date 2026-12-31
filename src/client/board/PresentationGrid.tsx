@@ -34,13 +34,14 @@ export function PresentationGridSettings({
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>
         <button
-          className="board-header-icon presentation-grid-settings"
+          className="board-tools-icon presentation-grid-settings"
           type="button"
           disabled={disabled}
           aria-label="Сетка слайда"
-          title={`Сетка слайда · ${grid?.visible ? "Скрыть" : "Показать"} (G / П)${
+          title={`Сетка слайда · ${grid?.visible ? "Скрыть" : "Показать"}${
             grid?.snap === false ? " · Привязка выключена" : ""
           }`}
+          data-shortcut="G / П"
           aria-keyshortcuts="G"
           data-visible={grid?.visible || undefined}
         >

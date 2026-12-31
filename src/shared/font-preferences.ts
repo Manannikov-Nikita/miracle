@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { roleColorSchema } from "./color-roles.js";
 import {
   localFontSchema,
   textFontSchema,
@@ -27,6 +28,7 @@ const textStylePresetSchema = z.strictObject({
   name: z.string().trim().min(1).max(32).regex(/^[^\r\n\t]+$/),
   fontSize: z.number().min(8).max(144),
   fontFamily: textFontSchema.optional(),
+  textColor: roleColorSchema.optional(),
 });
 export type TextStylePreset = z.output<typeof textStylePresetSchema>;
 export const defaultTextStyles: TextStylePreset[] = [

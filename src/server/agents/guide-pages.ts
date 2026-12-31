@@ -1,5 +1,14 @@
+import { readFileSync } from "node:fs";
+import { findPackageJSON } from "node:module";
 import { z } from "zod";
 import { problem } from "../project-store.js";
+
+// Resolve the installed application, even when the working directory is a user's project.
+const manifest = findPackageJSON(import.meta.url);
+if (!manifest) throw new Error("Cannot locate the Miracle package manifest.");
+export const miracleVersion = z.string().min(1).parse(
+  JSON.parse(readFileSync(manifest, "utf8")).version,
+);
 
 const pageSize = 1024;
 const sectionUsage = "For one section omit offset and limit. Large sections and section 'all' return paged JSON.";
@@ -24,7 +33,7 @@ export function createGuideReader(guide: Record<string, unknown>) {
     read(input: unknown) {
       const { section, offset, limit } = pageArgs.parse(input);
       if (!section)
-        return { sections, usage: sectionUsage + " " + pageUsage };
+        return { miracleVersion, sections, usage: sectionUsage + " " + pageUsage };
       if (section !== "all" && !Object.hasOwn(guide, section))
         throw problem(400, "Unknown guide section. Omit section to see the list.");
       const value = section === "all" ? guide : { [section]: guide[section] };
