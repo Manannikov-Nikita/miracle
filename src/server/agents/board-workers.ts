@@ -12,7 +12,10 @@ import type { BoardWorkerScope } from "./entity-work.js";
 import type { ActiveAgent } from "./manager.js";
 
 const entityIds = z.array(z.string().min(1).max(200)).max(100).default([]);
+const choice = z.string().trim().min(1).max(512).regex(/^[^\s\x00-\x1f\x7f]+$/u).optional();
+const workerOptions = { model: choice, reasoningEffort: choice };
 export const notebookTaskInput = z.strictObject({
+  ...workerOptions,
   mutationId: z.uuid(),
   name: z.string().trim().min(1).max(80),
   task: z.string().trim().min(1).max(4000),
@@ -21,8 +24,9 @@ export const notebookTaskInput = z.strictObject({
   cellIds: z.array(z.string().min(1).max(200)).min(1).max(100),
   proposalOnly: z.boolean().optional(),
 });
-const assignment = z
+export const boardTaskInput = z
   .object({
+    ...workerOptions,
     id: z.uuid(),
     mutationId: z.uuid(),
     name: z.string().trim().min(1).max(80),
@@ -37,6 +41,7 @@ const assignment = z
     "Укажите область работы",
   );
 export const reviewInput = z.strictObject({
+  ...workerOptions,
   mutationId: z.uuid(),
   name: z.string().trim().min(1).max(80),
   task: z.string().trim().min(1).max(4000),
@@ -95,6 +100,7 @@ interface Task {
   keys: string[];
   status: Status;
   summary?: string;
+  collected?: boolean;
   completion: Promise<void>;
   resolve: () => void;
   calls: Set<Promise<unknown>>;
@@ -146,20 +152,20 @@ export class BoardWorkers {
     if (type === "agent.work") this.pump();
   };
 
-  private result(task: Task, summaryLimitForList = summaryLimit) {
+  private collectOutcome(task: Task, limit = summaryLimit) {
+    // A status list may contain only a preview. Still deliver the full outcome
+    // on resume unless the parent has already received it through a tool.
+    if (!pending(task) && (task.summary?.length ?? 0) <= limit)
+      task.collected = true;
     return {
-      ...workerIdentity(task.scope),
+      id: task.scope.id,
+      name: task.scope.name,
       ...(task.scope.review
         ? { review: task.scope.review.kind }
         : task.scope.notebook ? { notebook: true } : { boardId: task.scope.boardId }),
       status: task.status,
       ...(task.scope.proposalOnly
-        ? {
-            proposalOnly: true,
-            next: task.scope.notebook
-              ? "Review proposals, read the current cells and apply approved edits yourself with jupyter_edit_cell."
-              : "After all proposals finish, review them, claim the requested IDs, read fresh content and save approved changes yourself in one board_patch. Verify the saved items.",
-          }
+        ? { proposalOnly: true }
         : !task.scope.review && {
             confirmedEdits: task.active.confirmedEdits ?? 0,
           }),
@@ -167,10 +173,22 @@ export class BoardWorkers {
         ? {
             summary:
               task.status === "completed"
-                ? summaryTail(task.summary, summaryLimitForList)
-                : task.summary.slice(0, summaryLimitForList),
+                ? summaryTail(task.summary, limit)
+                : task.summary.slice(0, limit),
           }
         : {}),
+    };
+  }
+
+  private collectResult(task: Task, limit = summaryLimit) {
+    return {
+      ...this.collectOutcome(task, limit),
+      color: task.scope.color,
+      ...(task.scope.proposalOnly && {
+        next: task.scope.notebook
+          ? "Review proposals, read the current cells and apply approved edits yourself with jupyter_edit_cell."
+          : "After all proposals finish, review them, claim the requested IDs, read fresh content and save approved changes yourself in one board_patch. Verify the saved items.",
+      }),
     };
   }
 
@@ -187,7 +205,15 @@ export class BoardWorkers {
         worker,
         subagent: {
           id: worker.id,
+          ...((status === "queued" || status === "running" || status === "waiting") && {
+            stopId: worker.id,
+          }),
           name: worker.name,
+          ...(task.active.modelSettings?.model && { model: task.active.modelSettings.model }),
+          ...(task.active.modelSettings?.reasoningEffort && { effort: task.active.modelSettings.reasoningEffort }),
+          ...(status === "queued" && {
+            task: this.root.token ? task.instruction.replaceAll(this.root.token, "[redacted]") : task.instruction,
+          }),
           status:
             status === "queued"
               ? "pending"
@@ -202,7 +228,7 @@ export class BoardWorkers {
   }
 
   start(input: unknown) {
-    return this.enqueue(assignment.parse(input));
+    return this.enqueue(boardTaskInput.parse(input));
   }
 
   notebook(input: unknown) {
@@ -218,7 +244,7 @@ export class BoardWorkers {
   }
 
   private enqueue(
-    parsed: z.infer<typeof assignment> | z.infer<typeof reviewInput> | z.infer<typeof notebookTaskInput>,
+    parsed: z.infer<typeof boardTaskInput> | z.infer<typeof reviewInput> | z.infer<typeof notebookTaskInput>,
   ) {
     if (this.root.economical) throw problem(409, "В экономном режиме помощники отключены.");
     const review = "target" in parsed ? parsed.target : undefined;
@@ -248,7 +274,7 @@ export class BoardWorkers {
           "Идентификатор делегирования уже использован",
           "MUTATION_CONFLICT",
         );
-      return this.result(previous);
+      return this.collectResult(previous);
     }
     if (this.tasks.size >= maxTasks)
       throw problem(
@@ -301,6 +327,11 @@ export class BoardWorkers {
     const parent = this.root;
     const active: ActiveAgent = {
       turn: parent.turn,
+      // Selecting a model starts at its own default effort. An effort alone
+      // keeps the parent's model. No options means the usual inheritance.
+      modelSettings: parsed.model || parsed.reasoningEffort
+        ? { model: parsed.model ?? parent.modelSettings?.model, reasoningEffort: parsed.reasoningEffort }
+        : parent.modelSettings,
       get colorContext() { return parent.colorContext; },
       rootMessageId: parent.rootMessageId,
       worker: scope,
@@ -333,7 +364,7 @@ export class BoardWorkers {
     }, workerTimeout);
     this.notify(task, "queued");
     this.pump();
-    return this.result(task);
+    return this.collectResult(task);
   }
 
   private task(id: string) {
@@ -368,18 +399,29 @@ export class BoardWorkers {
       if (waitMs && [...this.tasks.values()].some(pending))
         await this.wait(waitMs);
       return {
-        tasks: [...this.tasks.values()].map((task) => this.result(task, 320)),
+        tasks: [...this.tasks.values()].map((task) => this.collectResult(task, 320)),
       };
     }
     const task = this.task(taskId);
     if (waitMs && pending(task)) await this.wait(waitMs, task);
-    return this.result(task);
+    return this.collectResult(task);
   }
 
   async cancel(input: unknown) {
     const task = this.task(cancelInput.parse(input).taskId);
     await this.stopTask(task, "cancelled", "Задача отменена");
-    return this.result(task);
+    return this.collectResult(task);
+  }
+
+  async cancelFromChat(id: string) {
+    const task = this.task(id);
+    if (!pending(task) || task.active.ending)
+      throw problem(409, "Задача помощника уже завершена", "AGENT_WORKER_ENDED");
+    // The parent still needs the cancellation receipt when it resumes.
+    await this.stopTask(task, "cancelled", "Задача отменена пользователем");
+    if (task.status !== "cancelled")
+      throw problem(409, "Задача помощника уже завершена", "AGENT_WORKER_ENDED");
+    return { id, status: task.status };
   }
 
   activeAgents() {
@@ -544,6 +586,19 @@ export class BoardWorkers {
 
   hasPending() {
     return [...this.tasks.values()].some(pending);
+  }
+
+  async waitForResults() {
+    // The pool schedules tasks independently. A live Map iterator also sees
+    // assignments added while another task is finishing or draining its calls.
+    for (const task of this.tasks.values())
+      if (pending(task)) await task.completion;
+  }
+
+  uncollectedResults() {
+    return [...this.tasks.values()]
+      .filter((task) => !pending(task) && !task.collected)
+      .map((task) => this.collectOutcome(task));
   }
 
   async stopAll() {

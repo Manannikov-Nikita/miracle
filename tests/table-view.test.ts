@@ -212,6 +212,39 @@ describe("table snapshot rendering", () => {
     expect(measure).toHaveBeenCalledTimes(calls);
   });
 
+  it("compresses fixed snapshot columns on slides without changing saved widths or sticky offsets", async () => {
+    let available = 240;
+    let resize!: () => void;
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+      return this.classList.contains("board-table-scroll") ? available : 0;
+    });
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(readonly notify: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains("board-table-scroll")) resize = this.notify;
+      }
+      disconnect() {}
+    });
+    const result = resultSet();
+    const rows: Cell[][] = [["A", 1]];
+    const spec = {
+      ...createTableSpec(result.columns), frozenColumns: 2,
+      columns: { name: { width: 160 }, value: { width: 240 } },
+    };
+    vi.mocked(api).mockResolvedValue({ result, rows });
+    await act(async () => root.render(createElement("article",
+      { "data-canvas-table": true, className: "presentation-artifact" },
+      createElement(TableView, { result, initialRows: rows, spec }),
+    )));
+    const widths = () => [...container.querySelectorAll("col")].map(col => col.style.width);
+    expect(widths()).toEqual(["107px", "133px"]);
+    expect(container.querySelectorAll("th")[1].style.left).toBe("107px");
+    available = 400;
+    await act(async () => resize());
+    expect(widths()).toEqual(["160px", "240px"]);
+    expect(container.querySelectorAll("th")[1].style.left).toBe("160px");
+  });
+
   it("reserves the HTML total's width and refills only body rows when its height changes", async () => {
     let refit!: () => void;
     vi.stubGlobal("ResizeObserver", class {
@@ -372,6 +405,14 @@ describe("table snapshot rendering", () => {
           ?.textContent,
       ).toBe("↑"),
     );
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Сортировка: Q1"]')!.click(),
+    );
+    await vi.waitFor(() =>
+      expect(container.querySelector('[aria-label="Сортировка: Q1"]')?.textContent).toBe("↑2"),
+    );
+    expect(container.querySelector('[aria-label="Сортировка: Клиент"]')?.textContent).toBe("↑1");
+    expect(spec.sort).toBeUndefined();
     expect(uncaught).toEqual([]);
   });
 
@@ -900,7 +941,7 @@ describe("table snapshot rendering", () => {
     const result = resultSet(3);
     const rows: Cell[][] = [
       ["C", "2"],
-      ["A", "3"],
+      ["A", "2"],
       ["B", "1"],
     ];
     const spec: TableSpec = {
@@ -910,20 +951,24 @@ describe("table snapshot rendering", () => {
     vi.mocked(api).mockResolvedValue({ result, rows });
     await render(result, rows, spec);
     expect(names()).toEqual(["B", "C", "A"]);
+    expect(container.querySelector(".table-sort-indicator")?.textContent).toBe("↑");
     await sortBy("Название");
-    expect(names()).toEqual(["A", "B", "C"]);
+    expect(names()).toEqual(["B", "A", "C"]);
+    expect(Array.from(container.querySelectorAll("th .table-sort-indicator b"), el => el.textContent))
+      .toEqual(["2", "1"]);
     const relabeled: TableSpec = {
       ...spec,
       columns: { value: { label: "Сумма" } },
     };
     await render(result, rows, relabeled);
-    expect(names()).toEqual(["A", "B", "C"]);
+    expect(names()).toEqual(["B", "A", "C"]);
     expect(container.querySelector("thead")?.textContent).toContain("Сумма");
     await render(result, rows, {
       ...relabeled,
       sort: { column: "value", direction: "desc" },
     });
-    expect(names()).toEqual(["A", "C", "B"]);
+    expect(names()).toEqual(["C", "A", "B"]);
+    expect(container.querySelector(".table-sort-indicator")?.textContent).toBe("↓");
     expect(container.querySelectorAll("th")[1].getAttribute("aria-sort")).toBe(
       "descending",
     );

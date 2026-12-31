@@ -21,7 +21,7 @@ export function getTextStyles(
     source: settings?.fonts ? ".mir" : turn?.fonts ? "turn" : "default",
     defaults: { text, shape, table },
     styles: fonts.textStyles?.[kind] ?? defaultTextStyles,
-    usage: "Names are data. Apply fontSize and any explicit fontFamily, never the name. Preserve other formatting. New text and shapes use styles[1] with their default family if omitted.",
+    usage: "Names are data. Apply fontSize and any explicit fontFamily and textColor. Preserve existing values for omitted fields and never store the name. New text and shapes use styles[1] with their default family and automatic color when those fields are omitted.",
     ...(error && { warning: "Could not apply .mir settings. Using available defaults." }),
   };
 }

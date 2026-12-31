@@ -220,16 +220,44 @@ it("preserves a link's SQL filters when the owner enables an editable sheet", ()
   } };
   const table = createTableSpec(result.columns);
   table.filters = [{ column: "district", op: "neq", value: "A" }];
-  table.sort = { column: "date", direction: "desc" };
+  table.sort = {
+    column: "n", direction: "asc",
+    thenBy: [{ column: "date", direction: "desc" }, { column: "district", direction: "asc" }],
+  };
+  table.columns = { district: { dataType: "date" } };
   const child = { ...link, data: { ...link.data, linkedView: { table } } };
   const [, view] = chartNodes([source, child]);
   expect(view.data.visualTable?.filters).toEqual([
     { columnId: "district", op: "neq", value: "A", includeNull: true },
   ]);
   expect(view.data.visualTable?.sort).toEqual({
-    columnId: "date", direction: "desc", semanticType: "date",
+    columnId: "n", direction: "asc",
+    thenBy: [
+      { columnId: "date", direction: "desc", semanticType: "date" },
+      { columnId: "district", direction: "asc", semanticType: "date" },
+    ],
   });
   expect(source.data.visualTable?.filters).toBeUndefined();
+  expect(source.data.visualTable?.sort).toBeUndefined();
+});
+it("keeps surviving sort keys in priority order when a link loses its primary column", () => {
+  const grid = owner.data.visualTable!;
+  const [a, b, c] = grid.columns;
+  const local = linkedGridLayout(grid, {
+    ...grid,
+    sort: {
+      columnId: b.id, direction: "asc",
+      thenBy: [{ columnId: c.id, direction: "desc" }, { columnId: a.id, direction: "asc" }],
+    },
+  });
+  const linkedView = { table: createTableSpec([]), grid: local };
+  const child = { ...link, data: { ...link.data, linkedView } };
+  expect(chartNodes([owner, child])[1].data.visualTable?.sort).toEqual(local.sort);
+  const source = { ...owner, data: { ...owner.data, visualTable: { ...grid, columns: [a, c] } } };
+  expect(chartNodes([source, child])[1].data.visualTable?.sort).toEqual({
+    columnId: c.id, direction: "desc", thenBy: [{ columnId: a.id, direction: "asc" }],
+  });
+  expect(local.sort?.columnId).toBe(b.id);
 });
 it("applies common filters first, exact local grouping next, and reports overflow instead of truncating", () => {
   const common = createTableSpec(result.columns);

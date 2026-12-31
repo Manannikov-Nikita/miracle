@@ -18,7 +18,7 @@ export class AgentLaunchError extends Error {
   }
 }
 
-async function executableFile(path: string) {
+export async function executableFile(path: string) {
   try {
     if (!(await stat(path)).isFile()) return false;
     await access(path, constants.X_OK);
@@ -26,6 +26,26 @@ async function executableFile(path: string) {
   } catch {
     return false;
   }
+}
+
+export function agentInstallDirectories() {
+  const home = homedir();
+  return [
+    ".local/share/npm/bin",
+    ".npm-global/bin",
+    ".npm/bin",
+    ".bun/bin",
+    ".volta/bin",
+    ".nvm/current/bin",
+    ".asdf/shims",
+    "Library/pnpm",
+    ".local/share/pnpm",
+    ".yarn/bin",
+    ".local/bin",
+    "bin",
+  ]
+    .map((dir) => join(home, dir))
+    .concat("/opt/homebrew/bin", "/usr/local/bin");
 }
 
 /** Only called after a trusted profile fails to spawn. Never try a second binary. */
@@ -58,23 +78,7 @@ export async function diagnoseMissingExecutable(
 
   const executablePaths: string[] = [];
   if (platform === "darwin" && bare && env.PATH === undefined) {
-    const home = homedir();
-    const dirs = [
-      ".local/share/npm/bin",
-      ".npm-global/bin",
-      ".npm/bin",
-      ".bun/bin",
-      ".volta/bin",
-      ".nvm/current/bin",
-      ".asdf/shims",
-      "Library/pnpm",
-      ".local/share/pnpm",
-      ".yarn/bin",
-      ".local/bin",
-      "bin",
-    ].map((dir) => join(home, dir));
-    dirs.push("/opt/homebrew/bin", "/usr/local/bin");
-    for (const dir of dirs) {
+    for (const dir of agentInstallDirectories()) {
       const file = join(dir, executable);
       if (isAbsolute(file) && (await executableFile(file)))
         executablePaths.push(file);

@@ -112,6 +112,34 @@ describe("tool pointer dragging", () => {
     expect(drag.dragging).toBe(true);
   }
 
+  it("tracks one drawing pointer, previews Shift changes and consumes just the release click", async () => {
+    const startDrawing = vi.fn(() => true);
+    options = { ...options, startDrawing };
+    await render();
+    await act(async () => drag.pick("rectangle"));
+    await pointer("pointerdown", { pointerId: 7 });
+    expect(startDrawing).toHaveBeenCalledWith("rectangle", { x: 10, y: 20 });
+    await pointer("pointermove", { pointerId: 7, x: 80, y: 120 });
+    await pointer("pointermove", { pointerId: 2, x: 600, y: 730 });
+    await pointer("pointercancel", { pointerId: 2 });
+    await pointer("pointerup", { pointerId: 2 });
+    expect(onDrop).not.toHaveBeenCalled();
+    for (const shiftKey of [true, false]) {
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent(shiftKey ? "keydown" : "keyup", { key: "Shift", shiftKey }));
+      });
+      expect(onMove).toHaveBeenLastCalledWith("rectangle", {
+        x: 80, y: 120, altKey: false, shiftKey,
+      }, true);
+    }
+    await pointer("pointerup", { pointerId: 7, x: 81, y: 121 });
+    expect(onDrop).toHaveBeenCalledExactlyOnceWith("rectangle", { x: 81, y: 121 });
+    expect(drag.picked).toBeNull();
+    expect((await click()).defaultPrevented).toBe(true);
+    expect((await click()).defaultPrevented).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("preserves an ordinary click when movement stays below six pixels", async () => {
     const down = await begin();
     const move = await pointer("pointermove", { x: 13, y: 24 });

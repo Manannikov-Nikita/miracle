@@ -22,6 +22,10 @@ export interface AgentQuestionRequest {
 }
 export interface AgentSubagent {
   id: string;
+  model?: string;
+  effort?: string;
+  /** Issued for a single execution. A child thread may be reused across tasks. */
+  stopId?: string;
   name?: string;
   task?: string;
   status:
@@ -35,6 +39,14 @@ export interface AgentSubagent {
     | "unknown";
   parentId?: string;
   message?: string;
+}
+
+export function codexSubagentModel(value: Record<string, unknown>) {
+  const field = (x: unknown) =>
+    typeof x === "string" && x.length <= 512 && x.trim() ? x.trim() : undefined;
+  const model = field(value.model);
+  const effort = field(value.reasoningEffort);
+  return { ...(model && { model }), ...(effort && { effort }) };
 }
 
 /** Codex 0.167+ emits lifecycle items; item completion is not child completion. */
@@ -67,5 +79,5 @@ export function codexActivitySubagent(
     typeof value.agentPath === "string"
       ? value.agentPath.split("/").filter(Boolean).at(-1)
       : undefined;
-  return { id: value.agentThreadId, status, ...(name ? { name } : {}) };
+  return { id: value.agentThreadId, status, ...(name ? { name } : {}), ...codexSubagentModel(value) };
 }

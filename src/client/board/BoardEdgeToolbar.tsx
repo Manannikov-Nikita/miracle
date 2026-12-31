@@ -4,7 +4,6 @@ import {
   ArrowCounterClockwise,
   Check,
   TextT,
-  Trash,
 } from "@phosphor-icons/react";
 import type { BoardEdgeAppearance } from "../../shared/types";
 import { useBoardColors } from "./useBoardColors";
@@ -113,7 +112,6 @@ export default function BoardEdgeToolbar({
   onResetBend,
   onChange,
   onEdit,
-  onDelete,
   onClose,
 }: {
   appearance?: BoardEdgeAppearance;
@@ -121,7 +119,6 @@ export default function BoardEdgeToolbar({
   onResetBend?: () => void;
   onChange: (patch: BoardEdgeAppearance) => void;
   onEdit: () => void;
-  onDelete: () => void;
   onClose: () => void;
 }) {
   const toolbar = useRef<HTMLDivElement>(null);
@@ -150,10 +147,15 @@ export default function BoardEdgeToolbar({
       role="toolbar"
       aria-label="Оформление стрелки"
       onPointerDown={(event) => event.stopPropagation()}
-      // Avoid reselecting a deleted edge through the parent XYFlow portal.
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        // A closed picker returns focus to its button. Let the workspace
+        // handle deletion there, but keep events inside open popovers local.
+        if (!event.currentTarget.contains(event.target as Node) ||
+            (event.key !== "Backspace" && event.key !== "Delete" && event.code !== "Backspace"))
+          event.stopPropagation();
+      }}
       onKeyDownCapture={(event) => {
         // Let popovers handle their own Escape before closing the toolbar.
         if (event.key === "Escape" && event.currentTarget.contains(event.target as Node)) {
@@ -294,16 +296,6 @@ export default function BoardEdgeToolbar({
             });
         }}
       />
-      <span className="board-edge-toolbar-separator" />
-      <button
-        type="button"
-        className="board-edge-delete"
-        aria-label="Удалить стрелку"
-        title="Удалить стрелку"
-        onClick={onDelete}
-      >
-        <Trash size={16} />
-      </button>
     </div>
   );
 }

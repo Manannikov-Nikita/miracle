@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { ArrowCounterClockwise } from "@phosphor-icons/react";
+import { resolveRoleColor } from "../../shared/color-roles";
+import { presentationColors } from "../../shared/surface-colors";
 import {
   defaultTextStyles,
   textStylePresetsSchema,
@@ -8,6 +10,8 @@ import {
   type TextStyleScope,
 } from "../../shared/font-preferences";
 import { fontLabel, fontStack } from "../board/text-fonts";
+import ColorPicker from "../colors/ColorPicker";
+import { useRoleColors } from "../colors/role-colors";
 import { withTextStyles } from "../font-preferences";
 import FontSelect from "./FontSelect";
 import { IconButton } from "./UI";
@@ -25,6 +29,8 @@ export default function TextStyleSettings({
 }) {
   const [scope, setScope] = useState<TextStyleScope>(searchScope ?? "board");
   const [draft, setDraft] = useState<Draft>();
+  const roles = useRoleColors();
+  const autoColor = scope === "presentation" ? presentationColors("#ffffff").text : roles.text;
   const help = useId();
   useEffect(() => {
     if (searchScope) setScope(searchScope);
@@ -110,9 +116,9 @@ export default function TextStyleSettings({
       </div>
       <div className="font-settings-group">
         <div className="font-style-row font-style-heading" aria-hidden="true">
-          <span>Название</span><span>Размер, px</span><span>Шрифт</span>
+          <span>Название</span><span>Размер, px</span><span>Шрифт</span><span>Цвет текста</span>
         </div>
-        {styles.map(({ name, fontSize, fontFamily }, index) => (
+        {styles.map(({ name, fontSize, fontFamily, textColor }, index) => (
           <div className="font-style-row" key={index}>
             {locked ? (
               <>
@@ -134,11 +140,25 @@ export default function TextStyleSettings({
                 />
               </>
             )}
+            <ColorPicker
+              className="font-style-color"
+              label={`Цвет текста стиля «${name}»`}
+              compactLabel={textColor ? resolveRoleColor(textColor, roles).toUpperCase() : "Авто"}
+              value={textColor ?? autoColor}
+              disabled={locked}
+              defaultOption={{
+                label: "Авто",
+                color: autoColor,
+                selected: !textColor,
+                onSelect: () => commit(update(index, { textColor: undefined })),
+              }}
+              onChange={textColor => commit(update(index, { textColor }))}
+            />
           </div>
         ))}
       </div>
       <p className="color-settings-note" id={help} role="status" data-error={!!issue || undefined}>
-        {issue ? error : `Для новых надписей используется «${styles[1].name}». «Авто» сохраняет текущий шрифт при смене стиля.`}
+        {issue ? error : `Для новых надписей используется «${styles[1].name}». «Авто» сохраняет текущий шрифт или цвет при смене стиля.`}
       </p>
     </section>
   );

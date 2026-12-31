@@ -119,8 +119,7 @@
 
 .presentation-thumbnail-frame {
   position: absolute;
-  /* Match the slide button's 5px padding and 1px border. */
-  inset: 6px 6px auto;
+  inset: var(--slide-inset, 4px) var(--slide-inset, 4px) auto;
   overflow: hidden;
   border-radius: 2px;
   pointer-events: none;
@@ -175,34 +174,14 @@
   border: 1px solid var(--board-border);
   border-radius: 4px;
 }
-.presentation-slide-thumbnail > span:last-child {
-  overflow-wrap: anywhere;
-}
-.presentation-slide-thumbnail > span > svg {
-  vertical-align: middle;
-}
 
 .board-workspace
-  .presentation-slide-tools
-  button.board-header-icon:not(.select-trigger) {
-  box-sizing: border-box;
-  flex-shrink: 1;
-  min-width: 0;
-  padding: 0;
-}
-.board-workspace
-  .board-tools-dock
+  .board-tools
   button.board-tools-icon:not(.select-trigger) {
   padding: 0;
 }
-.presentation-slide-tools svg,
-.board-tools-icon > svg,
-.board-header-icon > svg {
+.board-tools-icon > svg {
   flex-shrink: 0;
-}
-.presentation-slide-thumbnail > span:last-child {
-  white-space: normal;
-  line-height: 1.35;
 }
 @container chart-content (min-width: 440px) and (min-height: 220px) {
   .presentation-node-content .bk-chart:not([data-detail="thumbnail"]) {

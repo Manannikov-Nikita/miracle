@@ -1,6 +1,8 @@
 import type { BoardNodeData, Column, ResultSet, TableSpec } from "./types.js";
 import type { TableColumnOptions } from "./tableTypes.js";
 import { isDateColumn } from "./column-types.js";
+import { jsonValuesEqual } from "./json-values.js";
+import { packSort, sortKeys } from "./table-sort.js";
 import {
   createResultVisualTable,
   rebindVisualTableColumns,
@@ -24,14 +26,15 @@ function wasSnapshotLayout(
   table?: TableSpec,
   visibleColumns?: string[],
 ) {
-  const sortedColumn =
-    table?.sort &&
-    result?.columns.find((column) => column.id === table.sort?.column);
+  const snapshotSort = sortKeys(table?.sort).some(({ column }) => {
+    const field = result?.columns.find(c => c.id === column);
+    return !field || isDateColumn(field);
+  });
   return Boolean(
     table?.nesting ||
     table?.pivot ||
     table?.reshape ||
-    (table?.sort && (!sortedColumn || isDateColumn(sortedColumn))) ||
+    snapshotSort ||
     table?.filters?.length ||
     table?.wrap ||
     table?.frozenColumns ||
@@ -63,12 +66,14 @@ export function savedBoardSqlTable(
     return undefined;
   const sort = data.table?.sort;
   if (sort && result?.id === grid.sourceResultSetId) {
-    const column = grid.columns.find((c) => c.sourceColumnId === sort.column);
-    if (column)
-      return {
-        ...grid,
-        sort: { columnId: column.id, direction: sort.direction },
-      };
+    const fields = new Map(grid.columns.map(c => [c.sourceColumnId, c.id]));
+    const keys = [];
+    for (const { column, direction } of sortKeys(sort)) {
+      const columnId = fields.get(column);
+      if (!columnId) return undefined;
+      keys.push({ columnId, direction });
+    }
+    return { ...grid, sort: packSort(keys) };
   }
   return grid;
 }
@@ -207,10 +212,10 @@ export function visualTableLayout(
     })),
     sort: transformed
       ? stored.sort
-      : grid.sort && {
-          column: grid.sort.columnId,
-          direction: grid.sort.direction,
-        },
+      : packSort(sortKeys(grid.sort).map(({ columnId, direction }) => ({
+          column: columnId,
+          direction,
+        }))),
   };
 }
 
@@ -263,6 +268,29 @@ export function storedVisualTableLayout(
     sort: transformed ? layout.sort : undefined,
     order: transformed ? layout.order : undefined,
   };
+}
+
+/** A pivot or reshape sorts its output independently of the input sheet.
+ * The sheet still follows source column type overrides in both cases. */
+export function visualTableSort(
+  table: TableSpec,
+  metadata: Column[],
+  inputSort?: VisualTableSpec["sort"],
+): VisualTableSpec["sort"] {
+  const keys = table.pivot || table.reshape
+    ? sortKeys(inputSort)
+    : sortKeys(table.sort).map(({ column, direction }) => ({ columnId: column, direction }));
+  if (!keys.length) return;
+  const fields = new Map(metadata.map(column => [column.id, column]));
+  return packSort(keys.map(({ columnId, direction }) => {
+    const field = fields.get(columnId);
+    const chronological = field && isDateColumn(field, table.columns?.[columnId]?.dataType);
+    return {
+      columnId,
+      direction,
+      ...(chronological && { semanticType: "date" as const }),
+    };
+  }));
 }
 
 /** Apply the editing panel's patch to the same column definitions, filters and
@@ -320,25 +348,12 @@ export function applyVisualTableLayout(
         columnId: column,
       })),
     };
-  const sort = !next.pivot && !next.reshape ? next.sort : undefined;
-  const sortedColumn =
-    sort && metadata.find((column) => column.id === sort.column);
-  const chronological =
-    !!sortedColumn &&
-    isDateColumn(sortedColumn, next.columns?.[sortedColumn.id]?.dataType);
-  if (
-    sort?.column !== grid.sort?.columnId ||
-    sort?.direction !== grid.sort?.direction ||
-    chronological !== (grid.sort?.semanticType === "date")
-  )
-    changed = {
-      ...changed,
-      sort: sort && {
-        columnId: sort.column,
-        direction: sort.direction,
-        ...(chronological && { semanticType: "date" as const }),
-      },
-    };
+  // Preserve the sheet's own order when editing the same transformed view.
+  const editingOutput =
+    (previous.pivot && next.pivot) ||
+    (previous.reshape && previous.reshape.kind === next.reshape?.kind);
+  const sort = visualTableSort(next, metadata, editingOutput ? grid.sort : undefined);
+  if (!jsonValuesEqual(sort, grid.sort)) changed = { ...changed, sort };
   return changed === grid ? grid : visualTableSpecSchema.parse(changed);
 }
 

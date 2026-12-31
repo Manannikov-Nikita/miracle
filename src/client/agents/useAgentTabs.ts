@@ -6,7 +6,7 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import type { AgentChat, AgentTurn } from "../../shared/agents";
+import type { AgentChat, AgentProfile, AgentTurn } from "../../shared/agents";
 import type { TabStatus } from "../components/TabStatus";
 import {
   canSplitPane,
@@ -33,6 +33,8 @@ export type AgentTab = {
 };
 
 export type AgentCatalog = {
+  profiles?: AgentProfile[];
+  refreshProfiles?: () => Promise<void>;
   chats: AgentChat[];
   activeTurns: AgentTurn[];
   loading: boolean;
@@ -366,6 +368,12 @@ export function useAgentTabs(
   }
   return {
     layout,
+    placeTabs(placements: {key: string; slot: ChatPane | null}[]) {
+      setLayout(current => placements.reduce((next, {key, slot}) => {
+        const tab = next.tabs.find(t => t.key === key);
+        return tab ? assignAgentTab(next, { ...tab, slot }) : next;
+      }, current));
+    },
     tabs,
     selected,
     title,

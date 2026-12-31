@@ -13,6 +13,7 @@ export type SlideTableContextValue = {
   limit?: number;
   maxHeight?: number;
   report: (metrics: SlideTableReport | undefined) => void;
+  openRows?: () => void;
 };
 export const SlideTableContext = createContext<SlideTableContextValue | null>(null);
 export const useSlideTable = () => useContext(SlideTableContext);
@@ -21,6 +22,7 @@ export function useSlideTableMeasure(
   host: HTMLElement | null,
   total: number | undefined,
   layout: TableSpec | undefined,
+  scrollable?: boolean,
 ) {
   const report = useSlideTable()?.report;
   const row = tableRowHeight(layout);
@@ -32,23 +34,9 @@ export function useSlideTableMeasure(
     const table = host.querySelector("table");
     const measure = () => {
       if (!host.clientWidth) return;
-      const truncated = Array.from(
-        host.querySelectorAll<HTMLElement>(
-          ".sql-table-column-name, .table-header-sort > span",
-        ),
-      ).some(
-        (title) =>
-          title.clientHeight && title.scrollHeight > title.clientHeight + 1,
-      );
       if (grid) {
         const metrics = slideGridMetrics(host, row, wrap);
-        if (metrics)
-          report({
-            ...metrics,
-            total,
-            sourceSchema,
-            tooWide: metrics.tooWide || truncated,
-          });
+        if (metrics) report({ ...metrics, scrollable, total, sourceSchema });
       } else if (table) {
         const heights: number[] | undefined = wrap ? [] : undefined;
         if (heights)
@@ -63,7 +51,6 @@ export function useSlideTableMeasure(
           header: table.tHead?.offsetHeight ?? 0,
           summary: table.tFoot?.offsetHeight ?? 0,
           row,
-          tooWide: truncated || table.offsetWidth > host.clientWidth + 1,
         });
       }
     };
@@ -71,10 +58,10 @@ export function useSlideTableMeasure(
     const observer = new ResizeObserver(measure);
     observer.observe(host);
     for (const part of host.querySelectorAll(
-      "table,thead,tfoot,.sql-table-column-title,.table-header-sort,.ag-header,.ag-grid-pinned-bottom-rows,.ag-grid-scrolling-container",
+      "table,thead,tfoot,.ag-header,.ag-grid-pinned-bottom-rows,.ag-grid-scrolling-container",
     ))
       observer.observe(part);
     return () => observer.disconnect();
-  }, [host, report, row, total, wrap, sourceSchema]);
+  }, [host, report, row, total, wrap, sourceSchema, scrollable]);
   useLayoutEffect(() => () => report?.(undefined), [report]);
 }

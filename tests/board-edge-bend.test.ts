@@ -95,6 +95,23 @@ describe("manual arrow bends", () => {
     });
     expect(edgeBendPoint(input!, {}, edge.bend)).toEqual({ x: 1560, y: 1435 });
   });
+  it("anchors connectors on curved shapes before the canvas measures their handles", () => {
+    const edge = {
+      id: "e", source: "person", sourceHandle: "left" as const,
+      target: "document", targetHandle: "bottom" as const,
+    };
+    const geometry = documentEdgeGeometry(edge, [
+      {
+        id: "person", type: "artifact", position: { x: 100, y: 200 }, width: 100, height: 100,
+        data: { kind: "shape", title: "", shape: { type: "person" } },
+      },
+      {
+        id: "document", type: "artifact", position: { x: 300, y: 200 }, width: 100, height: 100,
+        data: { kind: "shape", title: "", shape: { type: "document", rotation: 90 } },
+      },
+    ]);
+    expect(geometry).toMatchObject({ sourceX: 100, sourceY: 288, targetX: 310, targetY: 250 });
+  });
   it("keeps a waypoint outside the blocks without folding the route back across itself", () => {
     const from = Position.Left;
     const bend = { x: -55, y: 200 };

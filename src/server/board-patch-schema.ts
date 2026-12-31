@@ -120,14 +120,14 @@ const fields = z
   .add(uuid, { id: "uuid", format: "uuid" })
   .add(node.id, { id: "id" })
   .add(node.width.unwrap(), { id: "size" })
-  .add(surfacePaddingSchema, { id: "padding" })
+  .add(surfacePaddingSchema, { id: "pad" })
   .add(surfacePaddingSchema.options[0], { id: "px" })
   .add(nodeData.shape.titleColor.unwrap(), { id: "rgb" })
   .add(nodeData.shape.titleFontSize.unwrap(), { id: "fontPx" })
   .add(pointPatch, { id: "at" })
-  .add(position, { id: "point" })
+  .add(position, { id: "pos" })
   .add(edge.appearance.unwrap(), { id: "line" })
-  .add(edge.sourceHandle.unwrap(), { id: "handle" })
+  .add(edge.sourceHandle.unwrap(), { id: "port" })
   .add(slideInput, { id: "slide" })
   .add(newSlide, { $ref: "#/$defs/slide", required: ["id", "title", "background"] })
   .add(position.shape.x, { id: "xy" })
@@ -155,13 +155,14 @@ const fields = z
     description: "chart_guide.schema",
   });
 
+export const boardPatchResponse = z.enum(["compact", "document", "items"]);
 export const boardPatchInputSchema = z.toJSONSchema(
   z.strictObject({
     id: uuid,
     baseRevision: z.number().int().nonnegative(),
     mutationId: uuid,
     name: z.string().trim().min(1).max(200).optional(),
-    response: z.enum(["compact", "document"]).optional(),
+    response: boardPatchResponse.optional(),
     operations: operationList,
   }),
   {

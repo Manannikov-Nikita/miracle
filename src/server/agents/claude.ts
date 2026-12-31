@@ -1,9 +1,11 @@
+import { ProviderChannel } from "./live-sessions.js";
 import { SubagentStarts } from "./subagent-start.js";
+import { SubagentStops } from "./subagent-stop.js";
 import { claudeMcpOverrides, profileMcpSecrets } from "./mcp-launch.js";
 import { NativeBackgroundJobs } from "./background-work.js";
 import type { AgentAdapterOptions, AgentProcess } from "./adapter.js";
 import { randomUUID } from "node:crypto";
-import { claudeChatArgs } from "../../shared/agent-launch.js";
+import { claudeChatArgs, claudePermissionMode } from "../../shared/agent-launch.js";
 import type { AgentSubagent } from "../../shared/agent-interactions.js";
 import type { AgentProviderImage } from "./images.js";
 import type { AgentContextUsage } from "../../shared/agent-context.js";
@@ -40,6 +42,15 @@ const inputFields = [
   "cache_creation_input_tokens",
 ] as const;
 const usageFields = [...inputFields, "output_tokens"] as const;
+
+// Never include thinking blocks, image payloads or arbitrary tool data.
+function toolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  return Array.isArray(content)
+    ? content.flatMap(part => part?.type === "text" && typeof part.text === "string"
+      ? [part.text] : []).join("\n")
+    : "";
+}
 
 function updateRequestUsage(
   request: RootRequest,
@@ -84,11 +95,13 @@ export function claudeHooksHint(allowClaudeHooks: boolean | undefined, detail: u
     return "Claude Code не смог запуститься с отключёнными хуками (disableAllHooks). Если доверяете хукам и плагинам, включите «Разрешить хуки Claude Code» в профиле агента.";
 }
 
-export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
+export function startClaudeTurn(options: AgentAdapterOptions, version = ""): AgentProcess {
   const command = buildAgentCommand("claude", options.command, {
     model: options.model,
     reasoningEffort: options.reasoningEffort,
   });
+  const { lease } = options;
+  const previous = lease?.previous;
   const args = [
     ...command.args,
     ...claudeChatArgs(
@@ -96,16 +109,18 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       !!options.workerMode,
       options.modelSettings?.economical,
       options.workerMode || options.mcpSettings?.exclusive ? undefined : options.mcpSettings?.disabled,
+      options.nativeReads,
+      options.permissionMode,
     ),
-    ...claudeMcpOverrides(options.mcp.url, options.mcpSettings, !!options.workerMode),
+    ...claudeMcpOverrides(options.mcp.url, options.mcpSettings, !!options.workerMode, lease?.bridge),
     ...(options.resumeSessionId ? ["--resume", options.resumeSessionId] : []),
   ];
   const env = {
     ...childAgentEnvironment(process.env, command.env),
-    MIRACLE_AGENT_MCP_TOKEN: options.mcp.token,
+    ...(!lease && { MIRACLE_AGENT_MCP_TOKEN: options.mcp.token }),
   };
   options.assertClaudeProjectTrusted?.();
-  const transport = new AgentTransport(command.executable, args, options.cwd, env);
+  const transport = previous?.channel ?? new ProviderChannel(new AgentTransport(command.executable, args, options.cwd, env));
   const secrets = [
     options.mcp.token,
     ...profileMcpSecrets(options.mcpSettings, effectiveAgentEnvironment(command, env)),
@@ -125,7 +140,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   let sessionId: string | undefined,
     settled = false,
     cancelled = false,
-    stderr = "",
+    reusable = false,
     resultSeen = false,
     resultError: Error | undefined;
   const partialMessages = new Set<string>();
@@ -146,12 +161,39 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   let contextTimeout: NodeJS.Timeout | undefined;
   let liveContextTimer: NodeJS.Timeout | undefined;
   let liveContextRequestId: string | undefined;
-  let localContextSummary = false;
+  let localContextSummary = previous?.localContextSummary ?? false;
+  let claudeTotals: unknown;
   const tools = new Map<
     string,
     { name: string; input: unknown; completed: boolean }
   >();
   const subagents = new Map<string, AgentSubagent>();
+  const stops = new SubagentStops();
+  // Only advertise stop_task on a known stream-json CLI with correlated replies.
+  const supportsStop = Number(/^2\.1\.(\d+) \(Claude Code\)$/u.exec(version)?.[1]) >= 163;
+  const stopReplies = new Map<string, (accepted: boolean) => void>();
+  function stopTask(taskId: string) {
+    return new Promise<void>((resolve, reject) => {
+      const requestId = randomUUID();
+      const timer = setTimeout(() => reply(false), 10_000);
+      function reply(accepted: boolean) {
+        clearTimeout(timer);
+        stopReplies.delete(requestId);
+        if (accepted) resolve();
+        else reject(agentError("Claude не подтвердил остановку помощника"));
+      }
+      stopReplies.set(requestId, reply);
+      transport.send({
+        type: "control_request",
+        request_id: requestId,
+        request: { subtype: "stop_task", task_id: taskId },
+      });
+    });
+  }
+  function updateSubagent(subagent: AgentSubagent) {
+    subagents.set(subagent.id, subagent);
+    emit({ type: "subagent", subagent: stops.describe(subagent) });
+  }
   const taskTools = new Map<string, string>();
   const initialInputId = randomUUID();
   let supportsInputReceipts = false;
@@ -184,6 +226,9 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       if (settled) return;
       settled = true;
       clearTimeout(compactTimer);
+      const childrenDone = starts.canReuse(subagents) &&
+        [...tools].every(([id, tool]) =>
+          (tool.name !== "Agent" && tool.name !== "Task") || taskTools.has(id));
       starts.close();
       if (options.compact && !compacted && !error) error = agentError("Claude не подтвердил сжатие контекста");
       clearTimeout(contextTimeout);
@@ -198,6 +243,15 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       failCapabilities(ended);
       for (const pending of pendingInputs.values()) pending.reject(ended);
       pendingInputs.clear();
+      const pendingStop = stopReplies.size > 0;
+      for (const reply of stopReplies.values()) reply(false);
+      if (!error && reusable && !pendingStop && sessionId && childrenDone && !shellTasks.size &&
+          options.canContinue?.() !== false &&
+          lease?.release(transport, { sessionId, claudeTotals, localContextSummary })) {
+        resolve({ sessionId });
+        return;
+      }
+      lease?.bridge.close();
       void transport
         .stop(cancelled ? "SIGINT" : "SIGTERM")
         .then(() => (error ? reject(error) : resolve({ sessionId })), reject);
@@ -216,10 +270,6 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       unavailable ? "AGENT_SESSION_UNAVAILABLE" : undefined,
     );
   }
-  transport.child.stderr.setEncoding("utf8");
-  transport.child.stderr.on("data", (chunk) => {
-    stderr = (stderr + chunk).slice(-8192);
-  });
   const onProtocolError = (error: Error) =>
     finish(contextRequestId ? undefined : error);
   function requestContextSummary() {
@@ -259,6 +309,8 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     if (message.type === "control_response") {
       const response = message.response;
       if (isChild || !response?.request_id) return;
+      const stopReply = stopReplies.get(response.request_id);
+      if (stopReply) return stopReply(response.subtype === "success");
       const final = response.request_id === contextRequestId;
       if (!final && response.request_id !== liveContextRequestId) return;
       liveContextRequestId = undefined;
@@ -297,8 +349,24 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       if (final) finish();
       return;
     }
-    if (contextRequestId) return;
+    if (contextRequestId) {
+      // The parent has already returned its result. Don't let late work
+      // during the optional summary request leak into the next input.
+      if (isChild || message.task_id || message.type === "assistant" || message.type === "result")
+        reusable = false;
+      return;
+    }
     if (!isChild && message.type === "system" && message.subtype === "init") {
+      // Some providers ignore unsupported modes or restore a previous one.
+      // Never continue a session under a different reported policy.
+      const actual = message.permissionMode === "manual" ? "default" : message.permissionMode;
+      if (typeof actual === "string" && actual !== claudePermissionMode(options.permissionMode)) {
+        finish(agentError(
+          "Claude Code не применил выбранный режим разрешений. Проверьте поддержку режима в CLI, модели и настройках организации.",
+          "AGENT_PERMISSION_MODE_UNAVAILABLE",
+        ));
+        return;
+      }
       notificationQueued = false;
       currentModel = contextModel(message.model) ?? currentModel;
       const version =
@@ -348,6 +416,10 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
         }
       }
     }
+    if (message.type === "system" && message.subtype === "task_started" &&
+        ["local_agent", "remote_agent"].includes(message.task_type) &&
+        (message.ambient === true || typeof message.task_id !== "string" || !message.task_id.trim()))
+      starts.untracked();
     if (
       message.type === "system" &&
       typeof message.task_id === "string" &&
@@ -375,17 +447,20 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
         const subagent: AgentSubagent = {
           id: message.task_id,
           task: String(message.description || "").slice(0, 10000),
+          model: contextModel(message.model),
+          effort: contextModel(message.effort),
           status: "running",
           ...(message.parent_task_id
             ? { parentId: message.parent_task_id }
             : {}),
         };
-        subagents.set(subagent.id, subagent);
+        if (supportsStop && subagent.id !== sessionId && !shellTasks.has(subagent.id))
+          stops.start(subagent.id, () => stopTask(subagent.id));
         if (message.tool_use_id) {
           starts.end(message.tool_use_id);
           taskTools.set(message.tool_use_id, subagent.id);
         }
-        emit({ type: "subagent", subagent });
+        updateSubagent(subagent);
       } else if (
         previous &&
         ["task_progress", "task_notification", "task_updated"].includes(
@@ -393,13 +468,17 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
         )
       ) {
         const states: Record<string, AgentSubagent["status"]> = {
+          running: "running",
+          waiting: "waiting",
           completed: "completed",
           failed: "failed",
+          killed: "cancelled",
           stopped: "cancelled",
         };
         const subagent: AgentSubagent = {
           ...previous,
-          status: states[message.status] || previous.status,
+          status: states[message.status] || (message.subtype === "task_progress"
+            ? "running" : message.status ? "unknown" : previous.status),
           ...(message.summary || message.description
             ? {
                 message: String(message.summary || message.description).slice(
@@ -409,13 +488,21 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
               }
             : {}),
         };
-        subagents.set(subagent.id, subagent);
-        emit({ type: "subagent", subagent });
+        updateSubagent(subagent);
       }
     }
     // Child messages are observable activity only. They never belong to the root transcript.
     if (message.parent_tool_use_id) starts.end(message.parent_tool_use_id);
-    if (isChild) { options.meter?.child("claude"); return; }
+    if (isChild) {
+      const owner = subagents.get(message.agent_id) ?? subagents.get(message.task_id) ??
+        subagents.get(taskTools.get(message.parent_tool_use_id) ?? "");
+      const model = message.type === "assistant" && contextModel(message.message?.model);
+      if (owner && model && owner.model !== model) updateSubagent({ ...owner, model });
+      if (!owner || (message.subtype === "task_started" && message.task_type === "local_bash") ||
+          (owner.status === "completed" && message.type === "assistant")) starts.untracked();
+      options.meter?.child("claude");
+      return;
+    }
     if (message.type === "system" && message.subtype === "compact_boundary") {
       contextUsage = undefined;
       rootRequest = undefined;
@@ -524,20 +611,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
             if (task && typeof result.backgroundOutputPath === "string")
               task.output = result.backgroundOutputPath;
           }
-          // Only text content belongs in the activity summary. Image/document
-          // payloads and arbitrary tool result objects must not enter the log.
-          const text =
-            typeof block.content === "string"
-              ? block.content
-              : Array.isArray(block.content)
-                ? block.content
-                    .filter(
-                      (item: any) =>
-                        item?.type === "text" && typeof item.text === "string",
-                    )
-                    .map((item: any) => item.text)
-                    .join("\n")
-                : "";
+          const text = toolResultText(block.content);
           const result = clean(text).slice(0, 4000);
           emit({
             type: "action",
@@ -559,16 +633,17 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
         const previous = id ? subagents.get(id) : undefined;
         if (
           block.type === "tool_result" &&
-          previous &&
+          previous && previous.status !== "cancelled" &&
           (block.is_error === true ||
             message.tool_use_result?.status === "completed")
         ) {
-          const subagent: AgentSubagent = {
+          const answer = !block.is_error &&
+            (toolResultText(message.tool_use_result?.content) || toolResultText(block.content)).slice(0, 10000);
+          updateSubagent({
             ...previous,
             status: block.is_error ? "failed" : "completed",
-          };
-          subagents.set(subagent.id, subagent);
-          emit({ type: "subagent", subagent });
+            ...(answer && { message: answer }),
+          });
         }
       }
     }
@@ -651,7 +726,8 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       });
     if (message.type === "result") {
       resultSeen = true;
-      options.meter?.claudeResult(message.modelUsage, clean, claudeContextUsage(message.usage)?.tokenDetails);
+      claudeTotals = message.modelUsage;
+      options.meter?.claudeResult(claudeTotals, clean, claudeContextUsage(message.usage)?.tokenDetails, previous?.claudeTotals);
       if (contextUsage) {
         // Result usage is accumulated spend; only its matching model's capacity
         // belongs with the latest root response's input measurement.
@@ -724,6 +800,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
           return;
         }
       }
+      reusable = !message.queued_turn_count;
       // Only finish once every explicitly sent input was acknowledged by the provider.
       if (resultError || options.workerMode || !localContextSummary)
         finish(resultError);
@@ -737,7 +814,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       }
     }
   }, onProtocolError);
-  void transport.closed.then((result) => {
+  transport.onExit = (result) => {
     if (settled) return;
     if (cancelled) finish(agentError("Agent turn stopped", "AGENT_CANCELLED"));
     else if (contextRequestId) finish();
@@ -748,15 +825,19 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     else if (result.code !== 0)
       finish(
         providerError(
-          stderr || `Claude exited with ${result.code ?? result.signal}`,
+          transport.stderr || `Claude exited with ${result.code ?? result.signal}`,
         ),
       );
     else if (!resultSeen)
       finish(agentError("Claude exited without a structured turn result"));
     else finish(resultError);
-  });
-  // Keep the bidirectional stream alive while the turn or a permission callback is pending.
-  // The structured result is the one-turn boundary; finish owns closing the process.
+  };
+  if (previous) {
+    sessionId = previous.sessionId;
+    emit({ type: "session", sessionId });
+    ready();
+    options.onReady?.();
+  }
   function sendUser(
     prompt: string,
     images: AgentProviderImage[] | undefined,
@@ -799,6 +880,10 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   sendUser(options.compact ? "/compact" : options.prompt, options.images, initialInputId);
   return {
     completion,
+    cancelSubagent(id, stopId) {
+      if (settled || cancelled || resultSeen || contextRequestId || id === sessionId || shellTasks.has(id)) return;
+      return stops.cancel(id, stopId);
+    },
     async steer(input) {
       await initialized;
       await inputCapabilities;
@@ -823,7 +908,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     },
     async cancel() {
       if (settled) {
-        await transport.stop();
+        if (!lease) await transport.stop();
         return;
       }
       cancelled = true;

@@ -18,6 +18,7 @@ import {
 import { DEFAULT_PRESENTATION_GRID, presentationGridLines } from "../src/shared/presentation";
 import { canvasTextEditEvent } from "../src/client/board/canvas-text-edit";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
+import { saveBoardViewport } from "../src/client/board/viewport";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { findSearchMatch } from "../src/shared/workspace-search";
 import { AgentWindowBridge } from "../src/client/agents/AgentWindowBridge";
@@ -73,7 +74,8 @@ vi.mock("@xyflow/react", async (original) => {
   };
 });
 const response = (value: unknown) => new Response(JSON.stringify(value));
-const noteSide = 225;
+const slideNoteSide = 225;
+const boardNoteSide = 137;
 const note = (id: string, slideId?: string): BoardNode => ({
   id,
   slideId,
@@ -375,8 +377,8 @@ describe("presentation workspace routing", () => {
     {
       label: "Добавить таблицу",
       kind: "table",
-      width: 760,
-      height: 189,
+      width: 482,
+      height: 93,
       x: 350,
       boardKind: "board",
       centerX: -150,
@@ -384,8 +386,8 @@ describe("presentation workspace routing", () => {
     {
       label: "Добавить таблицу",
       kind: "table",
-      width: 760,
-      height: 232,
+      width: 480,
+      height: 115,
       x: 750,
       boardKind: "presentation",
       centerX: 250,
@@ -393,8 +395,17 @@ describe("presentation workspace routing", () => {
     {
       label: "Добавить заметку",
       kind: "note",
-      width: noteSide,
-      height: noteSide,
+      width: boardNoteSide,
+      height: boardNoteSide,
+      x: 350,
+      boardKind: "board",
+      centerX: -150,
+    },
+    {
+      label: "Добавить заметку",
+      kind: "note",
+      width: slideNoteSide,
+      height: slideNoteSide,
       x: 750,
       boardKind: "presentation",
       centerX: 250,
@@ -422,7 +433,7 @@ describe("presentation workspace routing", () => {
         .spyOn(document, "elementFromPoint")
         .mockReturnValue(targetCanvas);
       // Keep these release coordinates outside the existing note's snap radius.
-      const previewY = 270, releaseY = 280;
+      const previewY = 290, releaseY = 280;
       try {
         await act(async () => {
           pointer(tool, "pointerdown", 170, 450);
@@ -446,7 +457,10 @@ describe("presentation workspace routing", () => {
         ).not.toBeNull();
         if (kind === "table") {
           expect(preview!.querySelector("header")).toBeNull();
-          expect(preview!.querySelector("th")?.textContent).toBe("Столбец 1");
+          expect(preview!.querySelector("th")).toBeNull();
+          expect(preview!.querySelectorAll("tr")).toHaveLength(3);
+          expect(preview!.querySelectorAll("td")).toHaveLength(9);
+          expect(preview!.querySelector("table")?.textContent).toBe("");
         }
         expect(writes).toEqual([]);
         await act(async () => {
@@ -470,7 +484,12 @@ describe("presentation workspace routing", () => {
           position: { x: centerX - width / 2, y: releaseY - height / 2 },
           data: { kind },
         });
-        if (kind === "table") expect(added[0].data.title).toBe("");
+        if (kind === "table") {
+          expect(added[0].data.title).toBe("");
+          expect(added[0].data.visualTable?.headerRow).toBe(false);
+          expect(added[0].data.visualTable?.columns.map(column => column.type))
+            .toEqual(["text", "text", "text"]);
+        }
         expect(added[0].slideId).toBe(
           boardKind === "presentation" ? "first" : undefined,
         );
@@ -480,7 +499,7 @@ describe("presentation workspace routing", () => {
         if (kind === "note") {
           expect(added[0].data.text).toBe("");
           expect(document.activeElement).toBe(targetPane);
-          await render("presentation");
+          if (boardKind === "presentation") await render("presentation");
           await act(async () => {
             document.activeElement!.dispatchEvent(
               new KeyboardEvent("keydown", {
@@ -499,7 +518,7 @@ describe("presentation workspace routing", () => {
           expect(board.document.nodes.map((node) => node.id)).toEqual([
             "source",
           ]);
-          expect(writes).toEqual(["/api/boards/deck", "/api/boards/deck"]);
+          expect(writes).toEqual([`/api/boards/${target.id}`, `/api/boards/${target.id}`]);
         }
       } finally {
         hit.mockRestore();
@@ -509,13 +528,15 @@ describe("presentation workspace routing", () => {
 
   it.each([
     ["Добавить фрейм", "frame", 640, 360],
-    ["Добавить заметку", "note", noteSide, noteSide],
+    ["Добавить заметку", "note", boardNoteSide, boardNoteSide],
     ["Добавить Markdown", "markdown", 360, 260],
-    ["Добавить таблицу", "table", 760, 189],
-    ["Добавить фигуру", "shape", 240, 160],
+    ["Добавить таблицу", "table", 482, 93],
+    ["Добавить фигуру", "shape", 240, 120],
   ] as const)("snaps the %s preview and its release to the same visible edges", async (label, kind, width, height) => {
     const tool = boardTool(label);
     const canvas = host.querySelector(".board-canvas")!;
+    // Keep the pointer inside the source pane even for a compact preview.
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(rect(0, 500));
     vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
     const x = 500 - width / 2, y = 100 + height / 2;
     await act(async () => {
@@ -586,15 +607,15 @@ describe("presentation workspace routing", () => {
       drag("pointermove");
     });
     const preview = document.querySelector<HTMLElement>(".canvas-tool-preview")!;
-    expect([preview.style.left, preview.style.top]).toEqual([`${500 + 80 + noteSide / 2}px`, "252px"]);
+    expect([preview.style.left, preview.style.top]).toEqual([`${500 + 80 + slideNoteSide / 2}px`, "252px"]);
     expect(slide.querySelector(".board-alignment-guides")).toBeNull();
     await act(async () => drag("pointerup"));
-    expect(flow.deck.nodes?.find(node => node.id !== "first-note")?.position).toEqual({ x: 80, y: 252 - noteSide / 2 });
+    expect(flow.deck.nodes?.find(node => node.id !== "first-note")?.position).toEqual({ x: 80, y: 252 - slideNoteSide / 2 });
   });
 
   it("uses a six screen-pixel snap radius and releases the preview when Alt is pressed", async () => {
     flow.toolZoom = 2;
-    const half = noteSide * flow.toolZoom / 2;
+    const half = boardNoteSide * flow.toolZoom / 2;
     const x = 500 - half, y = half;
     const tool = boardTool("Добавить заметку");
     const canvas = host.querySelector(".board-canvas")!;
@@ -614,7 +635,7 @@ describe("presentation workspace routing", () => {
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt" })); });
     expect([preview.style.left, preview.style.top]).toEqual([`${x}px`, `${y}px`]);
     await act(async () => pointer(window, "pointerup", x + 5, y + 5));
-    expect(flow.board.nodes?.find(node => node.id !== "source")?.position).toEqual({ x: -noteSide, y: 0 });
+    expect(flow.board.nodes?.find(node => node.id !== "source")?.position).toEqual({ x: -boardNoteSide, y: 0 });
   });
 
   it.each(["outside", "toolbar", "escape", "escape before a delayed release"])(
@@ -741,16 +762,16 @@ describe("presentation workspace routing", () => {
     ).toEqual([
       expect.objectContaining({
         slideId: "first",
-        position: { x: 130, y: 140 },
+        position: { x: 130, y: 160 },
         data: expect.objectContaining({
-          shape: { type: "rectangle", fill: "transparent", fontFamily: "sans", fontSize: 16 },
+          shape: { type: "rounded-rectangle", fill: "#b9b9b9", stroke: "#a6a6a6", strokeWidth: 1, fontFamily: "sans", fontSize: 16 },
         }),
       }),
     ]);
   });
 
   it("creates selected, editable connectors from the shape menu on both canvases", async () => {
-    const trigger = boardTool("Добавить фигуру");
+    const trigger = boardTool("Выбрать фигуру");
     const targetCanvas = host.querySelectorAll(".board-canvas")[1];
     vi.spyOn(document, "elementFromPoint").mockReturnValue(targetCanvas);
     const openArrow = async () => {
@@ -785,7 +806,7 @@ describe("presentation workspace routing", () => {
   });
 
   it("can undo converting a filled arrow to a connector in a single step", async () => {
-    const trigger = boardTool("Добавить фигуру");
+    const trigger = boardTool("Выбрать фигуру");
     const panel = trigger.closest<HTMLElement>(".board-workspace")!;
     await act(async () => trigger.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
@@ -793,7 +814,7 @@ describe("presentation workspace routing", () => {
     const filled = document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Фигурная стрелка"]')!;
     await act(async () => filled.click());
     const shape = flow.board.nodes?.find((node) => node.data.kind === "shape")!;
-    expect(shape.data.shape).toEqual({ type: "arrow", fill: "transparent", fontFamily: "sans", fontSize: 16 });
+    expect(shape.data.shape).toEqual({ type: "arrow", fill: "#b9b9b9", stroke: "#a6a6a6", strokeWidth: 1, fontFamily: "sans", fontSize: 16 });
     await act(async () => boardTool("Свойства").click());
     const convert = panel.querySelector<HTMLButtonElement>(".shape-convert-connector button")!;
     await act(async () => convert.click());
@@ -804,21 +825,28 @@ describe("presentation workspace routing", () => {
     expect(flow.board.nodes?.find((node) => node.id === shape.id)?.data).toEqual(shape.data);
   });
 
-  it("drops the chosen ellipse after its picker closes and still supports clicking a shape", async () => {
-    const trigger = boardTool("Добавить фигуру");
+  async function pickShape(label: string) {
+    const trigger = boardTool("Выбрать фигуру");
+    await act(async () => placeAt(trigger, 170, 450));
+    const option = document.querySelector<HTMLElement>(
+      `[role="menuitem"][aria-label="${label}"]`,
+    )!;
+    expect(option).not.toBeNull();
+    await act(async () => placeAt(option, 170, 380));
+  }
+
+  it("drags an ellipse from the picker or places a standard one with a single canvas click", async () => {
+    const trigger = boardTool("Выбрать фигуру");
     const targetCanvas = host.querySelectorAll(".board-canvas")[1];
     const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(targetCanvas);
-    const openPicker = async () => {
-      await act(async () =>
-        trigger.dispatchEvent(
-          new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-        ),
-      );
-      return document.body.querySelector<HTMLElement>(
-        '[role="menuitem"][aria-label="Эллипс"]',
-      )!;
-    };
-    const ellipse = await openPicker();
+    await act(async () =>
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      ),
+    );
+    const ellipse = document.body.querySelector<HTMLElement>(
+      '[role="menuitem"][aria-label="Эллипс"]',
+    )!;
     expect(ellipse).not.toBeNull();
     await act(async () => {
       ellipse.focus();
@@ -841,30 +869,190 @@ describe("presentation workspace routing", () => {
         width: 180,
         height: 180,
         data: expect.objectContaining({
-          shape: { type: "ellipse", fill: "transparent", fontFamily: "sans", fontSize: 16 },
+          shape: { type: "ellipse", fill: "#b9b9b9", stroke: "#a6a6a6", strokeWidth: 1, fontFamily: "sans", fontSize: 16 },
         }),
       }),
     ]);
 
-    const clicked = await openPicker();
-    expect(clicked).not.toBeNull();
-    await act(async () => {
-      pointer(clicked, "pointerdown", 170, 380);
-      pointer(window, "pointerup", 170, 380);
-      pointerClick(clicked);
-    });
-    expect(boardTool("Добавить фигуру").getAttribute("aria-expanded")).toBe(
-      "false",
-    );
+    await pickShape("Эллипс");
     expect(flow.board.nodes).toHaveLength(1);
     const canvas = host.querySelector(".board-canvas")!;
     hit.mockReturnValue(canvas);
     await act(async () => pointer(window, "pointermove", 240, 315));
-    expect(document.querySelector(".canvas-tool-preview .board-shape-ellipse")).not.toBeNull();
-    await act(async () => placeAt(canvas, 240, 315));
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(boardTool("Добавить фигуру").getAttribute("data-tool")).toBe("ellipse");
+    expect(canvas.hasAttribute("data-placing-tool")).toBe(true);
+    expect(document.querySelector('.canvas-tool-preview[data-shape-preview="place"] .board-shape-ellipse')).not.toBeNull();
+    await act(async () => pointer(canvas, "pointerdown", 240, 315));
+    expect(document.querySelector(".shape-picker-menu")).toBeNull();
+    await act(async () => {
+      pointer(canvas, "pointerup", 240, 315);
+      pointerClick(canvas, 240, 315);
+    });
     expect(flow.board.nodes?.filter((node) => node.data.kind === "shape")).toMatchObject([
-      { position: { x: -350, y: 225 }, data: { shape: { type: "ellipse" } } },
+      {
+        position: { x: -350, y: 225 }, width: 180, height: 180,
+        selected: true, data: { shape: { type: "ellipse" } },
+      },
     ]);
+  });
+
+  it.each([
+    { destination: "board", offset: 0, zoom: 2 },
+    { destination: "presentation", offset: 500, zoom: 1 },
+  ])("draws a rectangle backwards in the $destination pane from the board palette", async ({ destination, offset, zoom }) => {
+    flow.toolZoom = zoom;
+    const slide = destination === "presentation";
+    const canvas = host.querySelectorAll(".board-canvas")[slide ? 1 : 0];
+    const shapes = () => (slide ? flow.deck : flow.board).nodes!.filter((node) => node.data.kind === "shape");
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
+    await pickShape("Прямоугольник");
+    await act(async () => pointer(window, "pointermove", offset + 360, 430));
+    expect(document.querySelector(".shape-picker-menu")).toBeNull();
+    expect(canvas.hasAttribute("data-placing-tool")).toBe(true);
+    expect(document.querySelector('.canvas-tool-preview[data-shape-preview="place"] .board-shape-rectangle')).not.toBeNull();
+
+    const underlying = vi.fn();
+    canvas.addEventListener("pointerdown", underlying);
+    canvas.addEventListener("click", underlying);
+    await act(async () => pointer(canvas, "pointerdown", offset + 360, 430));
+    expect(document.querySelector(".shape-picker-menu")).toBeNull();
+    await act(async () => pointer(window, "pointermove", offset + 160, 278));
+    const preview = document.querySelector<HTMLElement>(".canvas-tool-preview")!;
+    expect(preview.dataset.shapePreview).toBe("draw");
+    expect(preview.querySelector(".board-shape-rectangle")).not.toBeNull();
+    expect([preview.style.left, preview.style.top, preview.style.width, preview.style.height])
+      .toEqual([`${offset + 260}px`, "354px", `${200 / zoom}px`, `${152 / zoom}px`]);
+    expect(shapes()).toHaveLength(0);
+
+    // The final point can differ from the last pointermove; no click is required.
+    await act(async () => pointer(canvas, "pointerup", offset + 130, 256));
+    expect(document.querySelector(".canvas-tool-preview")).toBeNull();
+    expect(canvas.hasAttribute("data-placing-tool")).toBe(false);
+    const drawn = {
+      position: { x: (offset + 130 - 500) / zoom, y: 256 / zoom },
+      width: 230 / zoom, height: 174 / zoom,
+      data: { shape: { type: "rectangle" } },
+    };
+    expect(shapes()).toMatchObject([{ ...drawn, selected: true }]);
+    expect(activate).toHaveBeenLastCalledWith(destination);
+    await act(async () => pointerClick(canvas, offset + 130, 256));
+    expect(underlying).not.toHaveBeenCalled();
+    await act(async () => project.prepare());
+    const target = slide ? deck : board;
+    expect(writes).toEqual([`/api/boards/${target.id}`]);
+    const saved = target.document.nodes.filter((node) => node.data.kind === "shape");
+    expect(saved).toMatchObject([drawn]);
+    expect(saved[0].slideId).toBe(slide ? "first" : undefined);
+  });
+
+  it("snaps a drawn corner in the receiving pane without moving the starting corner", async () => {
+    const [source, slide] = host.querySelectorAll(".board-canvas");
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(slide);
+    await pickShape("Прямоугольник");
+    await act(async () => pointer(slide, "pointerdown", 893, 381));
+    // Drag up and left onto the bottom and horizontal center of the existing note.
+    await act(async () => pointer(window, "pointermove", 696, 203));
+    const preview = document.querySelector<HTMLElement>('.canvas-tool-preview[data-shape-preview="draw"]')!;
+    const geometry = () => [preview.style.left, preview.style.top, preview.style.width, preview.style.height];
+    expect(geometry()).toEqual(["796.5px", "290.5px", "193px", "181px"]);
+    expect(slide.querySelectorAll(".board-alignment-guides line")).toHaveLength(2);
+    expect(source.querySelector(".board-alignment-guides")).toBeNull();
+    expect(writes).toEqual([]);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true })); });
+    expect(geometry()).toEqual(["794.5px", "292px", "197px", "178px"]);
+    expect(slide.querySelector(".board-alignment-guides")).toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt" })); });
+    expect(slide.querySelectorAll(".board-alignment-guides line")).toHaveLength(2);
+    await act(async () => pointer(slide, "pointerup", 704, 197));
+    expect(host.querySelector(".board-alignment-guides")).toBeNull();
+    await act(async () => project.prepare());
+    expect(deck.document.nodes.find(node => node.data.kind === "shape")).toMatchObject({
+      position: { x: 200, y: 200 }, width: 193, height: 181, slideId: "first",
+    });
+  });
+
+  it("keeps a drawn square anchored when snapping at 2x zoom and clears the guide on Escape", async () => {
+    flow.toolZoom = 2;
+    const canvas = host.querySelector(".board-canvas")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
+    await pickShape("Эллипс");
+    await act(async () => pointer(canvas, "pointerdown", 105, 230));
+    await act(async () => pointer(window, "pointermove", 280, 343));
+    const preview = document.querySelector<HTMLElement>(".canvas-tool-preview")!;
+    expect(preview.style.height).toBe("56.5px");
+    expect(canvas.querySelector(".board-alignment-guides")).toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", shiftKey: true })); });
+    expect([preview.style.left, preview.style.top, preview.style.width, preview.style.height])
+      .toEqual(["190px", "315px", "85px", "85px"]);
+    expect(canvas.querySelectorAll(".board-alignment-guides line")).toHaveLength(1);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(canvas.querySelector(".board-alignment-guides")).toBeNull();
+    expect(document.querySelector(".canvas-tool-preview")).toBeNull();
+    expect(flow.board.nodes).toHaveLength(1);
+  });
+
+  it("draws a diagonal arrow as a selected native connector with ordered endpoints", async () => {
+    const canvas = host.querySelector(".board-canvas")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
+    await pickShape("Стрелка");
+    await act(async () => pointer(canvas, "pointerdown", 330, 265));
+    await act(async () => pointer(window, "pointermove", 120, 375));
+    expect(document.querySelector(".canvas-tool-preview .board-line-arrow-end")).not.toBeNull();
+    expect(flow.board.edges).toHaveLength(0);
+    await act(async () => pointer(canvas, "pointerup", 110, 390));
+    expect(flow.board.edges).toMatchObject([{ type: "board", selected: true }]);
+    await act(async () => pointerClick(canvas, 110, 390));
+    await act(async () => project.prepare());
+    expect(board.document.edges).toMatchObject([{
+      sourcePoint: { x: expect.closeTo(-170, 8), y: expect.closeTo(265, 8) },
+      targetPoint: { x: expect.closeTo(-390, 8), y: expect.closeTo(390, 8) },
+      appearance: { path: "straight", endArrow: true },
+    }]);
+    expect(board.document.nodes.map((node) => node.id)).toEqual(["source"]);
+  });
+
+  it("does not transfer a stroke to another canvas when released across the divider", async () => {
+    const [canvas, slide] = host.querySelectorAll(".board-canvas");
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
+    await pickShape("Прямоугольник");
+    await act(async () => pointer(canvas, "pointerdown", 80, 240));
+    await act(async () => pointer(window, "pointermove", 300, 385));
+    expect(document.querySelector(".canvas-tool-preview")).not.toBeNull();
+    hit.mockReturnValue(slide);
+    await act(async () => pointer(window, "pointermove", 600, 385));
+    expect(document.querySelector(".canvas-tool-preview")).toBeNull();
+    await act(async () => {
+      pointer(slide, "pointerup", 600, 385);
+      pointerClick(slide, 600, 385);
+      await project.prepare();
+    });
+    expect(writes).toEqual([]);
+  });
+
+  it("cancels a shape in progress on Escape before the trailing pointerup and click", async () => {
+    const canvas = host.querySelector(".board-canvas")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
+    await pickShape("Прямоугольник");
+    await act(async () => pointer(canvas, "pointerdown", 80, 240));
+    await act(async () => pointer(window, "pointermove", 290, 385));
+    expect(document.querySelector(".canvas-tool-preview")).not.toBeNull();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+    expect(document.querySelector(".canvas-tool-preview")).toBeNull();
+    expect(canvas.hasAttribute("data-placing-tool")).toBe(false);
+    const underlying = vi.fn();
+    canvas.addEventListener("click", underlying);
+    await act(async () => {
+      pointer(canvas, "pointerup", 290, 385);
+      pointerClick(canvas, 290, 385);
+    });
+    expect(underlying).not.toHaveBeenCalled();
+    await act(async () => project.prepare());
+    expect(flow.board.nodes).toHaveLength(1);
+    expect(flow.board.edges).toHaveLength(0);
+    expect(writes).toEqual([]);
   });
 
   it("lets Enter select a shape after cancelling a drag without a new pointer press", async () => {
@@ -882,7 +1070,7 @@ describe("presentation workspace routing", () => {
     });
     expect(document.body.querySelector(".canvas-tool-preview")).toBeNull();
     await act(async () =>
-      trigger.dispatchEvent(
+      boardTool("Выбрать фигуру").dispatchEvent(
         new KeyboardEvent("keydown", {
           key: "Enter",
           bubbles: true,
@@ -908,7 +1096,7 @@ describe("presentation workspace routing", () => {
     ).toEqual([
       expect.objectContaining({
         data: expect.objectContaining({
-          shape: { type: "ellipse", fill: "transparent", fontFamily: "sans", fontSize: 16 },
+          shape: { type: "ellipse", fill: "#b9b9b9", stroke: "#a6a6a6", strokeWidth: 1, fontFamily: "sans", fontSize: 16 },
         }),
       }),
     ]);
@@ -1160,7 +1348,7 @@ describe("presentation workspace routing", () => {
           : ".board-workspace:not(.presentation-workspace)",
       )!;
       const trigger = panel.querySelector<HTMLButtonElement>(
-        '[aria-label="Добавить фигуру"]',
+        '[aria-label="Выбрать фигуру"]',
       );
       expect(trigger).not.toBeNull();
       await act(async () => {
@@ -1744,15 +1932,15 @@ describe("presentation workspace routing", () => {
     const tool = workspace.querySelector<HTMLButtonElement>('[aria-label="Добавить фигуру"]')!;
     await act(async () => {
       pointer(tool, "pointerdown", 750, 450);
-      pointer(window, "pointermove", 920, 342);
+      pointer(window, "pointermove", 920, 322);
     });
-    // At 100% a 240 × 160 rectangle would land at (300, 262) without snapping.
+    // At 100% a 240 × 120 rectangle would land at (300, 262) without snapping.
     const x = presentationGridLines(DEFAULT_PRESENTATION_GRID).columns[1].end;
     const preview = document.querySelector<HTMLElement>(".canvas-tool-preview")!;
     expect(parseFloat(preview.style.left)).toBeCloseTo(500 + x + 120);
-    expect(preview.style.top).toBe("340px");
+    expect(preview.style.top).toBe("320px");
     expect(canvas.querySelectorAll(".presentation-grid-snap")).toHaveLength(2);
-    await act(async () => pointer(window, "pointerup", 920, 342));
+    await act(async () => pointer(window, "pointerup", 920, 322));
     await act(async () => vi.advanceTimersByTimeAsync(1200));
     const saved = deck.document.nodes.find(node => node.data.kind === "shape")!;
     expect(saved.position.x).toBeCloseTo(x);
@@ -1901,20 +2089,75 @@ describe("presentation workspace routing", () => {
     },
   );
 
-  it("keeps show, export and slide controls together above the thumbnails", async () => {
+  it("separates floating commands from the add button at the end of the thumbnails", async () => {
     await render("presentation");
     const slides = host.querySelector<HTMLElement>('nav[aria-label="Слайды презентации"]')!;
     const list = slides.querySelector("ol")!;
-    const commands = slides.querySelector('[role="group"][aria-label="Команды презентации"]')!;
-    expect(commands.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const commands = host.querySelector('.presentation-workspace .board-body > [role="group"][aria-label="Команды презентации"]')!;
+    expect(commands.classList.contains("board-tools")).toBe(true);
+    expect(list.nextElementSibling?.getAttribute("aria-label")).toBe("Добавить слайд");
+    expect(list.nextElementSibling?.getAttribute("data-shortcut")).toBe("Mod+M");
+    expect(commands.querySelector('[aria-label="Начать показ"]')?.getAttribute("data-shortcut")).toBe("Shift+F5");
+    expect(commands.querySelector('[aria-label="Сетка слайда"]')?.getAttribute("data-shortcut")).toBe("G / П");
+    expect(list.children).toHaveLength(2);
     expect([...commands.querySelectorAll("button")].map(button => button.getAttribute("aria-label"))).toEqual([
-      "Начать показ", "Режим ведущего", "Экспорт презентации", "Сетка слайда", "Добавить слайд",
+      "Начать показ", "Режим ведущего", "Экспорт презентации", "Сетка слайда",
     ]);
-    const exportButton = slides.querySelector<HTMLButtonElement>('button[aria-label="Экспорт презентации"]')!;
+    const exportButton = commands.querySelector<HTMLButtonElement>('button[aria-label="Экспорт презентации"]')!;
     await act(async () => exportButton.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
     expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent?.trim())).toEqual([
       "Печать / PDF", "Автономная презентация (.html)", "Текущий слайд (.png)", "Сохранить как шаблон",
     ]);
+  });
+
+  it("follows an appended slide to keep the add button in reach", async () => {
+    await render("presentation");
+    const strip = host.querySelector<HTMLElement>('nav[aria-label="Слайды презентации"]')!;
+    Object.defineProperty(strip, "scrollHeight", { value: 1100 });
+    const add = strip.querySelector<HTMLButtonElement>('[aria-label="Добавить слайд"]')!;
+    await act(async () => add.click());
+    expect(strip.scrollTop).toBe(1100);
+    expect(strip.querySelector("ol")!.lastElementChild?.querySelector('[aria-current="true"]')).toBeTruthy();
+    expect(strip.lastElementChild).toBe(add);
+  });
+
+  it("limits camera panning to slides without restricting the board or node positions", async () => {
+    await render("presentation");
+    expect(flow.deck.translateExtent).toEqual([[-24, -78], [1624, 978]]);
+    expect(flow.deck.nodeExtent).toBeUndefined();
+    expect(flow.board.translateExtent).toBeUndefined();
+  });
+
+  it.each([
+    { saved: { x: 24, y: 100.34375, zoom: 1277 / 1600 }, expected: { x: 24, y: 112.4375, zoom: 1234 / 1600 } },
+    { saved: { x: 90, y: 100.34375, zoom: 1277 / 1600 }, expected: { x: 24 * 1277 / 1600, y: 100.34375, zoom: 1277 / 1600 } },
+    { saved: { x: 24, y: -40, zoom: 1.25 }, expected: { x: 24, y: -40, zoom: 1.25 } },
+    { saved: { x: -3000, y: 2000, zoom: 1 }, expected: { x: -342, y: 78, zoom: 1 } },
+  ])("restores a saved view after widening the thumbnail strip ($saved.x, $saved.y)", async ({ saved, expected }) => {
+    saveBoardViewport("project", "deck:second", saved);
+    const canvas = host.querySelector(".presentation-workspace .board-canvas")!;
+    Object.defineProperties(canvas, {
+      clientWidth: { value: 1282 },
+      clientHeight: { value: 919 },
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('.presentation-slide-thumbnail[title="Second"]')!.click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(flow.viewport.x).toBeCloseTo(expected.x);
+    expect(flow.viewport.y).toBeCloseTo(expected.y);
+    expect(flow.viewport.zoom).toBeCloseTo(expected.zoom);
+  });
+
+  it("keeps a fitted slide clear of both floating toolbars in a short desktop pane", async () => {
+    await render("presentation");
+    const workspace = host.querySelector(".presentation-workspace")!;
+    Object.defineProperties(workspace.querySelector(".board-canvas")!, {
+      clientWidth: { value: 1200 },
+      clientHeight: { value: 600 },
+    });
+    await act(async () => workspace.querySelector<HTMLButtonElement>('[aria-label="Вписать слайд"]')!.click());
+    expect(flow.viewport.y).toBeGreaterThanOrEqual(66);
+    expect(flow.viewport.y + 900 * flow.viewport.zoom).toBeLessThanOrEqual(600 - 66);
+    expect(flow.viewport.zoom).toBeGreaterThan(0.48);
   });
 
   it("keeps manual save out of the slide toolbar after an edit", async () => {

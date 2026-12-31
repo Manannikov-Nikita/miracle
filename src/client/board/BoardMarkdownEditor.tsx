@@ -21,9 +21,9 @@ const paragraphs = [
   ["h3", "Заголовок 3", TextHThree],
 ] as const;
 const formats = [
-  ["bold", "Жирный", TextB],
-  ["italic", "Курсив", TextItalic],
-  ["strike", "Зачёркнутый", TextStrikethrough],
+  ["bold", "Жирный", TextB, "Mod+B"],
+  ["italic", "Курсив", TextItalic, "Mod+I"],
+  ["strike", "Зачёркнутый", TextStrikethrough, "Mod+Shift+X"],
   ["code", "Код", Code],
   ["link", "Ссылка", LinkSimple],
   ["bullet", "Маркированный список", ListBullets],
@@ -102,11 +102,11 @@ function MarkdownToolbar({ id, view }: { id: string; view: EditorView }) {
           </Menu.Content>
         </Menu.Portal>
       </Menu.Root>
-      {formats.map(([kind, name, Icon]) => (
+      {formats.map(([kind, name, Icon, keys]) => (
         <button
           key={kind}
           type="button"
-          title={name}
+          data-shortcut={keys}
           aria-label={name}
           aria-pressed={active.has(kind)}
           className={kind === "link" ? "board-markdown-last-inline" : undefined}

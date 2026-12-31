@@ -1,18 +1,29 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { useRef, type PointerEvent } from "react";
-import { ArrowRight, Shapes } from "@phosphor-icons/react";
+import { useRef, useState, type PointerEvent } from "react";
+import { ArrowElbowUpRight, CaretDown, Hash, Table } from "@phosphor-icons/react";
+import type { CanvasTool, ShapeTool } from "./canvas-tools";
+import { ShapeGlyph } from "./ShapeGlyph";
 import { SHAPE_OPTIONS } from "../../shared/shapes";
-import type { ShapeTool } from "./canvas-tools";
-import { ShapeGlyph } from "./ShapeContent";
 import "./shape-picker.css";
 
-const tools: { type: ShapeTool; label: string }[] = [
+type Tool = { type: ShapeTool | "frame" | "table"; label: string };
+const tools: Tool[] = [
+  ...SHAPE_OPTIONS.map(tool => tool.type === "arrow" ? { ...tool, label: "Фигурная стрелка" } : tool),
   { type: "connector", label: "Стрелка" },
-  ...SHAPE_OPTIONS.map(({ type, label }) => ({
-    type,
-    label: type === "arrow" ? "Фигурная стрелка" : label,
-  })),
+  { type: "frame", label: "Фрейм" },
+  { type: "table", label: "Таблица" },
 ];
+
+function canvasTool(type: Tool["type"]): CanvasTool {
+  return type === "frame" || type === "table" ? { kind: type } : { kind: "shape", shape: type };
+}
+
+function glyph(type: Tool["type"], size: number) {
+  if (type === "connector") return <ArrowElbowUpRight size={size} aria-hidden="true" />;
+  if (type === "frame") return <Hash size={size} aria-hidden="true" />;
+  if (type === "table") return <Table size={size} aria-hidden="true" />;
+  return <ShapeGlyph type={type} size={size} />;
+}
 
 export default function ShapePicker({
   disabled,
@@ -25,12 +36,12 @@ export default function ShapePicker({
   suppressClick,
 }: {
   disabled: boolean;
-  onSelect: (type: ShapeTool, pointer: boolean) => void;
+  onSelect: (tool: CanvasTool, pointer: boolean) => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   dragging?: boolean;
   picked?: boolean;
-  onPointerDown?: (event: PointerEvent, type: ShapeTool) => void;
+  onPointerDown?: (event: PointerEvent, tool: CanvasTool) => void;
   suppressClick?: (event: {
     preventDefault(): void;
     stopPropagation(): void;
@@ -38,62 +49,95 @@ export default function ShapePicker({
   }) => boolean;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
-  const focusCanvas = useRef(false);
-  return (
-    <DropdownMenu.Root open={open} onOpenChange={onOpenChange}>
-      <DropdownMenu.Trigger
-        ref={trigger}
-        className="board-tools-icon"
-        disabled={disabled}
-        title="Добавить фигуру"
-        aria-label="Добавить фигуру"
-        aria-pressed={picked}
-        onPointerDown={(event) => onPointerDown?.(event, "rectangle")}
-        onClick={(event) => suppressClick?.(event)}
+  const [selected, setSelected] = useState<Tool>(tools[0]);
+  const closeFocus = useRef<"trigger" | "canvas" | "preserve">("trigger");
+
+  function option(tool: Tool) {
+    const { type, label } = tool;
+    const remember = () => {
+      if (type !== "frame" && type !== "table") setSelected(tool);
+    };
+    return (
+      <DropdownMenu.Item
+        key={type}
+        className="shape-picker-option"
+        data-tool={type}
+        aria-label={label}
+        aria-current={selected.type === type || undefined}
+        title={label}
+        textValue={label}
+        onPointerDown={(event) => {
+          if (event.button === 0 && event.isPrimary !== false) {
+            // A drag leaves the palette before the item receives a click.
+            remember();
+            closeFocus.current = "preserve";
+          }
+          onPointerDown?.(event, canvasTool(type));
+        }}
+        onClick={(event) => {
+          if (suppressClick?.(event)) return;
+          const pointer = event.detail > 0;
+          closeFocus.current = pointer ? "preserve"
+            : type === "line" || type === "connector" ? "trigger" : "canvas";
+          remember();
+          onSelect(canvasTool(type), pointer);
+        }}
       >
-        <Shapes size={18} aria-hidden="true" />
-      </DropdownMenu.Trigger>
+        {glyph(type, 18)}
+      </DropdownMenu.Item>
+    );
+  }
+
+  return (
+    <DropdownMenu.Root modal={false} open={open} onOpenChange={onOpenChange}>
+      <div className="shape-picker-buttons">
+        <button
+          type="button"
+          className="board-tools-icon"
+          disabled={disabled}
+          title={selected.label}
+          aria-label="Добавить фигуру"
+          aria-description={selected.label}
+          aria-pressed={picked}
+          data-tool={selected.type}
+          onPointerDown={(event) => onPointerDown?.(event, canvasTool(selected.type))}
+          onClick={(event) => {
+            if (!suppressClick?.(event)) onSelect(canvasTool(selected.type), event.detail > 0);
+          }}
+        >
+          {glyph(selected.type, 16)}
+        </button>
+        <DropdownMenu.Trigger
+          ref={trigger}
+          className="board-tools-icon shape-picker-toggle"
+          disabled={disabled}
+          title="Выбрать фигуру"
+          aria-label="Выбрать фигуру"
+        >
+          <CaretDown size={10} weight="bold" aria-hidden="true" />
+        </DropdownMenu.Trigger>
+      </div>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           className="shape-picker-menu menu-surface nodrag nopan nowheel nokey"
-          align="start"
+          align="center"
           side="top"
-          sideOffset={12}
+          sideOffset={10}
           collisionPadding={8}
           onKeyDown={(event) => event.stopPropagation()}
           onCloseAutoFocus={(event) => {
-            if (dragging || focusCanvas.current) event.preventDefault();
-            if (focusCanvas.current) {
-              focusCanvas.current = false;
+            const focus = closeFocus.current;
+            closeFocus.current = "trigger";
+            if (dragging || focus !== "trigger") event.preventDefault();
+            if (focus === "canvas") {
               trigger.current?.closest<HTMLElement>(".board-workspace")?.focus({ preventScroll: true });
             }
           }}
           onDragStart={(event) => event.preventDefault()}
         >
-          <div className="shape-picker-options">
-            {tools.map(({ type, label }) => (
-              <DropdownMenu.Item
-                key={type}
-                className="shape-picker-option"
-                data-tool={type}
-                aria-label={label}
-                title={label}
-                textValue={label}
-                onPointerDown={(event) => onPointerDown?.(event, type)}
-                onClick={(event) => {
-                  if (suppressClick?.(event)) return;
-                  focusCanvas.current = event.detail > 0 || (type !== "line" && type !== "connector");
-                  onSelect(type, event.detail > 0);
-                }}
-              >
-                {type === "connector" ? (
-                  <><ArrowRight size={24} aria-hidden="true" />{label}</>
-                ) : (
-                  <ShapeGlyph type={type} size={28} />
-                )}
-              </DropdownMenu.Item>
-            ))}
-          </div>
+          <DropdownMenu.Group className="shape-picker-options" aria-label="Фигуры">
+            {tools.map(option)}
+          </DropdownMenu.Group>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

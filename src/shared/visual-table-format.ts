@@ -4,6 +4,7 @@ import type { VisualTableSpec } from "./visual-table.js";
 
 const id = z.string().min(1).max(200);
 const target = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("table") }),
   z.strictObject({ kind: z.literal("row"), rowId: id }),
   z.strictObject({ kind: z.literal("column"), columnId: id }),
   z.strictObject({ kind: z.literal("cell"), rowId: id, columnId: id }),
@@ -16,6 +17,7 @@ const style = z.strictObject({
   background: color.optional(),
   fontSize: textStyleSchema.shape.fontSize,
   fontFamily: textStyleSchema.shape.fontFamily,
+  lineHeight: textStyleSchema.shape.lineHeight,
   bold: textStyleSchema.shape.bold,
   italic: textStyleSchema.shape.italic,
   underline: textStyleSchema.shape.underline,
@@ -34,15 +36,26 @@ export type TableFormatTarget = z.infer<typeof target>;
 export type TableFormatStyle = z.infer<typeof style>;
 export type TableFormatRule = z.infer<typeof tableFormatRuleSchema>;
 /** A transient selection. Persist only the explicit cell styles by stable ID. */
-export type TableCellRange = { kind: "range"; rowIds: string[]; columnIds: string[] };
+export type TableCellRange = { kind: "range"; rowIds: string[]; columnIds: string[]; includeHeader?: boolean };
 export type TableFormatSelection = TableFormatTarget | TableCellRange;
-type Cell = Extract<TableFormatTarget, { kind: "cell" }>;
+type Cell = Extract<TableFormatTarget, { kind: "cell" | "headerCell" }>;
+
+// Column names have no row ID, matching createTableFormatLookup.
+function rangeRows(range: TableCellRange) {
+  return range.includeHeader ? [undefined, ...range.rowIds] : range.rowIds;
+}
+
+function cellAt(rowId: string | undefined, columnId: string): Cell {
+  return rowId === undefined ? { kind: "headerCell", columnId } : { kind: "cell", rowId, columnId };
+}
+
+const cellRow = (cell: Cell) => cell.kind === "cell" ? cell.rowId : undefined;
 
 function selectedCells(target: TableCellRange | Cell) {
-  const rows = new Set(target.kind === "range" ? target.rowIds : [target.rowId]);
+  const rows = new Set(target.kind === "range" ? rangeRows(target) : [cellRow(target)]);
   const columns = new Set(target.kind === "range" ? target.columnIds : [target.columnId]);
   const includes = (cell: TableFormatTarget): cell is Cell =>
-    cell.kind === "cell" && rows.has(cell.rowId) && columns.has(cell.columnId);
+    (cell.kind === "cell" || cell.kind === "headerCell") && rows.has(cellRow(cell)) && columns.has(cell.columnId);
   return { rows, columns, includes };
 }
 
@@ -73,13 +86,14 @@ function patchCells(
   patch: TableFormatStyle | null,
 ) {
   const { rows, columns, includes } = selectedCells(selection);
-  const previous = new Map<string, Map<string, TableFormatStyle>>();
+  const previous = new Map<string | undefined, Map<string, TableFormatStyle>>();
   const result = rules.filter(({ target, style }) => {
     if (!includes(target)) return true;
     if (patch) {
-      const row = previous.get(target.rowId) ?? new Map<string, TableFormatStyle>();
+      const rowId = cellRow(target);
+      const row = previous.get(rowId) ?? new Map<string, TableFormatStyle>();
       row.set(target.columnId, { ...row.get(target.columnId), ...style });
-      previous.set(target.rowId, row);
+      previous.set(rowId, row);
     }
     return false;
   });
@@ -97,7 +111,7 @@ function patchCells(
       const style = { ...row?.get(columnId), ...patch };
       for (const key of properties) if (style[key] === undefined) delete style[key];
       if (Object.keys(style).length)
-        result.push({ target: { kind: "cell", rowId, columnId }, style });
+        result.push({ target: cellAt(rowId, columnId), style });
     }
   }
   return result;
@@ -110,7 +124,7 @@ export function patchTableFormatting(
   target: TableFormatSelection,
   patch: TableFormatStyle | null,
 ): VisualTableSpec {
-  const formatting = target.kind === "range" || target.kind === "cell"
+  const formatting = target.kind === "range" || target.kind === "cell" || target.kind === "headerCell"
     ? patchCells(spec.formatting ?? [], target, patch)
     : patchAxes(spec.formatting ?? [], target, patch);
   if (formatting.length > tableFormatLimit) throw new Error(limitMessage);
@@ -148,14 +162,18 @@ interface AxisStyle {
   order: Partial<Record<keyof TableFormatStyle, number>>;
 }
 
-/** Compile once per grid. A header acts like the row with no ID. Explicit
- * cell properties win over both axes regardless of the order of writes. */
+/** Compile once per grid. The table supplies defaults for both axes.
+ * A header acts like the row with no ID. Explicit cell properties win. */
 export function createTableFormatLookup(formatting: VisualTableSpec["formatting"]) {
   const rows = new Map<string | undefined, AxisStyle>();
   const columns = new Map<string | undefined, AxisStyle>();
   const cells = new Map<string | undefined, Map<string, TableFormatStyle>>();
-  const empty: TableFormatStyle = {};
+  const table: TableFormatStyle = {};
   formatting?.forEach(({ target, style }, index) => {
+    if (target.kind === "table") {
+      Object.assign(table, style);
+      return;
+    }
     const rowId = "rowId" in target ? target.rowId : undefined;
     if (target.kind === "cell" || target.kind === "headerCell") {
       const row = cells.get(rowId) ?? new Map<string, TableFormatStyle>();
@@ -170,19 +188,22 @@ export function createTableFormatLookup(formatting: VisualTableSpec["formatting"
     for (const key of properties) if (style[key] !== undefined) entry.order[key] = index;
     axis.set(id, entry);
   });
+  const hasDefaults = Object.keys(table).length > 0;
+  const inherit = (local?: TableFormatStyle) => !local ? table : hasDefaults ? { ...table, ...local } : local;
   return (target: TableFormatTarget): TableFormatStyle => {
-    if (target.kind === "column") return columns.get(target.columnId)?.style ?? empty;
+    if (target.kind === "table") return table;
+    if (target.kind === "column") return inherit(columns.get(target.columnId)?.style);
     const rowId = "rowId" in target ? target.rowId : undefined;
     const row = rows.get(rowId);
-    if (target.kind === "header" || target.kind === "row") return row?.style ?? empty;
+    if (target.kind === "header" || target.kind === "row") return inherit(row?.style);
     const column = columns.get(target.columnId);
     const cell = cells.get(rowId)?.get(target.columnId);
     if (!row || !column) {
       const axis = row ?? column;
-      if (!axis) return cell ?? empty;
-      return cell ? { ...axis.style, ...cell } : axis.style;
+      if (!axis) return inherit(cell);
+      return cell ? { ...table, ...axis.style, ...cell } : inherit(axis.style);
     }
-    const result = { ...column.style };
+    const result = { ...table, ...column.style };
     for (const key of properties) {
       if ((row.order[key] ?? -1) > (column.order[key] ?? -1))
         Object.assign(result, { [key]: row.style[key] });
@@ -199,9 +220,9 @@ export function commonRangeStyle(
 ): TableFormatStyle {
   let common: TableFormatStyle | undefined;
   let keys: (keyof TableFormatStyle)[] = [];
-  for (const rowId of range.rowIds) {
+  for (const rowId of rangeRows(range)) {
     for (const columnId of range.columnIds) {
-      const cell = lookup({ kind: "cell", rowId, columnId });
+      const cell = lookup(cellAt(rowId, columnId));
       if (!common) {
         common = { ...defaults, ...cell };
         keys = Object.keys(common) as (keyof TableFormatStyle)[];

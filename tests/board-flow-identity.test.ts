@@ -84,7 +84,12 @@ describe("controlled board node identity", () => {
       ...block("shape", 10),
       data: { title: "Фигура", kind: "shape", shape: { type: "ellipse" } },
     };
-    expect(toArtifactFlowNode(shape, null).dragHandle).toBe(
+    const idle = toArtifactFlowNode(shape, null);
+    const selected = toArtifactFlowNode(shape, shape.id);
+    expect(selected.selected).toBe(true);
+    expect(selected.data).toBe(idle.data);
+    expect(selected.measured).toBe(idle.measured);
+    expect(idle.dragHandle).toBe(
       ".board-shape-content",
     );
   });

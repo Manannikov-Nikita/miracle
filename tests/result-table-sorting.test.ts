@@ -70,6 +70,15 @@ const click = (name: string) =>
   );
 const path = () => requests.mock.calls.at(-1)![0];
 
+function expectPriority(index: number, priority?: number) {
+  const button = header(index).querySelector<HTMLButtonElement>(".result-column-sort")!;
+  expect(button.querySelector("b")?.textContent).toBe(priority?.toString());
+  for (const text of [button.title, button.getAttribute("aria-label")]) {
+    if (priority) expect(text).toContain(`Приоритет ${priority}`);
+    else expect(text).not.toContain("Приоритет");
+  }
+}
+
 it("sorts the entire result from page one, tracks pagination and restores the original order", async () => {
   await render();
   const scroll = host.querySelector<HTMLElement>(".result-table-scroll")!;
@@ -80,6 +89,7 @@ it("sorts the entire result from page one, tracks pagination and restores the or
   scroll.scrollLeft = 100;
   await toggle();
   expect(header().getAttribute("aria-sort")).toBe("ascending");
+  expectPriority(0);
   expect(scroll.scrollTop).toBe(0);
   expect(scroll.scrollLeft).toBe(100);
   expect(path()).toBe(
@@ -92,6 +102,7 @@ it("sorts the entire result from page one, tracks pagination and restores the or
   await toggle();
   expect(path()).toContain("offset=0&limit=500&sort=amount%2F1&direction=desc");
   expect(header().getAttribute("aria-sort")).toBe("descending");
+  expectPriority(0);
   await toggle();
   expect(path()).toBe("/api/result-sets/snapshot/rows?offset=0&limit=500");
   expect(host.querySelector("th[aria-sort=descending]")).toBeNull();
@@ -99,15 +110,17 @@ it("sorts the entire result from page one, tracks pagination and restores the or
   await toggle(1);
   expect(path()).toContain("&sort=amount%2F1&direction=asc&sort=title&direction=asc");
   expect(host.querySelectorAll('th[aria-sort="ascending"]')).toHaveLength(2);
-  expect(header().querySelector("b")?.textContent).toBe("1");
-  expect(header(1).querySelector("b")?.textContent).toBe("2");
+  expectPriority(0, 1);
+  expectPriority(1, 2);
   await toggle();
   expect(path()).toContain("&sort=amount%2F1&direction=desc&sort=title&direction=asc");
   await click("Скопировать таблицу в Markdown");
   expect(path()).toContain("/table?sort=amount%2F1&direction=desc&sort=title&direction=asc");
   await toggle();
   expect(path()).not.toContain("amount%2F1");
-  expect(header(1).querySelector("b")?.textContent).toBe("1");
+  expect(header(1).getAttribute("aria-sort")).toBe("ascending");
+  expectPriority(0);
+  expectPriority(1);
   await render({ ...result, rowCount: 575 });
   expect(path()).toContain("&sort=title&direction=asc");
   await render({ ...result, id: "new" });

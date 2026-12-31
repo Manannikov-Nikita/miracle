@@ -24,7 +24,7 @@ it.each([
     striped: true,
   });
   if (end || background === "#777777") expect(fill).toBeDefined();
-  else expect(fill).toBeUndefined();
+  else expect(fill).toBe(background);
   expect(
     contrastRatio(appearance.rowColor, fill ?? background),
   ).toBeGreaterThanOrEqual(4.5);
@@ -35,6 +35,16 @@ it.each([
     contrastRatio(alternateColor, appearance.alternateBackground),
   ).toBeGreaterThanOrEqual(4.5);
   expect(lowContrast).toBe(false);
+});
+
+it("keeps an opaque matching surface in Auto mode even with no inset", () => {
+  const style = presentationTableStyle(
+    { alternateBackground: "#d0e4ff" },
+    { mode: "auto", padding: 0 },
+    "#e1efff",
+  );
+  expect(style.fill).toBe("#e1efff");
+  expect(style.appearance.alternateBackground).toBe("#d0e4ff");
 });
 
 it("keeps dark text on both row fills of a medium-gray custom surface", () => {

@@ -342,6 +342,7 @@ it("targets the thumbnail under the pointer for duplicate, visibility, reorder a
   await clickSlideCommand("Переместить раньше");
   expect(onReorder).toHaveBeenCalledExactlyOnceWith("second", "first");
   await openSlideMenu("План");
+  expect(slideCommand("Удалить слайд").querySelector("svg")).toBeNull();
   await clickSlideCommand("Удалить слайд");
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(dialog.textContent).toContain("План");
@@ -349,6 +350,34 @@ it("targets the thumbnail under the pointer for duplicate, visibility, reorder a
   await act(async () =>
     dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
   );
+  expect(onRemove).toHaveBeenCalledExactlyOnceWith("second");
+});
+
+it("confirms Backspace only on the focused, selected and removable slide thumbnail", async () => {
+  const onRemove = vi.fn();
+  const backspace = async (target: HTMLElement) => {
+    const key = new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true });
+    await act(async () => target.dispatchEvent(key));
+    return key.defaultPrevented;
+  };
+  await render({ ...initialDocument, slides: [slides[0]] });
+  thumbnail("Итоги").focus();
+  expect(await backspace(thumbnail("Итоги"))).toBe(false);
+  await render(initialDocument, vi.fn(), { deletionEditable: false });
+  expect(await backspace(thumbnail("Итоги"))).toBe(false);
+  await render(initialDocument, vi.fn(), { onRemove });
+  const second = thumbnail("План");
+  second.focus();
+  expect(await backspace(second)).toBe(false);
+  expect(await backspace(thumbnail("Итоги"))).toBe(false);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  await act(async () => second.click());
+  expect(await backspace(second)).toBe(true);
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("План");
+  expect(onRemove).not.toHaveBeenCalled();
+  await act(async () => dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
   expect(onRemove).toHaveBeenCalledExactlyOnceWith("second");
 });
 
@@ -534,12 +563,47 @@ it("keeps slide selection separate from the inert read-only miniature", async ()
   expect(onSelect).toHaveBeenCalledWith("second");
 });
 
+it("fits eight full thumbnails and half of the ninth independently of the scroll position", async () => {
+  let resizeStrip!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: () => void) {}
+    observe(target: Element) {
+      if (target === host) resizeStrip = this.callback;
+    }
+    disconnect() {}
+  });
+  await render({
+    ...initialDocument,
+    slides: Array.from({ length: 20 }, (_, i) => ({ ...slides[0], id: String(i) })),
+  });
+  const strip = host.querySelector("nav")!;
+  const list = strip.querySelector("ol")!;
+  const top = 16;
+  vi.spyOn(list, "getBoundingClientRect")
+    .mockImplementation(() => new DOMRect(0, top - strip.scrollTop, 152, 1600));
+  const thumbnailHeight = () => parseFloat(strip.style.getPropertyValue("--slide-thumbnail-height"));
+  for (const paneHeight of [732, 864, 919, 1044, 1404]) {
+    Object.defineProperty(strip, "clientHeight", { configurable: true, value: paneHeight });
+    resizeStrip();
+    const height = thumbnailHeight();
+    expect(height).toBeGreaterThan(74);
+    expect(top + 8 * (height + 8) + height / 2).toBeCloseTo(paneHeight, 2);
+    strip.scrollTop = 137;
+    resizeStrip();
+    expect(thumbnailHeight()).toBe(height);
+    expect(strip.scrollTop).toBe(137);
+  }
+  Object.defineProperty(strip, "clientHeight", { configurable: true, value: 684 });
+  resizeStrip();
+  expect(top + 7 * (thumbnailHeight() + 8) + thumbnailHeight() / 2).toBeCloseTo(684, 2);
+});
+
 it("limits previews to the visible scroll range without IntersectionObserver", async () => {
   vi.stubGlobal("IntersectionObserver", undefined);
   let scrolled = false;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
-      if (this.tagName === "OL") return new DOMRect(0, 0, 112, 63);
+      if (this.tagName === "NAV") return new DOMRect(0, 0, 112, 63);
       if (this.tagName === "LI") {
         const second = this.querySelector('button[title="План"]') !== null;
         return new DOMRect(0, second === scrolled ? 0 : 70, 112, 63);
@@ -553,7 +617,7 @@ it("limits previews to the visible scroll range without IntersectionObserver", a
 
   scrolled = true;
   await act(async () =>
-    host.querySelector("ol")!.dispatchEvent(new Event("scroll")),
+    host.querySelector("nav")!.dispatchEvent(new Event("scroll")),
   );
   expect(previewTexts()).toEqual(["Обновить прогноз"]);
 });

@@ -1,0 +1,88 @@
+.modal.project-onboarding {
+  width: min(618px, calc(100vw - 32px));
+  padding: clamp(20px, 3.5vh, 32px);
+}
+
+.project-onboarding > h2 {
+  margin: 22px 0 6px;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.5px;
+}
+
+.project-onboarding > p {
+  margin: 0 0 18px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.onboarding-options {
+  display: grid;
+  border-block: 1px solid var(--border);
+}
+.onboarding-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 112px;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 8px;
+  border-radius: 0;
+  text-align: left;
+}
+.onboarding-option + .onboarding-option {
+  border-top: 1px solid var(--border-subtle);
+}
+.onboarding-option:hover:not(:disabled),
+.onboarding-option:focus-visible {
+  background: var(--hover);
+}
+.onboarding-option strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 550;
+}
+.onboarding-hint {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.onboarding-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  color: var(--mint);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.onboarding-agent-option .onboarding-icon {
+  color: var(--accent);
+}
+.onboarding-jupyter-option .onboarding-icon {
+  color: var(--warning);
+}
+.onboarding-action {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent);
+}
+.project-onboarding .modal-actions {
+  margin-top: 20px;
+  padding-top: 0;
+  border: 0;
+}
+.modal.onboarding-agent {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, calc(100vw - 32px));
+  overflow: clip;
+  padding: 0;
+}

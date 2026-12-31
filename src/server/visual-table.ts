@@ -13,6 +13,7 @@ import { setImmediate as yieldImmediate } from "node:timers/promises";
 import type { Cell, ResultSet } from "../shared/types.js";
 import { isDateColumn } from "../shared/column-types.js";
 import { dateValue } from "../shared/date-values.js";
+import { sortKeys } from "../shared/table-sort.js";
 import {
   VISUAL_TABLE_LIMITS as limits,
   VISUAL_TABLE_VALUE_UNSUPPORTED,
@@ -245,7 +246,7 @@ function compile(
   types: Map<string, string>,
   offset: number,
   limit: number,
-  dateSort: boolean,
+  order: { columnId: string; direction: "asc" | "desc"; byDate: boolean }[],
   rangeColumnIds: string[] = [],
   validateAll = false,
   previewColumnId?: string,
@@ -683,13 +684,13 @@ function compile(
   );
   // Use the original numeric row order to keep ties stable across pages.
   const orderKeys = [];
-  if (table.sort) {
-    const field = `${current}.${alias.get(table.sort.columnId)}`;
-    if (dateSort) orderKeys.push(`${field} IS NULL`);
-    const key = dateSort
+  for (const { columnId, direction, byDate } of order) {
+    const field = `${current}.${alias.get(columnId)}`;
+    if (byDate) orderKeys.push(`${field} IS NULL`);
+    const key = byDate
       ? `miracle_date_order(CAST(${field} AS VARCHAR))`
       : field;
-    orderKeys.push(`${key} ${table.sort.direction.toUpperCase()} NULLS LAST`);
+    orderKeys.push(`${key} ${direction.toUpperCase()} NULLS LAST`);
   }
   orderKeys.push(`${current}."__order"`);
   const rowOrder = orderKeys.join(", ");
@@ -1063,21 +1064,21 @@ async function executeVisualTable(
       await yieldImmediate();
       checkActive();
     }
-    const sortedSourceId = table.columns.find(
-      (c) => c.id === table.sort?.columnId,
-    )?.sourceColumnId;
-    const sortedSource = input.source?.result.columns.find(
-      (c) => c.id === sortedSourceId,
-    );
-    const dateSort =
-      table.sort?.semanticType === "date" ||
-      Boolean(sortedSource && isDateColumn(sortedSource));
+    const sortOrder = sortKeys(table.sort).map(({ columnId, direction, semanticType }) => {
+      const sourceId = table.columns.find((c) => c.id === columnId)?.sourceColumnId;
+      const source = input.source?.result.columns.find((c) => c.id === sourceId);
+      return {
+        columnId,
+        direction,
+        byDate: semanticType === "date" || Boolean(source && isDateColumn(source)),
+      };
+    });
     const plan = compile(
       table,
       types,
       offset,
       limit,
-      dateSort,
+      sortOrder,
       input.rangeColumns,
       input.validateAll,
       input.previewColumnId,
@@ -1094,7 +1095,7 @@ async function executeVisualTable(
     checkActive();
     connection = await engine.instance.connect();
     checkActive();
-    if (dateSort) {
+    if (sortOrder.some((key) => key.byDate)) {
       const dateOrder = DuckDBScalarFunction.create({
         name: "miracle_date_order",
         parameterTypes: [VARCHAR],

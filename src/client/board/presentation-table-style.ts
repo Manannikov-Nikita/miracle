@@ -40,7 +40,7 @@ function tint(base: string, ink: string, alpha: number) {
   };
 }
 
-// Keep readable solid slides visible. On gradients or mid-tones choose a
+// Match readable solid slides and frames. On gradients or mid-tones choose a
 // neutral backing that also works with any explicitly selected text colors.
 function autoFill(
   appearance: TableAppearance,
@@ -58,7 +58,7 @@ function autoFill(
     contrastRatio(chartSurfaceColors(background).text, background) >= 7 &&
     contrast(background) >= 4.5
   )
-    return undefined;
+    return background;
   const white = "#ffffff";
   const dark = "#172033";
   if (customInk.length) {

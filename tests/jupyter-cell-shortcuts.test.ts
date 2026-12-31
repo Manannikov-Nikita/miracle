@@ -367,6 +367,9 @@ it("interrupts a running notebook from the toolbar without asking to shut down t
 });
 
 it("enables kernel actions according to execution state and confirms loss of variables", async () => {
+  expect(toolbarButton("Выполнить выбранную ячейку").dataset.shortcut).toBe("Ctrl+Enter");
+  expect(toolbarButton("Сохранить ноутбук").dataset.shortcut).toBe("Mod+S");
+  expect(toolbarButton("Остановить ядро").dataset.shortcut).toBeUndefined();
   expect(toolbarButton("Выполнить выбранную ячейку").disabled).toBe(false);
   expect(toolbarButton("Остановить ядро").disabled).toBe(true);
   expect(toolbarButton("Перезапустить ядро").disabled).toBe(true);
@@ -376,6 +379,7 @@ it("enables kernel actions according to execution state and confirms loss of var
   expect(toolbarButton("Выполнить все ячейки").disabled).toBe(true);
   expect(toolbarButton("Выполнить выбранную ячейку").disabled).toBe(true);
   expect(toolbarButton("Прервать выполнение").disabled).toBe(false);
+  expect(toolbarButton("Прервать выполнение").dataset.shortcut).toBe("I I");
   expect(toolbarButton("Перезапустить ядро").disabled).toBe(false);
   expect(toolbarButton("Сохранить ноутбук").disabled).toBe(true);
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);

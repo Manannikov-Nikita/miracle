@@ -8,6 +8,7 @@ import type {
   AgentTargetContext,
   AgentImageInput,
   AgentModelSettings,
+  AgentPermissionMode,
   ProjectContext,
 } from "../../shared/agents";
 import { appendAgentText, type AgentTextDelta } from "../../shared/agents";
@@ -176,7 +177,8 @@ export function useAgentChat(initialChatId?: string) {
     setUnread(false);
   }, []);
   const close = useCallback(() => setOpen(false), []);
-  const [newAutoApprove, setNewAutoApprove] = useState(false);
+  const [newPermissionMode, setNewPermissionMode] = useState<AgentPermissionMode>("manual");
+  const permissionDraft = useRef<AgentPermissionMode>("manual");
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [interactionBusy, setInteractionBusy] = useState(false);
   const [modelSettingsBusy, setModelSettingsBusy] = useState(false);
@@ -211,7 +213,7 @@ export function useAgentChat(initialChatId?: string) {
     messages: Map<string, Snapshot<AgentMessage>>;
     deltas: Snapshot<AgentTextDelta>[];
   } | null>(null);
-  const approvalChanging = useRef(false);
+  const approvalSaving = useRef<{ chatId: string; promise: Promise<void> } | null>(null);
   const selectedRef = useRef(selected);
   const selectionVersion = useRef(0);
   selectedRef.current = selected;
@@ -255,6 +257,8 @@ export function useAgentChat(initialChatId?: string) {
     selectedRef.current = id;
     setSelected(id);
     if (!id) {
+      permissionDraft.current = "manual";
+      setNewPermissionMode("manual");
       modelDraftRef.current = { profileId: modelDraftRef.current.profileId };
       setNewModelDraft(modelDraftRef.current);
     }
@@ -624,26 +628,31 @@ export function useAgentChat(initialChatId?: string) {
       if (!interaction) busyRef.current = false;
     }
   };
-  const create = async (profileId: string, selection = selectionVersion.current) => {
+  const create = async (
+    profileId: string,
+    selection = selectionVersion.current,
+    permissionMode = permissionDraft.current,
+  ) => {
     const modelSettings =
       modelDraftRef.current.profileId === profileId
         ? modelDraftRef.current.settings
         : undefined;
     const chat = await api<AgentChat>("/api/chats", {
       method: "POST",
-      body: json({ profileId, autoApprove: newAutoApprove, modelSettings }),
+      body: json({ profileId, permissionMode, modelSettings }),
     });
     receiveChat(chat);
     // Completing a POST must not navigate away from another selection made
     // while the editor was flushing or the new conversation was being saved.
     if (selection !== selectionVersion.current) return chat;
     selectChat(chat.id);
-    setNewAutoApprove(false);
+    permissionDraft.current = "manual";
+    setNewPermissionMode("manual");
     modelDraftRef.current = { profileId };
     setNewModelDraft(modelDraftRef.current);
     return chat;
   };
-  const patchChat = async (id: string, patch: Pick<AgentChat, "autoApprove" | "modelSettings">) => {
+  const patchChat = async (id: string, patch: Pick<AgentChat, "permissionMode" | "modelSettings">) => {
     const before = chatsRef.current.find(chat => chat.id === id);
     const saved = await api<AgentChat>(`/api/chats/${id}`, { method: "PATCH", body: json(patch) });
     if (!mounted.current) return;
@@ -656,6 +665,29 @@ export function useAgentChat(initialChatId?: string) {
       if (mounted.current && latest && chatsRef.current.find(chat => chat.id === id) === current)
         receiveChat(latest);
     }
+  };
+  const setPermissionMode = async (permissionMode: AgentPermissionMode) => {
+    const id = selectedRef.current;
+    if (busyRef.current) throw new Error("Дождитесь завершения отправки сообщения.");
+    if (activeTurnsRef.current.some(turn => turn.chatId === id))
+      throw new Error("Дождитесь завершения задачи, чтобы изменить разрешения чата.");
+    if (approvalSaving.current) return approvalSaving.current.promise;
+    if (!id) {
+      permissionDraft.current = permissionMode;
+      setNewPermissionMode(permissionMode);
+      return;
+    }
+    setApprovalBusy(true);
+    setError("");
+    const promise = patchChat(id, { permissionMode }).catch(error => {
+      if (mounted.current && selectedRef.current === id) setError((error as Error).message);
+      throw error;
+    }).finally(() => {
+      approvalSaving.current = null;
+      if (mounted.current) setApprovalBusy(false);
+    });
+    approvalSaving.current = { chatId: id, promise };
+    return promise;
   };
   const setModelSettings = async (
     settings: AgentModelSettings,
@@ -702,7 +734,10 @@ export function useAgentChat(initialChatId?: string) {
       const selectedChat = selectedRef.current;
       const selection = selectionVersion.current;
       const settingsWrite = modelSaving.current;
-      if (settingsWrite?.chatId === selectedChat) await settingsWrite.promise;
+      const permissionsWrite = approvalSaving.current;
+      const permissionMode = permissionDraft.current;
+      const writes = [settingsWrite, permissionsWrite].filter(write => write?.chatId === selectedChat);
+      if (writes.length) await Promise.all(writes.map(write => write?.promise));
       const retry = sendRequests.current.get(clientRequestId);
       // Capture the destination before flushing editor/board writes. A turn
       // ending while prepare() awaits must not turn this input into a new task.
@@ -722,7 +757,7 @@ export function useAgentChat(initialChatId?: string) {
         structuredClone(references);
       let chatId = retry?.chatId || selectedChat;
       if (!chatId) {
-        const chat = await create(profileId, selection);
+        const chat = await create(profileId, selection, permissionMode);
         chatId = chat.id;
         onCreated?.(chat.id);
       }
@@ -763,45 +798,18 @@ export function useAgentChat(initialChatId?: string) {
       sendRequests.current.delete(clientRequestId);
       await loadConversation(chatId).catch((e) => setConnectionError(e.message));
     });
+  const selectedChat = chats.find((chat) => chat.id === selected) ??
+    (conversation?.chat.id === selected ? conversation.chat : undefined);
   return {
     profiles,
-    modelSettings: selected
-      ? (
-          chats.find((chat) => chat.id === selected) ??
-          (conversation?.chat.id === selected ? conversation.chat : undefined)
-        )?.modelSettings
-      : newModelDraft.settings,
+    modelSettings: selected ? selectedChat?.modelSettings : newModelDraft.settings,
     modelSettingsBusy,
     setModelSettings,
     setModelProfile,
-    autoApprove: selected
-      ? Boolean(
-          chats.find((chat) => chat.id === selected)?.autoApprove ??
-          (conversation?.chat.id === selected && conversation.chat.autoApprove),
-        )
-      : newAutoApprove,
+    permissionMode: selected ? selectedChat?.permissionMode ?? "manual" : newPermissionMode,
+    setPermissionMode,
     approvalBusy,
     interactionBusy,
-    setAutoApprove: async (enabled: boolean) => {
-      if (approvalChanging.current) return;
-      const id = selectedRef.current;
-      if (!id) {
-        setNewAutoApprove(enabled);
-        return;
-      }
-      approvalChanging.current = true;
-      setApprovalBusy(true);
-      setError("");
-      try {
-        await patchChat(id, { autoApprove: enabled });
-      } catch (error) {
-        setError((error as Error).message);
-        throw error;
-      } finally {
-        approvalChanging.current = false;
-        setApprovalBusy(false);
-      }
-    },
     resolvedApprovals,
     loadEarlier,
     loadingEarlier,

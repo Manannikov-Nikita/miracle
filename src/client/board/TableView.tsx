@@ -10,10 +10,8 @@ import {
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  CaretDown,
   CaretLeft,
   CaretRight,
-  CaretUp,
   CheckSquare,
   MarkdownLogo,
   Square,
@@ -22,13 +20,15 @@ import type { Cell, ResultSet } from "../../shared/types";
 import { visualTableErrorMessage, type VisualTableSpec } from "../../shared/visual-table";
 import type { TableSpec, TableViewColumn } from "../../shared/tableTypes";
 import { tableColumnWidths } from "../../shared/tableTypes";
+import { cycleSort, sortPriorities } from "../../shared/table-sort";
+import { ariaSort, sortArrow, sortDescription } from "./table-sort-display";
 import { getResultRows } from "../api";
 import { ErrorBox } from "../components/UI";
 import { cellText, isNumericColumn } from "./model";
 import { tableCellDisplay, tableSummaryDisplay } from "./table-cell-display";
 import { branchColumns, branchLabel, branchWidthEm, nestedRows } from "./table-nesting";
 import { editTableColumnName } from "./table-column-rename";
-import { fitTableColumnWidths, measureTableColumns } from "./table-column-widths";
+import { fitTableColumnWidths, measureTableColumns, shrinkTableColumnWidths } from "./table-column-widths";
 import {
   buildTable,
   needsFullTableSnapshot,
@@ -141,8 +141,7 @@ export default function TableView({
   currentGrid.current = visualTable;
   const sortScope = contentKey([
     result.id,
-    authoredSpec.sort?.column,
-    authoredSpec.sort?.direction,
+    authoredSpec.sort,
     authoredSpec.sourceSchema,
     authoredSpec.pivot,
     authoredSpec.reshape,
@@ -170,6 +169,7 @@ export default function TableView({
   const slide = !expanded ? frame : null;
   // Pivot and snapshot tables keep the sort gutter when the slide loses focus.
   const separateSort = Boolean(slide?.editor || onChange);
+  const priorities = useMemo(() => sortPriorities(spec.sort), [spec.sort]);
   const offset = slide?.start ?? gridOffset;
   const [rows, setRows] = useState<Cell[][]>(initialRows);
   const [busy, setBusy] = useState(false);
@@ -343,8 +343,7 @@ export default function TableView({
       return [
         {
           name: column.options.label || column.name,
-          sorted: spec.sort?.column === column.id,
-          controlsWidth: separateSort ? 15 : undefined,
+          controlsWidth: separateSort || priorities.has(column.id) ? 24 : 0,
           extraWidthEm: nested && i === branchIndexes[0]
             ? (index: number) => branchWidthEm(nested.branches.get(pageRows[index]))
             : undefined,
@@ -358,7 +357,8 @@ export default function TableView({
         },
       ];
     });
-    if (!automatic.length) {
+    const slideCard = !!viewport.closest(".presentation-artifact");
+    if (!automatic.length && !slideCard) {
       setFit(undefined);
       return;
     }
@@ -373,6 +373,18 @@ export default function TableView({
       const width = viewport.clientWidth;
       if (!preferred || !width || width === lastWidth) return;
       lastWidth = width;
+      if (slideCard && fixed) {
+        let auto = 0;
+        const targets = preferred;
+        const basis = data.columns.map(column =>
+          column.options.width ?? Math.max(min, Math.min(160, targets[auto++])),
+        );
+        const compressed = shrinkTableColumnWidths(width, basis, basis.map(() => min));
+        if (compressed) {
+          setFit({ widths: compressed, preferred: preferredWidth });
+          return;
+        }
+      }
       const fitted = fitTableColumnWidths(
         Math.max(0, width - fixed),
         preferred,
@@ -390,7 +402,7 @@ export default function TableView({
     };
     const measure = () => {
       const sizes = measureTableColumns(viewport, automatic, max);
-      preferred = sizes?.preferred;
+      preferred = sizes?.preferred ?? (automatic.length ? undefined : []);
       wrapped = sizes?.wrapped;
       minimums = wrapped ? undefined : sizes?.summaries.map(width => Math.max(min, width));
       if (!preferred) {
@@ -420,7 +432,7 @@ export default function TableView({
   }, [measureCard, rows, pageKey, safeOffset, collapsed, rowFont, headerFont, slide?.limit, separateSort]);
   const widths = columns.map(
     (column, i) =>
-      column.options.width ?? (htmlCard ? fit?.widths[i] : undefined) ?? 160,
+      (htmlCard ? fit?.widths[i] : undefined) ?? column.options.width ?? 160,
   );
   useEffect(() => {
     virtual.measure();
@@ -461,12 +473,7 @@ export default function TableView({
       : {}),
   });
   const sort = (column: TableViewColumn) => {
-    const previous =
-      spec.sort?.column === column.id ? spec.sort.direction : undefined;
-    const next: TableSpec["sort"] =
-      previous === "desc"
-        ? undefined
-        : { column: column.id, direction: previous === "asc" ? "desc" : "asc" };
+    const next = cycleSort(spec.sort, { column: column.id, direction: "asc" });
     if (onChange) {
       onChange({ ...authoredSpec, sort: next });
       return;
@@ -675,52 +682,47 @@ export default function TableView({
                         : undefined
                     }
                   >
-                    {columns.map((column, index) => (
-                      <th
+                    {columns.map((column, index) => {
+                      const order = priorities.get(column.id);
+                      const label = column.options.label || column.name;
+                      const indicator = (
+                        <span className={order ? "table-sort-indicator is-sorted" : "table-sort-indicator"} aria-hidden="true">
+                          {sortArrow(order)}
+                          {order?.priority !== undefined && <b>{order.priority}</b>}
+                        </span>
+                      );
+                      return <th
                         key={column.id}
+                        data-column-id={column.id}
                         style={{
                           ...cellStyle(column, index, "header"),
                           color: displayed.appearance?.headerColor,
                           backgroundColor: displayed.appearance?.headerBackground,
                           zIndex: index < frozen ? 4 : 3,
                         }}
-                        aria-sort={
-                          spec.sort?.column === column.id
-                            ? spec.sort.direction === "asc"
-                              ? "ascending"
-                              : "descending"
-                            : "none"
-                        }
+                        aria-sort={ariaSort(order)}
                       >
                         <button
                           type="button"
                           className="table-header-sort"
-                          aria-label={rename ? `Переименовать столбец ${column.options.label || column.name}` : undefined}
-                          title={
-                            rename
-                              ? "Переименовать столбец"
-                              : "Сортировать для просмотра"
-                          }
+                          aria-label={rename ? `Переименовать столбец ${label}` : undefined}
+                          aria-description={rename ? undefined : sortDescription(order)}
+                          title={rename ? "Переименовать столбец" : `${label} · ${sortDescription(order)}`}
                           onClick={(event) => {
                             if (rename)
                               editTableColumnName(
                                 event.currentTarget,
                                 event.nativeEvent,
-                                column.options.label || column.name,
+                                label,
                                 (name) => rename(column.id, name),
                               );
                             else sort(column);
                           }}
                         >
-                          <span title={htmlCard ? column.options.label || column.name : undefined}>
-                            {column.options.label || column.name}
+                          <span title={htmlCard ? label : undefined}>
+                            {label}
                           </span>
-                          {!separateSort && spec.sort?.column === column.id &&
-                            (spec.sort.direction === "asc" ? (
-                              <CaretUp size={12} />
-                            ) : (
-                              <CaretDown size={12} />
-                            ))}
+                          {!separateSort && order && indicator}
                         </button>
                         {separateSort && (
                           <button
@@ -728,16 +730,17 @@ export default function TableView({
                             className="table-header-direction nodrag"
                             disabled={!rename}
                             aria-hidden={!rename || undefined}
-                            title="Сортировать таблицу"
-                            aria-label={`Сортировка: ${column.options.label || column.name}`}
+                            title={`${label} · ${sortDescription(order)}`}
+                            aria-label={`Сортировка: ${label}`}
+                            aria-description={sortDescription(order)}
                             onClick={() => sort(column)}
                           >
-                            {spec.sort?.column !== column.id ? "↕" : spec.sort.direction === "asc" ? "↑" : "↓"}
+                            {indicator}
                           </button>
                         )}
                         <small title={column.type}>{column.type}</small>
-                      </th>
-                    ))}
+                      </th>;
+                    })}
                   </tr>
                 </thead>
                 <tbody>

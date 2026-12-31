@@ -1,10 +1,11 @@
 import {
   useEffect,
   useRef,
+  useState,
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
-import { ArrowsClockwise } from "@phosphor-icons/react";
 import type { ResizeRectangle } from "./resize-aspect";
 import type { ResizeSides } from "./resize-snapping";
 import type { ShapeSpec } from "../../shared/shapes";
@@ -12,7 +13,7 @@ import {
   normalizeRotation,
   pointerRotation,
   rotatedResize,
-  snapRotation,
+  snapCornerRotation,
 } from "./shape-rotation";
 import "./ShapeTransformControls.css";
 
@@ -91,6 +92,22 @@ const resizeHandles: {
   },
 ];
 
+// The arrow and its L-shaped hit area both start at the lower left.
+const rotationCorners = [
+  { position: "bottom-left", left: 0, top: "100%", turn: 0 },
+  { position: "top-left", left: 0, top: 0, turn: 90 },
+  { position: "top-right", left: "100%", top: 0, turn: 180 },
+  { position: "bottom-right", left: "100%", top: "100%", turn: -90 },
+];
+
+const turnArrow = "M3 8 7 3l4 5H8.5a8 8 0 0 0 7.5 7.5V13l5 4-5 4v-2.5A11 11 0 0 1 5.5 8Z";
+
+// A native cursor stays under the pointer outside the hit area during capture.
+function rotationCursor(angle: number) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24"><path transform="rotate(${angle} 12 12)" d="${turnArrow}" fill="#151515" stroke="white" stroke-width="1.2" stroke-linejoin="round"/></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 11 11, grab`;
+}
+
 export default function ShapeTransformControls({
   rotation,
   ellipse,
@@ -103,6 +120,9 @@ export default function ShapeTransformControls({
   onEnd,
 }: Props) {
   const activeEnd = useRef<((cancelled: boolean) => void) | null>(null);
+  const [rotating, setRotating] = useState(false);
+  const degrees = Math.round(normalizeRotation(rotation)) % 360;
+  const angle = degrees > 180 ? degrees - 360 : degrees;
   useEffect(() => () => activeEnd.current?.(true), []);
 
   function begin(event: PointerEvent<HTMLButtonElement>, sides?: ResizeSides) {
@@ -112,6 +132,7 @@ export default function ShapeTransformControls({
     const target = event.currentTarget;
     const article = target.closest(".board-artifact");
     if (!article || !onStart()) return;
+    if (!sides) setRotating(true);
     const bounds = article.getBoundingClientRect();
     const center = {
       x: bounds.left + bounds.width / 2,
@@ -149,7 +170,7 @@ export default function ShapeTransformControls({
         Math.hypot(latestPointer.x - center.x, latestPointer.y - center.y) >= 1
       ) {
         change({
-          rotation: snapRotation(
+          rotation: snapCornerRotation(
             initialRotation +
               pointerRotation(center, latestPointer) -
               initialAngle,
@@ -169,6 +190,7 @@ export default function ShapeTransformControls({
       if (ended) return;
       ended = true;
       activeEnd.current = null;
+      if (!sides) setRotating(false);
       window.removeEventListener("pointermove", move, true);
       window.removeEventListener("pointerup", up, true);
       window.removeEventListener("pointercancel", cancel, true);
@@ -248,7 +270,10 @@ export default function ShapeTransformControls({
   }
 
   return (
-    <div className="shape-transform-controls nodrag nopan nokey">
+    <div
+      className="shape-transform-controls nodrag nopan nokey"
+      data-rotating={rotating || undefined}
+    >
       {normalizeRotation(rotation) !== 0 && (
         <>
           <div className="shape-transform-frame" aria-hidden="true" />
@@ -276,18 +301,41 @@ export default function ShapeTransformControls({
           ))}
         </>
       )}
-      <button
-        type="button"
-        className={`${text ? "text" : "shape"}-rotation-handle nodrag nopan nokey`}
-        aria-label={text ? "Повернуть текст" : "Повернуть фигуру"}
-        aria-description="Перетащите для поворота. Shift — шаг 15°. Стрелки — шаг 1°, Home — сброс."
-        title={`Поворот ${Math.round(normalizeRotation(rotation))}° · Shift — шаг 15°`}
-        onPointerDown={(event) => begin(event)}
-        onKeyDown={rotateByKeyboard}
-        onClick={(event) => event.stopPropagation()}
-      >
-        {text && <ArrowsClockwise aria-hidden="true" weight="bold" />}
-      </button>
+      {rotationCorners.map(({ position, left, top, turn }) => (
+        <button
+          key={position}
+          type="button"
+          className={`${text ? "text" : "shape"}-rotation-handle nodrag nopan nokey`}
+          data-corner={position}
+          tabIndex={position === "bottom-left" ? 0 : -1}
+          style={{
+            left,
+            top,
+            "--corner-turn": `${turn}deg`,
+            cursor: rotationCursor(angle + turn),
+          } as CSSProperties}
+          aria-label={text ? "Повернуть текст" : "Повернуть фигуру"}
+          aria-description="Перетащите для поворота. Shift — шаг 15°. Стрелки — шаг 1°, Home — сброс."
+          data-tooltip=""
+          title=""
+          onPointerDown={(event) => begin(event)}
+          onKeyDown={rotateByKeyboard}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+            <path d={turnArrow} />
+          </svg>
+        </button>
+      ))}
+      {rotating && (
+        <span
+          className="shape-rotation-angle"
+          aria-hidden="true"
+          style={{ transform: `translate(-50%, -50%) rotate(${-rotation}deg)` }}
+        >
+          {angle}°
+        </span>
+      )}
     </div>
   );
 }

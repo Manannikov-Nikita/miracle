@@ -2,18 +2,21 @@
 import { act, createElement, useContext, useState, type ContextType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Position } from "@xyflow/react";
+import { Position, type ReactFlowInstance } from "@xyflow/react";
+import BoardFlow from "../src/client/board/BoardFlow";
+import { CanvasCameraContext, createCanvasCamera } from "../src/client/board/board-chart-overview";
 import BoardEdgeView, {
   type BoardEdgeViewData,
 } from "../src/client/board/BoardEdgeView";
 import { BoardActions } from "../src/client/board/board-actions";
+import * as edgeAppearance from "../src/client/board/edge-appearance";
 import type { BoardEdge } from "../src/shared/types";
 import { chatWorkColor } from "../src/shared/agent-work";
 
 const toolbarViewport = vi.hoisted(() =>
   vi.fn(() => ({ x: 0, y: 0, zoom: 1 })),
 );
-const zoomRead = vi.hoisted(() => vi.fn(() => [0, 0, 1]));
+const zoomRead = vi.hoisted(() => vi.fn((_select: (state: unknown) => unknown) => [0, 0, 1]));
 const canvasRoot = vi.hoisted(() => vi.fn<() => HTMLElement>());
 
 vi.mock("@xyflow/react", async (original) => {
@@ -27,7 +30,7 @@ vi.mock("@xyflow/react", async (original) => {
       getInternalNode: () => undefined,
     }),
     useStore: (select: (state: unknown) => unknown) =>
-      select({ get transform() { return zoomRead(); }, get domNode() { return canvasRoot(); }, width: 800, height: 600 }),
+      select({ get transform() { return zoomRead(select); }, get domNode() { return canvasRoot(); }, width: 800, height: 600 }),
     useStoreApi: () => ({ getState: () => ({ transform: [0, 0, 1] }), subscribe: () => () => {} }),
   };
 });
@@ -58,16 +61,19 @@ describe("inline board edge editing", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
   async function render(
     editable = true,
     work?: BoardEdgeViewData["work"],
     layerMove?: ContextType<typeof BoardActions>["layerMove"],
+    edgeSpec = initial,
+    dense = false,
   ) {
     function Harness() {
       const actions = { ...useContext(BoardActions), editable, layerMove };
-      const [edge, setEdge] = useState(initial);
+      const [edge, setEdge] = useState(edgeSpec);
       const [editing, setEditing] = useState(false);
       const [selected, setSelected] = useState(true);
       externalLabel = (label) => setEdge((old) => ({ ...old, label }));
@@ -81,10 +87,6 @@ describe("inline board edge editing", () => {
         onEdit: () => setEditing(true),
         onFinishEdit: () => setEditing(false),
         onClose: () => setSelected(false),
-        onDelete: () => {
-          changes.push("delete");
-          setSelected(false);
-        },
         onChange: (patch) => {
           changes.push(patch);
           setEdge((old) => ({
@@ -114,7 +116,11 @@ describe("inline board edge editing", () => {
       );
       return createElement(BoardActions.Provider, { value: actions }, svg);
     }
-    await act(async () => root.render(createElement(Harness)));
+    await act(async () => root.render(createElement(
+      CanvasCameraContext.Provider,
+      { value: dense ? createCanvasCamera(1) : null },
+      createElement(Harness),
+    )));
   }
   async function click(label: string) {
     const button = document.querySelector<HTMLButtonElement>(
@@ -213,6 +219,18 @@ describe("inline board edge editing", () => {
       "Изменить подпись стрелки",
     );
   });
+  it("keeps the toolbar clear of both ends of a freshly drawn diagonal arrow", async () => {
+    await render(true, undefined, undefined, {
+      id: "diagonal",
+      sourcePoint: { x: 200, y: 285 }, targetPoint: { x: 420, y: 200 },
+      appearance: { path: "straight", endArrow: true },
+    });
+    const toolbar = host.querySelector<HTMLElement>(".board-edge-toolbar-anchor")!;
+    const tip = host.querySelector<HTMLElement>('[aria-label="Конец стрелки"]')!;
+    expect(parseFloat(tip.style.top)).toBe(200);
+    expect(parseFloat(toolbar.style.top) + 42).toBeLessThanOrEqual(200 - 14);
+  });
+
   it("tracks the panning camera only while the floating toolbar is open", async () => {
     toolbarViewport.mockClear();
     await render(false);
@@ -233,6 +251,105 @@ describe("inline board edge editing", () => {
     expect(zoomRead).not.toHaveBeenCalled();
     expect(canvasRoot).not.toHaveBeenCalled();
     expect(host.querySelector(".react-flow__edge-path")).not.toBeNull();
+  });
+  it("only updates ordinary labels while their scale changes and keeps exact handle zoom", async () => {
+    const zoomSelector = () => {
+      const [select] = zoomRead.mock.lastCall!;
+      return (zoom: number) => select({ transform: [0, 0, zoom] });
+    };
+    await render();
+    const selected = zoomSelector();
+    expect(selected(0.25)).toBe(0.25);
+    expect(selected(2)).toBe(2);
+    zoomRead.mockClear();
+    await dismissToolbar();
+    const caption = zoomSelector();
+    expect(caption(0.15)).toBe(caption(0.45));
+    expect(caption(1)).toBe(caption(2));
+    expect(caption(0.6)).not.toBe(caption(0.75));
+    for (const zoom of [0.2, 0.6, 1.2]) {
+      zoomRead.mockReturnValueOnce([0, 0, zoom]);
+      await act(async () => externalLabel!(String(zoom)));
+      const label = host.querySelector<HTMLElement>(".board-edge-label")!;
+      const scale = Number(label.style.transform.match(/scale\((.+)\)/)?.[1]);
+      expect(scale).toBeCloseTo(Math.min(1.75, Math.max(1, 12 / (14 * zoom))));
+    }
+  });
+  it("computes one bend per selected edge render and skips it when the grip is hidden", async () => {
+    const bend = vi.spyOn(edgeAppearance, "edgeBendPoint");
+    try {
+      await render();
+      bend.mockClear();
+      await act(async () => externalLabel!("Изменено"));
+      expect(bend).toHaveBeenCalledTimes(1);
+      bend.mockClear();
+      await dismissToolbar();
+      await act(async () => externalLabel!("Ещё одна подпись"));
+      expect(bend).not.toHaveBeenCalled();
+    } finally {
+      bend.mockRestore();
+    }
+  });
+  it("uses the shared label scale only for passive edges on dense boards", async () => {
+    await render(true, undefined, undefined, initial, true);
+    const label = () => host.querySelector<HTMLElement>(".board-edge-label")!;
+    expect(label().style.transform).toContain("scale(1)");
+    zoomRead.mockClear();
+    await dismissToolbar();
+    await act(async () => externalLabel!("Пассивная подпись"));
+    expect(zoomRead).not.toHaveBeenCalled();
+    expect(label().style.transform).toBe("");
+    zoomRead.mockReturnValueOnce([0, 0, 0.4]);
+    await act(async () => label().click());
+    expect(host.querySelector<HTMLElement>(".board-edge-input")!.style.transform).toContain("scale(2.5)");
+  });
+  it("updates only the dense canvas label layer, once per effective scale change", async () => {
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const nodes = Array.from({ length: 21 }, (_, i) => ({
+      id: String(i), type: "artifact" as const, position: { x: 0, y: i * 40 },
+      width: 100, height: 40, data: { kind: "text" as const, title: "" },
+    }));
+    const nodeTypes = { artifact: () => null };
+    let flow: Pick<ReactFlowInstance, "setViewport"> | undefined;
+    const mount = (count: number, presentation = false) => act(async () => {
+      root.render(createElement(BoardFlow, {
+        gestureScope: "test", presentation, nodes: nodes.slice(0, count), nodeTypes,
+        width: 1000, height: 800, minZoom: 0.15,
+        defaultViewport: { x: 0, y: 0, zoom: 0.4 },
+        onInit: instance => { flow = instance; },
+      }));
+    });
+    await mount(20);
+    await vi.waitFor(() => expect(flow).toBeDefined());
+    const canvas = host.querySelector<HTMLElement>(".react-flow")!;
+    const layer = canvas.querySelector<HTMLElement>(".react-flow__edgelabel-renderer")!;
+    const property = "--board-edge-label-scale";
+    const zoomTo = (zoom: number) => act(async () => {
+      await flow!.setViewport({ x: 0, y: 0, zoom });
+    });
+    expect(layer.style.getPropertyValue(property)).toBe("");
+    await mount(21, true);
+    await zoomTo(0.3);
+    expect(layer.style.getPropertyValue(property)).toBe("");
+    await mount(21);
+    expect(layer.style.getPropertyValue(property)).toBe("1.75");
+    const searches = vi.spyOn(canvas, "querySelector");
+    const updates = vi.spyOn(layer.style, "setProperty");
+    await zoomTo(0.45);
+    await zoomTo(0.6);
+    expect(Number(layer.style.getPropertyValue(property))).toBeCloseTo(12 / (14 * 0.6));
+    await zoomTo(1);
+    await zoomTo(2);
+    expect(layer.style.getPropertyValue(property)).toBe("1");
+    expect(canvas.style.getPropertyValue(property)).toBe("");
+    expect(updates.mock.calls.filter(([name]) => name === property)).toHaveLength(2);
+    expect(searches).not.toHaveBeenCalledWith(".react-flow__edgelabel-renderer");
+    await mount(20);
+    expect(layer.style.getPropertyValue(property)).toBe("");
   });
   it("reuses the canvas label host and locates its replacement after a remount", async () => {
     const lookup = vi.spyOn(host, "querySelector");
@@ -381,6 +498,8 @@ describe("inline board edge editing", () => {
   });
   it("changes visible line styling and arrowheads from the floating menus", async () => {
     await render();
+    expect(host.querySelector('[aria-label="Удалить стрелку"]')).toBeNull();
+    expect(host.querySelector('.board-edge-toolbar > .board-edge-toolbar-separator:last-child')).toBeNull();
     const path = () =>
       host.querySelector<SVGPathElement>(".react-flow__edge-path")!;
     expect(path().style.strokeWidth).toBe("1.5");

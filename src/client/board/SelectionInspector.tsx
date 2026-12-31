@@ -130,7 +130,7 @@ export default function SelectionInspector({
     >
       <header>
         <strong>Общие свойства · {nodes.length}</strong>
-        <button type="button" aria-label="Закрыть свойства" title="Закрыть свойства" onClick={close}>
+        <button type="button" aria-label="Закрыть свойства" data-shortcut="Escape" onClick={close}>
           <X size={16} aria-hidden="true" />
         </button>
       </header>

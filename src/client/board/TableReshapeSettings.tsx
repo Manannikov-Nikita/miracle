@@ -516,7 +516,7 @@ export default function TableReshapeSettings({
                   ),
               }))}
               onValueChange={(aggregate) =>
-                change({
+                set({
                   pivot: { ...pivot, aggregate: aggregate as TableAggregate },
                 })
               }

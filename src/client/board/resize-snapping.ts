@@ -21,7 +21,7 @@ export type ResizeSides = {
 
 export type ResizeSize = { width: number; height: number };
 export const TABLE_RESIZE_MAXIMUM = 10_000;
-const TABLE_RESIZE_MINIMUM = { width: 280, height: 180 };
+export const TABLE_RESIZE_MINIMUM = { width: 280, height: 180 };
 type ResizeRectangle = ResizeSize & { x: number; y: number };
 
 export function tableResizeMaximum(measured?: ResizeSize): ResizeSize {
@@ -40,17 +40,20 @@ export function limitTableResize(
   sides: ResizeSides,
   maximum: ResizeSize,
   visibleHeight = start.height,
+  minimumWidth = 0,
+  minimumHeight = 0,
 ): { rectangle: ResizeRectangle; snapSides: ResizeSides } {
-  const movesX =
+  // An unscrollable grid can outgrow the document's saved size on either axis.
+  const movesX = minimumWidth <= TABLE_RESIZE_MAXIMUM &&
     Boolean(sides.left) !== Boolean(sides.right) && raw.width !== start.width;
-  const movesY =
+  const movesY = minimumHeight <= TABLE_RESIZE_MAXIMUM &&
     Boolean(sides.top) !== Boolean(sides.bottom) && raw.height !== start.height;
   const width = movesX
-    ? Math.min(maximum.width, Math.max(TABLE_RESIZE_MINIMUM.width, raw.width))
+    ? Math.min(maximum.width, Math.max(minimumWidth || TABLE_RESIZE_MINIMUM.width, raw.width))
     : start.width;
   // XYFlow may start from the saved viewport limit, above the visible last row.
   const requestedHeight = visibleHeight + (raw.height - start.height);
-  const minHeight = Math.min(TABLE_RESIZE_MINIMUM.height, visibleHeight);
+  const minHeight = Math.max(minimumHeight, Math.min(TABLE_RESIZE_MINIMUM.height, visibleHeight));
   const height = movesY
     ? Math.min(maximum.height, Math.max(minHeight, requestedHeight))
     : visibleHeight;
@@ -181,12 +184,14 @@ function nearestSnap(
 export function snapResizedNode(
   nodes: BoardNode[],
   nodeId: string,
-  sides: ResizeSides,
+  sides: ResizeSides & { proportional?: boolean },
   zoom: number,
   frame?: SnapFrame,
   grid?: PresentationGrid,
   maximum?: ResizeSize,
   tableStartHeight = Infinity,
+  tableMinimumWidth = 0,
+  tableMinimumHeight = 0,
 ): { nodes: BoardNode[]; guides: AlignmentGuide[] } {
   const moving = nodes.find((node) => node.id === nodeId);
   const stationary = nodes.filter((node) => node.id !== nodeId);
@@ -205,12 +210,32 @@ export function snapResizedNode(
     (!moving.slideId && moving.data.view === "chart") ||
     moving.data.kind === "shape" ||
     moving.data.kind === "text" ||
+    moving.data.kind === "note" ||
     moving.data.kind === "image" ||
     moving.data.kind === "frame";
-  const maxWidth = maximum?.width ?? Infinity;
-  const maxHeight = maximum?.height ?? Infinity;
+  const { proportional } = sides;
+  const maxWidth = maximum?.width ?? (proportional ? 10_000 : Infinity);
+  const maxHeight = maximum?.height ?? (proportional ? 10_000 : Infinity);
+  const minWidth = Math.min(
+    freeform ? freeformMinimum : markdown ? 240 : tableMinimumWidth || TABLE_RESIZE_MINIMUM.width,
+    maxWidth,
+  );
+  const minHeight = Math.max(tableMinimumHeight, Math.min(
+    freeform ? freeformMinimum : markdown ? 140 : TABLE_RESIZE_MINIMUM.height,
+    tableStartHeight,
+    maxHeight,
+  ));
+  // A proportional snap must fit the limits on both axes at once.
+  const xLimits = { minimum: minWidth, maximum: maxWidth };
+  const yLimits = { minimum: minHeight, maximum: maxHeight };
+  if (proportional) {
+    xLimits.minimum = Math.max(minWidth, minHeight * width / height);
+    xLimits.maximum = Math.min(maxWidth, maxHeight * width / height);
+    yLimits.minimum = Math.max(minHeight, minWidth * height / width);
+    yLimits.maximum = Math.min(maxHeight, maxWidth * height / width);
+  }
   // A resize handle controls one edge on each axis at most.
-  const snapX =
+  let snapX =
     Boolean(sides.left) !== Boolean(sides.right)
       ? nearestSnap(
           stationary,
@@ -218,19 +243,13 @@ export function snapResizedNode(
           sides.left ? moving.position.x : right,
           sides.left ? right : moving.position.x,
           Boolean(sides.left),
-          {
-            minimum: Math.min(
-              freeform ? freeformMinimum : markdown ? 240 : TABLE_RESIZE_MINIMUM.width,
-              maxWidth,
-            ),
-            maximum: maxWidth,
-          },
+          xLimits,
           6 / scale,
           frame,
           layout,
         )
       : undefined;
-  const snapY =
+  let snapY =
     Boolean(sides.top) !== Boolean(sides.bottom)
       ? nearestSnap(
           stationary,
@@ -238,34 +257,37 @@ export function snapResizedNode(
           sides.top ? moving.position.y : bottom,
           sides.top ? bottom : moving.position.y,
           Boolean(sides.top),
-          {
-            minimum: Math.min(
-              freeform ? freeformMinimum : markdown ? 140 : TABLE_RESIZE_MINIMUM.height,
-              tableStartHeight,
-              maxHeight,
-            ),
-            maximum: maxHeight,
-          },
+          yLimits,
           6 / scale,
           frame,
           layout,
         )
       : undefined;
 
-  const x = sides.left && snapX ? snapX.coordinate : moving.position.x;
-  const y = sides.top && snapY ? snapY.coordinate : moving.position.y;
-  const nextWidth = snapX
-    ? sides.left
-      ? right - x
-      : snapX.coordinate - x
+  let nextWidth = snapX?.delta
+    ? sides.left ? right - snapX.coordinate : snapX.coordinate - moving.position.x
     : width;
-  const nextHeight = snapY
-    ? sides.top
-      ? bottom - y
-      : snapY.coordinate - y
+  let nextHeight = snapY?.delta
+    ? sides.top ? bottom - snapY.coordinate : snapY.coordinate - moving.position.y
     : height;
-  const changedX = Boolean(snapX && snapX.delta !== 0);
-  const changedY = Boolean(snapY && snapY.delta !== 0);
+  if (proportional && (snapX || snapY)) {
+    // Choose the closest scale. Show two guides only if both agree on it.
+    const sx = nextWidth / width;
+    const sy = nextHeight / height;
+    if (Math.abs(sx - sy) > 1e-10) {
+      if (!snapY || (snapX && Math.abs(sx - 1) <= Math.abs(sy - 1))) {
+        nextHeight = Math.max(minHeight, Math.min(maxHeight, nextWidth * height / width));
+        snapY = undefined;
+      } else {
+        nextWidth = Math.max(minWidth, Math.min(maxWidth, nextHeight * width / height));
+        snapX = undefined;
+      }
+    }
+  }
+  const changedX = nextWidth !== width;
+  const changedY = nextHeight !== height;
+  const x = sides.left && changedX ? snapX?.coordinate ?? right - nextWidth : moving.position.x;
+  const y = sides.top && changedY ? snapY?.coordinate ?? bottom - nextHeight : moving.position.y;
   const resized =
     changedX || changedY
       ? {

@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import Fastify from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Database, migrate } from "../src/server/db";
 import { SecretBox } from "../src/server/secrets";
@@ -20,6 +21,9 @@ import {
   type AgentToolServices,
 } from "../src/server/agents/manager";
 import { callMiracleTool } from "../src/server/agents/tools";
+import { BoardWorkers } from "../src/server/agents/board-workers";
+import { registerAgentRoutes } from "../src/server/agents/routes";
+import { workerPrompt } from "../src/server/agents/worker-prompt";
 import { resolveMcpCall } from "../src/server/agents/tool-search";
 import { createEmptyVisualTable } from "../src/shared/visual-table";
 
@@ -78,7 +82,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-type Peer = { token: string; pid: number; args: string[]; prompt: string };
+type Peer = { token?: string; pid: number; args: string[]; prompt: string };
 async function peer(name: string): Promise<Peer> {
   let result!: Peer;
   await vi.waitFor(
@@ -87,6 +91,13 @@ async function peer(name: string): Promise<Peer> {
     },
     { timeout: 8000 },
   );
+  if (name === "root") {
+    expect(result.token).toBeUndefined();
+    const config = JSON.parse(result.args[result.args.indexOf("--mcp-config") + 1]);
+    expect(config.mcpServers.miracle.type).toBe("stdio");
+  } else {
+    expect(result.token).toBeTruthy();
+  }
   return result;
 }
 
@@ -113,6 +124,64 @@ const patch = (id: string, text: string) => ({
   mutationId: randomUUID(),
   operations: [{ type: "update_node", id, patch: { data: { text } } }],
 });
+
+it("gives a worker one complete snapshot or only its scope for a large target", () => {
+  const scope = {
+    id: randomUUID(), name: "writer", color: 1, boardId,
+    nodeIds: ["c"], edgeIds: [],
+  };
+  const task = "Correct a typo";
+  const compact = workerPrompt(operations, scope, task);
+  expect(compact).toContain(`baseRevision=${operations.board(boardId).revision}`);
+  expect(compact).toContain('response:"items"');
+  expect(compact).toContain("initial");
+  expect(compact).not.toContain('"nodeIds"');
+  expect(compact).not.toContain('"id":"a"');
+  expect(compact).not.toContain("Reserved edge IDs");
+  expect(Buffer.byteLength(compact)).toBeLessThan(1400);
+
+  operations.patchBoard(boardId, patch("c", "private-prefix" + "я".repeat(1200)));
+  const large = workerPrompt(operations, scope, task);
+  expect(large).toContain('"nodeIds":["c"]');
+  expect(large).toContain("dataFields");
+  expect(large).not.toContain("private-prefix");
+  expect(large).not.toMatch(/baseRevision=\d/);
+  expect(large.endsWith(task)).toBe(true);
+
+  const proposal = workerPrompt(operations, { ...scope, proposalOnly: true }, task);
+  expect(proposal).toContain("read-only proposal");
+  expect(proposal).not.toMatch(/board_patch|call_tool|board_spatial/);
+});
+
+it("keeps the explicit edge first and bounds implicit edges even for multibyte IDs", () => {
+  const prompt = workerPrompt(operations, {
+    id: randomUUID(), name: "edge", color: 0, boardId, nodeIds: ["a"],
+    edgeIds: ["ab", ...Array.from({ length: 100 }, (_, i) => "ю".repeat(160) + i)],
+  }, "Check links");
+  expect(prompt).toContain('"edgeIds":["ab"');
+  expect(prompt).toContain("101 reserved edges");
+  expect(Buffer.byteLength(prompt)).toBeLessThan(9500);
+});
+
+it("keeps cell assignments and evidence reviews free of board editing instructions", () => {
+  const identity = {
+    id: randomUUID(), name: "check", color: 0, nodeIds: [], edgeIds: [],
+  };
+  const notebook = { connectionId: randomUUID(), path: "n.ipynb", cellIds: ["one"] };
+  const reader = workerPrompt(operations, { ...identity, notebook, proposalOnly: true }, "Check");
+  expect(reader).toContain(JSON.stringify(notebook));
+  expect(reader).toContain("nextSourceOffset");
+  expect(reader).not.toMatch(/jupyter_edit_cell|board_patch|call_tool/);
+  const editor = workerPrompt(operations, { ...identity, notebook }, "Fix");
+  expect(editor).toContain("expectedLastModified");
+  expect(editor).not.toMatch(/board_patch|get_color_palette/);
+  const review = workerPrompt(operations, {
+    ...identity, review: { kind: "result", id: randomUUID() },
+  }, "Verify");
+  expect(review).toContain("read_result");
+  expect(review).not.toMatch(/jupyter_|board_|call_tool/);
+});
+
 function finish(name: string) {
   writeFileSync(join(root, name + ".finish"), "");
 }
@@ -122,6 +191,93 @@ const review = (name: string, target: object) => ({
   target,
   task: "Verify the evidence and report limitations",
   mutationId: randomUUID(),
+});
+
+it("validates the parent’s choices against the profile and passes them to each worker CLI", async () => {
+  const parent = await start();
+  const active = manager.active!;
+  const catalog = await callMiracleTool(manager, active, "list_worker_models", {});
+  expect(catalog).toEqual({ models: [
+    { model: "fast", reasoningEfforts: ["low"] },
+    { model: "deep", reasoningEfforts: ["medium", "high"] },
+  ] });
+  const choices = [
+    { model: "fast", reasoningEffort: "low" },
+    { model: "deep", reasoningEffort: "high" },
+  ];
+  await Promise.all(choices.map(async (choice, index) => {
+    await callMiracleTool(manager, active, "delegate_board_task", {
+      ...assignment(choice.model, index ? "c" : "a"), ...choice,
+    });
+    const { args } = await peer(choice.model);
+    expect(args[args.indexOf("--model") + 1]).toBe(choice.model);
+    expect(args[args.indexOf("--effort") + 1]).toBe(choice.reasoningEffort);
+  }));
+  expect(parent.args).not.toContain("--model");
+  expect(parent.args).not.toContain("--effort");
+});
+
+it("delivers only unseen outcomes, including truncated previews and assignments added while waiting", async () => {
+  await start();
+  const gates = new Map<string, () => void>();
+  const workers = new BoardWorkers(store, manager.active!, (agent, text, ready) => {
+    ready();
+    agent.buffer = text;
+    const completion = new Promise<{ sessionId?: string }>((resolve) => {
+      gates.set(agent.worker!.name, () => resolve({}));
+    });
+    return {
+      completion,
+      cancel: async () => gates.get(agent.worker!.name)!(),
+      respond: () => {},
+    };
+  }, () => {});
+  const check = (name: string, task: string) => ({
+    ...review(name, { kind: "board", id: boardId }), task,
+  });
+  try {
+    const short = workers.review(check("short", "OK"));
+    const full = "x".repeat(500);
+    const long = workers.review(check("long", full));
+    const queued = workers.review(check("queued", "last"));
+    expect(queued.status).toBe("queued");
+    const delivered = vi.fn();
+    const waiting = workers.waitForResults().then(delivered);
+    const late = workers.review(check("late", "added after wait"));
+    expect(workers.uncollectedResults()).toEqual([]);
+    gates.get("short")!();
+    gates.get("long")!();
+    await vi.waitFor(() => expect(gates.size).toBe(4));
+    await expect(workers.status({})).resolves.toMatchObject({
+      tasks: [
+        { id: short.id, summary: "OK" },
+        { id: long.id, summary: full.slice(-320) },
+        { id: queued.id, status: "running" },
+        { id: late.id, status: "running" },
+      ],
+    });
+    gates.get("queued")!();
+    await workers.status({ taskId: queued.id, waitMs: 1000 });
+    expect(delivered).not.toHaveBeenCalled();
+    gates.get("late")!();
+    await waiting;
+    expect(workers.uncollectedResults()).toEqual([
+      { id: long.id, name: "long", status: "completed", review: "board", summary: full },
+      { id: late.id, name: "late", status: "completed", review: "board", summary: "added after wait" },
+    ]);
+    expect(workers.uncollectedResults()).toEqual([]);
+
+    const retry = check("retry", "done");
+    workers.review(retry);
+    const cancelled = workers.review(check("cancelled", "not returned"));
+    gates.get("retry")!();
+    await workers.cancel({ taskId: cancelled.id });
+    await workers.waitForResults();
+    expect(workers.review(retry)).toMatchObject({ status: "completed" });
+    expect(workers.uncollectedResults()).toEqual([]);
+  } finally {
+    await workers.stopAll();
+  }
 });
 
 it("runs independent read-only reviews in parallel, limits their scope and advances the shared queue without lock events", async () => {
@@ -155,7 +311,7 @@ it("runs independent read-only reviews in parallel, limits their scope and advan
   const queued = manager.startBoardTask(active, assignment("editor", "d"));
   const [numbers, scene] = await Promise.all([peer("numbers"), peer("scene")]);
   expect(new Set([parent.pid, numbers.pid, scene.pid]).size).toBe(3);
-  expect(new Set([parent.token, numbers.token, scene.token]).size).toBe(3);
+  expect(new Set([active.token, numbers.token, scene.token]).size).toBe(3);
   expect(numbers.prompt).toContain(resultId);
   expect(numbers.prompt).not.toContain(boardId);
   expect(scene.prompt).toContain(boardId);
@@ -395,7 +551,7 @@ it("isolates subprocess capabilities, queues expanded overlapping claims, and de
   const d = manager.startBoardTask(active, assignment("fourth", "d"));
   const [first, second] = await Promise.all([peer("first"), peer("second")]);
   expect(new Set([parent.pid, first.pid, second.pid]).size).toBe(3);
-  expect(new Set([parent.token, first.token, second.token]).size).toBe(3);
+  expect(new Set([active.token, first.token, second.token]).size).toBe(3);
   expect(first.prompt).not.toContain("Root request");
   expect(first.args).not.toContain("--resume");
   expect(first.args).toContain("--strict-mcp-config");
@@ -485,6 +641,14 @@ it("isolates subprocess capabilities, queues expanded overlapping claims, and de
   store.work.runAs(manager.workActor(firstAgent), () =>
     operations.patchBoard(boardId, patch("a", "allowed")),
   );
+  await expect(callMiracleTool(manager, firstAgent, "board_patch", {
+    ...patch("d", "out of scope"), response: "items",
+  })).rejects.toMatchObject({ code: "AGENT_WORK_SCOPE" });
+  await expect(callMiracleTool(manager, firstAgent, "board_patch", {
+    ...patch("a", "verified"), response: "items",
+  })).resolves.toMatchObject({
+    items: { nodes: [{ id: "a", data: { text: "verified" } }], edges: [], slides: [] },
+  });
   finish("first");
   const completed = await manager.boardTaskStatus(active, {
     taskId: a.id,
@@ -513,13 +677,107 @@ it("isolates subprocess capabilities, queues expanded overlapping claims, and de
   await manager.boardTaskStatus(active, { taskId: c.id, waitMs: 5000 });
   await peer("fourth");
   finish("root");
-  await active.completion;
-  expect(store.turn(active.turn.id)).toMatchObject({
-    status: "failed",
-    error: expect.stringContaining("исполнителей"),
+  await vi.waitFor(() => expect(() => process.kill(parent.pid, 0)).toThrow(), {
+    timeout: 5000,
   });
+  expect(store.turn(active.turn.id).status).toBe("running");
+  finish("overlap");
+  finish("fourth");
+  await active.completion;
+  expect(store.turn(active.turn.id).status).toBe("completed");
+  const resumed = await peer("root");
+  expect(resumed.args).toContain("--resume");
+  expect(resumed.prompt).toContain("fixture finished");
+  expect(resumed.prompt).toContain(b.id);
+  expect(resumed.prompt).toContain(d.id);
+  expect(resumed.prompt).not.toContain(a.id);
+  expect(resumed.prompt).not.toContain(c.id);
   expect(store.work.snapshot().locks).toEqual([]);
 }, 20_000);
+
+it("stops a selected helper from its own chat only and keeps cancellation receipts for the parent", async () => {
+  await start();
+  const active = manager.active!;
+  const { id: turnId } = active.turn;
+  const board = manager.startBoardTask(active, assignment("board", "a"));
+  const sibling = manager.startBoardTask(active, assignment("sibling", "c"));
+  const connectionId = randomUUID();
+  store.work.registerNotebookConnection(connectionId, "remote");
+  const notebook = manager.startNotebookTask(active, {
+    name: "cells", task: "Review cells", mutationId: randomUUID(),
+    connectionId, path: "test.ipynb", cellIds: ["one"],
+  });
+  const check = manager.startReview(active, review("review", { kind: "board", id: boardId }));
+  const [first, second] = await Promise.all([peer("board"), peer("sibling")]);
+  const question = manager.requestPermission(manager.authenticate(`Bearer ${first.token}`), {
+    tool_name: "AskUserQuestion",
+    input: { questions: [{ header: "Choice", question: "Color?", options: [{ label: "Blue" }, { label: "Red" }] }] },
+  });
+  const child = (id: string) => store.turnActions(chatId, turnId)
+    .map(message => message.details?.subagent).findLast(agent => agent?.id === id);
+  expect(child(board.id)).toMatchObject({ status: "waiting", stopId: board.id });
+  expect(child(check.id)).toMatchObject({ status: "pending", stopId: check.id });
+  const app = Fastify();
+  const need = vi.fn();
+  registerAgentRoutes(app, manager, need);
+  const stop = (id: string, stopId = id) => app.inject({
+    method: "POST", url: `/api/chats/${chatId}/turns/${turnId}/workers/${id}/cancel`, payload: { stopId },
+  });
+  try {
+    const other = store.createChat({ profileId: store.chat(chatId).profileId });
+    const otherTurn = manager.start(other.id, { content: "Other", clientRequestId: randomUUID() });
+    await expect(manager.cancelSubagent(other.id, turnId, board.id, board.id))
+      .rejects.toMatchObject({ code: "AGENT_TURN_ENDED" });
+    await expect(manager.cancelSubagent(other.id, otherTurn.id, board.id, board.id))
+      .rejects.toMatchObject({ code: "BOARD_TASK_NOT_FOUND" });
+    expect((await stop(sibling.id, board.id)).statusCode).toBe(409);
+    expect(child(sibling.id)?.status).toBe("running");
+    expect((await stop(check.id)).json()).toEqual({ id: check.id, status: "cancelled" });
+    expect((await stop(board.id)).json()).toEqual({ id: board.id, status: "cancelled" });
+    await expect(question).resolves.toMatchObject({ behavior: "deny" });
+    expect(store.turn(turnId).status).toBe("running");
+    await peer("cells");
+    expect(child(notebook.id)).toMatchObject({ status: "running", stopId: notebook.id });
+    expect((await stop(notebook.id)).json()).toEqual({ id: notebook.id, status: "cancelled" });
+    expect((await stop(board.id)).statusCode).toBe(409);
+    expect(need).toHaveBeenCalledTimes(5);
+    expect(child(board.id)?.stopId).toBeUndefined();
+    expect(() => manager.authenticate(`Bearer ${first.token}`)).toThrow();
+    expect(manager.authenticate(`Bearer ${second.token}`).worker?.id).toBe(sibling.id);
+    expect(store.work.snapshot().locks.map(lock => lock.worker?.id)).toEqual([sibling.id]);
+    expect(store.turn(otherTurn.id).status).toBe("running");
+    await manager.cancel(otherTurn.id);
+    finish("root");
+    finish("sibling");
+    await active.completion;
+    expect(store.turn(turnId).status).toBe("completed");
+    const resumed = await peer("root");
+    for (const task of [board, notebook, check]) expect(resumed.prompt).toContain(task.id);
+    expect(resumed.prompt).toContain("Задача отменена пользователем");
+    await expect(manager.cancelSubagent(chatId, turnId, board.id, board.id))
+      .rejects.toMatchObject({ code: "AGENT_TURN_ENDED" });
+  } finally {
+    await app.close();
+  }
+}, 20_000);
+
+it("cancels the waiting parent and its remaining assignments without resuming the CLI", async () => {
+  const parent = await start();
+  const active = manager.active!;
+  manager.startBoardTask(active, assignment("worker", "a"));
+  const queued = manager.startBoardTask(active, assignment("queued", "b"));
+  expect(queued.status).toBe("queued");
+  const child = await peer("worker");
+  finish("root");
+  await vi.waitFor(() => expect(active.continuationProcess).toBeDefined(), {
+    timeout: 5000,
+  });
+  expect(store.work.snapshot().locks.length).toBeGreaterThan(0);
+  await expect(manager.cancel(active.turn.id)).resolves.toMatchObject({ status: "cancelled" });
+  expect(() => manager.authenticate(`Bearer ${child.token}`)).toThrow();
+  expect(store.work.snapshot().locks).toEqual([]);
+  expect((await peer("root")).pid).toBe(parent.pid);
+}, 15_000);
 
 it("revokes worker writes immediately and releases claims only after an in-flight write settles", async () => {
   await start();
@@ -567,11 +825,14 @@ it("revokes worker writes immediately and releases claims only after an in-fligh
 }, 15_000);
 
 it("routes overlapping worker questions and approvals to their respective calls", async () => {
-  await start();
+  manager.updateChat(chatId, { permissionMode: "full" });
+  const parent = await start();
   const active = manager.active!;
   const a = manager.startBoardTask(active, assignment("first", "a"));
   const c = manager.startBoardTask(active, assignment("second", "c"));
   const [first, second] = await Promise.all([peer("first"), peer("second")]);
+  for (const { args } of [parent, first, second])
+    expect(args[args.indexOf("--permission-mode") + 1]).toBe("bypassPermissions");
   const firstAgent = manager.authenticate(`Bearer ${first.token}`);
   const secondAgent = manager.authenticate(`Bearer ${second.token}`);
   const question = manager.requestPermission(firstAgent, {
@@ -609,17 +870,18 @@ it("routes overlapping worker questions and approvals to their respective calls"
     updatedInput: allowed,
   });
   expect(store.turn(active.turn.id).status).toBe("waiting");
-  // The parent chat's setting can approve allowed operations but cannot
-  // widen a worker's assignment or grant it independent file / PR access.
-  manager.updateChat(chatId, { autoApprove: true });
+  // Full access cannot widen a worker's assignment or approve a second
+  // request on the user's behalf.
   const permission = (name: string, input: Record<string, unknown>) =>
     manager.requestPermission(secondAgent, {
       tool_name: "mcp__miracle__" + name,
       input,
     });
-  await expect(permission("read_board_items", allowed)).resolves.toMatchObject({
-    behavior: "allow",
-  });
+  const repeated = permission("read_board_items", allowed);
+  const [repeatId] = secondAgent.approvals.keys();
+  expect(repeatId).not.toBe(approved.details!.approvalId);
+  manager.respond(repeatId, "deny");
+  await expect(repeated).resolves.toMatchObject({ behavior: "deny" });
   await expect(
     permission("read_board_items", { id: boardId, nodeIds: ["a"] }),
   ).resolves.toMatchObject({ behavior: "deny" });

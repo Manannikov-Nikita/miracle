@@ -243,7 +243,7 @@ it("retains measurements for unchanged settings and approval-only updates", () =
   store.updateChat(first.id, {
     modelSettings: { reasoningEffort: "high", model: "test-model" },
   });
-  store.updateChat(first.id, { autoApprove: true });
+  store.updateChat(first.id, { permissionMode: "auto" });
   expect(
     store.conversation(first.id).messages[0].details?.contextUsage,
   ).toEqual(snapshot);

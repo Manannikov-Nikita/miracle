@@ -74,6 +74,7 @@ export class AgentRunMeter {
   constructor(
     private readonly name: string,
     private readonly resumed = false,
+    private readonly subagentId?: string,
   ) {}
   finish() {
     this.elapsed ??= Math.max(0, Date.now() - this.started);
@@ -83,7 +84,9 @@ export class AgentRunMeter {
     const key = JSON.stringify([child, model]);
     let row = this.byModel.get(key);
     if (!row) {
+      const owner = child || this.subagentId;
       row = {
+        ...(owner && { subagentId: owner }),
         name: child
           ? "Вложенная задача " + (Array.from(this.children).indexOf(child) + 1)
           : this.name,
@@ -93,6 +96,17 @@ export class AgentRunMeter {
       this.byModel.set(key, row);
     }
     return row;
+  }
+
+  // A warm app-server can resume the same thread several times within a
+  // single Miracle turn. Use its last confirmed totals, not a replayed "last".
+  resumeCodex(totals: AgentTokenDetails | undefined) {
+    if (totals && this.resumed && !this.previous.has(""))
+      this.previous.set("", totals);
+  }
+
+  codexTotals() {
+    return this.previous.get("");
   }
 
   child(id: string) {
@@ -159,6 +173,7 @@ export class AgentRunMeter {
     totals: unknown,
     clean: (text: string) => string,
     fallback?: AgentTokenDetails,
+    previousTotals?: unknown,
   ) {
     const entries =
       totals && typeof totals === "object" && !Array.isArray(totals)
@@ -173,9 +188,17 @@ export class AgentRunMeter {
         continue;
       }
       const counters = raw as Record<string, unknown>;
-      const cached = count(counters.cacheReadInputTokens);
-      const written = count(counters.cacheCreationInputTokens);
-      const input = count(counters.inputTokens);
+      // Claude reports cumulative counters over the life of a CLI process.
+      const previous = (previousTotals as Record<string, Record<string, unknown>> | undefined)?.[model];
+      const delta = (key: string) => {
+        const value = count(counters[key]);
+        const before = count(previous?.[key]);
+        return before !== undefined && value !== undefined && value >= before
+          ? value - before : value;
+      };
+      const cached = delta("cacheReadInputTokens");
+      const written = delta("cacheCreationInputTokens");
+      const input = delta("inputTokens");
       const inputTokens =
         input === undefined
           ? undefined
@@ -184,7 +207,7 @@ export class AgentRunMeter {
         inputTokens,
         cachedInputTokens: cached,
         cacheCreationInputTokens: written,
-        outputTokens: counters.outputTokens,
+        outputTokens: delta("outputTokens"),
       });
       if (!usage) {
         this.unknown = true;
@@ -223,6 +246,7 @@ export class AgentRunMeter {
       this.unknown ||
       [...this.children].some((child) => !this.previous.has(child));
     return rows.map((row) => ({
+      ...(this.subagentId && { subagentId: this.subagentId }),
       ...row,
       partial: missing || row.partial,
       elapsedMs: this.elapsed,
@@ -234,9 +258,9 @@ export class AgentTurnMeter {
   private readonly launches: AgentRunMeter[] = [];
   private roots = 0;
   constructor(private readonly provider: AgentProvider) {}
-  start(name?: string, resumed = false) {
+  start(name?: string, resumed = false, subagentId?: string) {
     if (!name) this.roots++;
-    const run = new AgentRunMeter(name || "Основной агент", resumed);
+    const run = new AgentRunMeter(name || "Основной агент", resumed, subagentId);
     this.launches.push(run);
     return run;
   }

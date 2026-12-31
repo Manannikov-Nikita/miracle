@@ -10,10 +10,11 @@ import {
 import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps, ResizeParams, Viewport } from "@xyflow/react";
 import type { Board } from "../src/shared/types";
+import { createEmptyVisualTable } from "../src/shared/visual-table";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import { saveAppearance, saveBoardBackground } from "../src/client/appearance";
-import { CanvasChartDetailContext } from "../src/client/board/board-chart-overview";
+import { CanvasCameraContext } from "../src/client/board/board-chart-overview";
 import { BoardActions } from "../src/client/board/ArtifactNode";
 import type { BoardEdgeViewData } from "../src/client/board/BoardEdgeView";
 import {
@@ -45,13 +46,14 @@ vi.mock("@xyflow/react", async (original) => {
       return true;
     },
     getZoom: () => flow.viewport.zoom,
+    screenToFlowPosition: (point: { x: number; y: number }) => point,
   };
   return {
     ...actual,
     ReactFlow: (props: ReactFlowProps) => {
       flow.props = props;
       flow.actions = useContext(BoardActions);
-      flow.detail = useContext(CanvasChartDetailContext).phase;
+      flow.detail = useContext(CanvasCameraContext)?.snapshot().phase ?? "full";
       return props.children;
     },
     useReactFlow: () => controller,
@@ -128,6 +130,7 @@ describe("board navigation is local view state", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
+    vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -466,6 +469,178 @@ describe("board navigation is local view state", () => {
     },
   );
 
+  it.each([
+    { left: true, top: true },
+    { left: true, bottom: true },
+    { right: true, top: true },
+    { right: true, bottom: true },
+  ])("scales a sticky note from %o without Shift and keeps the opposite corner on release", async (sides) => {
+    const original = structuredClone(resizeFixture("note"));
+    await open();
+    await act(async () => flow.actions!.resizeStart("note", sides, resizeStart));
+    const raw = {
+      x: sides.left ? 200 : 100,
+      y: 200,
+      width: 300,
+      height: 300,
+    };
+    const expected = {
+      position: { x: raw.x, y: sides.top ? 275 : 200 },
+      width: 300,
+      height: 225,
+    };
+    await resizeMove(raw, false);
+    expect(flow.props.nodes![0]).toMatchObject(expected);
+    await resizeEnd(raw);
+    await act(async () => project.prepare());
+    expect(boards[0].document.nodes[0]).toMatchObject(expected);
+    await act(async () => history());
+    expect(flow.props.nodes![0]).toMatchObject(original);
+  });
+
+  it("snaps a sticky note proportionally, while Alt bypasses only snapping", async () => {
+    resizeFixture("note");
+    boards[0].document.nodes.push({
+      id: "target",
+      type: "artifact",
+      position: { x: 700, y: 900 },
+      width: 225,
+      height: 225,
+      data: { kind: "note", title: "Target" },
+    });
+    await open();
+    await act(async () =>
+      flow.actions!.resizeStart("note", { right: true, bottom: true }, resizeStart),
+    );
+    const raw = { ...resizeStart, width: 596, height: 330 };
+    await resizeMove(raw, false, true);
+    expect(flow.props.nodes![0]).toMatchObject({ width: 596, height: 447 });
+    await resizeMove(raw, false);
+    expect(flow.props.nodes![0]).toMatchObject({ width: 600, height: 450 });
+    await resizeEnd(raw);
+    expect(flow.props.nodes![0]).toMatchObject({ width: 600, height: 450 });
+  });
+
+  it("lets a square sticky note shrink to 40 units and leaves side resizing free", async () => {
+    const square = { ...resizeStart, width: 225, height: 225 };
+    Object.assign(resizeFixture("note"), { width: 225, height: 225 });
+    await open();
+    await act(async () =>
+      flow.actions!.resizeStart("note", { right: true, bottom: true }, square),
+    );
+    const small = { ...square, width: 40, height: 65 };
+    await resizeMove(small, false);
+    await resizeEnd(small);
+    expect(flow.props.nodes![0]).toMatchObject({ width: 40, height: 40 });
+    await act(async () =>
+      flow.actions!.resizeStart("note", { right: true }, { ...small, height: 40 }),
+    );
+    const wider = { ...small, width: 95, height: 40 };
+    await resizeMove(wider, false);
+    await resizeEnd(wider);
+    expect(flow.props.nodes![0]).toMatchObject({ width: 95, height: 40 });
+  });
+
+  it.each([
+    { width: 482, delta: 3, left: false },
+    { width: 760, delta: -3, left: false },
+    { width: 760, delta: 3, left: true },
+  ])("moves a manual table edge by $delta from width $width without jumping to its content size", async ({ width, delta, left }) => {
+    const node = resizeFixture("table");
+    node.data = { kind: "table", title: "", visualTable: createEmptyVisualTable() };
+    node.width = width;
+    node.height = 93;
+    const start = { ...node.position, width, height: node.height };
+    const content = { width: 482, height: 93 };
+    await open();
+    await act(async () => flow.actions!.resizeStart(
+      node.id, left ? { left, bottom: true } : { right: true }, start, content, content.width, content.height,
+    ));
+    const raw = { ...start, width: width + delta, x: left ? start.x - delta : start.x };
+    const expected = { position: { x: raw.x, y: raw.y }, width: raw.width, height: 93 };
+    await resizeMove(raw, false, false, left ? content : undefined);
+    expect(flow.props.nodes![0]).toMatchObject(expected);
+    await resizeEnd(raw);
+    await act(async () => project.prepare());
+    expect(boards[0].document.nodes[0]).toMatchObject(expected);
+    await act(async () => history());
+    expect(flow.props.nodes![0]).toMatchObject({ width, position: { x: start.x, y: start.y } });
+  });
+
+  it.each([true, false])("moves just the outer column from its displayed width (left: %s)", async (left) => {
+    const node = resizeFixture("table");
+    const grid = createEmptyVisualTable();
+    node.data = { kind: "table", title: "", visualTable: grid };
+    const start = { ...resizeStart, width: 602, height: 93 };
+    node.width = start.width;
+    node.height = start.height;
+    const columns = grid.columns.map(({ id }, index) => ({ id, width: [175, 225, 200][index] }));
+    boards[0].document.nodes.push({
+      id: "guide", type: "artifact",
+      position: { x: left ? start.x - 39 : start.x + start.width + 39, y: 450 },
+      width: 130, height: 130, data: { kind: "note", title: "Guide" },
+    });
+    await open();
+    await act(async () => flow.actions!.resizeStart(
+      node.id, { left, right: !left }, start, start, 482, start.height, columns,
+    ));
+    const move = (delta: number) => ({
+      ...start, x: start.x - (left ? delta : 0), width: start.width + delta,
+    });
+    const widths = (first: number, last: number) => ({
+      data: { visualTable: { columns: [{ width: first }, { width: 225 }, { width: last }] } },
+    });
+    await resizeMove(move(35), false, true);
+    expect(flow.props.nodes![0]).toMatchObject(left ? widths(210, 200) : widths(175, 235));
+    await resizeMove(move(35), false);
+    expect(flow.props.nodes![0]).toMatchObject({
+      width: start.width + 39,
+      ...(left ? widths(214, 200) : widths(175, 239)),
+    });
+    await resizeMove(start, false);
+    expect(flow.props.nodes![0].data.visualTable).toEqual(grid);
+    const raw = move(-220);
+    await resizeMove(raw, false);
+    await resizeEnd(raw);
+    await act(async () => project.prepare());
+    expect(boards[0].document.nodes[0]).toMatchObject({
+      position: { x: left ? 227 : 100, y: start.y },
+      width: left ? 475 : 450,
+      height: 93,
+      ...(left ? widths(48, 200) : widths(175, 48)),
+    });
+    await act(async () => history());
+    expect(flow.props.nodes![0]).toMatchObject({ width: start.width, position: node.position });
+    expect(flow.props.nodes![0].data.visualTable).toEqual(grid);
+  });
+
+  it("shrinks a table by its corner to three minimum columns plus the border and restores automatic widths on undo", async () => {
+    const node = resizeFixture("table");
+    const grid = createEmptyVisualTable();
+    node.data = { kind: "table", title: "", visualTable: grid };
+    node.width = 482;
+    node.height = 93;
+    const start = { ...node.position, width: node.width, height: node.height };
+    const columns = grid.columns.map(({ id }) => ({ id, width: 160 }));
+    await open();
+    await act(async () => flow.actions!.resizeStart(
+      node.id, { left: true, bottom: true }, start, start, start.width, start.height, columns,
+    ));
+    const raw = { ...start, width: 100, x: start.x + 382 };
+    const compact = {
+      position: { x: start.x + 336, y: start.y }, width: 146, height: 93,
+      data: { visualTable: { columns: [{ width: 48 }, { width: 48 }, { width: 48 }] } },
+    };
+    await resizeMove(raw, false);
+    expect(flow.props.nodes![0]).toMatchObject(compact);
+    await resizeEnd(raw);
+    await act(async () => project.prepare());
+    expect(boards[0].document.nodes[0]).toMatchObject(compact);
+    await act(async () => history());
+    expect(flow.props.nodes![0]).toMatchObject({ width: 482, position: node.position });
+    expect(flow.props.nodes![0].data.visualTable).toEqual(grid);
+  });
+
   it("limits table width and stretches rows through release, save and undo", async () => {
     const original = structuredClone(resizeFixture("table"));
     await open();
@@ -516,6 +691,24 @@ describe("board navigation is local view state", () => {
       }),
     );
     const raw = { ...visible, width: 450 };
+    await resizeMove(raw, false);
+    await resizeEnd(raw);
+    await act(async () => project.prepare());
+    expect(boards[0].document.nodes[0]).toMatchObject({ ...original, width: 450 });
+    expect(boards[0].document.nodes[0].data.tableFillHeight).toBeUndefined();
+  });
+
+  it.each([650, 10_200])("retains the saved viewport when a corner drag would crop a %i px table", async (height) => {
+    const original = structuredClone(resizeFixture("table"));
+    await open();
+    const visible = { ...resizeStart, height };
+    await act(async () =>
+      flow.actions!.resizeStart(
+        "note", { right: true, top: true }, visible,
+        { width: 700, height }, 350, height,
+      ),
+    );
+    const raw = { ...visible, width: 450, y: visible.y + 250, height: height - 250 };
     await resizeMove(raw, false);
     await resizeEnd(raw);
     await act(async () => project.prepare());
@@ -1138,6 +1331,20 @@ describe("board navigation is local view state", () => {
     expect(properties.getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("duplicates a Markdown card on a board without a slide and selects its copy", async () => {
+    const original = boards[0].document.nodes[0];
+    original.data = { kind: "markdown", title: "Markdown", text: "# Первая строка" };
+    await open();
+    await act(async () => flow.actions!.duplicate!("note"));
+    const nodes = flow.props.nodes!;
+    expect(nodes).toHaveLength(2);
+    expect(nodes.find(node => node.id === original.id)?.position).toEqual(original.position);
+    const copy = nodes.find(node => node.id !== original.id)!;
+    expect(copy.data).toMatchObject(original.data);
+    expect(copy.position).toEqual({ x: 32, y: 32 });
+    expect(copy.selected).toBe(true);
+  });
+
   it("still saves an actual edit made in Markdown properties", async () => {
     boards[0].document.nodes[0].data = {
       kind: "markdown",
@@ -1316,7 +1523,146 @@ describe("board navigation is local view state", () => {
     expect(arrowData().edge.target).toBeUndefined();
   });
 
+  it.each(["pointerdown", "click", "wheel", "keydown", "drop", "paste"])(
+    "keeps the new board guide on %s without consuming the action or writing the document",
+    async type => {
+      boards[0].revision = 1;
+      boards[0].document.nodes = [];
+      await open();
+      const guide = () => host.querySelector(".board-guide");
+      const canvas = host.querySelector(".board-canvas")!;
+      expect(guide()?.textContent).toContain("Начните с данных");
+      await act(async () => { canvas.dispatchEvent(new Event("pointermove", { bubbles: true })); });
+      expect(guide()).not.toBeNull();
+      const listener = vi.fn();
+      canvas.addEventListener(type, listener);
+      await act(async () => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        if (type === "drop") Object.assign(event, { dataTransfer: { files: [], getData: () => "" } });
+        canvas.dispatchEvent(event);
+      });
+      expect(listener).toHaveBeenCalledOnce();
+      expect(guide()).not.toBeNull();
+      await open();
+      expect(guide()).not.toBeNull();
+      await open("workspace-b");
+      expect(guide()).not.toBeNull();
+      expect(patches).toEqual([]);
+    },
+  );
+  it("navigates the illustrated lessons without writing the board or taking other tools' gestures", async () => {
+    boards[0].revision = 1;
+    boards[0].document.nodes = [];
+    await open();
+    const workspace = host.querySelector<HTMLElement>(".board-workspace")!;
+    const canvas = host.querySelector<HTMLElement>(".board-canvas")!;
+    const pages = canvas.querySelector<HTMLElement>(".board-guide-pages")!;
+    const chapters = Array.from(pages.children);
+    expect(chapters).toHaveLength(7);
+    for (const section of chapters.slice(1)) {
+      expect(section.querySelectorAll("li svg.board-guide-scene")).toHaveLength(3);
+    }
+    Object.defineProperty(pages, "clientHeight", { value: 700 });
+    chapters.forEach((section, index) => {
+      Object.defineProperty(section, "offsetTop", { value: index * 700 });
+      Object.defineProperty(section, "offsetHeight", { value: 700 });
+    });
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    pages.scrollTo = vi.fn();
+    const jumps = pages.querySelectorAll<HTMLButtonElement>(".board-guide-jump");
+    const nav = canvas.querySelectorAll<HTMLButtonElement>(".board-guide-nav button");
+    await act(async () => jumps[0].click());
+    expect(pages.scrollTo).toHaveBeenLastCalledWith({ top: 700, behavior: "instant" });
+    await act(async () => nav[3].click());
+    expect(pages.scrollTo).toHaveBeenLastCalledWith({ top: 2100, behavior: "instant" });
+    const key = (key: string) => new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    await act(async () => workspace.dispatchEvent(key("PageDown")));
+    await act(async () => pages.dispatchEvent(new Event("scroll")));
+    expect(nav[1].getAttribute("aria-current")).toBe("step");
+    expect(canvas.querySelector(".board-guide-hints")?.getAttribute("aria-hidden")).toBe("true");
+    await act(async () => workspace.dispatchEvent(key("End")));
+    expect(pages.scrollTo).toHaveBeenLastCalledWith({ top: 4200, behavior: "instant" });
+    await act(async () => jumps[1].click());
+    expect(pages.scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: "instant" });
+
+    const wheel = (options: WheelEventInit = {}) =>
+      new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 40, ...options });
+    const before = pages.scrollTop;
+    for (const args of [{ ctrlKey: true }, { metaKey: true }, { deltaX: 80 }, { buttons: 1 }]) {
+      expect(canvas.dispatchEvent(wheel(args))).toBe(true);
+    }
+    expect(canvas.querySelector(".board-tools")!.dispatchEvent(wheel())).toBe(true);
+    expect(pages.scrollTop).toBe(before);
+    expect(canvas.dispatchEvent(wheel({ deltaMode: 1, deltaY: -2 }))).toBe(false);
+    expect(pages.scrollTop).toBe(before - 32);
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    expect(patches).toEqual([]);
+  });
+  it("only copies the DuckDB example on request and keeps the lesson open", async () => {
+    boards[0].revision = 1;
+    boards[0].document.nodes = [];
+    await open();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const copy = host.querySelector<HTMLButtonElement>(".board-guide-sample")!;
+    await act(async () => copy.click());
+    expect(writeText).toHaveBeenCalledOnce();
+    expect(writeText.mock.calls[0][0]).toContain('AS sales ("Месяц", "Регион", "Продажи")');
+    expect(copy.textContent).toBe("Запрос скопирован");
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(copy.textContent).toContain("Скопировать пример");
+    writeText.mockRejectedValueOnce(new Error("Clipboard disabled"));
+    await act(async () => copy.click());
+    expect(copy.textContent).toBe("Не удалось скопировать");
+    expect(host.querySelector(".board-guide")).not.toBeNull();
+    expect(patches).toEqual([]);
+  });
+  it("does not show the guide again on a previously edited and cleared board", async () => {
+    boards[0].document.nodes = [];
+    await open();
+    expect(host.querySelector(".board-guide")).toBeNull();
+  });
+  it("keeps the guide when opening the new document menu above its own canvas", async () => {
+    const column = document.createElement("div");
+    column.className = "pane-host";
+    column.innerHTML = '<div class="column-heading"><button class="column-create-document">+</button></div>';
+    host.before(column);
+    column.append(host);
+    try {
+      boards[0].revision = 1;
+      boards[0].document.nodes = [];
+      await open();
+      expect(host.querySelector(".board-guide")).not.toBeNull();
+      await act(async () => column.querySelector("button")!.click());
+      expect(host.querySelector(".board-guide")).not.toBeNull();
+      expect(patches).toEqual([]);
+    } finally {
+      column.replaceWith(host);
+    }
+  });
+  it("keeps a fresh board at its opening scale and hides the guide on the first insertion", async () => {
+    boards[0].revision = 1;
+    boards[0].document.nodes = [];
+    delete boards[0].document.viewport;
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+    await open();
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(flow.viewport).toEqual({ x: 0, y: 0, zoom: 1 });
+    const toolbar = host.querySelector<HTMLElement>('[aria-label="Добавить заметку"]')!;
+    expect(host.querySelector(".board-guide")).not.toBeNull();
+    const camera = { x: 77, y: -108, zoom: 0.75 };
+    await move(camera);
+    expect(host.querySelector(".board-guide")).not.toBeNull();
+    await act(async () => toolbar.click());
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(flow.props.nodes).toHaveLength(1);
+    expect(flow.props.nodes![0]).toMatchObject({ width: 137, height: 137 });
+    expect(host.querySelector(".board-guide")).toBeNull();
+    expect(flow.viewport).toEqual(camera);
+  });
   it("does not show the empty-board prompt when only free arrows remain", async () => {
+    boards[0].revision = 1;
     boards[0].document.nodes = [];
     boards[0].document.edges = [
       {

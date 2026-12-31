@@ -190,7 +190,7 @@ describe("gesture draft persistence", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
-  it.each(["edit", "group edit", "save", "pending save", "undo", "newer edit"] as const)(
+  it.each(["edit", "group edit", "fixed font resize", "save", "pending save", "undo", "newer edit"] as const)(
     "applies a delayed font measurement only to the same edit after %s",
     async (action) => {
       let loaded!: () => void;
@@ -211,6 +211,17 @@ describe("gesture draft persistence", () => {
           textStyle: { fontFamily: "display", sizing: "auto" },
         };
         next.nodes[0].width = 180;
+        const before = initialDocument();
+        const fixed = action === "fixed font resize";
+        if (fixed) {
+          before.nodes[0] = {
+            ...next.nodes[0], height: 20,
+            data: { ...next.nodes[0].data, textStyle: { fontSize: 16, sizing: "fixed" } },
+          };
+          await act(async () => store.change(before, false));
+          next.nodes[0].height = 40;
+          next.nodes[0].data.textStyle = { fontFamily: "display", fontSize: 32, sizing: "fixed" };
+        }
         const group = action === "group edit";
         if (group) next.nodes.push({ ...next.nodes[0], id: "second" }, { ...next.nodes[0], id: "untouched" });
         await act(async () => store.change(next, true, group
@@ -248,11 +259,11 @@ describe("gesture draft persistence", () => {
           expect(store.board!.document.nodes[0].width).toBe(420);
           return;
         }
-        const fitted = { width: 220, height: 60 };
+        const fitted = { width: fixed ? 180 : 220, height: 60 };
         const expected = group ? [fitted, fitted, { width: 180 }] : [fitted];
         expect(store.board!.document.nodes).toMatchObject(expected);
         await act(async () => store.undo());
-        expect(store.board!.document.nodes).toEqual(initialDocument().nodes);
+        expect(store.board!.document.nodes).toEqual(before.nodes);
         expect(store.canUndo).toBe(false);
         await act(async () => store.redo());
         expect(store.board!.document.nodes).toMatchObject(expected);

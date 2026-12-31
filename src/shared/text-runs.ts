@@ -97,10 +97,33 @@ function completeTextRuns(
 }
 
 export function textSegments(text: string, runs?: readonly TextStyleRun[]) {
-  return completeTextRuns(text, runs).map((run) => ({
+  const spans = completeTextRuns(text, runs);
+  if (!spans.some(run => run.lineHeight !== undefined)) return spans.map((run) => ({
     ...run,
     text: text.slice(run.start, run.end),
   }));
+
+  // A new list marker or a pasted prefix may not have an inline style.
+  // Give every part of the paragraph (including its break) the same spacing.
+  const parts: (TextStyleRun & { text: string })[] = [];
+  let index = 0;
+  for (let start = 0; start < text.length;) {
+    const newline = text.indexOf("\n", start);
+    const end = newline < 0 ? text.length : newline + 1;
+    const first = parts.length;
+    let height: TextStyleRun["lineHeight"];
+    while (start < end) {
+      const span = spans[index];
+      const right = Math.min(end, span.end);
+      height ??= span.lineHeight;
+      parts.push({ ...span, start, end: right, text: text.slice(start, right) });
+      start = right;
+      if (right === span.end) index++;
+    }
+    if (height !== undefined)
+      for (let i = first; i < parts.length; i++) parts[i].lineHeight = height;
+  }
+  return parts;
 }
 
 export function applyTextRunStyle(
@@ -199,7 +222,13 @@ export function updateTextRuns(
   for (const run of original) {
     appendRun(result, makeRun(run.start, Math.min(run.end, start), run));
   }
-  if (inherited) appendRun(result, makeRun(start, replacementEnd, inherited));
+  if (inherited) {
+    const inserted = makeRun(start, replacementEnd, inherited);
+    // The preceding newline carries the spacing of the previous paragraph.
+    if (start === end && previousText[start - 1] === "\n" && start < previousText.length)
+      delete inserted.lineHeight;
+    appendRun(result, inserted);
+  }
   for (const run of original) {
     appendRun(
       result,

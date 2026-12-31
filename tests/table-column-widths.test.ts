@@ -4,6 +4,7 @@ import {
   fillTableColumnWidths,
   fitTableColumnWidths,
   measureTableColumns,
+  shrinkTableColumnWidths,
 } from "../src/client/board/table-column-widths";
 
 it("fills the card proportionally without rounding gaps or shrinking authored widths", () => {
@@ -12,6 +13,15 @@ it("fills the card proportionally without rounding gaps or shrinking authored wi
   expect(fillTableColumnWidths(2800, [100])).toEqual([2800]);
   expect(fillTableColumnWidths(299, [100, 200])).toBeUndefined();
   expect(fillTableColumnWidths(400, [])).toBeUndefined();
+});
+
+it("compresses slide columns within the available pixels down to their minimums", () => {
+  const fit = (width: number) => shrinkTableColumnWidths(width, [60, 160, 260], [60, 60, 60]);
+  expect(fit(480)).toBeUndefined();
+  expect(fit(360.9)).toEqual([60, 120, 180]);
+  expect(fit(181)).toEqual([60, 60, 61]);
+  expect(fit(150)).toEqual([60, 60, 60]);
+  expect(fit(0)).toBeUndefined();
 });
 
 it("shares space only among clipped columns until all content fits", () => {

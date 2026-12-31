@@ -22,7 +22,7 @@ const fontRows = (Object.keys(fontExamples) as (keyof typeof fontExamples)[]).ma
   return [key, [group, fontExamples[key][0], ...names].join(" ")] as const;
 });
 const intervals = autosaveIntervals.map(({ label }) => label).join(" ");
-const styleTerms = "Стили текста стиль надписи название размер шрифта типографика px";
+const styleTerms = "Стили текста стиль надписи название размер шрифта цвет текста типографика px";
 
 // Index labels independently of the mounted panel: browsing the menu must not
 // fetch storage statistics, start monitoring, or open any of the edit forms.
@@ -166,8 +166,8 @@ export function searchSettings(
     const match = (text: string) => words.every((word) => text.includes(word));
     const hits = new Set(rows.filter(({ key, text }) => {
       if (id === "fonts" && (key === "boardStyles" || key === "presentationStyles")) {
-        return textStylesFor(readFonts(), key === "presentationStyles").some(({ name, fontSize }) =>
-          match(`${text} ${normalizeSettingsText(name)} ${fontSize}`));
+        return textStylesFor(readFonts(), key === "presentationStyles").some(({ name, fontSize, textColor }) =>
+          match(`${text} ${normalizeSettingsText(name)} ${fontSize} ${normalizeSettingsText(textColor ?? "")}`));
       }
       return match(text);
     }).map(({ key }) => key));

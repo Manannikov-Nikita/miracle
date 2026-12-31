@@ -10,34 +10,31 @@ import { textSegments } from "../../shared/text-runs";
 import {
   resolveTextStyle,
   textRunStyleKeys,
+  type TextFont,
   type TextStyleRun,
+  type TextStyleSpec,
 } from "../../shared/text-style";
 import type { BoardNode } from "../../shared/types";
 import { readFonts } from "../font-preferences";
 import type { ResizeSides } from "./resize-snapping";
 import { fontStack } from "./text-fonts";
+import { formattedListText, textListMarkers, type ListKind } from "./text-list";
 
 type InlineStyle = Omit<TextStyleRun, "start" | "end">;
 
-// Older Markdown cards include the 14px toolbar gap in a shared inset.
-// In independent mode all four values describe the actual editor padding.
-export function markdownInsets(padding: BoardPadding = 18) {
-  if (typeof padding !== "number") return padding;
-  return { ...paddingSides(padding), top: Math.max(0, padding - 14) };
-}
-
-// Keep the inset on the measured text, so slide overflow checks include it.
-export function textInsets(padding: BoardPadding = 0) {
+// The editor and its offscreen measurement must reserve the same inset.
+export function textInsets(padding: BoardPadding = 0, lineHeight = 1.25) {
   const { top, bottom } = paddingSides(padding);
   return {
     padding: paddingCss(padding),
-    minHeight: `calc(1.25em + ${top + bottom}px)`,
+    minHeight: `calc(${lineHeight}em + ${top + bottom}px)`,
   };
 }
 
 export function blockFont(spec: ReturnType<typeof resolveTextStyle>) {
   return {
     fontSize: `${spec.fontSize}px`,
+    ...(spec.lineHeight && { lineHeight: spec.lineHeight }),
     fontFamily: fontStack(spec.fontFamily),
     fontWeight: spec.bold ? 700 : 400,
     fontStyle: spec.italic ? "italic" : "normal",
@@ -56,6 +53,9 @@ export function runAppearance(
   // literal family named "undefined", losing the block font in the editor.
   return {
     ...(run.textColor && { color: run.textColor }),
+    ...(run.lineHeight && {
+      lineHeight: run.lineHeight === "auto" ? "var(--board-auto-line-height, 1.25)" : run.lineHeight,
+    }),
     ...(run.fontSize !== undefined && { fontSize: `${run.fontSize}px` }),
     ...(run.fontFamily && { fontFamily: fontStack(run.fontFamily) }),
     ...(run.bold !== undefined && { fontWeight: run.bold ? 700 : 400 }),
@@ -70,20 +70,110 @@ export function styled(run: InlineStyle) {
   return textRunStyleKeys.some((key) => run[key] !== undefined);
 }
 
+type Segments = ReturnType<typeof textSegments>;
+type TextGroup = { runs: Segments; marker?: Segments; indent?: string; markerWidth?: string };
+
+export function markerStyle(width: string) {
+  return { width, marginInlineStart: `calc(-1 * ${width})` };
+}
+
+// Wrap only list paragraphs. Keep the line breaks as text nodes so DOM ranges,
+// clipboard text and saved style offsets use the same UTF-16 positions.
+function groupListItems(runs: Segments, fontSize: number, family: TextFont): TextGroup[] {
+  const text = runs.length === 1 ? runs[0].text : runs.map(run => run.text).join("");
+  const markers = textListMarkers(text);
+  if (!markers.size) return [{ runs }];
+  const groups: TextGroup[] = [];
+  let index = 0, start = 0;
+  function take(end: number) {
+    const parts: Segments = [];
+    if (start >= end) return parts;
+    while (index < runs.length && runs[index].start < end) {
+      const run = runs[index];
+      const left = Math.max(run.start, start), right = Math.min(run.end, end);
+      parts.push(left === run.start && right === run.end ? run :
+        { ...run, start: left, end: right, text: text.slice(left, right) });
+      if (run.end > end) break;
+      index++;
+    }
+    start = end;
+    return parts;
+  }
+  // Keep the parent column open across sublists so 9 and 10 still align.
+  type Column = { depth: number; kind: ListKind; items: TextGroup[]; width: number; parent?: Column };
+  const columns: Column[] = [];
+  let level: Column | undefined;
+  for (let from = 0; from < text.length;) {
+    const marker = markers.get(from);
+    const newline = text.indexOf("\n", from);
+    if (!marker) level = undefined;
+    else {
+      while (level && level.depth > marker.depth) level = level.parent;
+      if (level?.depth === marker.depth && (level.kind !== marker.kind || marker.number === 1))
+        level = level.parent;
+      if (level?.depth !== marker.depth) {
+        level = { depth: marker.depth, kind: marker.kind, width: 0, items: [], parent: level };
+        columns.push(level);
+      }
+      if (from > start) groups.push({ runs: take(from) });
+      const prefix = take(marker.end);
+      const item = { marker: prefix, runs: take(newline < 0 ? text.length : newline) };
+      groups.push(item);
+      level.items.push(item);
+      // In fixed-width fonts the period and space each occupy a full cell.
+      const markerWidth = prefix.reduce((sum, run) => {
+        const font = run.fontFamily ?? family;
+        const cell = font === "mono" ? 0.6 : font === "pressStart" ? 1 : 0;
+        const scale = (run.fontSize ?? fontSize) / fontSize;
+        for (const char of run.text) {
+          if (char === "\t") continue;
+          // All bullet glyphs share the same reserve. Count every digit
+          // and separator of a compound number, including the final space.
+          const glyph = /[. \u00a0]/.test(char) ? 0.3 : 0.65;
+          sum += scale * (cell || glyph);
+        }
+        return sum;
+      }, 0);
+      level.width = Math.max(level.width, Math.ceil(markerWidth * 100) / 100);
+    }
+    if (newline < 0) break;
+    from = newline + 1;
+  }
+  // Once sibling widths are known, resolve parents before their children.
+  // A short bullet beneath "1.10" must still move the text to the right.
+  for (const column of columns) {
+    column.width = Math.max(column.width, column.parent?.width ?? 0);
+    const indent = `${column.depth * 1.5 + column.width}em`;
+    const markerWidth = `${column.width}em`;
+    for (const item of column.items) {
+      item.indent = indent;
+      item.markerWidth = markerWidth;
+    }
+  }
+  if (start < text.length) groups.push({ runs: take(text.length) });
+  return groups;
+}
+
 // A line box always reserves room for the container font, even if every
 // character is smaller. Lower that minimum and explicitly size inherited
 // text. Keep the saved runs intact for selection, reset and further edits.
 export function textLineLayout(
   segments: ReturnType<typeof textSegments>,
   baseSize: number,
+  { lineHeight, fontFamily = "sans" }: Pick<TextStyleSpec, "lineHeight" | "fontFamily"> = {},
 ) {
   const fontSize = segments.reduce(
     (size, run) => Math.min(size, run.fontSize ?? baseSize),
     baseSize,
   );
   const runs: typeof segments = [];
+  // A larger inherited line box would prevent a selected paragraph from
+  // shrinking. Size every span explicitly when paragraph spacing varies.
+  const hasSpacing = segments.some(run => run.lineHeight !== undefined);
   for (const segment of segments) {
-    let run = segment;
+    let run: typeof segment = hasSpacing && !segment.lineHeight
+      ? { ...segment, lineHeight: lineHeight ?? "auto" }
+      : segment;
     const previousSize = runs.at(-1)?.fontSize;
     // Selecting a line with the mouse often leaves its newline unselected.
     // The break belongs to the preceding line, not the next paragraph.
@@ -103,25 +193,43 @@ export function textLineLayout(
   const trailingSize = last?.text.endsWith("\n")
     ? last.fontSize ?? baseSize
     : undefined;
-  return { runs, fontSize, trailingSize };
+  return { groups: groupListItems(runs, fontSize, fontFamily), fontSize, trailingSize, lineHeight: hasSpacing ? 1 : undefined };
 }
 
 export function renderTextSegments(
   editor: HTMLElement,
-  { runs, trailingSize }: ReturnType<typeof textLineLayout>,
+  { groups, trailingSize }: ReturnType<typeof textLineLayout>,
   underline: boolean,
 ) {
   const owner = editor.ownerDocument;
   const contents = owner.createDocumentFragment();
-  for (const segment of runs) {
-    if (underline || styled(segment)) {
-      const span = owner.createElement("span");
-      span.textContent = segment.text;
-      Object.assign(span.style, runAppearance(segment, underline));
-      contents.append(span);
-    } else {
-      contents.append(owner.createTextNode(segment.text));
+  function append(parent: HTMLElement | DocumentFragment, runs: Segments) {
+    for (const segment of runs) {
+      if (underline || styled(segment)) {
+        const span = owner.createElement("span");
+        span.textContent = segment.text;
+        Object.assign(span.style, runAppearance(segment, underline));
+        parent.append(span);
+      } else {
+        parent.append(owner.createTextNode(segment.text));
+      }
     }
+  }
+  for (const { runs, marker, indent, markerWidth } of groups) {
+    if (!marker || !indent) {
+      append(contents, runs);
+      continue;
+    }
+    const item = owner.createElement("span");
+    item.className = "board-text-list-item";
+    item.style.paddingInlineStart = indent;
+    const prefix = owner.createElement("span");
+    prefix.className = "board-text-list-marker";
+    Object.assign(prefix.style, markerStyle(markerWidth ?? indent));
+    append(prefix, marker);
+    item.append(prefix);
+    append(item, runs);
+    contents.append(item);
   }
   if (trailingSize !== undefined) {
     const br = owner.createElement("br");
@@ -131,12 +239,13 @@ export function renderTextSegments(
   editor.replaceChildren(contents);
 }
 
-function measuredText(node: BoardNode, fontSize: number, padding?: BoardPadding) {
-  const { text = "", textRuns } = node.data;
+function measuredText(node: BoardNode, spec: ReturnType<typeof resolveTextStyle>, padding?: BoardPadding) {
+  const { text, textRuns } = formattedListText(node.data.text ?? "", node.data.textRuns);
   const value = document.createElement("div");
   value.className = "board-text-value";
-  const layout = textLineLayout(textSegments(text, textRuns), fontSize);
-  Object.assign(value.style, textInsets(padding), { fontSize: `${layout.fontSize}px` });
+  const layout = textLineLayout(textSegments(text, textRuns), spec.fontSize, spec);
+  Object.assign(value.style, textInsets(padding, layout.lineHeight ?? spec.lineHeight), { fontSize: `${layout.fontSize}px` });
+  if (layout.lineHeight) value.style.lineHeight = String(layout.lineHeight);
   renderTextSegments(value, layout, false);
   return value;
 }
@@ -172,8 +281,9 @@ export function fitShapeText(node: BoardNode, sides?: ResizeSides): BoardNode {
   const area = document.createElement("div");
   area.className = "board-text-content board-shape-text-area";
   area.style.inset = shapeTextInset(spec) ?? "";
-  Object.assign(area.style, blockFont({ ...spec, fontFamily: shape?.fontFamily ?? readFonts().shape }));
-  const value = measuredText(node, spec.fontSize);
+  const style = { ...spec, fontFamily: shape?.fontFamily ?? readFonts().shape };
+  Object.assign(area.style, blockFont(style));
+  const value = measuredText(node, style);
   // With overflow-wrap:anywhere only a single unbreakable glyph can force
   // more width. Normal words still wrap at the user-defined width.
   value.style.minWidth = "min-content";
@@ -199,13 +309,16 @@ export function fitShapeText(node: BoardNode, sides?: ResizeSides): BoardNode {
     spec.rotation,
   );
   const position = { x: node.position.x + shift.x - dx, y: node.position.y + shift.y - dy };
-  const next = { ...node, width: fittedWidth, height: fittedHeight, position };
-  if (node.slideId) {
-    const bounds = getNodeVisualBounds(next);
-    position.x += Math.max(-bounds.x, Math.min(0, PRESENTATION_WIDTH - bounds.right));
-    position.y += Math.max(-bounds.y, Math.min(0, PRESENTATION_HEIGHT - bounds.bottom));
-  }
-  return next;
+  return keepTextOnSlide({ ...node, width: fittedWidth, height: fittedHeight, position });
+}
+
+function keepTextOnSlide(node: BoardNode): BoardNode {
+  if (!node.slideId) return node;
+  const bounds = getNodeVisualBounds(node);
+  const dx = Math.max(-bounds.x, Math.min(0, PRESENTATION_WIDTH - bounds.right));
+  const dy = Math.max(-bounds.y, Math.min(0, PRESENTATION_HEIGHT - bounds.bottom));
+  if (!dx && !dy) return node;
+  return { ...node, position: { x: node.position.x + dx, y: node.position.y + dy } };
 }
 
 // Keep a line-sized target for the caret and resize handles. The old 40px
@@ -213,18 +326,18 @@ export function fitShapeText(node: BoardNode, sides?: ResizeSides): BoardNode {
 export function textBlockMinimum({ textStyle, textRuns }: BoardNode["data"]) {
   let size = textStyle?.fontSize ?? 32;
   for (const run of textRuns ?? []) size = Math.min(size, run.fontSize ?? size);
-  return Math.min(40, Math.ceil(size * 1.25));
+  return Math.min(40, Math.ceil(size * (textStyle?.lineHeight ?? 1.25)));
 }
 
 // Measure only on local edits, outside the zoomed viewport. The dimensions
 // and text then enter history, frame layout and persistence in one change.
 export function fitTextBlock(
   node: BoardNode,
-  center?: BoardNode["position"],
+  { center, anchorBottom }: { center?: BoardNode["position"]; anchorBottom?: boolean } = {},
 ): BoardNode {
   const { textStyle, kind } = node.data;
   if (kind === "shape") return fitShapeText(node);
-  if (kind !== "text" || textStyle?.sizing === "fixed") return node;
+  if (kind !== "text") return node;
   const autoWidth = textStyle?.sizing === "auto";
   const spec = resolveTextStyle({
     ...textStyle,
@@ -233,9 +346,6 @@ export function fitTextBlock(
   const minimum = textBlockMinimum(node.data);
   const maxWidth = node.slideId
     ? Math.max(minimum, PRESENTATION_WIDTH - node.position.x)
-    : 10000;
-  const maxHeight = node.slideId
-    ? Math.max(minimum, PRESENTATION_HEIGHT - node.position.y)
     : 10000;
   const mirror = document.createElement("div");
   mirror.className = "board-text-content";
@@ -250,38 +360,38 @@ export function fitTextBlock(
     maxWidth: autoWidth ? `${Math.min(maxWidth, 10000)}px` : "none",
     height: "auto",
   });
-  mirror.append(measuredText(node, spec.fontSize, textStyle?.padding));
+  mirror.append(measuredText(node, spec, textStyle?.padding));
   document.body.append(mirror);
   const bounds = mirror.getBoundingClientRect();
   mirror.remove();
   if (!bounds.height) return node;
   const width = autoWidth ? Math.max(minimum, Math.ceil(bounds.width)) : node.width;
-  const height = Math.min(maxHeight, 10000, Math.ceil(bounds.height));
+  const height = Math.min(10000, Math.ceil(bounds.height));
+  // A manual height leaves room for more text, but cannot clip a line.
+  if (textStyle?.sizing === "fixed" && height <= (node.height ?? 300)) return node;
   if (width === node.width && height === node.height) return node;
   // Growing a rotated line must keep its local start anchored on the canvas.
   let position = node.position;
   if (center) {
     position = { x: center.x - (width ?? 480) / 2, y: center.y - height / 2 };
-  } else if (node.data.rotation) {
+  } else if (node.data.rotation || anchorBottom) {
     const dx = ((width ?? 480) - (node.width ?? 480)) / 2;
     const dy = (height - (node.height ?? 300)) / 2;
-    const shift = rotatePoint({ x: dx, y: dy }, { x: 0, y: 0 }, node.data.rotation);
+    const shift = rotatePoint({ x: dx, y: anchorBottom ? -dy : dy }, { x: 0, y: 0 }, node.data.rotation ?? 0);
     position = { x: node.position.x + shift.x - dx, y: node.position.y + shift.y - dy };
   }
-  return {
-    ...node,
-    width,
-    height,
-    position,
-  };
+  const fitted = { ...node, width, height, position };
+  // An insertion preview is still relative to the pointer, before placement.
+  return center ? fitted : keepTextOnSlide(fitted);
 }
 
-export function resizeTextBlock(node: BoardNode, vertical: boolean): BoardNode {
-  if (node.data.kind !== "text" || node.data.textStyle?.sizing === "fixed")
-    return node;
-  const textStyle = {
-    ...node.data.textStyle,
-    sizing: vertical ? ("fixed" as const) : ("height" as const),
-  };
-  return fitTextBlock({ ...node, data: { ...node.data, textStyle } });
+export function resizeTextBlock(node: BoardNode, sides: ResizeSides = {}): BoardNode {
+  if (node.data.kind !== "text") return node;
+  const sizing = sides.top || sides.bottom || node.data.textStyle?.sizing === "fixed"
+    ? "fixed" : "height";
+  if (sizing !== node.data.textStyle?.sizing) {
+    const textStyle = { ...node.data.textStyle, sizing } as const;
+    node = { ...node, data: { ...node.data, textStyle } };
+  }
+  return fitTextBlock(node, { anchorBottom: sides.top });
 }

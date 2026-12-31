@@ -2,6 +2,7 @@ import { z } from "zod";
 import { resolveRoleColor, roleColorSchema, type RoleColors } from "./color-roles.js";
 import { mapPadding, paddingSchema, paddingSides } from "./board-padding.js";
 import { getNodeVisualBounds, type VisualBounds } from "./board-geometry.js";
+import { BOARD_NODE_LIMIT } from "./board-limits.js";
 import type { BoardNode, BoardNodeData } from "./types.js";
 
 export const FRAME_SPACING_LIMIT = 500;
@@ -12,7 +13,7 @@ export const boardFrameSchema = z
     layout: z.enum(["free", "row", "column"]),
     padding: paddingSchema(z.number().min(0).max(FRAME_SPACING_LIMIT)),
     gap: z.number().min(0).max(FRAME_SPACING_LIMIT),
-    childIds: z.array(z.string().min(1).max(200)).max(199),
+    childIds: z.array(z.string().min(1).max(200)).max(BOARD_NODE_LIMIT - 1),
   })
   .strict();
 export type BoardFrame = z.infer<typeof boardFrameSchema>;
@@ -138,7 +139,9 @@ export function reconcileFrameNodes(
   const childIds = new Set(
     prepared.flatMap((node) => getBoardFrame(node.data)?.childIds ?? []),
   );
-  const roots = prepared.filter((node) => !childIds.has(node.id));
+  // Only frames consume their children's bounds. Unrelated standalone
+  // blocks need no layout work when a frame is present elsewhere.
+  const roots = prepared.filter((node) => getBoardFrame(node.data) && !childIds.has(node.id));
   const localBounds = new Map<string, VisualBounds>();
   const measure = (id: string) => {
     let node = current.get(id)!;

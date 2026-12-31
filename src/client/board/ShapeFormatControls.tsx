@@ -1,15 +1,19 @@
+import * as Menu from "@radix-ui/react-dropdown-menu";
 import { ArrowLeft, ArrowRight, CaretDown, PaintBucket } from "@phosphor-icons/react";
-import type { RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import { resolveRoleColor, themeRoleColors } from "../../shared/color-roles";
 import { contrastRatio } from "../../shared/surface-colors";
-import { isRectangularShape, resolveShape, type ShapeSpec } from "../../shared/shapes";
+import { isRectangularShape, resolveShape, TEXT_SHAPE_OPTIONS, type ShapeSpec } from "../../shared/shapes";
 import { useAppearance } from "../appearance";
 import ColorPicker from "../colors/ColorPicker";
 import { useRoleColors } from "../colors/role-colors";
 import { NumberField } from "./ShapeSettings";
 import ShapeCornerMenu from "./ShapeCornerMenu";
 import ShapeFieldMenu from "./ShapeFieldMenu";
+import { ShapeGlyph } from "./ShapeGlyph";
+import TextFormatMenu from "./TextFormatMenu";
 import { shapeWithFill } from "./selection-style";
+import "./shape-picker.css";
 
 const strokes = [
   { value: "solid", label: "Сплошная", dash: undefined },
@@ -36,6 +40,64 @@ const arrows = [
   { field: "lineEnd", label: "Стрелка в конце линии", Icon: ArrowRight },
 ] as const;
 
+function ShapeTypeMenu({
+  shape, onChange, onReturnToEditor,
+}: {
+  shape: ShapeSpec;
+  onChange: (value: ShapeSpec) => void;
+  onReturnToEditor?: () => void;
+}) {
+  const restore = useRef(false);
+  const current = TEXT_SHAPE_OPTIONS.find(option => option.type === shape.type)!;
+  return (
+    <Menu.Root modal={false}>
+      <Menu.Trigger
+        className="shape-format-type"
+        aria-label="Тип фигуры"
+        aria-description={current.label}
+        title={`Тип фигуры · ${current.label}`}
+      >
+        <ShapeGlyph type={shape.type} size={16} />
+        <CaretDown size={10} weight="bold" aria-hidden="true" />
+      </Menu.Trigger>
+      <TextFormatMenu
+        aria-label="Тип фигуры"
+        onEscapeKeyDown={() => { restore.current = true; }}
+        onCloseAutoFocus={event => {
+          if (restore.current && onReturnToEditor) {
+            event.preventDefault();
+            onReturnToEditor();
+          }
+          restore.current = false;
+        }}
+      >
+        <Menu.RadioGroup className="shape-picker-options" value={shape.type}>
+          {TEXT_SHAPE_OPTIONS.map(({ type, label }) => (
+            <Menu.RadioItem
+              key={type}
+              className="shape-picker-option"
+              value={type}
+              aria-label={label}
+              title={label}
+              textValue={label}
+              onSelect={() => {
+                restore.current = true;
+                if (type === shape.type) return;
+                const next = { ...shape, type };
+                // Switching between the two rectangle presets explicitly changes the corners.
+                if (isRectangularShape(shape.type) && isRectangularShape(type)) delete next.cornerRadius;
+                onChange(next);
+              }}
+            >
+              <ShapeGlyph type={type} size={18} />
+            </Menu.RadioItem>
+          ))}
+        </Menu.RadioGroup>
+      </TextFormatMenu>
+    </Menu.Root>
+  );
+}
+
 export default function ShapeFormatControls({
   shape,
   shortSide,
@@ -61,6 +123,7 @@ export default function ShapeFormatControls({
 
   return (
     <>
+      {!line && <ShapeTypeMenu shape={shape} onChange={onChange} onReturnToEditor={onReturnToEditor} />}
       <ShapeFieldMenu
         triggerClassName="shape-format-stroke"
         label="Стиль обводки"

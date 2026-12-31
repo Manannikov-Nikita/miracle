@@ -92,6 +92,36 @@ rl.on("line", async (line) => {
   const m = JSON.parse(line);
   trace({ wire: m });
   if (mode === "claude") {
+    if (process.env.FIXTURE_SCENARIO === "stop-child") {
+      if (m.type === "user") {
+        await emit({ type: "system", subtype: "init", session_id: "claude-session" });
+        for (const id of ["one", "two"]) {
+          await emit({ type: "system", subtype: "task_started", task_type: "local_agent",
+            task_id: id, tool_use_id: "use-" + id, model: "sonnet", effort: "high" });
+          if (id === "one") {
+            await emit({ type: "system", subtype: "task_updated", task_id: id, status: "running" });
+            await emit({ type: "system", subtype: "task_progress", task_id: id });
+          }
+        }
+        await emit({ type: "assistant", agent_id: "two", parent_tool_use_id: "use-two",
+          message: { model: "sonnet", content: [{ type: "thinking", thinking: "private" }] } });
+        return;
+      }
+      if (m.type !== "control_request" || m.request.subtype !== "stop_task") process.exit(31);
+      await emit({ type: "control_response", response: {
+        request_id: m.request_id, subtype: m.request.task_id === "one" ? "success" : "error",
+      } });
+      if (m.request.task_id !== "one") return;
+      await emit({ type: "system", subtype: "task_notification", task_id: "one", status: "stopped" });
+      await emit({
+        type: "user", message: { content: [{ type: "tool_result", tool_use_id: "use-two" }] },
+        tool_use_result: { status: "completed", content: [
+          { type: "thinking", thinking: "private" }, { type: "text", text: "Sibling done" },
+        ] },
+      });
+      await emit({ type: "result", subtype: "success", result: "Parent done" });
+      return;
+    }
     if (m.type !== "user" || m.message?.role !== "user") process.exit(10);
     if (process.env.FIXTURE_SCENARIO.startsWith("native-background")) {
       backgroundTurns++;
@@ -567,6 +597,24 @@ rl.on("line", async (line) => {
       });
       return;
     }
+    if (process.env.FIXTURE_SCENARIO === "stop-child") {
+      for (const id of ["one", "two"]) {
+        await emit({ method: "thread/started", params: {
+          thread: { id, parentThreadId: "codex-session", model: "gpt-6", reasoningEffort: "high" },
+        } });
+        if (id === "one")
+          await emit({ method: "turn/started", params: { threadId: id, turn: { id: "old" } } });
+        await emit({ method: "turn/started", params: { threadId: id, turn: { id: "turn-" + id } } });
+        if (id === "one")
+          await emit({ method: "error", params: {
+            threadId: id, turnId: "old", willRetry: false, error: { message: "Previous task failed" },
+          } });
+      }
+      await emit({ method: "turn/completed", params: {
+        threadId: "one", turn: { id: "old", status: "completed" },
+      } });
+      return;
+    }
     if (process.env.FIXTURE_SCENARIO === "subagent-activity") {
       const activity = async (kind, phase, agentThreadId = "child") =>
         emit({
@@ -825,6 +873,26 @@ rl.on("line", async (line) => {
     return;
   }
   if (m.method === "turn/interrupt") {
+    if (process.env.FIXTURE_SCENARIO === "stop-child" && m.params.threadId !== "codex-session") {
+      if (m.params.threadId !== "one" || m.params.turnId !== "turn-one")
+        return emit({ id: m.id, error: { code: -32602, message: "Unavailable" } });
+      await emit({ id: m.id, result: {} });
+      await emit({ method: "turn/completed", params: {
+        threadId: "one", turn: { id: "turn-one", status: "interrupted" },
+      } });
+      const owner = { threadId: "two", turnId: "turn-two" };
+      for (const item of [
+        { type: "reasoning", content: ["private"] },
+        { type: "agentMessage", phase: "commentary", text: "private" },
+        { type: "agentMessage", phase: "final_answer", text: "Sibling done" },
+      ]) await emit({ method: "item/completed", params: { ...owner, item } });
+      await emit({ method: "turn/completed", params: {
+        threadId: "two", turn: { id: "turn-two", status: "completed" },
+      } });
+      await emit({ method: "item/completed", params: { item: { type: "agentMessage", text: "Parent done" } } });
+      await emit({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
+      return;
+    }
     await emit({ id: m.id, result: {} });
     await emit({
       method: "turn/completed",

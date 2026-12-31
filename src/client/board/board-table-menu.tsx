@@ -23,7 +23,11 @@ export type BoardColumnMenu = {
   items: BoardTableMenuItem[];
   hint?: string;
 };
-type ColumnMenuProvider = (columnId: string) => BoardColumnMenu | undefined;
+export type BoardTableMenuTarget = {
+  columnMenu?: BoardColumnMenu;
+  removals?: BoardTableMenuItem[];
+};
+type MenuTargetProvider = (target: Element) => BoardTableMenuTarget | undefined;
 
 // The result view and its grid own separate commands. Only an open menu needs
 // to rerender when a row selection, a clipboard operation or an undo stack changes.
@@ -32,7 +36,7 @@ export function createTableMenuRegistry() {
     string,
     {
       commands: BoardTableMenuItem[];
-      columnMenu?: ColumnMenuProvider;
+      menuTarget?: MenuTargetProvider;
     }
   >();
   const listeners = new Set<() => void>();
@@ -45,14 +49,14 @@ export function createTableMenuRegistry() {
     set(
       id: string,
       commands: BoardTableMenuItem[],
-      columnMenu?: ColumnMenuProvider,
+      menuTarget?: MenuTargetProvider,
     ) {
-      groups.set(id, { commands, columnMenu });
+      groups.set(id, { commands, menuTarget });
       publish();
     },
-    getColumnMenu(id: string) {
+    getTarget(target: Element) {
       for (const group of groups.values()) {
-        const menu = group.columnMenu?.(id);
+        const menu = group.menuTarget?.(target);
         if (menu) return menu;
       }
     },
@@ -74,13 +78,13 @@ export const BoardTableMenuContext = createContext<Registry | null>(null);
 
 export function useBoardTableMenu(
   items: BoardTableMenuItem[],
-  columnMenu?: ColumnMenuProvider,
+  menuTarget?: MenuTargetProvider,
 ) {
   const registry = useContext(BoardTableMenuContext);
   const id = useId();
   useLayoutEffect(() => {
-    registry?.set(id, items, columnMenu);
-  }, [registry, id, items, columnMenu]);
+    registry?.set(id, items, menuTarget);
+  }, [registry, id, items, menuTarget]);
   useLayoutEffect(() => () => registry?.remove(id), [registry, id]);
   return registry !== null;
 }

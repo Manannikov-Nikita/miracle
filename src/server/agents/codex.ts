@@ -1,6 +1,10 @@
-import { codexChatArgs } from "../../shared/agent-launch.js";
+import { basename } from "node:path";
+import { ProviderChannel } from "./live-sessions.js";
+import { quoteArg } from "../../shared/agent-command.js";
+import { codexChatArgs, codexPermissions } from "../../shared/agent-launch.js";
 import { mcpDecision, mcpElicitation } from "./mcp-elicitation.js";
 import { SubagentStarts } from "./subagent-start.js";
+import { SubagentStops } from "./subagent-stop.js";
 import { codexMcpOverrides, profileMcpSecrets } from "./mcp-launch.js";
 import { compactJobReferences, NativeBackgroundJobs } from "./background-work.js";
 import type { AgentAdapterOptions, AgentProcess } from "./adapter.js";
@@ -14,34 +18,74 @@ import { codexSessionInstructionTokens } from "./codex-session-header.js";
 import { codexContextUsage, contextModel } from "./provider-context.js";
 import {
   codexActivitySubagent,
+  codexSubagentModel,
   type AgentSubagent,
 } from "../../shared/agent-interactions.js";
 import {
   AgentTransport,
+  codexConfigurationError,
   agentError,
   sanitizeAgentText,
   sanitizeAgentEvent,
 } from "./transport.js";
 
-export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
+function childFinalAnswer(item: any): string | undefined {
+  if (item?.type === "agentMessage" && item.phase === "final_answer" && typeof item.text === "string")
+    return item.text.slice(0, 10000);
+}
+
+// A scoped worker only needs the Miracle tools for its assignment. Omit
+// automatic catalogues, retaining project instructions and permission policy.
+export function codexWorkerContextArgs(
+  command: ReturnType<typeof buildAgentCommand>,
+  version: string,
+  workerMode?: AgentAdapterOptions["workerMode"],
+) {
+  const match = /^codex-cli 0\.(\d+)\.\d+$/u.exec(version);
+  if (!workerMode || !match || Number(match[1]) < 167 ||
+      basename(command.executable) !== "codex" || command.prefixArgs.length)
+    return [];
+  const explicit = new Set(command.args.map(arg =>
+    arg.replace(/^(?:--config=|-c)/, "").split("=")[0].trim(),
+  ));
+  return [
+    "skills.include_instructions",
+    "include_apps_instructions",
+    "include_collaboration_mode_instructions",
+  ].flatMap(key => explicit.has(key) ? [] : ["-c", key + "=false"]);
+}
+
+export function startCodexTurn(options: AgentAdapterOptions, version = ""): AgentProcess {
   const command = buildAgentCommand("codex", options.command);
+  const { lease } = options;
+  const previous = lease?.previous;
+  options.meter?.resumeCodex(previous?.codexTotals);
   const args = [
     ...command.args,
+    ...codexWorkerContextArgs(command, version, options.workerMode),
     ...codexMcpOverrides(options.mcpSettings, !!options.workerMode),
-    ...codexChatArgs(options.mcp.url, options.workerMode, options.modelSettings?.economical),
+    ...codexChatArgs(
+      options.mcp.url,
+      options.workerMode,
+      options.modelSettings?.economical || options.nativeReads === false,
+      lease?.bridge,
+      options.permissionMode,
+    ),
   ];
   const env = {
     ...childAgentEnvironment(process.env, command.env),
-    MIRACLE_AGENT_MCP_TOKEN: options.mcp.token,
+    ...(!lease && { MIRACLE_AGENT_MCP_TOKEN: options.mcp.token }),
   };
-  const transport = new AgentTransport(
+  const configurationError = codexConfigurationError(args, env);
+  let checking = !!options.checkConfiguration;
+  const transport = previous?.channel ?? new ProviderChannel(new AgentTransport(
     command.executable,
     args,
     options.cwd,
     env,
     // App Server echoes image inputs in userMessage items and resumed history.
     32 * 1024 * 1024,
-  );
+  ));
   const secretValues = [
     options.mcp.token,
     ...profileMcpSecrets(options.mcpSettings, effectiveAgentEnvironment(command, env)),
@@ -55,9 +99,7 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
   let settled = false,
     cancelled = false,
     sessionId: string | undefined,
-    turnId: string | undefined,
-    nextId = 1,
-    stderr = "";
+    turnId: string | undefined;
   let model: string | undefined;
   let sessionPath: string | undefined;
   let baseInstructionTokens: number | undefined;
@@ -92,6 +134,8 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     }
   >();
   const subagents = new Map<string, AgentSubagent>();
+  const childTurns = new Map<string, { id: string; answer?: string }>();
+  const stops = new SubagentStops();
   let resumingThread = false;
   const earlyNotifications: { method: string; params: any }[] = [];
   const streamed = new Set<string>();
@@ -117,6 +161,7 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       if (settled) return;
       settled = true;
       clearTimeout(compactTimer);
+      const childrenDone = starts.canReuse(subagents) && !childTurns.size;
       starts.close();
       failReady(
         error || agentError("Задача агента завершена", "AGENT_TURN_ENDED"),
@@ -131,6 +176,8 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
               "AGENT_SESSION_TOO_LARGE",
             )
           : error;
+      const keep = !failure && !pending.size && !approvals.size && !questions.size &&
+        !commands.size && childrenDone && options.canContinue?.() !== false;
       for (const p of pending.values()) {
         clearTimeout(p.timer);
         p.reject(failure || agentError("Agent turn ended"));
@@ -138,6 +185,11 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       pending.clear();
       approvals.clear();
       questions.clear();
+      if (keep && sessionId && lease?.release(transport, { sessionId, model, sessionPath, codexTotals: options.meter?.codexTotals() })) {
+        resolve({ sessionId });
+        return;
+      }
+      lease?.bridge.close();
       void transport
         .stop()
         .then(
@@ -150,19 +202,15 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     if (settled)
       return Promise.reject(agentError("Agent process has already ended"));
     return new Promise((resolve, reject) => {
-      const id = nextId++;
+      const id = transport.nextId++;
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(agentError(`Codex ${method} request timed out`));
-      }, 30_000);
+      }, checking ? 8000 : 30_000);
       pending.set(id, { resolve, reject, timer, method });
       transport.send({ id, method, params });
     });
   }
-  transport.child.stderr.setEncoding("utf8");
-  transport.child.stderr.on("data", (chunk) => {
-    stderr = (stderr + chunk).slice(-8192);
-  });
   transport.json((message) => {
     if (settled) return;
     if (message.id !== undefined && !message.method) {
@@ -226,9 +274,9 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
         ].includes(message.method)
       ) {
         const id = String(message.id);
-        // An elevated native command or patch would bypass Miracle's file locks
-        // and the per-chat record of writes, even in a read-only thread.
-        if (options.managedFiles) {
+        // Only scoped Miracle jobs are MCP-only. The main thread and native
+        // subagents must be able to ask for a decision on an escalated action.
+        if (options.managedFiles || options.workerMode) {
           const result =
             message.method === "item/permissions/requestApproval"
               ? { permissions: {}, scope: "turn" }
@@ -243,14 +291,15 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
           transport.send({ id: message.id, result });
           return;
         }
+        const command = Array.isArray(params.command)
+          ? params.command.map((arg: unknown) => quoteArg(String(arg))).join(" ")
+          : params.command;
         approvals.set(id, { id: message.id, method: message.method, params });
         emit({
           type: "approval",
           id,
-          message: clean(
-            params.reason || params.command || "Codex requests permission",
-          ),
-          details: { method: message.method, ...params },
+          message: params.reason || (command ? "Разрешить команду Codex?" : "Codex запрашивает разрешение"),
+          details: { ...params, method: message.method, ...(command && { command }) },
         });
       } else {
         transport.send({
@@ -276,28 +325,61 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     if (settled || !sessionId) return;
     if (method === "thread/started") {
       const thread = params.thread;
-      const parentId = thread?.source?.subAgent?.thread_spawn?.parent_thread_id;
+      const parentId = thread?.parentThreadId ?? thread?.source?.subAgent?.thread_spawn?.parent_thread_id;
       if (
-        typeof thread?.id === "string" &&
+        typeof thread?.id === "string" && thread.id.trim() && thread.id !== sessionId &&
         (parentId === sessionId || subagents.has(parentId))
-      )
+      ) {
+        const previous = subagents.get(thread.id);
         updateSubagent({
+          ...previous,
           id: thread.id,
           parentId,
-          name: thread.agentNickname || thread.agentRole || undefined,
-          status: "pending",
+          name: thread.agentNickname || thread.agentRole || previous?.name,
+          ...codexSubagentModel(thread),
+          status: previous?.status ?? "pending",
         });
+      } else if (parentId) starts.untracked();
       return;
     }
     if (params.threadId !== sessionId) {
       const child = subagents.get(params.threadId);
-      if (!child) return;
+      if (!child) {
+        if (params.threadId && (method === "turn/started" ||
+            (method === "thread/status/changed" && params.status?.type === "active")))
+          starts.untracked();
+        return;
+      }
+      // The parent tracks its own shell processes and direct helper launches.
+      // A child may leave independent work behind even after its turn ends.
+      if (params.item?.type === "collabAgentToolCall" || params.item?.type === "subAgentActivity" ||
+          (params.item?.type === "commandExecution" && params.item.source === "unifiedExecStartup" &&
+            params.item.status === "inProgress")) starts.untracked();
       options.meter?.child(child.id);
       if (method === "thread/tokenUsage/updated")
         options.meter?.codex(params.tokenUsage, undefined, child.id);
-      if (method === "turn/started")
-        updateSubagent({ ...child, status: "running" });
-      else if (method === "turn/completed")
+      const current = childTurns.get(child.id);
+      if (method === "turn/started") {
+        const id = params.turn?.id;
+        if (typeof id === "string" && id.trim()) {
+          if (current?.id !== id) {
+            childTurns.set(child.id, { id });
+            stops.start(child.id, () => request("turn/interrupt", { threadId: child.id, turnId: id }));
+          }
+        } else {
+          stops.end(child.id);
+          childTurns.delete(child.id);
+          starts.untracked();
+        }
+        updateSubagent({ ...child, status: "running", message: undefined });
+      } else if (method === "item/completed" && current && params.turnId === current.id) {
+        current.answer = childFinalAnswer(params.item) ?? current.answer;
+      } else if (method === "turn/completed") {
+        // A delayed completion from a previous child turn cannot settle a new one.
+        if (current && current.id !== params.turn?.id) return;
+        childTurns.delete(child.id);
+        const last = Array.isArray(params.turn?.items)
+          ? params.turn.items.findLast((item: unknown) => childFinalAnswer(item)) : undefined;
         updateSubagent({
           ...child,
           status:
@@ -306,15 +388,16 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
               : params.turn?.status === "interrupted"
                 ? "cancelled"
                 : "failed",
-          message: params.turn?.error?.message,
+          message: params.turn?.error?.message ?? current?.answer ?? childFinalAnswer(last) ?? child.message,
         });
-      else if (method === "error" && params.willRetry !== true)
+      } else if (method === "error" && params.willRetry !== true) {
+        if (current && params.turnId && current.id !== params.turnId) return;
         updateSubagent({
           ...child,
           status: "failed",
           message: params.error?.message,
         });
-      else if (method === "thread/status/changed") {
+      } else if (method === "thread/status/changed") {
         const state = params.status;
         if (state?.type === "active")
           updateSubagent({
@@ -473,17 +556,24 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
             ...subagent,
             parentId: sessionId,
           });
+        else starts.untracked();
         return;
       }
       if (item.type === "collabAgentToolCall") {
-        if (item.tool === "spawnAgent" && typeof item.id === "string") {
-          if (method === "item/started") starts.begin("spawn:" + item.id);
-          else starts.end("spawn:" + item.id);
+        const receivers = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [];
+        if (item.tool === "spawnAgent") {
+          if (typeof item.id !== "string" || !item.id) starts.untracked();
+          else if (method === "item/started") starts.begin("spawn:" + item.id);
+          else {
+            starts.end("spawn:" + item.id);
+            if (!receivers.length) starts.untracked();
+          }
         }
-        for (const id of Array.isArray(item.receiverThreadIds)
-          ? item.receiverThreadIds
-          : []) {
-          if (typeof id !== "string" || id === sessionId) continue;
+        for (const id of receivers) {
+          if (typeof id !== "string" || !id.trim() || id === sessionId) {
+            starts.untracked();
+            continue;
+          }
           const previous = subagents.get(id);
           const state = item.agentsStates?.[id];
           const statuses: Record<string, AgentSubagent["status"]> = {
@@ -496,13 +586,18 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
             notFound: "unknown",
           };
           updateSubagent({
+            // Activity can report the effective model before the spawn receipt.
+            ...(item.tool === "spawnAgent" && codexSubagentModel(item)),
             ...previous,
             id,
             parentId: item.senderThreadId || sessionId,
             ...(item.tool === "spawnAgent" && typeof item.prompt === "string"
               ? { task: item.prompt.slice(0, 10000) }
               : {}),
-            status: statuses[state?.status] || previous?.status || "unknown",
+            status: statuses[state?.status] ||
+              (state || item.tool === "sendInput" || item.tool === "resumeAgent"
+                ? "unknown"
+                : previous?.status || "unknown"),
             ...(typeof state?.message === "string"
               ? { message: state.message.slice(0, 10000) }
               : {}),
@@ -630,31 +725,43 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     if (subagent.status === "pending") starts.begin(key);
     else starts.end(key);
     subagents.set(subagent.id, subagent);
-    emit({ type: "subagent", subagent });
+    emit({ type: "subagent", subagent: stops.describe(subagent) });
   }
-  void transport.closed.then((result) => {
-    if (!settled)
-      finish(
-        agentError(
-          clean(
-            result.error
-              ? `Unable to launch Codex: ${result.error.message}`
-              : `Codex exited before completing the turn (${result.code ?? result.signal}): ${stderr}`,
-          ),
-        ),
-      );
-  });
+  transport.onExit = (result) => {
+    if (settled) return;
+    const detail = result.error
+      ? `Unable to launch Codex: ${result.error.message}`
+      : `Codex exited before completing the turn (${result.code ?? result.signal}): ${transport.stderr}`;
+    finish(checking ? configurationError(clean(detail)) : agentError(clean(detail)));
+  };
   void (async () => {
     try {
-      const init = await request("initialize", {
-        clientInfo: { name: "miracle", title: "Miracle", version: "0.2.1" },
-        capabilities: { experimentalApi: false },
-      });
-      if (!init || typeof init.userAgent !== "string")
-        throw agentError(
-          "Codex app-server initialization did not return a compatible protocol response",
-        );
-      transport.send({ method: "initialized", params: {} });
+      if (!previous) {
+        const init = await request("initialize", {
+          clientInfo: { name: "miracle", title: "Miracle", version: "0.2.1" },
+          capabilities: { experimentalApi: false },
+        });
+        if (!init || typeof init.userAgent !== "string")
+          throw agentError(
+            "Codex app-server initialization did not return a compatible protocol response",
+          );
+        transport.send({ method: "initialized", params: {} });
+      }
+      if (checking) {
+        const response = await request("config/read", { includeLayers: false, cwd: options.cwd });
+        const config = response?.config;
+        if (!config || typeof config !== "object" || Array.isArray(config))
+          throw agentError("Codex config/read did not return a compatible configuration response");
+        checking = false;
+      }
+      if (previous) {
+        sessionId = previous.sessionId;
+        model = previous.model;
+        sessionPath = previous.sessionPath;
+        emit({ type: "session", sessionId });
+        await startTurn(options.prompt, options.images);
+        return;
+      }
       let thread;
       try {
         resumingThread = !!options.resumeSessionId;
@@ -667,7 +774,7 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
                 { threadId: options.resumeSessionId, excludeTurns: true }
               : {}),
             cwd: options.cwd,
-            sandbox: "read-only",
+            ...codexPermissions(options.permissionMode, options.workerMode),
             ...(options.model ? { model: options.model } : {}),
             ...(options.reasoningEffort
               ? { config: { model_reasoning_effort: options.reasoningEffort } }
@@ -704,14 +811,17 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       } else await startTurn(options.prompt, options.images);
     } catch (error: any) {
       finish(
-        error instanceof Error
-          ? error
-          : agentError("Codex protocol initialization failed"),
+        checking ? configurationError(clean(String(error?.message ?? error))) :
+          error instanceof Error ? error : agentError("Codex protocol initialization failed"),
       );
     }
   })();
   return {
     completion,
+    cancelSubagent(id, stopId) {
+      if (settled || cancelled || !sessionId || id === sessionId) return;
+      return stops.cancel(id, stopId);
+    },
     answerQuestion(id, answers) {
       const pending = questions.get(id);
       if (!pending || settled) {
@@ -832,13 +942,13 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     },
     async cancel() {
       if (settled) {
-        await transport.stop();
+        if (!lease) await transport.stop();
         return;
       }
       cancelled = true;
       if (sessionId && turnId && !rootEnded) {
         transport.send({
-          id: nextId++,
+          id: transport.nextId++,
           method: "turn/interrupt",
           params: { threadId: sessionId, turnId },
         });

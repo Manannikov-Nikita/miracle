@@ -17,7 +17,21 @@ if (args.includes("--help")) {
 const emit = (event) => console.log(JSON.stringify(event));
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 createInterface({ input: process.stdin }).once("line", async (line) => {
-  const prompt = JSON.parse(line).message.content;
+  const input = JSON.parse(line);
+  if (input.type === "control_request" && input.request?.subtype === "initialize") {
+    emit({
+      type: "control_response",
+      response: {
+        request_id: input.request_id, subtype: "success",
+        response: { models: [
+          { value: "fast", supportedEffortLevels: ["low"] },
+          { value: "deep", supportedEffortLevels: ["medium", "high"] },
+        ] },
+      },
+    });
+    return;
+  }
+  const prompt = input.message.content;
   const text =
     typeof prompt === "string"
       ? prompt

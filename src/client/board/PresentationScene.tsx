@@ -76,7 +76,6 @@ function PresentationScene({
           onFinishEdit: noop,
           onChange: noop,
           onGeometryChange: noop,
-          onDelete: noop,
           onClose: noop,
         },
       }),

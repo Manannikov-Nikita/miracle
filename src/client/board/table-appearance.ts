@@ -26,10 +26,11 @@ export function tableInk(appearance?: TableAppearance) {
 export function tableTextHeight(
   fontSize: number | undefined,
   minHeight: number,
+  lineHeight = 1.4,
 ) {
   return Math.max(
     minHeight,
-    Math.ceil((fontSize ?? tableFontSize.default) * 1.4) + 10,
+    Math.ceil((fontSize ?? tableFontSize.default) * lineHeight) + 10,
   );
 }
 

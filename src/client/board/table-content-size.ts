@@ -1,9 +1,8 @@
 import type { GridApi, IRowNode } from "ag-grid-community";
+import { tableRowWindow } from "./table-row-window";
 import {
-  hasAutomaticWidth,
-  minimumColumnWidth,
-  naturalColumnWidth,
-  preferredColumnWidth,
+  syncTableMinimumWidth,
+  tableColumnContentWidths,
 } from "./board-table-column-sizing";
 
 export const boardTableGridDimensions = { headerHeight: 36, rowHeight: 30 } as const;
@@ -43,18 +42,22 @@ export function observeBoardTableHeight(
   const wrappedProperty = "--board-table-wrapped-height";
   const refresh = (fill: boolean) => {
     if (!article.offsetWidth) return;
+    // Auto-fit both axes without replacing the viewport saved for scrolling.
+    // Always use natural row heights here so a previous fill can shrink again.
+    const allRows = api && content.dataset.tableScrollable === "false";
     const limit = Number(article.dataset.tableGrowLimit);
-    const grow = limit > 0 && api && hasTallRows(api);
+    const grow = allRows || (limit > 0 && api && content.dataset.tableScrollable !== "true" && hasTallRows(api));
     if (!grow) node.style.removeProperty(wrappedProperty);
     if (fill && !grow) return;
     const height = measure(article, fill);
     if (height === undefined) return;
-    if (grow) node.style.setProperty(wrappedProperty, Math.min(limit, Math.ceil(height)) + "px");
+    if (grow) node.style.setProperty(wrappedProperty, Math.ceil(allRows ? height : Math.min(height, limit)) + "px");
     if (!fill) node.style.setProperty(property, Math.ceil(height) + "px");
   };
   const update = () => {
     frame = 0;
-    if (!article.offsetWidth) return;
+    if (!article.offsetWidth || api?.isDestroyed()) return;
+    if (api) syncTableMinimumWidth(article, content, api);
     const fill = article.dataset.tableFillHeight === "true" &&
       Boolean(api?.getDisplayedRowCount() ?? content.querySelector(".table-view-row"));
     if (fill) node.style.removeProperty(property);
@@ -64,19 +67,41 @@ export function observeBoardTableHeight(
   const schedule = () => {
     if (!frame) frame = view.requestAnimationFrame(update);
   };
+  api?.addEventListener("modelUpdated", schedule);
+  api?.addEventListener("columnResized", schedule);
+  api?.addEventListener("displayedColumnsChanged", schedule);
   const observer = view.ResizeObserver && new view.ResizeObserver(schedule);
   for (const element of [article, content, ...elements]) observer?.observe(element);
+  // A caption can wrap inside an already stretched row without changing
+  // the row's outer bounds. Follow the sizing wrappers as columns enter view.
+  const watchCaptions = () => {
+    if (!observer || !api) return;
+    for (const wrapper of content.querySelectorAll(".ag-header-cell-comp-wrapper"))
+      observer.observe(wrapper);
+  };
+  watchCaptions();
+  api?.addEventListener("virtualColumnsChanged", watchCaptions);
   // A refresh can finish without changing the displayed number of rows.
   const pending = new MutationObserver(schedule);
-  pending.observe(content, { attributes: true, attributeFilter: ["data-board-table-size-pending"] });
+  pending.observe(content, {
+    attributes: true,
+    attributeFilter: ["data-board-table-size-pending", "data-table-scrollable", "data-plain-first-row-height"],
+  });
   pending.observe(article, { attributes: true, attributeFilter: ["data-table-fill-height", "data-table-grow-limit"] });
   update();
   const disconnect = () => {
+    if (api && !api.isDestroyed()) {
+      api.removeEventListener("modelUpdated", schedule);
+      api.removeEventListener("columnResized", schedule);
+      api.removeEventListener("virtualColumnsChanged", watchCaptions);
+      api.removeEventListener("displayedColumnsChanged", schedule);
+    }
     view.cancelAnimationFrame(frame);
     observer?.disconnect();
     pending.disconnect();
     node.style.removeProperty(property);
     node.style.removeProperty(wrappedProperty);
+    node.style.removeProperty("--board-table-content-width");
   };
   return { refresh, disconnect };
 }
@@ -200,7 +225,7 @@ export function previewTableRowHeight(api: GridApi, row: IRowNode, cell: HTMLEle
         const height = wrapped && container?.isConnected
           ? wrappedHeight(container, minimum)
           : original;
-        if (naturalRowHeight(row, minimum) !== height)
+        if (naturalRowHeight(row, minimum) !== height || cell.closest('[data-table-scrollable="false"]'))
           rowLayouts.get(api)?.(new Map([[row, height]]));
       });
     },
@@ -230,7 +255,19 @@ function pinnedHeight(
   return Math.max(height, gridPartHeight(grid, `.ag-grid-pinned-${side}-rows`, 0));
 }
 
-/** Leave headings, pinned totals and scrollbars at their measured heights. */
+/** AG Grid renders the editable first row in its header even without headings.
+ * Keep its authored minimum and wrapped text separate from the previous fill.
+ * Only the excess is subtracted so the measured border stays in the layout. */
+function plainFirstRow(grid: HTMLElement, api: GridApi, headerHeight: number) {
+  const minimum = Number(grid.dataset.plainFirstRowHeight);
+  if (!minimum) return;
+  let natural = minimum;
+  for (const column of api.getAllDisplayedColumns())
+    natural = Math.max(natural, column.getAutoHeaderHeight() ?? 0);
+  return { minimum, natural, extra: Math.max(0, headerHeight - natural) };
+}
+
+/** Leave real headings, pinned totals and scrollbars at their measured heights. */
 function stretchGridRows(
   grid: HTMLElement,
   api: GridApi,
@@ -240,7 +277,13 @@ function stretchGridRows(
 ) {
   const viewport = grid.querySelector<HTMLElement>(".ag-grid-viewport");
   const count = api.getDisplayedRowCount();
-  if (!viewport || !count) return wasStretched;
+  if (!viewport) return wasStretched;
+  const sizes = api.getSizesForCurrentTheme();
+  const first = plainFirstRow(grid, api, sizes.headerHeight);
+  if (!count) {
+    if (first && sizes.headerHeight !== first.minimum) api.setGridOption("headerHeight", first.minimum);
+    return false;
+  }
   // The last row includes virtualized and wrapped rows above it. A scrolling
   // page cannot need extra height, unless we first have to undo a prior fill.
   if (!wasStretched && !measured) {
@@ -248,9 +291,8 @@ function stretchGridRows(
     if (last?.rowTop != null && last.rowHeight != null &&
         last.rowTop + last.rowHeight >= viewport.clientHeight) return false;
   }
-  const sizes = api.getSizesForCurrentTheme();
   const available = fill
-    ? viewport.clientHeight -
+    ? viewport.clientHeight + (first?.extra ?? 0) -
       pinnedHeight(grid, api, "top", sizes) -
       pinnedHeight(grid, api, "bottom", sizes)
     : 0;
@@ -264,8 +306,13 @@ function stretchGridRows(
     naturalHeight += natural;
   }
   const space = Math.max(0, Math.floor(available - naturalHeight));
-  const extra = Math.floor(space / count);
-  const remainder = space % count;
+  const sharing = count + Number(!!first);
+  const extra = Math.floor(space / sharing);
+  const remainder = space % sharing;
+  if (first) {
+    const height = extra ? first.natural + extra : first.minimum;
+    if (height !== sizes.headerHeight) api.setGridOption("headerHeight", height);
+  }
   let changed = false;
   rows.forEach(({ row, natural }, index) => {
     const height = natural + extra + (index < remainder ? 1 : 0);
@@ -287,6 +334,7 @@ export function registerBoardTableGrid<T>(host: HTMLElement, api: GridApi<T>) {
     ".ag-grid-viewport, .ag-grid-scrolling-container, .ag-grid-pinned-top-rows, .ag-grid-pinned-bottom-rows",
   ));
   let stretched = false;
+  const rowWindow = tableRowWindow(host, api);
   const article = host.closest<HTMLElement>("article[data-canvas-table]");
   const sizing = observeBoardTableHeight(
     host,
@@ -296,6 +344,7 @@ export function registerBoardTableGrid<T>(host: HTMLElement, api: GridApi<T>) {
     )?.height,
     (_, fill) => {
       if (fill || stretched) stretched = stretchGridRows(host, api, fill, stretched);
+      rowWindow?.update();
     },
   );
   rowLayouts.set(api, heights => {
@@ -308,10 +357,11 @@ export function registerBoardTableGrid<T>(host: HTMLElement, api: GridApi<T>) {
     }
     // Redistributing free space can hide a change in natural row height
     // from ResizeObserver. Resize before the editor scrolls the active row.
-    if (article?.dataset.tableGrowLimit) sizing?.refresh(fill);
+    if (article?.dataset.tableGrowLimit || host.dataset.tableScrollable === "false") sizing?.refresh(fill);
   });
   return () => {
     sizing?.disconnect();
+    rowWindow?.disconnect();
     activeFits.get(host)?.();
     rowLayouts.delete(api);
     grids.delete(host);
@@ -370,6 +420,36 @@ function tableGrid(article: HTMLElement) {
   if (grid && !grid.hasAttribute("data-board-table-size-pending")) return grid;
 }
 
+/** Capture the painted widths, including spare space assigned by flex, in
+ * unscaled canvas pixels. Partial measurements would move the wrong edge. */
+export function measureTableColumnsForResize(
+  article: HTMLElement,
+): { id: string; width: number }[] | undefined {
+  const grid = tableGrid(article);
+  const columns: { id: string; width: number }[] = [];
+  if (grid) {
+    const api = grids.get(grid);
+    if (!api || api.isDestroyed()) return;
+    for (const column of api.getAllDisplayedColumns()) {
+      // AG Grid may synthesize a positional ID for a presentation-only column.
+      const { colId, field } = column.getColDef();
+      const id = colId ?? field;
+      if (!id || id !== column.getColId()) return;
+      columns.push({ id, width: column.getActualWidth() });
+    }
+  } else {
+    const headers = article.querySelectorAll<HTMLElement>(
+      '.table-view > .board-table-scroll:not([aria-busy="true"]) > table > thead > tr > th',
+    );
+    for (const header of headers) {
+      const id = header.dataset.columnId;
+      if (!id) return;
+      columns.push({ id, width: header.offsetWidth });
+    }
+  }
+  if (columns.length && columns.every(({ width }) => width > 0)) return columns;
+}
+
 // A fractional footer height can round down in offsetHeight. Giving that
 // pixel to a body row would push the total below the viewport.
 export function htmlTableHeight(table: HTMLTableElement) {
@@ -415,32 +495,14 @@ export function measureBoardTableContent(
 
   const columns = api.getAllDisplayedColumns();
   if (!columns.length) return;
-  let minimumWidth = 0;
-  let preferredWidth = 0;
-  let defaultWidth = 0;
-  for (const column of columns) {
-    const actualWidth = naturalColumnWidth(column);
-    if (hasAutomaticWidth(column) && !column.isPinned()) {
-      const minimum = minimumColumnWidth(column);
-      const preferred = preferredColumnWidth(column);
-      defaultWidth += column.getColDef().width ?? minimum;
-      minimumWidth += minimum;
-      preferredWidth += Math.min(
-        column.getMaxWidth(),
-        Math.max(minimum, preferred),
-      );
-    } else {
-      minimumWidth += actualWidth;
-      preferredWidth += actualWidth;
-      defaultWidth += actualWidth;
-    }
-  }
+  const { minimumWidth, preferredWidth, defaultWidth } = tableColumnContentWidths(columns);
 
   const sizes = api.getSizesForCurrentTheme();
   const rows = api.getDisplayedRowCount();
   const last = rows ? api.getDisplayedRowAtIndex(rows - 1) : undefined;
   let rowsHeight = (last?.rowTop ?? 0) + (last?.rowHeight ?? sizes.rowHeight);
   if (natural && article.dataset.tableFillHeight === "true") {
+    rowsHeight -= plainFirstRow(grid, api, sizes.headerHeight)?.extra ?? 0;
     for (let i = 0; i < rows; i++) {
       const row = api.getDisplayedRowAtIndex(i);
       if (row?.rowHeight)
@@ -466,7 +528,8 @@ export function measureBoardTableContent(
   const chromeWidth = Math.max(0, article.offsetWidth - grid.offsetWidth);
   const horizontalOverflow = minimumWidth + chromeWidth > targetWidth;
   const scrollbar =
-    horizontalOverflow || height > targetHeight ? scrollbarWidth(grid) : 0;
+    grid.dataset.tableScrollable !== "false" && (horizontalOverflow || height > targetHeight)
+      ? scrollbarWidth(grid) : 0;
   if (horizontalOverflow) height += scrollbar;
   return {
     width: Math.ceil(
@@ -489,7 +552,7 @@ export function measureBoardTableFit(
     measureBoardTableContent(article, article.offsetWidth, article.offsetHeight, true);
   const size = measureNaturalSize();
   const view = article.ownerDocument.defaultView;
-  if (!grid || !api || !size || !view || !api.getDisplayedRowCount())
+  if (!grid || !api || !size || !view || !api.getDisplayedRowCount() || grid.querySelector("[data-table-window]"))
     return size;
   if (
     !api.getAllDisplayedColumns().some((column) => column.getColDef().autoHeight)
@@ -547,14 +610,15 @@ export function measureBoardTableFit(
 export function slideGridMetrics(host: HTMLElement, rowHeight: number, wrap: boolean) {
   const api = grids.get(host);
   if (!api || api.isDestroyed()) return;
-  const header = gridPartHeight(host, ".ag-header", api.getSizesForCurrentTheme().headerHeight + 1);
+  const { headerHeight } = api.getSizesForCurrentTheme();
+  const header = gridPartHeight(host, ".ag-header", headerHeight + 1) -
+    (plainFirstRow(host, api, headerHeight)?.extra ?? 0);
   const summary = pinnedHeight(host, api, "bottom", { headerHeight: header, rowHeight });
-  const widths = api.getAllDisplayedColumns().reduce((sum, col) => sum + col.getActualWidth(), 0);
   const variableHeight = wrap || host.hasAttribute("data-variable-row-height") ||
     host.querySelector(".sql-table-cell-editor");
   const heights = variableHeight ? Array.from({ length: api.getDisplayedRowCount() }, (_, i) => {
     const row = api.getDisplayedRowAtIndex(i);
     return row ? naturalRowHeight(row, rowHeight) : rowHeight;
   }) : undefined;
-  return { header, summary, heights, row: rowHeight, tooWide: widths > host.clientWidth + 1 };
+  return { header, summary, heights, row: rowHeight };
 }

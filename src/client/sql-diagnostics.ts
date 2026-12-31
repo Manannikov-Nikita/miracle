@@ -1,5 +1,5 @@
 import type { Engine, SchemaTable, SqlFunctionCatalog } from "../shared/types";
-import { resolveRelationTables } from "./sql-completion";
+import { nestedColumn, resolveRelationTables } from "./sql-relation-tables";
 import {
   sqlRelations,
   sqlRelationScopes,
@@ -342,9 +342,11 @@ function inspectExpression(
         last = tokens[index];
         parts.push(nameKey(last.text, options));
       }
-      if (tokens[index + 1]?.text === "." && tokens[index + 2]?.text === "*") {
+      // The qualifier in a wildcard or unfinished path (props.) is not a
+      // standalone column. The editor may still be showing member suggestions.
+      if (tokens[index + 1]?.text === ".") {
         result.uncertain = true;
-        index += 3;
+        index += tokens[index + 2]?.text === "*" ? 3 : 2;
         continue;
       }
       // PostgreSQL-style casts and type parameters are deliberately not inferred.
@@ -379,7 +381,7 @@ function sourceChecker(
   const relations = sqlRelations(structure, options.engine);
   if (!relations.length || relations.length > 200) return;
   const resolve = sqlRelationResolver(relations, options.engine);
-  const load = resolveRelationTables(
+  const { load } = resolveRelationTables(
     relations,
     options.tables,
     options,
@@ -387,9 +389,17 @@ function sourceChecker(
     options.hasLoadedColumns ?? (() => true),
   );
   const known = new Map<SqlRelation, Set<string> | undefined>();
+  const nested = new Map<SqlRelation, Set<string>>();
   const missing = (relation: SqlRelation, name: string) => {
     if (!known.has(relation)) {
       const columns = load(relation)[0]?.columns;
+      if (options.engine === "clickhouse" && columns) {
+        const families = new Set<string>();
+        for (const column of columns)
+          if (nestedColumn(column))
+            families.add(column.name.slice(0, column.name.lastIndexOf(".")));
+        nested.set(relation, families);
+      }
       known.set(
         relation,
         columns?.length
@@ -434,7 +444,35 @@ function sourceChecker(
       if (options.engine === "duckdb" && name === "rowid") return false;
       if (ref.parts.length > 1) {
         const source = resolve(visible, ref.parts.slice(0, -1));
-        return source && missing(source, name);
+        if (source) {
+          if (!missing(source, name)) return false;
+          // A table alias may have the same name as its Nested field.
+          return (
+            options.engine !== "clickhouse" ||
+            ref.parts.length !== 2 ||
+            missing(source, ref.parts.join("."))
+          );
+        }
+        if (options.engine !== "clickhouse") return false;
+        // Only flag a misspelt member of a known Nested field. Unknown
+        // qualifiers may instead be a tuple, JSON path or a lambda binding.
+        const owner = resolve(visible, ref.parts.slice(0, -2));
+        const candidates = owner
+          ? [owner]
+          : ref.parts.length === 2
+            ? sources
+            : [];
+        const field = ref.parts.at(-2)!;
+        // An unflattened Nested column also exposes the virtual array size.
+        if (
+          name === "size0" &&
+          candidates.some((item) => !missing(item, field))
+        )
+          return false;
+        return (
+          candidates.every((item) => missing(item, field + "." + name)) &&
+          candidates.some((item) => nested.get(item)?.has(field))
+        );
       }
       return sources.every((source) => missing(source, name));
     };

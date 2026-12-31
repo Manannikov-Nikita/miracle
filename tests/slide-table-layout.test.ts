@@ -1,10 +1,27 @@
 import { expect, it } from "vitest";
+import { PRESENTATION_HEIGHT } from "../src/shared/presentation";
 import {
   slideTableFontFit,
   slideTableLayout,
 } from "../src/client/board/slide-table-layout";
 
-const metrics = { header: 42, row: 38, summary: 0, tooWide: false };
+const metrics = { header: 42, row: 38, summary: 0 };
+
+it.each([true, false])("uses the full frame for the grid without reserving a page footer (scrollable=%s)", scrollable => {
+  const result = slideTableLayout(160, { ...metrics, scrollable }, 6);
+  expect(result).toMatchObject({ visible: 3, overflow: true, pageHeight: 156 });
+  expect(slideTableLayout(160, metrics, 6).visible).toBe(2);
+});
+
+it("can split an auto-expanded table at the bottom of the slide", () => {
+  const result = slideTableLayout(270, { ...metrics, scrollable: false }, 6, {}, 0, PRESENTATION_HEIGHT - 160);
+  expect(result).toMatchObject({
+    visible: 3,
+    overflow: true,
+    fullHeight: 270,
+    pages: [{ offset: 0, limit: 3 }, { offset: 3, limit: 3 }],
+  });
+});
 
 it("keeps all complete rows at the exact fit and reserves navigation only for overflow", () => {
   expect(slideTableLayout(270, metrics, 6)).toMatchObject({

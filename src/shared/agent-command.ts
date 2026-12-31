@@ -65,6 +65,26 @@ export const quoteArg = (value: string) =>
     ? value
     : "'" + value.replaceAll("'", "'\\''") + "'";
 
+export const isLauncherWord = (word: string) =>
+  /^(agent|codex|claude|start|run)$/.test(word);
+
+/** Never include saved variables, flags or free-form values in discovery results. */
+export function savedLauncherLabel(command: string) {
+  try {
+    const { executable, args } = parseCommandWords(command);
+    const name = executable.value.split("/").at(-1);
+    if (!name || !/^[a-z0-9][a-z0-9._-]{0,80}$/i.test(name)) return;
+    const words = [name];
+    for (const arg of args) {
+      if (!isLauncherWord(arg) || words.length >= 4) break;
+      words.push(arg);
+    }
+    return words.join(" ");
+  } catch {
+    return;
+  }
+}
+
 /** Change only the original executable, leaving every assignment and argument intact. */
 export function replaceAgentExecutable(command: string, path: string): string {
   if (!path.startsWith("/") || /[\0\r\n]/.test(path))

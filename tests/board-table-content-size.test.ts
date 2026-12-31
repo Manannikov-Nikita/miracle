@@ -7,13 +7,16 @@ import {
   syncColumnWidth,
 } from "../src/client/board/board-table-column-sizing";
 import { SqlTableHeader } from "../src/client/board/SqlTableHeader";
+import { bindCanvasDividers } from "../src/client/board/table-column-resize";
 import {
   liveTableRowHeight,
   measureBoardTableContent,
   measureBoardTableFit,
+  measureTableColumnsForResize,
   observeWrappedRows,
   previewTableRowHeight,
   registerBoardTableGrid,
+  slideGridMetrics,
 } from "../src/client/board/table-content-size";
 
 type Row = { a: string; b?: string; height?: number };
@@ -71,6 +74,54 @@ it("positions grid rows without a second transform under the board zoom", () => 
   expect(row.style.top).toBe("37px");
 });
 
+it("snapshots actual widths in displayed order, excluding hidden columns during an edge resize", () => {
+  const { article, grid, api } = renderGrid({
+    columnDefs: [
+      { colId: "last", pinned: "right", width: 85 },
+      { colId: "hidden", hide: true, width: 110 },
+      { colId: "middle", width: 100 },
+      { colId: "first", pinned: "left", width: 80 },
+    ],
+  });
+  api.setColumnWidths([{ key: "middle", newWidth: 130 }]);
+  const measured = measureTableColumnsForResize(article);
+  api.setColumnWidths([{ key: "middle", newWidth: 200 }]);
+  expect(measured).toEqual([
+    { id: "first", width: 80 },
+    { id: "middle", width: 130 },
+    { id: "last", width: 85 },
+  ]);
+  grid.dataset.boardTableSizePending = "true";
+  expect(measureTableColumnsForResize(article)).toBeUndefined();
+});
+
+it("requires a complete set of identified, measured headers for HTML tables", () => {
+  const article = document.createElement("article");
+  article.innerHTML = `
+    <div class="table-view"><div class="board-table-scroll">
+      <table><thead><tr><th data-column-id="a">Value</th><th>Value</th></tr></thead></table>
+    </div></div>
+  `;
+  const [first, last] = article.querySelectorAll("th");
+  Object.defineProperty(first, "offsetWidth", { value: 104 });
+  Object.defineProperty(last, "offsetWidth", { value: 162 });
+  expect(measureTableColumnsForResize(article)).toBeUndefined();
+  last.dataset.columnId = "b";
+  expect(measureTableColumnsForResize(article)).toEqual([
+    { id: "a", width: 104 },
+    { id: "b", width: 162 },
+  ]);
+  article.querySelector(".board-table-scroll")!.setAttribute("aria-busy", "true");
+  expect(measureTableColumnsForResize(article)).toBeUndefined();
+});
+
+it("does not save a generated grid id as a document column", () => {
+  const { article } = renderGrid({
+    columnDefs: [{ field: "a" }, { headerName: "No column ID" }],
+  });
+  expect(measureTableColumnsForResize(article)).toBeUndefined();
+});
+
 it("limits an existing canvas table to its displayed page while retaining the authored height", () => {
   const node = document.createElement("div");
   node.style.height = "420px";
@@ -104,6 +155,106 @@ it("grows a wrapped page up to the slide edge without changing the saved frame",
   expect(node.style.height).toBe("180px");
 });
 
+it.each([false, true])("grows down to the last row, then releases the authored height (filled=%s)", async fill => {
+  const node = document.createElement("div");
+  node.style.cssText = "height: 180px; top: 42px";
+  const { grid, article, api } = renderGrid({
+    columnDefs: [{ field: "a" }],
+    rowData: [{ a: "one" }, { a: "wrapped" }, { a: "three" }],
+    pinnedBottomRowData: [{ a: "Total" }],
+  }, node);
+  api.getDisplayedRowAtIndex(1)!.setRowHeight(80);
+  api.onRowHeightChanged();
+  const viewport = grid.querySelector<HTMLElement>(".ag-grid-viewport")!;
+  Object.defineProperty(viewport, "clientHeight", { value: 143 });
+  Object.defineProperty(grid.querySelector(".ag-grid-pinned-top-rows")!, "offsetHeight", { value: 37 });
+  Object.defineProperty(grid.querySelector(".ag-grid-pinned-bottom-rows")!, "offsetHeight", { value: 30 });
+  const minimum = () => node.style.getPropertyValue("--board-table-wrapped-height");
+  if (fill) article.dataset.tableFillHeight = "true";
+  grid.dataset.tableScrollable = "true";
+  viewport.scrollTop = 34;
+  grid.dataset.tableScrollable = "false";
+  // 30 outside grid + 28 footer + 37 header + 140 body + 30 pinned total.
+  await vi.waitFor(() => expect(minimum()).toBe("265px"));
+  expect(viewport.scrollTop).toBe(0);
+  expect(grid.style.getPropertyValue("--table-visible-body-height")).toBe("");
+  api.setGridOption("rowData", Array.from({ length: 501 }, () => ({ a: "new" })));
+  await vi.waitFor(() => expect(minimum()).toBe("15155px"));
+  api.setGridOption("rowData", [{ a: "one" }, { a: "two" }]);
+  await vi.waitFor(() => expect(minimum()).toBe("185px"));
+  grid.dataset.tableScrollable = "true";
+  await vi.waitFor(() => expect(minimum()).toBe(""));
+  expect([node.style.top, node.style.height]).toEqual(["42px", "180px"]);
+});
+
+it("keeps the last row of a long table paintable as the canvas pans without a huge grid viewport", async () => {
+  const node = document.createElement("div");
+  const { grid } = renderGrid({
+    columnDefs: [{ field: "a" }],
+    rowData: Array.from({ length: 602 }, (_, i) => ({ a: String(i) })),
+  }, node);
+  const canvas = document.createElement("div");
+  canvas.className = "react-flow";
+  const camera = document.createElement("div");
+  camera.className = "react-flow__viewport";
+  canvas.append(camera);
+  document.body.append(canvas);
+  camera.append(node);
+  dispose.push(() => canvas.remove());
+  const viewport = grid.querySelector<HTMLElement>(".ag-grid-viewport")!;
+  Object.defineProperty(grid, "offsetHeight", { value: 18097 });
+  let top = 40;
+  vi.spyOn(grid, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, top, 129, 9048.5));
+  vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 40, 1000, 600));
+  grid.dataset.tableScrollable = "false";
+  await vi.waitFor(() => expect(viewport.style.height).toBe("2400px"));
+  expect(viewport.scrollTop).toBe(0);
+  top = 640 - 9048.5;
+  camera.style.transform = "translateY(-9048.5px) scale(0.5)";
+  await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(15000));
+  expect(viewport.scrollTop + parseInt(viewport.style.height)).toBe(18097);
+  expect(viewport.style.top).toBe(viewport.scrollTop + "px");
+  grid.dataset.tableScrollable = "true";
+  await vi.waitFor(() => expect(viewport.style.height).toBe(""));
+  expect(viewport.scrollTop).toBe(0);
+  expect(viewport.style.top).toBe("");
+});
+
+it("fits all displayed columns without replacing the authored frame or counting flex space twice", async () => {
+  const node = document.createElement("div");
+  node.style.cssText = "width: 260px; height: 180px; left: 48px;";
+  const { grid, api } = renderGrid({
+    defaultColDef: { minWidth: 60 },
+    columnDefs: [
+      { field: "a", pinned: "left", width: 110 },
+      { field: "b", width: 140 },
+      { colId: "hidden", width: 600, hide: true },
+      ...Array.from({ length: 40 }, (_, i) => ({ colId: `auto${i}`, flex: 1, width: 160 })),
+    ],
+    rowData: [{ a: "one", b: "two" }],
+  }, node);
+  const minimum = () => node.style.getPropertyValue("--board-table-content-width");
+  expect(minimum()).toBe("");
+  grid.dataset.tableScrollable = "false";
+  // Frozen + manual + 40 default widths, with the two-pixel card border.
+  await vi.waitFor(() => expect(minimum()).toBe("6652px"));
+  api.setColumnWidths([{ key: "b", newWidth: 360 }]);
+  await vi.waitFor(() => expect(minimum()).toBe("6872px"));
+  api.setColumnsVisible(["b", "auto0"], false);
+  await vi.waitFor(() => expect(minimum()).toBe("6352px"));
+  grid.dataset.tableScrollable = "true";
+  await vi.waitFor(() => expect(minimum()).toBe(""));
+  const viewport = grid.querySelector<HTMLElement>(".ag-grid-viewport")!;
+  Object.defineProperty(viewport, "clientHeight", { value: 160 });
+  viewport.scrollLeft = 120;
+  grid.dataset.tableScrollable = "false";
+  await vi.waitFor(() => expect(minimum()).toBe("6352px"));
+  expect(viewport.scrollLeft).toBe(0);
+  api.setGridOption("columnDefs", [{ field: "a", width: 100 }]);
+  await vi.waitFor(() => expect(minimum()).toBe("102px"));
+  expect([node.style.left, node.style.width, node.style.height]).toEqual(["48px", "260px", "180px"]);
+});
+
 it("distributes extra pixels across rows and restores their natural size on fit", async () => {
   const node = document.createElement("div");
   const { article, grid, api } = renderGrid({
@@ -122,6 +273,78 @@ it("distributes extra pixels across rows and restores their natural size on fit"
   expect(await measureBoardTableFit(article)).toEqual(natural);
   delete article.dataset.tableFillHeight;
   await vi.waitFor(() => expect(heights()).toEqual([30, 30, 30, 30, 30]));
+});
+
+it("shares spare height with a plain first row and keeps headings and totals fixed", async () => {
+  const { article, grid, api } = renderGrid({
+    headerHeight: 30,
+    columnDefs: [{ field: "a" }],
+    rowData: Array.from({ length: 4 }, () => ({ a: "value" })),
+    pinnedBottomRowData: [{ a: "Total" }],
+  }, document.createElement("div"));
+  const heights = () => [
+    api.getGridOption("headerHeight")! + 1,
+    ...Array.from({ length: 4 }, (_, i) => api.getDisplayedRowAtIndex(i)?.rowHeight),
+    api.getPinnedBottomRow(0)?.rowHeight,
+  ];
+  let height = 330;
+  Object.defineProperty(grid.querySelector(".ag-grid-viewport")!, "clientHeight", { get: () => height });
+  Object.defineProperty(grid.querySelector(".ag-grid-pinned-top-rows")!, "offsetHeight", { get: () => heights()[0] });
+  Object.defineProperty(grid.querySelector(".ag-grid-pinned-bottom-rows")!, "offsetHeight", { value: 30 });
+  grid.dataset.plainFirstRowHeight = "30";
+  grid.dataset.tableScrollable = "false";
+  const natural = measureBoardTableContent(article);
+  const header = slideGridMetrics(grid, 30, true)!.header;
+  article.dataset.tableFillHeight = "true";
+  await vi.waitFor(() => expect(heights()).toEqual([60, 60, 60, 60, 60, 30]));
+  expect(await measureBoardTableFit(article)).toEqual(natural);
+  expect(slideGridMetrics(grid, 30, true)!.header).toBe(header);
+  expect(article.parentElement!.style.getPropertyValue("--board-table-wrapped-height")).toBe(natural!.height + "px");
+
+  // Shrink from an already stretched state, then toggle the first row in place.
+  height = 230;
+  grid.dataset.tableScrollable = "true";
+  await vi.waitFor(() => expect(heights()).toEqual([40, 40, 40, 40, 40, 30]));
+  delete grid.dataset.plainFirstRowHeight;
+  api.setGridOption("headerHeight", 36);
+  await vi.waitFor(() => expect(heights()).toEqual([37, 41, 41, 41, 40, 30]));
+  grid.dataset.plainFirstRowHeight = "30";
+  api.setGridOption("headerHeight", 30);
+  await vi.waitFor(() => expect(heights()).toEqual([40, 40, 40, 40, 40, 30]));
+  delete article.dataset.tableFillHeight;
+  await vi.waitFor(() => expect(heights()).toEqual([31, 30, 30, 30, 30, 30]));
+});
+
+it("keeps the wrapped minimum of the first row separate from its stretched height", async () => {
+  let resizeCaption!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(readonly notify: () => void) {}
+    observe(target: Element) {
+      if (target.classList.contains("ag-header-cell-comp-wrapper")) resizeCaption = this.notify;
+    }
+    unobserve() {}
+    disconnect() {}
+  });
+  dispose.push(() => vi.unstubAllGlobals());
+  const { grid, article, api } = renderGrid({
+    headerHeight: 30,
+    columnDefs: [{ field: "a", autoHeaderHeight: true }],
+    rowData: [{ a: "One" }, { a: "Two" }],
+  }, document.createElement("div"));
+  const column = api.getColumn("a")!;
+  const wrapped = vi.spyOn(column, "getAutoHeaderHeight").mockReturnValue(57);
+  const heights = () => [
+    Math.max(api.getGridOption("headerHeight")!, column.getAutoHeaderHeight() ?? 0) + 1,
+    api.getDisplayedRowAtIndex(0)?.rowHeight, api.getDisplayedRowAtIndex(1)?.rowHeight,
+  ];
+  Object.defineProperty(grid.querySelector(".ag-grid-viewport")!, "clientHeight", { value: 208 });
+  Object.defineProperty(grid.querySelector(".ag-grid-pinned-top-rows")!, "offsetHeight", { get: () => heights()[0] });
+  grid.dataset.plainFirstRowHeight = "30";
+  article.dataset.tableFillHeight = "true";
+  await vi.waitFor(() => expect(heights()).toEqual([88, 60, 60]));
+  wrapped.mockReturnValue(30);
+  resizeCaption();
+  await vi.waitFor(() => expect(heights()).toEqual([70, 69, 69]));
 });
 
 it("reflows wrapped cells and an active draft within a stretched page before the next paint", async () => {
@@ -289,7 +512,50 @@ it("uses the preferred widths of flexible columns and skips hidden columns", () 
   expect(measureBoardTableContent(article)?.width).toBe(492);
 });
 
-it("fills an enlarged board table, including frozen columns, without changing its natural size", async () => {
+it.each(["board", "slide"])("keeps neighbouring %s columns fixed even before the viewport follows a divider", async view => {
+  const { article, grid, api } = renderGrid({
+    columnDefs: [
+      { colId: "a", width: 160 },
+      {
+        colId: "b", width: 210, headerComponent: SqlTableHeader,
+        headerComponentParams: { definition: { id: "b", name: "B" }, editable: false },
+      },
+      { colId: "c", width: 160 },
+    ],
+  }, document.createElement("div"));
+  if (view === "board") article.dataset.boardTableCard = "true";
+  grid.dataset.tableScrollable = "false";
+  const viewport = vi.spyOn(api, "getHorizontalPixelRange").mockReturnValue({ left: 0, right: 530 });
+  const columns = api.getAllDisplayedColumns();
+  const widths = () => columns.map(column => column.getActualWidth());
+  dispose.unshift(observeTableColumnWidths(grid, api));
+  dispose.unshift(bindCanvasDividers(article, () => ({
+    minDelta: -150, maxDelta: 300,
+    preview: delta => syncColumnWidth(api, columns[1], 210 + delta),
+    finish: vi.fn(),
+  })));
+  const header = grid.querySelector<HTMLElement>('.ag-header-cell[col-id="b"]')!;
+  vi.spyOn(header, "getBoundingClientRect").mockReturnValue(new DOMRect(160, 0, 210, 30));
+  const pointer = (type: string, clientX: number) => new PointerEvent(type, {
+    bubbles: true, cancelable: true, pointerId: 7, isPrimary: true, pointerType: "mouse", clientX,
+  });
+  header.querySelector(".ag-header-cell-resize")!.dispatchEvent(pointer("pointerdown", 370));
+  document.dispatchEvent(pointer("pointermove", 350));
+  // The grid may still report the old viewport in this frame.
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  expect(widths()).toEqual([160, 190, 160]);
+  document.dispatchEvent(pointer("pointermove", 370));
+  expect(widths()).toEqual([160, 210, 160]);
+  document.dispatchEvent(pointer("pointermove", 350));
+  viewport.mockReturnValue({ left: 0, right: 510 });
+  document.dispatchEvent(pointer("pointerup", 350));
+  expect(widths()).toEqual([160, 190, 160]);
+  viewport.mockReturnValue({ left: 0, right: 1020 });
+  api.dispatchEvent({ type: "columnResized", source: "flex", finished: true, column: null, columns: [] });
+  await vi.waitFor(() => expect(widths()).toEqual([320, 380, 320]));
+});
+
+it.each(["board", "slide"])("fills an enlarged %s table with fixed columns without changing its natural size", async (view) => {
   const { article, grid, api } = renderGrid({
     columnDefs: [
       { field: "a", width: 100, pinned: "left" },
@@ -298,7 +564,8 @@ it("fills an enlarged board table, including frozen columns, without changing it
     ],
     rowData: [{ a: "West", b: "12" }],
   });
-  article.dataset.boardTableCard = "true";
+  if (view === "board") article.dataset.boardTableCard = "true";
+  else article.dataset.canvasTable = "true";
   let viewport = 900;
   const columns = api.getAllDisplayedColumns();
   vi.spyOn(api, "getHorizontalPixelRange").mockImplementation(() => ({
@@ -324,6 +591,53 @@ it("fills an enlarged board table, including frozen columns, without changing it
   resize(900);
   await vi.waitFor(() => expect(widths()).toEqual([300, 600]));
   expect(api.getColumn("hidden")?.getActualWidth()).toBe(800);
+});
+
+it.each([true, false])("fits five columns in a narrow slide, then restores saved widths (last automatic: %s)", async automatic => {
+  const { article, grid, api } = renderGrid({
+    defaultColDef: { minWidth: 60 },
+    columnDefs: [
+      { colId: "a", width: 160, pinned: "left" },
+      { colId: "b", width: 160 },
+      { colId: "hidden", width: 480, hide: true },
+      { colId: "c", width: 160 },
+      { colId: "d", width: 160 },
+      { colId: "e", width: 160, flex: automatic ? 1 : 0 },
+    ],
+  });
+  article.classList.add("presentation-artifact");
+  article.dataset.canvasTable = "true";
+  grid.dataset.tableScrollable = "true";
+  let viewport = 680;
+  const columns = api.getAllDisplayedColumns();
+  vi.spyOn(api, "getHorizontalPixelRange").mockImplementation(() => ({
+    left: 0, right: viewport - columns[0].getActualWidth(),
+  }));
+  dispose.unshift(observeTableColumnWidths(grid, api));
+  // jsdom doesn't lay out flex columns, so check their allocated weight.
+  const widths = () => columns.map(column => column.getFlex() || column.getActualWidth());
+  const resize = (width: number) => {
+    viewport = width;
+    api.dispatchEvent({
+      type: "columnResized", source: "flex", finished: true, column: null, columns: [],
+    });
+  };
+  await vi.waitFor(() => expect(widths()).toEqual([136, 136, 136, 136, 136]));
+  expect(measureBoardTableContent(article)?.width).toBe(802);
+  expect(api.getColumn("hidden")?.getActualWidth()).toBe(480);
+  resize(501);
+  await vi.waitFor(() => expect(widths().reduce((a, b) => a + b)).toBe(501));
+  // Disabling scrolling grows the card to its natural size. The automatic
+  // neighbour must not keep the extra space from temporary compression.
+  grid.dataset.tableScrollable = "false";
+  resize(800);
+  await vi.waitFor(() => expect(columns.slice(0, 4).map(column => column.getActualWidth())).toEqual([160, 160, 160, 160]));
+  grid.dataset.tableScrollable = "true";
+  resize(680);
+  await vi.waitFor(() => expect(widths()).toEqual([136, 136, 136, 136, 136]));
+  resize(800);
+  await vi.waitFor(() => expect(columns.map(column => column.getActualWidth())).toEqual([160, 160, 160, 160, 160]));
+  expect(!!columns[4].getFlex()).toBe(automatic);
 });
 
 it("keeps a wrapped column at its dragged width when an automatic neighbour has room", async () => {
@@ -377,7 +691,7 @@ it("uses the whole formatted page for automatic widths and the card resize limit
       a: "1",
       b: i === 69 ? "2".repeat(30) : "3",
     })),
-  });
+  }, document.createElement("div"));
   expect(api.getRenderedNodes().length).toBeLessThan(70);
   const viewport = vi
     .spyOn(api, "getHorizontalPixelRange")
@@ -387,6 +701,8 @@ it("uses the whole formatted page for automatic widths and the card resize limit
   const flex = () =>
     api.getDisplayedCenterColumns().map((column) => column.getFlex() || 0);
   await vi.waitFor(() => expect(flex()).toEqual([60, 200, 0]));
+  grid.dataset.tableScrollable = "false";
+  await vi.waitFor(() => expect(article.parentElement!.style.getPropertyValue("--board-table-content-width")).toBe("532px"));
   // 60 for the short code + 370 for the formatted value + fixed width + chrome.
   expect(measureBoardTableContent(article)?.width).toBe(532);
   measureText.mockClear();
@@ -421,6 +737,7 @@ it("holds an automatic column at its formatted total width on a narrow board", a
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
     measureText: (text: string) => ({ width: text.length * 10 }),
   } as unknown as CanvasRenderingContext2D);
+  const node = document.createElement("div");
   const { article, grid, api } = renderGrid({
     defaultColDef: { minWidth: 60, maxWidth: 800, width: 160, flex: 1 },
     columnDefs: [
@@ -432,12 +749,42 @@ it("holds an automatic column at its formatted total width on a narrow board", a
     ],
     rowData: [{ a: "A", b: "1" }],
     pinnedBottomRowData: [{ a: "", b: "12 345 678" }],
-  });
+  }, node);
+  grid.dataset.tableScrollable = "false";
   vi.spyOn(api, "getHorizontalPixelRange").mockReturnValue({ left: 0, right: 180 });
   article.dataset.boardTableCard = "true";
   dispose.unshift(observeTableColumnWidths(grid, api));
   await vi.waitFor(() => expect(api.getColumn("b")?.getActualWidth()).toBe(140));
   expect(api.getColumn("a")?.getActualWidth()).toBe(60);
+  expect(node.style.getPropertyValue("--board-table-content-width")).toBe("322px");
+});
+
+it("keeps slide captions readable when the fixed column leaves little space", async () => {
+  vi.stubGlobal("CanvasRenderingContext2D", class {});
+  dispose.push(() => vi.unstubAllGlobals());
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    measureText: (text: string) => ({ width: text.length * 10 }),
+  } as unknown as CanvasRenderingContext2D);
+  const node = document.createElement("div");
+  const { article, grid, api } = renderGrid({
+    defaultColDef: { minWidth: 60, maxWidth: 800 },
+    columnDefs: [
+      {
+        field: "a", width: 220, headerName: "Код", headerComponent: SqlTableHeader,
+        headerComponentParams: { definition: { id: "a", name: "Код" }, editable: false },
+      },
+      {
+        field: "b", flex: 1, headerName: "Столбец 2", headerComponent: SqlTableHeader,
+        headerComponentParams: { definition: { id: "b", name: "Столбец 2" }, reserveActions: true },
+      },
+    ],
+    rowData: [{ a: "1", b: "2" }],
+  }, node);
+  article.classList.add("presentation-artifact");
+  grid.dataset.tableScrollable = "false";
+  dispose.unshift(observeTableColumnWidths(grid, api));
+  // 220 fixed + 90 title + 24 sort + 20 cell padding + 2 border.
+  await vi.waitFor(() => expect(node.style.getPropertyValue("--board-table-content-width")).toBe("356px"));
 });
 
 it("provides an empty-state row for a loaded table and skips pending data", () => {

@@ -4,6 +4,7 @@ import {
   pointerRotation,
   rotatePoint,
   rotatedResize,
+  snapCornerRotation,
   snapRotation,
 } from "../src/client/board/shape-rotation";
 
@@ -25,7 +26,19 @@ describe("shape rotation angles", () => {
     expect(snapRotation(38, true)).toBe(45);
     expect(snapRotation(359, true)).toBe(0);
     expect(snapRotation(-8, true)).toBe(345);
+    expect(snapRotation(44)).toBe(44);
   });
+
+  it.each([0, 45, 90, 135, 180, 225, 270, 315, 360])(
+    "gently snaps a corner within three degrees of %s° from either side",
+    (angle) => {
+      for (const sign of [-1, 1]) {
+        expect(snapCornerRotation(angle + sign * 3)).toBe(angle % 360);
+        const outside = angle + sign * 3.1;
+        expect(snapCornerRotation(outside)).toBe(normalizeRotation(outside));
+      }
+    },
+  );
 
   it.each([
     [{ x: 100, y: 50 }, 0],

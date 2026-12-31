@@ -187,7 +187,7 @@ export const NotebookOutputs = memo(function NotebookOutputs({
       <div
         draggable
         className="notebook-output-grip"
-        title="Перетащите вывод ячейки на доску"
+        data-tooltip="Перетащите вывод ячейки на доску"
         onDragStart={(event) =>
           startOutputDrag(event.dataTransfer, { title, items })
         }
@@ -202,6 +202,7 @@ export const NotebookOutputs = memo(function NotebookOutputs({
           aria-controls={contentId}
           aria-expanded={!collapsed}
           aria-label={collapsed ? "Развернуть вывод" : "Свернуть вывод"}
+          data-shortcut={toggleRef ? "O" : undefined}
           onClick={() => setCollapsed((value) => !value)}
         >
           {collapsed

@@ -773,6 +773,143 @@ const patch = (base: Board, operations: unknown[]) => ({
   operations,
 });
 
+it("claims and returns only explicit items at the latest board revision, then replays the saved patch", async () => {
+  const base = board();
+  await start({ boardId: base.id });
+  const current = save(base, edit(base.document, "a", "fresh before claim"));
+  const entities = [{ kind: "board-node", boardId: base.id, id: "a" }];
+  const claim = await call("begin_entity_work", { entities, response: "items" });
+  expect(claim).toMatchObject({
+    id: base.id,
+    revision: current.revision,
+    lockRevision: store.since(0).filter(event => event.type === "agent.work").at(-1)!.id,
+    items: { nodes: [current.document.nodes[0]], edges: [], slides: [] },
+  });
+  // The incident link is reserved too, but its data must not be sent.
+  expect(store.work.snapshot().locks.map(l => l.target.id)).toEqual(["a", "ab"]);
+  expect(() => save(current, edit(current.document, "a", "blocked"))).toThrow(
+    expect.objectContaining({ code: "ENTITY_AGENT_LOCKED" }),
+  );
+  save(current, edit(current.document, "c", "private unrelated edit"));
+  const request = {
+    ...patch(current, [
+      { type: "update_node", id: "a", patch: { data: { text: "saved by agent" } } },
+    ]),
+    response: "items",
+  };
+  const result = await call("board_patch", request);
+  const saved = operations.board(base.id);
+  expect(saved.document.nodes.map(n => n.data.text)).toEqual([
+    "saved by agent", "original", "private unrelated edit",
+  ]);
+  expect(result).toMatchObject({
+    id: saved.id, name: saved.name, revision: saved.revision,
+    items: { nodes: [saved.document.nodes[0]], edges: [], slides: [] },
+  });
+  expect(JSON.stringify(result)).not.toContain("private unrelated edit");
+  expect(JSON.stringify(store.conversation(chatId).messages)).not.toMatch(
+    /fresh before claim|saved by agent|private unrelated edit/,
+  );
+  await call("end_entity_work", { entities });
+  const later = save(saved, edit(saved.document, "a", "manual replacement"));
+  expect(await call("board_patch", request)).toEqual(result);
+  expect(operations.board(base.id)).toEqual(later);
+});
+
+it("refreshes external board changes before reserving nodes and their incident edges", async () => {
+  const docs = attachDocuments();
+  const filename = "external.board.json";
+  const initial = { schemaVersion: 1, nodes: [node("a"), node("b"), node("c")], edges: [] };
+  writeFileSync(join(root, filename), JSON.stringify(initial));
+  const { id: boardId } = docs.open(filename)!;
+  await start({ boardId });
+  writeFileSync(join(root, filename), JSON.stringify({
+    ...initial,
+    nodes: [node("a"), node("b")],
+    edges: [{ id: "ab", source: "a", target: "b" }],
+  }));
+  const claim = (id: string) => call("begin_entity_work", {
+    entities: [{ kind: "board-node", boardId, id }], response: "items",
+  });
+  await expect(claim("c")).rejects.toMatchObject({ code: "ENTITY_NOT_FOUND" });
+  expect(store.work.snapshot().locks).toEqual([]);
+  expect(await claim("a")).toMatchObject({
+    items: { nodes: [{ id: "a" }], edges: [], slides: [] },
+  });
+  expect(store.work.snapshot().locks.map(l => l.target.id)).toEqual(["a", "ab"]);
+});
+
+it("returns explicitly claimed edges and slide metadata without their endpoints or children", async () => {
+  const base = board();
+  const deck = presentation();
+  await start();
+  for (const [doc, kind, id, items] of [
+    [base, "board-edge", "ab", { nodes: [], edges: base.document.edges, slides: [] }],
+    [deck, "board-slide", "a", { nodes: [], edges: [], slides: [deck.document.slides![0]] }],
+  ] as const) {
+    expect(await call("begin_entity_work", {
+      entities: [{ kind, boardId: doc.id, id }], response: "items",
+    })).toMatchObject({ id: doc.id, revision: doc.revision, items });
+  }
+  const result = await call("board_patch", {
+    ...patch(deck, [
+      { type: "update_slide", id: "a", patch: { title: "Revised" } },
+      { type: "add_node", node: { ...node("new"), slideId: "a" } },
+    ]),
+    response: "items",
+  });
+  expect(result).toMatchObject({
+    items: { nodes: [{ id: "new" }], edges: [], slides: [{ id: "a", title: "Revised" }] },
+  });
+});
+
+it("rejects mixed item claims before acquiring any locks", async () => {
+  const a = board(), b = board();
+  await start();
+  const nodeA = { kind: "board-node", boardId: a.id, id: "a" };
+  const initial = store.work.snapshot();
+  for (const other of [
+    { ...nodeA, boardId: b.id },
+    { kind: "board", id: a.id },
+    { kind: "file", id: "report.md" },
+  ]) {
+    await expect(call("begin_entity_work", {
+      entities: [nodeA, other], response: "items",
+    })).rejects.toThrow();
+    expect(store.work.snapshot().locks).toEqual(initial.locks);
+    expect(store.since(initial.revision).filter(event => event.type === "agent.work")).toEqual([]);
+  }
+});
+
+it("keeps claims and writes successful when item data exceeds the inline budget", async () => {
+  const base = board();
+  const text = "д".repeat(4500);
+  const current = save(base, edit(base.document, "a", text));
+  await start({ boardId: base.id });
+  const entities = [{ kind: "board-node", boardId: base.id, id: "a" }];
+  const fallback = {
+    id: base.id, itemsOmitted: true, readWith: "read_board_items",
+  };
+  const claim = await call("begin_entity_work", { entities, response: "items" });
+  expect(claim).toMatchObject({ ...fallback, revision: current.revision });
+  expect(claim).not.toHaveProperty("items");
+  expect(store.work.snapshot().locks.map(l => l.target.id)).toContain("a");
+  const request = {
+    ...patch(current, [
+      { type: "update_node", id: "a", patch: { data: { text: text + "!" } } },
+    ]),
+    response: "items",
+  };
+  const result = await call("board_patch", request);
+  const saved = operations.board(base.id);
+  expect(saved.document.nodes[0].data.text).toBe(text + "!");
+  expect(result).toMatchObject({ ...fallback, revision: saved.revision });
+  expect(result).not.toHaveProperty("items");
+  expect(Buffer.byteLength(JSON.stringify([claim, result]))).toBeLessThan(8192);
+  expect(await call("board_patch", request)).toEqual(result);
+  expect(operations.board(base.id).revision).toBe(saved.revision);
+});
+
 it("creates a one-slide presentation idempotently and lists canvas kinds separately", () => {
   const plain = board();
   const input = {

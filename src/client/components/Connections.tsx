@@ -54,6 +54,7 @@ function operationErrorTitle(error: unknown, fallback: string) {
 }
 export default function Connections({
   open,
+  initialCreate,
   onClose,
   jupyter,
   savedJupyter,
@@ -63,6 +64,7 @@ export default function Connections({
   onNotify,
 }: {
   open: boolean;
+  initialCreate?: "sql" | "jupyter";
   onClose: () => void;
   jupyter?: NotebookWorkspace;
   savedJupyter?: ReturnType<typeof useJupyterProfiles>;
@@ -71,12 +73,12 @@ export default function Connections({
   onChanged: (id?: string) => void;
   onNotify: (m: string, t?: "error" | "success" | "info") => void;
 }) {
-  const [editing, setEditing] = useState<Connection | null | undefined>();
+  const [editing, setEditing] = useState<Connection | null | undefined>(initialCreate ? null : undefined);
   const [form, setForm] = useState<ConnectionInput>(blank);
   const [clickhouseSettingsError, setClickhouseSettingsError] = useState<string>();
   const profiles = savedJupyter?.profiles ?? [];
   const refreshProfiles = savedJupyter?.refresh;
-  const [jupyterForm, setJupyterForm] = useState(false);
+  const [jupyterForm, setJupyterForm] = useState(initialCreate === "jupyter");
   const [editedProfile, setEditedProfile] = useState<JupyterProfile>();
   const [openingId, setOpeningId] = useState("");
   useEffect(() => {
@@ -125,6 +127,10 @@ export default function Connections({
       setJdbcError(undefined);
     }
   }, [open]);
+  function leaveForm() {
+    if (initialCreate) onClose();
+    else setEditing(undefined);
+  }
   function edit(c?: Connection) {
     if (c?.engine === "duckdb") {
       setJupyterForm(false);
@@ -281,9 +287,9 @@ export default function Connections({
       });
       if (editing)
         setStatus((current) => ({ ...current, [editing.id]: undefined }));
-      setEditing(undefined);
       onChanged(editing?.id);
-      onNotify("Подключение сохранено", "success");
+      leaveForm();
+      if (!initialCreate) onNotify("Подключение сохранено", "success");
     } catch (e) {
       resetExpiredLogin(e);
       setSaveError({ form, error: e });
@@ -446,11 +452,11 @@ export default function Connections({
             profile={editedProfile}
             busy={busy}
             onBusy={setBusy}
-            onBack={() => setEditing(undefined)}
+            onBack={leaveForm}
             onSaved={() => {
               refreshProfiles?.();
-              setEditing(undefined);
-              onNotify("Подключение сохранено", "success");
+              leaveForm();
+              if (!initialCreate) onNotify("Подключение сохранено", "success");
             }}
           />
         ) : editing !== undefined ? (
@@ -819,9 +825,9 @@ export default function Connections({
                 <button
                   type="button"
                   className="button"
-                  title="К списку подключений"
+                  title={initialCreate ? "К настройке проекта" : "К списку подключений"}
                   disabled={formPending}
-                  onClick={() => setEditing(undefined)}
+                  onClick={leaveForm}
                 >
                   <ArrowLeft size={16} aria-hidden="true" />
                   Назад

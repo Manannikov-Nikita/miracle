@@ -3,7 +3,7 @@ import {
   type EdgeProps,
   type InternalNode,
 } from "@xyflow/react";
-import { getNodeRotation, rotatePoint } from "../../shared/board-geometry";
+import { getNodeRotation, rotatePoint, shapeHandlePosition } from "../../shared/board-geometry";
 import { rotatedHandleSide } from "./connection-sides";
 import type { BoardCanvasNode } from "./edge-flow";
 import type {
@@ -75,24 +75,12 @@ function endpoint(node: BoardNode | undefined, side: BoardHandleSide) {
   const { x, y } = node.position,
     w = node.width ?? 480,
     h = node.height ?? 300;
-  const shape = node.data.shape;
-  const relativeX =
-    side === "left"
-      ? shape?.type === "triangle"
-        ? 0.25
-        : 0
-      : side === "right"
-        ? shape?.type === "triangle"
-          ? 0.75
-          : 1
-        : shape?.type === "arrow"
-          ? 0.62
-          : 0.5;
+  const relative = shapeHandlePosition(node.data.shape?.type, side);
   const rotation = getNodeRotation(node);
   const point = rotatePoint(
     {
-      x: x + w * relativeX,
-      y: y + h * (side === "top" ? 0 : side === "bottom" ? 1 : 0.5),
+      x: x + w * relative.x / 100,
+      y: y + h * relative.y / 100,
     },
     { x: x + w / 2, y: y + h / 2 },
     rotation,

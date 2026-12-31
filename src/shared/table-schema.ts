@@ -2,8 +2,10 @@ import { z } from "zod";
 import { roleColorSchema } from "./color-roles.js";
 import { tableColumnWidths, tableFontSize } from "./tableTypes.js";
 import { textStyleSchema } from "./text-style.js";
+import { uniqueSortColumns } from "./table-sort.js";
 
 const field = z.string().min(1).max(10000);
+const sortKey = z.object({ column: field, direction: z.enum(["asc", "desc"]) });
 const color = z.enum(["green", "yellow", "red", "blue", "purple"]);
 // JSON Schema patterns omit RegExp flags, so spell out both cases for MCP.
 const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/);
@@ -168,8 +170,9 @@ export const tableSpecSchema = z
       )
       .max(20)
       .optional(),
-    sort: z
-      .object({ column: field, direction: z.enum(["asc", "desc"]) })
+    sort: sortKey
+      .extend({ thenBy: z.array(sortKey.strict()).min(1).max(1999).optional() })
+      .refine(uniqueSortColumns, "Столбцы сортировки не должны повторяться.")
       .optional(),
     pivot: z
       .object({ row: field, column: field, value: field, aggregate })

@@ -328,6 +328,7 @@ export default function WorkspaceColumn({
         <div
           ref={tabList}
           className="workspace-tabs"
+          data-shortcuts-active={activeColumn}
           data-tauri-drag-region=""
           role="tablist"
           aria-label={`Вкладки колонки: ${label}`}
@@ -337,7 +338,7 @@ export default function WorkspaceColumn({
         </div>
         {visible && (
           <IconButton label="Создать документ" className="column-create-document"
-            title={/Mac/.test(navigator.platform) ? "Создать документ (⌘T)" : "Создать документ (Ctrl+T)"}
+            data-shortcut={activeColumn ? "Mod+T" : undefined}
             aria-keyshortcuts={activeColumn ? "Meta+T Control+T" : undefined}
             aria-haspopup="dialog" onClick={(event) => onLauncher(event.currentTarget)}>
             <Plus size={15} aria-hidden="true" />

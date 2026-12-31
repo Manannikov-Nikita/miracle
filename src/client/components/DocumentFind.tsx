@@ -77,7 +77,12 @@ export function DocumentFindBar({
           }
         }}
       >
-        <MagnifyingGlass size={14} aria-hidden="true" />
+        <MagnifyingGlass
+          size={14}
+          aria-hidden="true"
+          data-tooltip={`Найти в ${scope}`}
+          data-shortcut="Mod+F"
+        />
         <input
           ref={field}
           aria-label={`Найти в ${scope}`}
@@ -91,13 +96,13 @@ export function DocumentFindBar({
         <span role="status" aria-label={status} title={status} data-empty={!!query && !pending && !count || undefined}>
           {!query ? "" : pending ? "…" : `${current + 1}/${count}`}
         </span>
-        <IconButton label="Предыдущее совпадение (Shift+Enter)" disabled={!ready} onClick={() => step(-1)}>
+        <IconButton label="Предыдущее совпадение" data-shortcut="Shift+Enter" disabled={!ready} onClick={() => step(-1)}>
           <CaretUp size={15} />
         </IconButton>
-        <IconButton label="Следующее совпадение (Enter)" disabled={!ready} onClick={() => step(1)}>
+        <IconButton label="Следующее совпадение" data-shortcut="Enter" disabled={!ready} onClick={() => step(1)}>
           <CaretDown size={15} />
         </IconButton>
-        <IconButton label={`Закрыть поиск в ${scope} (Esc)`} onClick={onClose}>
+        <IconButton label={`Закрыть поиск в ${scope}`} data-shortcut="Escape" onClick={onClose}>
           <X size={15} />
         </IconButton>
       </div>

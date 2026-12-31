@@ -46,8 +46,12 @@ const deferred = <T>() => {
 };
 let host: HTMLDivElement, root: Root;
 let output: ReturnType<typeof useVisualTableEvaluation>;
-function Harness({ table }: { table: VisualTableSpec }) {
-  output = useVisualTableEvaluation(table, 0);
+function Harness({ table, offset = 0, fullRowLimit }: {
+  table: VisualTableSpec;
+  offset?: number;
+  fullRowLimit?: number;
+}) {
+  output = useVisualTableEvaluation(table, offset, undefined, fullRowLimit);
   return createElement("div", null, output.data?.rows[0]?.values.amount);
 }
 beforeEach(() => {
@@ -104,6 +108,21 @@ it("copies every evaluated row in table order and with grid formatting", async (
     limit: 2000,
   });
 });
+it("copies empty manual captions and keeps an explicitly named column in Markdown", async () => {
+  const table = spec();
+  table.headerRow = false;
+  table.columns = [
+    { id: "amount", name: "Столбец 1", type: "number", autoName: true },
+    { id: "city", name: "Столбец 2", type: "text" },
+  ];
+  const page = {
+    ...response("12"), columns: table.columns,
+    rows: [{ id: "row-1", values: { amount: "12", city: "Омск" } }],
+  };
+  expect(await visualTableMarkdown(table, page)).toBe(
+    "|  | Столбец 2 |\n| --- | --- |\n| 12 | Омск |",
+  );
+});
 it("skips layout-only resizes while still tracking changes to a column named width", async () => {
   evaluate.mockResolvedValue(response("12"));
   const render = (width: number, value: number) => {
@@ -119,6 +138,117 @@ it("skips layout-only resizes while still tracking changes to a column named wid
   await render(240, 13);
   expect(evaluate).toHaveBeenCalledTimes(2);
   expect(evaluate.mock.lastCall?.[0].table.rows[0].values.width).toBe(13);
+});
+
+function page(offset: number, limit: number, total = 2750) {
+  return {
+    ...response("42"),
+    offset,
+    limit,
+    rows: Array.from({ length: Math.min(limit, total - offset) }, (_, index) => ({
+      id: String(offset + index),
+      values: { amount: offset + index },
+    })),
+    totalRowCount: total,
+    sourceRowCount: 4000,
+  };
+}
+const renderPage = (fullRowLimit?: number, offset = 0) => act(async () => {
+  root.render(createElement(Harness, {
+    table: { ...spec(), sourceResultSetId: "source", scrollable: fullRowLimit === undefined },
+    offset,
+    fullRowLimit,
+  }));
+});
+it("loads every filtered row in order, reusing the initial page when scrolling changes", async () => {
+  evaluate.mockImplementation(async ({ offset, limit }) => page(offset, limit));
+  await renderPage();
+  expect(output.data?.rows).toHaveLength(500);
+  await renderPage(Infinity);
+  expect(evaluate.mock.calls.map(([{ offset, limit }]) => [offset, limit])).toEqual([
+    [0, 500], [500, 2000], [2500, 250],
+  ]);
+  expect(output.data?.rows.map(row => row.id)).toEqual(
+    Array.from({ length: 2750 }, (_, i) => String(i)),
+  );
+  expect(output.data?.summaries).toEqual({ amount: "42" });
+  expect(output.stale).toBe(false);
+  await renderPage();
+  expect(output.data?.rows).toHaveLength(500);
+  expect(evaluate).toHaveBeenCalledTimes(3);
+});
+it("keeps all previous rows until a recalculation finishes, including on continuation failure", async () => {
+  const pending = deferred<VisualTableResult>();
+  evaluate.mockResolvedValueOnce(page(0, 500, 602))
+    .mockResolvedValueOnce(page(500, 102, 602))
+    .mockResolvedValueOnce(page(0, 500, 600))
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(page(500, 100, 600));
+  const renderFormula = (formula: string) => act(async () => {
+    root.render(createElement(Harness, { table: spec(formula), fullRowLimit: Infinity }));
+  });
+  await renderFormula("1");
+  const previous = output.data;
+  expect(previous?.rows).toHaveLength(602);
+  await renderFormula("2");
+  expect(output.stale).toBe(true);
+  expect(output.data).toBe(previous);
+  await act(async () => pending.reject(new Error("Ошибка загрузки")));
+  expect(output.error).toContain("Ошибка загрузки");
+  expect(output.data).toBe(previous);
+  await act(async () => output.retry());
+  expect(output.data?.rows).toHaveLength(600);
+  expect(output.stale).toBe(false);
+});
+it("respects the slide's start and explicit range without changing the table total", async () => {
+  evaluate.mockImplementation(async ({ offset, limit }) => page(offset, limit));
+  await renderPage(630, 400);
+  expect(output.data?.rows).toHaveLength(630);
+  expect(output.data?.rows.at(-1)?.id).toBe("1029");
+  expect(output.data?.totalRowCount).toBe(2750);
+  expect(evaluate.mock.lastCall?.[0]).toMatchObject({ offset: 900, limit: 130 });
+  await renderPage(4, 400);
+  expect(output.data?.rows.map(row => row.id)).toEqual(["400", "401", "402", "403"]);
+  expect(evaluate).toHaveBeenCalledTimes(2);
+});
+it("does not restart a small table's in-flight request on scroll toggles", async () => {
+  const pending = deferred<VisualTableResult>();
+  evaluate.mockReturnValue(pending.promise);
+  await renderPage();
+  await renderPage(Infinity);
+  await act(async () => pending.resolve(page(0, 500, 21)));
+  await renderPage();
+  expect(output.data?.rows).toHaveLength(21);
+  expect(evaluate).toHaveBeenCalledOnce();
+});
+it("aborts pending continuation pages when scrolling is re-enabled", async () => {
+  const pending = deferred<VisualTableResult>();
+  evaluate.mockResolvedValueOnce(page(0, 500)).mockReturnValueOnce(pending.promise);
+  await renderPage(Infinity);
+  expect(output.busy).toBe(true);
+  expect(output.stale).toBe(true);
+  const signal = evaluate.mock.calls[1][1] as AbortSignal;
+  await renderPage();
+  expect(signal.aborted).toBe(true);
+  expect(output.busy).toBe(false);
+  expect(output.stale).toBe(false);
+  await act(async () => pending.resolve(page(500, 2000)));
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  expect(output.data?.rows).toHaveLength(500);
+});
+it("stops an empty continuation and retries from the last successful page", async () => {
+  evaluate.mockResolvedValueOnce(page(0, 500, 510))
+    .mockResolvedValueOnce({ ...page(500, 10, 510), rows: [] })
+    .mockResolvedValueOnce(page(500, 10, 510));
+  await renderPage(Infinity);
+  expect(output.error).toContain("строки");
+  expect(output.busy).toBe(false);
+  expect(output.stale).toBe(true);
+  await act(async () => output.retry());
+  expect(output.data?.rows).toHaveLength(510);
+  expect(output.stale).toBe(false);
+  expect(output.error).toBeUndefined();
+  expect(evaluate).toHaveBeenCalledTimes(3);
 });
 it("does not replace newer query data when an aborted older request resolves", async () => {
   const older = deferred<VisualTableResult>(),
@@ -165,7 +295,7 @@ it("translates serialized validation issues from older servers and keeps other d
     root.render(createElement(Harness, { table: spec("1") })),
   );
   expect(output.error).toBe(
-    "Ширина столбца должна быть целым числом от 60 до 2000 пикселей.",
+    "Ширина столбца должна быть целым числом от 48 до 2000 пикселей.",
   );
   const diagnostic = "[DuckDB] Connection closed";
   evaluate.mockRejectedValueOnce(new Error(diagnostic));

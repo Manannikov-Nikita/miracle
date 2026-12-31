@@ -1,5 +1,6 @@
 import { notebookOutputSchema } from "./notebook-output.js";
 import { boardFrameSchema, frameMembershipError } from "./board-frames.js";
+import { BOARD_EDGE_LIMIT, BOARD_NODE_LIMIT } from "./board-limits.js";
 import { surfacePaddingSchema } from "./board-padding.js";
 import { boardImageSchema } from "./board-images.js";
 import { roleColorSchema } from "./color-roles.js";
@@ -447,7 +448,7 @@ export const boardDocumentSchema = z
           }),
         }),
       )
-      .max(200),
+      .max(BOARD_NODE_LIMIT),
     edges: z
       .array(
         z
@@ -480,7 +481,7 @@ export const boardDocumentSchema = z
             }
           }),
       )
-      .max(500),
+      .max(BOARD_EDGE_LIMIT),
     viewport: z
       .object({ x: finite, y: finite, zoom: z.number().min(0.05).max(10) })
       .optional(),

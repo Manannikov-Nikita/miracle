@@ -145,15 +145,68 @@ function inspectTable(body: HTMLElement, bounds: Bounds) {
   };
 }
 
+function inspectChartLabels(plot: Element, bounds: Bounds) {
+  const labels = plot.querySelectorAll<SVGTextElement>(
+    "svg[role=img] text:is(.bk-value, .bk-inside, .bk-stack-total, .matrix-value, .trend-value)",
+  );
+  // Series are often rendered one after another. Sample across the whole
+  // plot, bounding both layout reads and the pairwise collision check.
+  const limit = Math.min(labels.length, 160);
+  const boxes: Bounds[] = [];
+  // Sparklines have a separate SVG per row.
+  const frames = new Map<SVGSVGElement, Bounds>();
+  let truncatedLabels = 0;
+  for (let i = 0; i < limit; i++) {
+    const label = labels[Math.floor((i * labels.length) / limit)];
+    const svg = label.ownerSVGElement;
+    if (!svg) continue;
+    const frame = frames.get(svg) ?? svg.getBoundingClientRect();
+    frames.set(svg, frame);
+    const area = intersection(frame, bounds);
+    if (!area) continue;
+    const rect = label.getBoundingClientRect();
+    const painted = intersection(rect, area);
+    if (!painted || !visible(label)) continue;
+    boxes.push(painted);
+    // A nested SVG title may contain the unabridged value. Only inspect the
+    // painted text and count clipping at the plot edge, not the viewport.
+    if (
+      rect.left < frame.left - 1 ||
+      rect.right > frame.right + 1 ||
+      rect.top < frame.top - 1 ||
+      rect.bottom > frame.bottom + 1 ||
+      Array.from(label.childNodes).some(
+        (node) =>
+          node.nodeType === Node.TEXT_NODE &&
+          /(?:…|\.{3})\s*$/u.test(node.nodeValue ?? ""),
+      )
+    )
+      truncatedLabels++;
+  }
+  if (!boxes.length) return;
+  const overlappingLabels = boxes.filter((box, index) =>
+    boxes.some((other, j) => index !== j && intersection(box, other)),
+  ).length;
+  return {
+    labelsChecked: boxes.length,
+    overlappingLabels,
+    truncatedLabels,
+    ...(limit < labels.length && { labelsSampled: true }),
+  };
+}
+
 function inspectChart(body: HTMLElement, bounds: Bounds) {
   const plot = body.querySelector(
-    '.board-chart.bk-chart:not([data-detail="thumbnail"]) .bk-plot svg[role=img]',
+    '.board-chart.bk-chart:not([data-detail="thumbnail"]) .bk-plot',
   );
   if (!plot || !visible(plot)) return;
-  const area = intersection(plot.getBoundingClientRect(), bounds);
-  if (!area) return;
+  const labels = inspectChartLabels(plot, bounds);
+  const svg = plot.querySelector("svg[role=img]");
+  const area =
+    svg && visible(svg) && intersection(svg.getBoundingClientRect(), bounds);
+  if (!area) return labels ? { axisNames: [], ...labels } : undefined;
   const axisNames: string[] = [];
-  for (const label of plot.querySelectorAll("text.bk-axis-name")) {
+  for (const label of svg.querySelectorAll("text.bk-axis-name")) {
     if (!intersection(label.getBoundingClientRect(), area) || !visible(label))
       continue;
     const name = label.textContent
@@ -163,7 +216,7 @@ function inspectChart(body: HTMLElement, bounds: Bounds) {
     if (name) axisNames.push(name);
     if (axisNames.length === 3) break;
   }
-  return { axisNames };
+  return { axisNames, ...labels };
 }
 
 export function inspectBoardView(

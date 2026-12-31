@@ -2,7 +2,10 @@ import { afterCameraMove } from "./after-camera-move";
 
 export type NoteLayout = { fontSize: number; height: number; overflow: boolean };
 const minFont = 14;
+const minAutoFont = 8;
 export const maxNoteFont = 56;
+export const noteSide = 225;
+export const notePadding = 20;
 
 interface Note {
   container: HTMLElement;
@@ -10,20 +13,22 @@ interface Note {
   width: number;
   height: number;
   limit: number;
+  padding: number;
+  autoScale: boolean;
   apply: (layout: NoteLayout) => void;
   setSize: (size: number) => void;
 }
 
-function startFit(note: Note, breakWords = false) {
-  const { limit } = note;
-  return { note, breakWords, low: Math.min(minFont, limit), high: limit, size: limit };
+function startFit(note: Note, breakWords = false, high = note.limit) {
+  const minimum = breakWords && note.autoScale ? minAutoFont : minFont;
+  return { note, breakWords, low: Math.min(minimum, high), high, size: high };
 }
 
 function fitTogether(notes: Set<Note>) {
   const tests = [];
   for (const note of notes) {
-    const width = note.container.clientWidth - 40;
-    const height = note.container.clientHeight - 40;
+    const width = note.container.clientWidth - 2 * note.padding;
+    const height = note.container.clientHeight - 2 * note.padding;
     if (width <= 0 || height <= 0 || (note.width === width && note.height === height)) continue;
     note.width = width;
     note.height = height;
@@ -47,10 +52,10 @@ function fitTogether(notes: Set<Note>) {
       if (!overflow) test.low = size;
       else test.high = Math.max(test.low, Math.ceil(size) - 1);
       if (size === test.low && test.low === test.high) {
-        if (tooWide && !test.breakWords) {
-          // A URL or an explicitly sized word can exceed the width even
-          // at the minimum. Use the available lines rather than clipping it.
-          next.push(startFit(note, true));
+        if (overflow && !test.breakWords && (tooWide || note.autoScale)) {
+          // Wrap long words before shrinking further. Auto notes can also
+          // fit denser text in their reference box before showing a scrollbar.
+          next.push(startFit(note, true, tooWide ? note.limit : size));
           continue;
         }
         note.apply({ fontSize: size, height: Math.min(note.height, textHeight + 2), overflow });
@@ -128,8 +133,11 @@ class NoteQueue {
 const queues = new WeakMap<Element, NoteQueue>();
 
 export function observeNoteFit(
-  container: HTMLElement, mirror: HTMLElement, apply: Note["apply"], limit = maxNoteFont,
-  setSize: Note["setSize"] = size => { mirror.style.fontSize = size + "px"; },
+  container: HTMLElement, mirror: HTMLElement, apply: Note["apply"],
+  {
+    limit = maxNoteFont, padding = notePadding, autoScale = false,
+    setSize = size => { mirror.style.fontSize = size + "px"; },
+  }: Partial<Pick<Note, "limit" | "padding" | "autoScale" | "setSize">> = {},
 ) {
   const viewport = container.closest(".react-flow__viewport") ?? container.ownerDocument.documentElement;
   let queue = queues.get(viewport);
@@ -137,7 +145,7 @@ export function observeNoteFit(
     queue = new NoteQueue(viewport);
     queues.set(viewport, queue);
   }
-  const note: Note = { container, mirror, width: 0, height: 0, limit, apply, setSize };
+  const note: Note = { container, mirror, width: 0, height: 0, limit, padding, autoScale, apply, setSize };
   queue.add(note);
   return () => queue.remove(note);
 }

@@ -1,3 +1,4 @@
+import { sortKeys } from "../../shared/table-sort";
 import {
   rebindVisualTableColumns,
   visualTableErrorMessage,
@@ -46,7 +47,7 @@ export function columnRemovalHint(
         : [];
   if (
     required.includes(id) ||
-    ((pivot || reshape) && layout?.sort?.column === id)
+    ((pivot || reshape) && sortKeys(layout?.sort).some(key => key.column === id))
   )
     return "Столбец используется в преобразовании таблицы. Измените его настройки перед удалением.";
   try {

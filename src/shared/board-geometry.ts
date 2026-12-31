@@ -4,7 +4,7 @@ import {
   type ShapeKind,
   type ShapeSpec,
 } from "./shapes.js";
-import type { BoardNode } from "./types.js";
+import type { BoardHandleSide, BoardNode } from "./types.js";
 
 export type Point = { x: number; y: number };
 export type VisualBounds = {
@@ -61,6 +61,12 @@ export const SHAPE_POLYGON_POINTS: Partial<
     { x: 25, y: 100 },
     { x: 0, y: 50 },
   ],
+  parallelogram: [
+    { x: 20, y: 0 },
+    { x: 100, y: 0 },
+    { x: 80, y: 100 },
+    { x: 0, y: 100 },
+  ],
   arrow: [
     { x: 0, y: 30 },
     { x: 62, y: 30 },
@@ -71,6 +77,98 @@ export const SHAPE_POLYGON_POINTS: Partial<
     { x: 0, y: 70 },
   ],
 };
+
+// Coordinates in the same 100 × 100 local space as SHAPE_POLYGON_POINTS.
+// The canvas, alignment guides and vector export all use these paths.
+export type ShapeCurveCommand =
+  | readonly ["M" | "L", number, number]
+  | readonly ["C", number, number, number, number, number, number]
+  | readonly ["Z"];
+
+export const CYLINDER_FACE_OPACITY = 0.14;
+
+function ellipsePath(cx: number, cy: number, rx: number, ry: number): ShapeCurveCommand[] {
+  // Quarter-circle control points, scaled to the two radii.
+  const k = 4 * (Math.SQRT2 - 1) / 3;
+  const dx = rx * k, dy = ry * k;
+  return [
+    ["M", cx, cy - ry],
+    ["C", cx + dx, cy - ry, cx + rx, cy - dy, cx + rx, cy],
+    ["C", cx + rx, cy + dy, cx + dx, cy + ry, cx, cy + ry],
+    ["C", cx - dx, cy + ry, cx - rx, cy + dy, cx - rx, cy],
+    ["C", cx - rx, cy - dy, cx - dx, cy - ry, cx, cy - ry],
+    ["Z"],
+  ];
+}
+
+const topFace = ellipsePath(50, 10, 50, 10);
+const bottomFace = ellipsePath(50, 90, 50, 10);
+const leftFace = ellipsePath(7, 50, 7, 50);
+const rightFace = ellipsePath(93, 50, 7, 50);
+
+export const SHAPE_CURVES: Partial<Record<ShapeKind, {
+  outline: readonly ShapeCurveCommand[];
+  face?: readonly ShapeCurveCommand[];
+}>> = {
+  cylinder: {
+    outline: [
+      ["M", 0, 10], topFace[4], topFace[1],
+      ["L", 100, 90], bottomFace[2], bottomFace[3], ["Z"],
+    ],
+    face: topFace,
+  },
+  "horizontal-cylinder": {
+    outline: [
+      ["M", 7, 0], ["L", 93, 0], rightFace[1], rightFace[2],
+      ["L", 7, 100], leftFace[3], leftFace[4], ["Z"],
+    ],
+    face: rightFace,
+  },
+  document: {
+    outline: [
+      ["M", 0, 0], ["L", 100, 0], ["L", 100, 90],
+      ["C", 91, 83, 83, 80, 75, 80],
+      ["C", 58, 80, 42, 100, 25, 100],
+      ["C", 17, 100, 9, 97, 0, 90], ["Z"],
+    ],
+  },
+  cloud: {
+    outline: [
+      ["M", 21, 100],
+      ["C", 9, 100, 0, 89, 0, 75],
+      ["C", 0, 62, 8, 51, 19, 50],
+      ["C", 19, 22, 32, 0, 50, 0],
+      ["C", 68, 0, 81, 22, 81, 50],
+      ["C", 92, 51, 100, 62, 100, 75],
+      ["C", 100, 89, 91, 100, 79, 100], ["Z"],
+    ],
+  },
+  person: {
+    outline: [
+      ...ellipsePath(50, 22, 25, 22),
+      ["M", 50, 55],
+      ["C", 23, 55, 0, 69, 0, 88],
+      ["C", 0, 95, 5, 100, 12, 100],
+      ["L", 88, 100],
+      ["C", 95, 100, 100, 95, 100, 88],
+      ["C", 100, 69, 77, 55, 50, 55], ["Z"],
+    ],
+  },
+};
+
+/** Unrotated connection points in the same 100 × 100 space as the outlines. */
+export function shapeHandlePosition(type: ShapeKind | undefined, side: BoardHandleSide): Point {
+  if (side === "top" || side === "bottom")
+    return {
+      x: type === "arrow" ? 62 : 50,
+      y: side === "top" ? 0 : type === "document" ? 90 : 100,
+    };
+  const inset = type === "triangle" ? 25 : type === "parallelogram" ? 10 : 0;
+  return {
+    x: side === "left" ? inset : 100 - inset,
+    y: type === "cloud" ? 75 : type === "person" ? 88 : 50,
+  };
+}
 
 function positive(value: number | undefined, fallback: number) {
   return value !== undefined && Number.isFinite(value) && value > 0
@@ -84,6 +182,46 @@ function pointBounds(points: readonly Point[], radius = 0): VisualBounds {
     y: Math.min(...points.map((point) => point.y)) - radius,
     right: Math.max(...points.map((point) => point.x)) + radius,
     bottom: Math.max(...points.map((point) => point.y)) + radius,
+  };
+}
+
+// After rotation an axis extremum can lie between the endpoints of a cubic.
+// Solve its quadratic derivative in world space, separately for each axis.
+function cubicExtrema(p0: number, p1: number, p2: number, p3: number) {
+  const c = p1 - p0, b = p2 - p1 - c, a = p3 - p2 - c - 2 * b;
+  const discriminant = b * b - a * c;
+  if (discriminant <= 0) return [];
+  const root = Math.sqrt(discriminant);
+  const times = Math.abs(a) < 1e-10
+    ? [-c / (2 * b)]
+    : [(-b + root) / a, (-b - root) / a];
+  return times.filter(t => t > 0 && t < 1).map(t =>
+    p0 + t * (3 * c + t * (3 * b + t * a)),
+  );
+}
+
+function curveBounds(
+  path: readonly ShapeCurveCommand[],
+  project: (x: number, y: number) => Point,
+  radius: number,
+): VisualBounds {
+  const xs: number[] = [], ys: number[] = [];
+  for (const command of path) {
+    if (command[0] === "Z") continue;
+    const first = project(command[1], command[2]);
+    if (command[0] === "C") {
+      const second = project(command[3], command[4]);
+      const end = project(command[5], command[6]);
+      xs.push(...cubicExtrema(xs[xs.length - 1], first.x, second.x, end.x), end.x);
+      ys.push(...cubicExtrema(ys[ys.length - 1], first.y, second.y, end.y), end.y);
+    } else {
+      xs.push(first.x);
+      ys.push(first.y);
+    }
+  }
+  return {
+    x: Math.min(...xs) - radius, y: Math.min(...ys) - radius,
+    right: Math.max(...xs) + radius, bottom: Math.max(...ys) + radius,
   };
 }
 
@@ -315,6 +453,13 @@ export function getNodeVisualBounds(node: BoardNode): VisualBounds {
   }
   if (!spec.rotation || spec.rotation === 360)
     return { x, y, right: x + width, bottom: y + height };
+
+  const curve = SHAPE_CURVES[spec.type];
+  if (curve)
+    return curveBounds(curve.outline, (u, v) => transform({
+      x: radius + u * innerWidth / 100,
+      y: radius + v * innerHeight / 100,
+    }), radius);
 
   const corners = rectangleCornerRadii(width, height, spec.cornerRadius);
   // Each world axis points into one local quadrant. Project that arc's center

@@ -1,5 +1,6 @@
-import type { Engine } from "../shared/types";
+import type { Engine, SchemaTable } from "../shared/types";
 import { clickhouseKeywords } from "./clickhouse-completion";
+import { resolveRelationTables } from "./sql-relation-tables";
 import {
   sqlProjection,
   sqlScopeClauses,
@@ -42,6 +43,7 @@ type Structure = ReturnType<typeof sqlStructure>;
 interface RelationOutput {
   scope?: Scope;
   columns: string[];
+  references?: Map<number, string[]>;
   stars: string[][];
   incomplete?: boolean;
 }
@@ -94,6 +96,13 @@ function queryOutput(
     const name = projection?.alias
       ? nameOf(projection.alias)
       : projection?.reference?.name;
+    if (name && !projection?.alias && projection?.reference) {
+      const { qualifier } = projection.reference;
+      if (qualifier.length || name.includes(".")) {
+        output.references ??= new Map();
+        output.references.set(output.columns.length, [...qualifier, name]);
+      }
+    }
     if (name) output.columns.push(name);
     else output.incomplete = true;
   }
@@ -293,12 +302,22 @@ export interface SqlRelationHighlight {
 export function sqlRelationHighlights(
   sql: string,
   engine?: Engine,
+  metadata?: { tables: SchemaTable[]; database?: string },
 ): SqlRelationHighlight[] {
   const structure = sqlStructure(sql, engine);
   const { tokens, scopes } = structure;
-  const relations = sqlRelations(structure, engine, false);
+  // Keep the inexpensive qualifier pass on large/generated scripts, as in validateSql.
+  const nested =
+    engine === "clickhouse" &&
+    metadata?.tables.length &&
+    sql.length <= 200_000 &&
+    tokens.length <= 25_000 &&
+    scopes.length <= 100 &&
+    sql.includes(".");
+  const relations = sqlRelations(structure, engine, !!nested);
   if (!relations.length) return [];
   const resolve = sqlRelationResolver(relations, engine);
+  let lookup: ReturnType<typeof resolveRelationTables> | undefined;
   const relationIndex = new Map(
     relations.map((relation, index) => [relation, index]),
   );
@@ -325,24 +344,48 @@ export function sqlRelationHighlights(
     const names: Token[] = [];
     let next = i;
     while (isName(tokens[next]) && tokens[next + 1]?.text === ".") {
-      if (names.length < 3) names.push(tokens[next]);
+      names.push(tokens[next]);
       next += 2;
     }
-    if (!names.length) continue;
+    const quotedField =
+      nested &&
+      tokens[next]?.kind === "quoted" &&
+      tokens[next].text.includes(".");
+    if (!names.length && !quotedField) continue;
     const visible = [...active].reverse();
-    for (let length = names.length; length; length--) {
+    let source: SqlRelation | undefined;
+    let prefix = 0;
+    for (let length = Math.min(3, names.length); length; length--) {
       const qualifier = names.slice(0, length);
       const binding = resolve(
         visible,
         qualifier.map((part) => nameOf(part.text)),
       );
       if (binding) {
+        source = binding;
+        prefix = length;
         const index = relationIndex.get(binding)!;
         qualifier.forEach((part) => add(part, index));
         break;
       }
     }
-    i = next - 1;
+    if (nested && metadata && visible.length && isName(tokens[next])) {
+      lookup ??= resolveRelationTables(
+        relations,
+        metadata.tables,
+        { engine, database: metadata.database },
+        resolve,
+        () => true,
+      );
+      // When a single qualifier is also the Nested name (FROM orders AS props),
+      // ClickHouse can bind props.items to the full dotted column.
+      const start = names.length === 1 && !quotedField ? 0 : prefix;
+      const field = [...names.slice(start), tokens[next]];
+      const name = field.map((part) => nameOf(part.text)).join(".");
+      const owner = lookup.nestedFields(visible[0], source).get(name)?.relation;
+      if (owner) field.forEach((part) => add(part, relationIndex.get(owner)!));
+    }
+    if (next > i) i = next - 1;
   }
   return [...highlights.values()].sort((a, b) => a.start - b.start);
 }

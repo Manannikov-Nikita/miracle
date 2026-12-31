@@ -2,6 +2,7 @@ import { useSqlDocuments } from "./useSqlDocuments";
 import { SQL_IDLE_MS } from "./sql-model-retention";
 import { useMemoryPressure } from "../memory-pressure";
 import { editorPanes } from "../workspace-panes";
+import { formatShortcut } from "../shortcuts";
 import type {
   SqlExplorerEditor,
   SqlWorkspaceProps as Props,
@@ -56,7 +57,7 @@ import type {
 } from "../../shared/types";
 import { isMarkdownFile } from "../../shared/markdown-result";
 import { api, ApiRequestError, json } from "../api";
-import { revealMonacoText } from "./text-editor-reveal";
+import { revealMonacoText, selectedWholeLine } from "./text-editor-reveal";
 import ProjectTextEditor from "./ProjectTextEditor";
 import { describeError } from "../error-message";
 import type { EditorDocument } from "../../shared/agents";
@@ -156,6 +157,7 @@ export default function SqlWorkspace(p: Props) {
     p.onExplorerEditorChange?.({
       windows: () => explorer.current?.windows() ?? [],
       select: (...args) => explorer.current?.select(...args) ?? false,
+      place: (...args) => explorer.current?.place(...args) ?? false,
       active: (column) => explorer.current?.active(column),
       close: (...args) =>
         explorer.current?.close(...args) ?? Promise.resolve(false),
@@ -423,6 +425,17 @@ function SqlColumn({
   );
 
   const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
+  useLayoutEffect(() => {
+    if (!visibleQuery) return;
+    const readers = shared.selectedLines.current;
+    readers.set(visibleQuery, () => {
+      const editor = editorRef.current;
+      const model = editor?.getModel();
+      if (!editor || model?.uri.toString() !== modelPath(visibleQuery)) return;
+      return selectedWholeLine(editor);
+    });
+    return () => { readers.delete(visibleQuery); };
+  }, [visibleQuery, shared.selectedLines, modelPath]);
   const [mountedSqlEditor, setMountedSqlEditor] =
     useState<Monaco.editor.IStandaloneCodeEditor | null>(null);
   useEffect(() => {
@@ -1586,7 +1599,8 @@ function SqlColumn({
                 onChange={(e) => void importFiles(e.target.files)}
               />
               <IconButton
-                label="Сохранить SQL-файл (⌘S / Ctrl+S)"
+                label="Сохранить SQL-файл"
+                data-shortcut="Mod+S"
                 disabled={
                   Boolean(activeWork) ||
                   Boolean(
@@ -1656,7 +1670,7 @@ function SqlColumn({
                       }}
                     >
                       <MagnifyingGlass size={16} /> Найти в SQL
-                      <span>⌘ / Ctrl + F</span>
+                      <span>{formatShortcut("Mod+F")}</span>
                     </DropdownMenu.Item>
                     <DropdownMenu.Item
                       onSelect={() => importInput.current?.click()}
@@ -1680,7 +1694,7 @@ function SqlColumn({
                       }}
                     >
                       <TextAlignLeft size={16} /> Форматировать SQL
-                      <span>⌥⌘L</span>
+                      <span>{formatShortcut("Mod+Alt+L")}</span>
                     </DropdownMenu.Item>
                     <DropdownMenu.Separator />
                     <DropdownMenu.Item
@@ -1696,6 +1710,7 @@ function SqlColumn({
               {unfinished ? (
                 <button
                   className="button run-button stopping"
+                  data-tooltip={activeRun.status === "cancelling" ? "Запрос останавливается" : "Остановить запрос"}
                   onClick={cancel}
                   disabled={
                     Boolean(activeWork) ||
@@ -1711,10 +1726,11 @@ function SqlColumn({
               ) : (
                 <button
                   className="button run-button"
-                  title={
+                  data-shortcut="Mod+Enter"
+                  data-tooltip={
                     dateMode
-                      ? "Выполнить запрос для диапазона дат (⌘ / Ctrl + Enter)"
-                      : "Выполнить запрос под курсором или выделенный SQL (⌘ / Ctrl + Enter)"
+                      ? "Выполнить запрос для диапазона дат"
+                      : "Выполнить запрос под курсором или выделенный SQL"
                   }
                   disabled={
                     Boolean(activeWork) ||
@@ -1738,7 +1754,7 @@ function SqlColumn({
                       : active.boardSource && executionSql.trim() === active.sql.trim()
                         ? "Обновить таблицу"
                         : "Выполнить"}
-                  <span className="shortcut">⌘ ↵</span>
+                  <span className="shortcut" aria-hidden="true">{formatShortcut("Mod+Enter")}</span>
                 </button>
               )}
             </div>
@@ -1831,6 +1847,9 @@ function SqlColumn({
                 <SqlRelationColors
                   editor={visible ? mountedSqlEditor : null}
                   engine={connection?.engine}
+                  connectionId={connection?.id}
+                  database={active.database ?? connection?.database ?? active.schema ?? connection?.schema}
+                  metadata={p.metadata}
                 />
                 <div className="editor-status">
                   <span>
@@ -1861,7 +1880,7 @@ function SqlColumn({
                     <Table size={15} />
                     <strong>Результат</strong>
                     {result && (
-                      <span className="result-dimensions" title="Строки × столбцы">
+                      <span className="result-dimensions" data-tooltip="Строки × столбцы">
                         {result.rowCount.toLocaleString("ru-RU")}×{result.columns.length.toLocaleString("ru-RU")}
                       </span>
                     )}
@@ -2037,7 +2056,7 @@ function SqlColumn({
                     action={
                       !unfinished && (
                         <span className="keyboard-hint">
-                          <kbd>⌘ / Ctrl</kbd>
+                          <kbd>{formatShortcut("Mod")}</kbd>
                           <span>+</span>
                           <kbd>Enter</kbd>
                         </span>

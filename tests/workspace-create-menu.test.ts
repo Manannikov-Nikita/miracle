@@ -409,7 +409,9 @@ it("keeps search, explorer and workspace controls on the rail after removing the
     "Вид и раскладка", "Источники данных", "Проводник проекта", "История запросов",
     "История чатов", "Git проекта", "Подключения", "Настройки", "Сочетания клавиш",
   ]));
-  await click(named(rail, "button", "Поиск по проекту (⌘K / Ctrl+K)"));
+  const search = named(rail, "button", "Поиск по проекту");
+  expect(search.getAttribute("data-shortcut")).toBe("Mod+K");
+  await click(search);
   expect(dialog().querySelector('input[aria-label="Поиск по проекту"]')).not.toBeNull();
 });
 

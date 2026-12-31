@@ -4,6 +4,7 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import BoardFlow from "../src/client/board/BoardFlow";
 import ShapeContent from "../src/client/board/ShapeContent";
+import { ShapeGlyph } from "../src/client/board/ShapeGlyph";
 import ArtifactNode, { BoardActions } from "../src/client/board/ArtifactNode";
 import type { BoardNodeData } from "../src/shared/types";
 import type { ShapeSpec } from "../src/shared/shapes";
@@ -52,6 +53,7 @@ describe("shape artifact rendering", () => {
   async function render(
     shape: ShapeSpec,
     options: {
+      title?: string;
       text?: string;
       editable?: boolean;
       presentation?: boolean;
@@ -62,7 +64,7 @@ describe("shape artifact rendering", () => {
     function Canvas() {
       const [data, update] = useState<BoardNodeData>({
         kind: "shape",
-        title: "Фигура",
+        title: options.title ?? "Фигура",
         text: options.text ?? "Текст фигуры",
         shape,
       });
@@ -144,9 +146,16 @@ describe("shape artifact rendering", () => {
     ["rectangle", "rect"],
     ["rounded-rectangle", "rect"],
     ["ellipse", "ellipse"],
+    ["pill", "rect"],
     ["triangle", "polygon"],
     ["diamond", "polygon"],
     ["hexagon", "polygon"],
+    ["parallelogram", "polygon"],
+    ["cylinder", "path"],
+    ["horizontal-cylinder", "path"],
+    ["document", "path"],
+    ["cloud", "path"],
+    ["person", "path"],
     ["arrow", "polygon"],
   ] as const)(
     "renders %s as scalable geometry without an artifact card or header",
@@ -165,6 +174,31 @@ describe("shape artifact rendering", () => {
         host.querySelector(".board-node-body")?.classList.contains("nodrag"),
       ).toBe(false);
       expect(host.querySelector("textarea, .board-shape-editor[contenteditable]")).toBeNull();
+    },
+  );
+
+  it("keeps the capsule ends semicircular and the glyph distinct from a circle", async () => {
+    await render({ type: "pill", strokeWidth: 4, cornerRadius: 0 });
+    expect(host.querySelector(".board-shape-outline rect")?.getAttribute("rx")).toBe("78");
+    await act(async () => root.render(createElement(ShapeGlyph, { type: "pill" })));
+    const glyph = host.querySelector("rect")!;
+    expect(Number(glyph.getAttribute("width"))).toBeGreaterThan(Number(glyph.getAttribute("height")));
+  });
+
+  it.each(["cylinder", "horizontal-cylinder"] as const)(
+    "shares the %s silhouette with its icon and shades only filled faces", async type => {
+      await render({ type, fill: "#bababa" });
+      const paths = () => [...host.querySelectorAll(".board-shape-outline path")];
+      const shape = paths().map(path => path.getAttribute("d"));
+      expect(shape).toHaveLength(2);
+      expect(paths()[1].getAttribute("fill")).toBe("#000");
+      expect(paths()[1].getAttribute("fill-opacity")).toBe("0.14");
+      await act(async () => change({ ...current, shape: { type, fill: "transparent" } }));
+      expect(paths()[1].getAttribute("fill")).toBe("none");
+      await act(async () => root.render(createElement(ShapeGlyph, { type })));
+      const icon = [...host.querySelectorAll("path")];
+      expect(icon.map(path => path.getAttribute("d"))).toEqual(shape);
+      expect(icon.every(path => path.getAttribute("fill") === "none")).toBe(true);
     },
   );
 
@@ -381,6 +415,52 @@ describe("shape artifact rendering", () => {
     expect(text.textContent).toContain('<img src=x onerror="alert(1)">');
   });
 
+  it.each([
+    { presentation: false, editing: false, customTitle: undefined },
+    { presentation: true, editing: true, customTitle: "Узел расчёта" },
+  ])("changes shape type while preserving content, focus and style (editing: $editing)", async ({ presentation, editing, customTitle }) => {
+    const shape: ShapeSpec = {
+      type: "rounded-rectangle", cornerRadius: 12, rotation: 30,
+      fill: "#dbeafe", stroke: "#74c59a", strokeStyle: "dashed", strokeWidth: 3,
+      fontSize: 24, bold: true, textAlign: "right",
+    };
+    await render(shape, { selected: true, title: customTitle ?? "Скруглённый прямоугольник", text: "Сводка", presentation });
+    if (editing) await doubleClick();
+    const toolbar = document.querySelector('[role="toolbar"][aria-label="Форматирование фигуры"]')!;
+    const trigger = toolbar.querySelector<HTMLButtonElement>("button")!;
+    const focus = editing ? host.querySelector(".board-shape-editor") : trigger;
+    expect(trigger.getAttribute("aria-label")).toBe("Тип фигуры");
+    const choose = async (label: string) => {
+      await act(async () => {
+        trigger.focus();
+        trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      });
+      const menu = document.getElementById(trigger.getAttribute("aria-controls")!)!;
+      expect(menu.querySelector('[aria-label="Линия"]')).toBeNull();
+      expect(menu.querySelector('[aria-checked="true"]')?.getAttribute("aria-label"))
+        .toBe(trigger.getAttribute("aria-description"));
+      await act(async () => menu.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click());
+      expect(menu.isConnected).toBe(false);
+      await vi.waitFor(() => expect(document.activeElement).toBe(focus));
+      expect(trigger.getAttribute("aria-description")).toBe(label);
+      expect(current.title).toBe(customTitle ?? label);
+      expect(host.querySelector('.react-flow__handle[data-handleid="top"]')?.getAttribute("aria-label"))
+        .toBe(`Соединить сверху: ${customTitle ?? label}`);
+    };
+    await choose("Эллипс");
+    expect(current).toMatchObject({ text: "Сводка", shape: { ...shape, type: "ellipse" } });
+    expect(host.querySelector(".board-shape-outline ellipse")).not.toBeNull();
+    expect(toolbar.querySelector('[aria-label="Скругление углов"]')).toBeNull();
+    await choose("Скруглённый прямоугольник");
+    expect(current.shape).toEqual(shape);
+    expect(toolbar.querySelector('[aria-label="Скругление углов"]')).not.toBeNull();
+    await choose("Прямоугольник");
+    expect(current.shape?.cornerRadius).toBeUndefined();
+    expect(host.querySelector(".board-shape-outline rect")?.getAttribute("rx")).toBe("0");
+    await choose("Горизонтальный цилиндр");
+    expect(current.shape?.type).toBe("horizontal-cylinder");
+  });
+
   it("shows the stroke color on the trigger and groups color, width and dash style in its popup", async () => {
     await render({ type: "rectangle", stroke: "#74c59a" }, { selected: true });
     const toolbar = document.querySelector('[role="toolbar"][aria-label="Форматирование фигуры"]')!;
@@ -408,13 +488,12 @@ describe("shape artifact rendering", () => {
     expect(trigger.querySelector('path[stroke="#74c59a"]')?.getAttribute("stroke-dasharray")).toBe("0 5");
   });
 
-  it("shows both alignment menus and only offers corner rounding on rectangles", async () => {
+  it("describes both axes in one alignment menu and only offers corner rounding on rectangles", async () => {
     await render({ type: "rounded-rectangle", textAlign: "right", verticalAlign: "bottom" }, { selected: true });
     const toolbar = document.querySelector<HTMLElement>('[role="toolbar"][aria-label="Форматирование фигуры"]')!;
     const menus = toolbar.querySelectorAll('button[aria-haspopup="menu"][aria-label^="Выравнивание текста"]');
-    expect([...menus].map(item => item.getAttribute("aria-description"))).toEqual([
-      "Текст по правому краю", "Текст снизу",
-    ]);
+    expect(menus).toHaveLength(1);
+    expect(menus[0].getAttribute("aria-description")).toBe("Текст по правому краю · Текст снизу");
     const trigger = 'button[aria-label="Скругление углов"]';
     const button = toolbar.querySelector<HTMLButtonElement>(trigger)!;
     expect(toolbar.querySelector('input[aria-label="Скругление углов, px"]')).toBeNull();
@@ -448,6 +527,13 @@ describe("shape artifact rendering", () => {
     expect(handle("left").style.left).toBe("");
     expect(handle("top").style.left).toBe("62%");
     expect(handle("bottom").style.left).toBe("62%");
+    await act(async () => change({ ...current, shape: { type: "parallelogram" } }));
+    expect(handle("left").style.left).toBe("10%");
+    expect(handle("right").style.right).toBe("10%");
+    await act(async () => change({ ...current, shape: { type: "cloud" } }));
+    expect(handle("left").style.top).toBe("75%");
+    await act(async () => change({ ...current, shape: { type: "document" } }));
+    expect(handle("bottom").style.bottom).toBe("10%");
     await act(async () => change({ ...current, shape: { type: "rectangle" } }));
     expect(handle("top").style.left).toBe("");
   });
@@ -499,7 +585,9 @@ describe("shape artifact rendering", () => {
     const handle = () => host.querySelector('[aria-label="Повернуть текст"]');
     expect(handle()?.querySelector("svg")).toBeTruthy();
     expect(host.querySelector(".board-resize-handle")).toBeTruthy();
+    expect(host.querySelector(".board-artifact[data-show-resizer]")).toBeTruthy();
     await act(async () => change({ ...data, rotation: 90 }));
+    expect(host.querySelector(".board-artifact[data-show-resizer]")).toBeNull();
     expect(host.querySelector<HTMLElement>(".board-artifact-text")!.style.transform).toBe("rotate(90deg)");
     expect(host.querySelector(".board-resize-handle")).toBeNull();
     expect(host.querySelectorAll(".shape-transform-resize")).toHaveLength(8);
@@ -585,6 +673,7 @@ describe("shape artifact rendering", () => {
     const editor = host.querySelector<HTMLElement>(".board-shape-editor[contenteditable]")!;
     expect(editor).not.toBeNull();
     expect(document.activeElement).toBe(editor);
+    expect(editor.closest("[data-editing-label]")).toBe(host.querySelector(".board-artifact"));
     expect(editor.classList.contains("nodrag")).toBe(true);
     expect(editor.classList.contains("nokey")).toBe(true);
     // Strikethrough is an inline mark only. A caret without a selection
@@ -627,6 +716,7 @@ describe("shape artifact rendering", () => {
       ),
     );
     expect(host.querySelector("textarea, .board-shape-editor[contenteditable]")).toBeNull();
+    expect(host.querySelector("[data-editing-label]")).toBeNull();
     expect(host.querySelector(".board-shape-text")?.textContent).toBe(
       "Новый текст",
     );

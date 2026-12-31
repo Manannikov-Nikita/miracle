@@ -1,16 +1,16 @@
 import { TextAlignCenter, TextAlignLeft, TextAlignRight } from "@phosphor-icons/react";
 import { createElement } from "react";
 
-function verticalTextIcon(firstLine: number) {
+function verticalTextIcon(path: string) {
   return function VerticalTextIcon({ size = 16 }: { size?: number }) {
     return createElement(
       "svg",
-      { width: size, height: size, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "aria-hidden": true },
-      createElement("rect", { x: 1, y: 1, width: 14, height: 14, rx: 2, strokeOpacity: 0.6 }),
+      { width: size, height: size, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", "aria-hidden": true },
       createElement("path", {
-        d: `M4 ${firstLine}h8m-8 2.5h5.5`,
-        strokeWidth: 1.4,
+        d: path,
+        strokeWidth: 1.6,
         strokeLinecap: "round",
+        strokeLinejoin: "round",
       }),
     );
   };
@@ -30,9 +30,9 @@ export const textAlignments = [
     field: "verticalAlign",
     label: "Выравнивание текста по вертикали",
     options: [
-      { value: "top", label: "Текст сверху", Icon: verticalTextIcon(4) },
-      { value: "middle", label: "Текст посередине", Icon: verticalTextIcon(6.75) },
-      { value: "bottom", label: "Текст снизу", Icon: verticalTextIcon(9.5) },
+      { value: "top", label: "Текст сверху", Icon: verticalTextIcon("M3 3h14 M10 17V7 M6 11l4-4 4 4") },
+      { value: "middle", label: "Текст посередине", Icon: verticalTextIcon("M3 10h14 M10 2v5 M7 4l3 3 3-3 M10 18v-5 M7 16l3-3 3 3") },
+      { value: "bottom", label: "Текст снизу", Icon: verticalTextIcon("M3 17h14 M10 3v10 M6 9l4 4 4-4") },
     ],
   },
 ] as const;

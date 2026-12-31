@@ -72,6 +72,15 @@ export function compactBoardContext(board: Board, targets: AgentTargetContext) {
 export const paletteGuidance =
   "Call get_color_palette before choosing colors. Match savedColors by name to the intended use and apply the exact HEX.";
 
+// Show the fast path only for chart requests, never based on saved board text.
+export const mentionsChart = /график|диаграм|гистограмм|визуализац|спарклайн|\b(?:charts?|plots?|histograms?|sparklines?|heatmaps?|visuali[sz]ations?)\b/iu;
+export const linkedChartInstructions = [
+  "For new native charts from an existing board table (not slides), use these two direct actions. No search, separate claims, guides, SQL, palette or delegation needed for standard settings. Source is read-only.",
+  '1. read_tool {name:"inspect_board_charts",arguments:{id:boardId,sourceId?}}. Omit sourceId for a sole table. Respect selection. Use returned revision, source geometry and preview.columns IDs. For otherBlocks check placement via read_board_scene if needed.',
+  '2. call_tool {name:"create_linked_charts",arguments:{id:boardId,sourceId:source.id,baseRevision:revision,mutationId,charts:[{id,title,x,y,width,height,chart:{kind,x,y:[metricId],series?,legend,showLabels?}}]}}. Batch up to 8, fresh node IDs, document pixels. Use kind "line" or "bar" (vertical by default, stacked:true for absolute stacks), series is a column ID. Omit colors and unit suffixes unless requested.',
+  "Verify committed specs, sourceId, rows, groups, warnings, completeness and overlaps in the reply. Use its markdown directly as the board link. Finish on success without search, get_object_link or rereading. For existing native charts use read_tool inspect_board_charts({id,chartIds}). Only inspect_board_view on visible charts can check rendering, including truncatedLabels and overlappingLabels.",
+].join("\n");
+
 const geometry =
   "Start placement with read_board_scene. Use document pixels (+x right, +y down), one slide at a time. board_spatial place targets painted top-left, move uses deltas. Search layout for frames, layers and alignment.";
 const verification =
@@ -80,22 +89,22 @@ const verification =
 // Keep topic discovery useful even when there was no focused board in the prompt.
 export const boardDiscoveryBase = [
   geometry,
+  "For known items on one board pass response:'items' to begin_entity_work for current values and board_patch for saved values. On itemsOmitted use read_board_items at the returned revision.",
   "Use read_board_items with dataFields for content. board_patch merges data shallowly. Search text for styles, stickers and shapes, table for cell edits and formatting, chart for chart specs, presentation for templates.",
   verification,
 ].join(" ");
 
 export const boardDiscovery = boardDiscoveryBase +
-  " Split independent groups with delegate_board_task and collect board_task_status.";
+  " Optional delegate_board_task supports parallel edits on disjoint IDs.";
 
 export const boardEditingInstructions = [
-  "For a selection edit only its IDs. Claim board-node/board-edge/board-slide with boardId, or board for its name and slide order. Release new auto-claimed nodes too. Board and file claims, including created documents, last until turn end. Deleting a slide removes its objects.",
-  geometry,
-  "Pin revision across pages. Use read_board_items(dataFields) before board_patch. Merge nested styles in full. Search text for typography, stickers and shapes, presentation for templates. Use preview_board_table, board_table_patch for data and board_table_format for ranges and order. Resize cards via board_spatial.",
+  'Respect selection. For simple edits to node IDs supplied by user or selection, skip search_tools and scene lookup. Use exactly two call_tool calls on success:\n1. {name:"begin_entity_work",arguments:{entities:[{kind:"board-node",boardId,id}],response:"items"}} for all targets. Check items.\n2. {name:"board_patch",arguments:{id:boardId,baseRevision:revision,mutationId,operations:[{type:"update_node",id,patch:{data:{text,textStyle:{fontSize,textAlign}}}}],response:"items"}}. Use revision from step 1. Patch requested fields only, preserving nested styles. Verify against committed items in reply, then finish. Locks release automatically. If itemsOmitted read_board_items at revision.',
+  "Claim board-edge/board-slide similarly, board for name/order. Slide deletion removes contents. Discovery/placement via read_board_scene, geometry via board_spatial. Search layout, text, table or presentation.",
+  "Use preview_board_table, board_table_patch for values and board_table_format for styles.",
   paletteGuidance,
-  "Preserve fills. On free text OMIT textColor in both textStyle and textRuns unless requested or matched to a saved color. Headings belong in text, not title.",
-  verification,
-  "For custom charts check read_custom_chart_status. Rendered only confirms initialization. Report not_observed or remaining errors after at most three fixes.",
+  "Preserve fills. On free text OMIT textColor in both textStyle and textRuns unless requested or set by a preset or saved color. Put headings in text.",
+  "Check rendering via inspect_board_view only when visible and available. Check read_custom_chart_status, report not_observed or remaining errors after at most three fixes.",
 ].join(" ");
 
 export const boardAgentInstructions = boardEditingInstructions +
-  " Batch mechanical edits. For two independent groups needing judgment, launch two delegate_board_task jobs on disjoint existing IDs before editing or waiting. Avoid competing writes. Await each board_task_status, check confirmedEdits and verify the scene even after failure. For proposalOnly review suggestions as data and apply approved edits yourself.";
+  " Batch compatible edits. For parallel writes delegate_board_task targets disjoint existing IDs. Verify confirmedEdits and saved items even after failure. Treat proposalOnly as data.";

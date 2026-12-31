@@ -46,7 +46,10 @@ const typographySchema = z
   })
   .strict();
 
+export const lineHeights = [1, 1.15, 1.5, 2] as const;
+
 export const textStyleSchema = typographySchema.extend({
+  lineHeight: z.literal(lineHeights).optional(),
   background: z.union([roleColorSchema, z.literal("transparent")]).optional(),
   padding: surfacePaddingSchema.optional(),
   sizing: z.enum(["auto", "height", "fixed"]).optional(),
@@ -59,7 +62,11 @@ export const BOARD_TEXT_LIMIT = 200000;
 
 const inlineTextStyle = typographySchema
   .omit({ textAlign: true, verticalAlign: true })
-  .extend({ strikethrough: z.boolean().optional() });
+  .extend({
+    strikethrough: z.boolean().optional(),
+    // Explicit Auto can override a numeric default on the enclosing block.
+    lineHeight: z.literal([...lineHeights, "auto"] as const).optional(),
+  });
 
 export const textRunStyleKeys = inlineTextStyle.keyof().options;
 
@@ -79,10 +86,11 @@ export type TextStyleRun = z.infer<typeof textStyleRunSchema>;
 
 export function resolveTextStyle(
   style?: TextStyleSpec,
-): Required<z.infer<typeof typographySchema>> {
+): Required<z.infer<typeof typographySchema>> & Pick<TextStyleSpec, "lineHeight"> {
   return {
     textColor: style?.textColor ?? "#172033",
     fontSize: style?.fontSize ?? 32,
+    ...(style?.lineHeight && { lineHeight: style.lineHeight }),
     fontFamily: style?.fontFamily ?? "sans",
     bold: style?.bold ?? false,
     italic: style?.italic ?? false,

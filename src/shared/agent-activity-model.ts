@@ -17,6 +17,10 @@ export interface AgentActivityItem {
   resources: ActivityResource[];
   durationMs?: number;
 }
+export interface AgentPlanStep {
+  label: string;
+  status: "pending" | "running" | "completed";
+}
 
 type Data = Record<string, unknown>;
 const record = (value: unknown): Data =>
@@ -51,9 +55,13 @@ const labels: Record<string, string> = {
   search_project: "Поиск по проекту",
   open_object: "Показ документа",
   show_panel: "Открытие панели",
+  arrange_windows: "Расположение окон",
   delegate_review: "Независимая проверка",
+  list_worker_models: "Доступные модели помощников",
   table_guide: "Справка по таблицам",
   preview_board_table: "Проверка данных таблицы",
+  inspect_board_charts: "Проверка графиков",
+  create_linked_charts: "Создание связанных графиков",
   inspect_board_view: "Проверка отображения блоков",
   jupyter_list_connections: "Подключения Jupyter",
   jupyter_list_files: "Каталог Jupyter",
@@ -129,7 +137,7 @@ function toolName(message: AgentMessage, details: Data) {
   ).replace(/^mcp__miracle__/, "");
   if (
     nativeMiracle(message, details) &&
-    (name === "read_tool" || name === "call_tool")
+    (name === "read_tool" || name === "read_as_helper" || name === "call_tool")
   ) {
     const action = record(details.arguments ?? details.input).name;
     if (typeof action === "string" && /^[a-z_]{1,100}$/.test(action))
@@ -143,6 +151,28 @@ function nativeMiracle(message: AgentMessage, details: Data) {
     (details.server === "miracle" || /^mcp__miracle__/.test(message.content))
   );
 }
+/** Only explicit public snapshots count as plans. An empty snapshot clears it. */
+export function activityPlan(message: AgentMessage, details = message.details): AgentPlanStep[] | undefined {
+  if (message.role !== "action" || !details || details.worker || details.subagent ||
+      details.nativeReader || details.nativeReaderId) return;
+  const codex = details.type === "plan";
+  if (!codex && ((details.type && details.type !== "toolUse") ||
+      (details.tool || details.name || message.content) !== "TodoWrite")) return;
+  const values = codex ? details.plan : record(details.input).todos;
+  if (!Array.isArray(values)) return;
+  const steps: AgentPlanStep[] = [];
+  for (const value of values) {
+    const step = record(value);
+    const label = text(codex ? step.step : step.content, 2000);
+    const status = step.status === "in_progress" || step.status === "inProgress"
+      ? "running" : step.status;
+    if (label && (status === "pending" || status === "running" || status === "completed"))
+      steps.push({ label, status });
+    if (steps.length === 50) break;
+  }
+  if (steps.length || !values.length) return steps;
+}
+
 function classify(message: AgentMessage, details: Data): ActivityKind {
   const name = toolName(message, details);
   const input = record(details.input || details.arguments);
@@ -178,7 +208,7 @@ function classify(message: AgentMessage, details: Data): ActivityKind {
   return "tool";
 }
 
-function safeUrl(value: unknown): string | undefined {
+export function activityUrl(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length > 2048) return;
   try {
     const url = new URL(value);
@@ -207,13 +237,13 @@ function resources(details: Data): ActivityResource[] {
   const add = (value: unknown, href?: unknown, resourceId?: unknown) => {
     const label = text(value, 160);
     if (!label || found.size >= 8) return;
-    const url = href === undefined ? undefined : safeUrl(href);
+    const url = href === undefined ? undefined : activityUrl(href);
     if (href !== undefined && !url) return;
     const id = url || text(resourceId, 128) || label;
     found.set(id, { id, label, ...(url ? { href: url } : {}) });
   };
   const addUrl = (value: unknown) => {
-    const url = safeUrl(value);
+    const url = activityUrl(value);
     if (url) add(new URL(url).hostname, url);
   };
   for (const value of list(details.resources)) {
@@ -243,7 +273,7 @@ function describe(message: AgentMessage, details: Data, kind: ActivityKind) {
   const name = toolName(message, details);
   const input = record(details.input || details.arguments);
   const child = record(details.subagent);
-  let label = labels[name];
+  let label = Object.hasOwn(labels, name) ? labels[name] : "";
   if (kind === "subagent")
     label = text(child.name, 100)
       ? `Помощник · ${text(child.name, 100)}`
@@ -278,15 +308,11 @@ function describe(message: AgentMessage, details: Data, kind: ActivityKind) {
       input.query || details.query || record(details.action).query,
     );
   if (!description && kind === "plan") {
-    const plan = list(details.plan || input.todos).map(record);
-    if (plan.length) {
-      const completed = plan.filter(
-        (step) => step.status === "completed",
-      ).length;
-      const current = plan.find((step) =>
-        ["in_progress", "inProgress"].includes(String(step.status)),
-      );
-      description = `${completed} из ${plan.length} шагов${current ? ` · ${text(current.step || current.content, 160)}` : ""}`;
+    const plan = activityPlan(message, details);
+    if (plan?.length) {
+      const completed = plan.filter((step) => step.status === "completed").length;
+      const current = plan.find((step) => step.status === "running");
+      description = `${completed} из ${plan.length}${current ? ` · ${text(current.label, 160)}` : ""}`;
     } else description = text(details.explanation || details.text);
   }
   if (!description && kind === "edit" && list(details.changes).length)
@@ -295,7 +321,7 @@ function describe(message: AgentMessage, details: Data, kind: ActivityKind) {
     description += `${description ? " · " : ""}Код выхода: ${details.exitCode}`;
   return {
     label,
-    ...(description ? { description } : {}),
+    description: description || undefined,
     resources: resources(details),
   };
 }
@@ -310,16 +336,18 @@ function stateOf(details: Data): AgentActivityItem["state"] {
     details.success === false ||
     record(details.result).isError ||
     status === "failed" ||
+    details.queryStatus === "failed" ||
     (typeof details.exitCode === "number" && details.exitCode !== 0)
   )
     return "failed";
   if (
-    ["cancelled", "interrupted", "declined", "closed"].includes(String(status))
+    ["cancelled", "interrupted", "declined", "closed"].includes(String(status)) ||
+    ["cancelled", "interrupted"].includes(String(details.queryStatus))
   )
     return "cancelled";
   if (status === "completed") return "completed";
   if (details.subagent) return status === "unknown" ? "unknown" : "running";
-  if (Array.isArray(details.plan) && details.plan.length)
+  if (Array.isArray(details.plan))
     return details.plan.every((step) => record(step).status === "completed")
       ? "completed"
       : "running";
@@ -412,6 +440,7 @@ export function activityItems(
   for (const [index, message] of messages.entries()) {
     if (message.role !== "action") continue;
     const details = message.details || {};
+    if (["reasoning", "thinking", "redacted_thinking"].includes(String(details.type))) continue;
     const nativeId =
       record(details.subagent).id ??
       details.id ??
@@ -480,6 +509,21 @@ export function activityItems(
       .map((g) => toolName(g.message, g.details)),
   );
   const echoes = duplicateFailures(actions);
+  // Keep the exact CLI payload available on demand, even when the authoritative
+  // receipt replaces the native row. Never attach arguments by order or timing.
+  const linked = new Set<string>();
+  for (const group of actions) {
+    if (group.item.state !== "completed" || !nativeMiracle(group.message, group.details)) continue;
+    const id = record(record(group.details.result)._meta)["miracle/activityId"];
+    if (typeof id !== "string" || linked.has(id)) continue;
+    const target = groups.get(`miracle:${id}`);
+    if (target && !target.details.worker && target.message.turnId === group.message.turnId &&
+        target.message.chatId === group.message.chatId &&
+        toolName(target.message, target.details) === toolName(group.message, group.details)) {
+      target.item.events.push(...group.item.events);
+      linked.add(id);
+    }
+  }
   return actions
     .filter((group) => {
       if (echoes.has(group.item.id)) return false;

@@ -5,6 +5,7 @@ import {
   PRESENTATION_SNAP_RADIUS,
 } from "../../shared/presentation";
 import { getNodeVisualBounds } from "./shape-geometry";
+import { withTableSize, type TableMeasurements } from "./flow-nodes";
 import {
   unionBounds as bounds,
   updatePositions,
@@ -139,6 +140,7 @@ export function snapBoardNodes(
   zoom: number,
   frame?: SnapFrame,
   grid?: PresentationGrid,
+  tables?: TableMeasurements,
 ): { nodes: BoardNode[]; guides: AlignmentGuide[] } {
   const moving = nodes.filter((node) => movingIds.has(node.id));
   const stationary = nodes.filter((node) => !movingIds.has(node.id));
@@ -146,9 +148,9 @@ export function snapBoardNodes(
   if (!moving.length || (!stationary.length && !frame && !layout))
     return { nodes, guides: [] };
 
-  const box = bounds(moving.map(getNodeVisualBounds));
+  const box = bounds(moving.map(node => getNodeVisualBounds(withTableSize(node, tables))));
   const { dx, dy, guides } = snapBoardBounds(
-    box, boardSnapTargets(stationary), zoom, frame, layout,
+    box, boardSnapTargets(stationary, tables), zoom, frame, layout,
   );
   const positions = new Map(
     moving.map((node) => [
@@ -159,10 +161,10 @@ export function snapBoardNodes(
   return { nodes: updatePositions(nodes, positions), guides };
 }
 
-export function boardSnapTargets(stationary: readonly BoardNode[]): SnapTarget[] {
+export function boardSnapTargets(stationary: readonly BoardNode[], tables?: TableMeasurements): SnapTarget[] {
   return stationary.map((node) => ({
     id: node.id,
-    bounds: getNodeVisualBounds(node),
+    bounds: getNodeVisualBounds(withTableSize(node, tables)),
   }));
 }
 

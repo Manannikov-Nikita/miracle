@@ -5,9 +5,11 @@ import "./image-content.css";
 export default function ImageContent({
   image,
   title,
+  lazy,
 }: {
   image: BoardImage;
   title: string;
+  lazy?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   return (
@@ -26,6 +28,7 @@ export default function ImageContent({
           alt={image.alt ?? title}
           draggable={false}
           decoding="async"
+          loading={lazy ? "lazy" : undefined}
           style={{ objectFit: image.fit ?? "contain" }}
           onError={() => setFailed(true)}
         />

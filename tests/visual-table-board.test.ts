@@ -35,9 +35,9 @@ describe("editable table board contract", () => {
       order: ["price", "category"],
       columns: { price: { label: "Стоимость", width: 184 } },
     };
-    expect(
-      resolveBoardSqlTable(result, undefined, layout)?.columns,
-    ).toMatchObject([
+    const snapshot = resolveBoardSqlTable(result, undefined, layout)!;
+    expect(snapshot.headerRow).not.toBe(false);
+    expect(snapshot.columns).toMatchObject([
       { id: "price", name: "Стоимость", width: 184 },
       { id: "category", name: "Категория" },
     ]);
@@ -47,6 +47,16 @@ describe("editable table board contract", () => {
         sort: { column: "price", direction: "desc" },
       })?.sort,
     ).toEqual({ columnId: "price", direction: "desc" });
+    const disabled = savedBoardSqlTable({
+      visualTable: snapshot,
+      visualTableEnabled: false,
+      table: { ...layout, sort: {
+        column: "category", direction: "asc", thenBy: [{ column: "price", direction: "desc" }],
+      } },
+    }, result);
+    expect(disabled?.sort).toEqual({
+      columnId: "category", direction: "asc", thenBy: [{ columnId: "price", direction: "desc" }],
+    });
     expect(
       resolveBoardSqlTable(result, undefined, {
         ...layout,
@@ -86,6 +96,90 @@ describe("editable table board contract", () => {
         result,
       ),
     ).toBeUndefined();
+  });
+  it("round-trips every sort key and updates date overrides at any priority", () => {
+    const result: ResultSet = {
+      id: crypto.randomUUID(),
+      columns: [
+        { id: "region", name: "Регион", type: "String" },
+        { id: "sold", name: "Продано", type: "String" },
+        { id: "created", name: "Создано", type: "Date" },
+      ],
+      rowCount: 2,
+      byteCount: 128,
+      createdAt: "2026-11-19T12:00:00Z",
+      source: { sql: "select region, sold, created", connectionId: "connection" },
+    };
+    const layout = createTableSpec(result.columns);
+    layout.columns = { sold: { dataType: "date" } };
+    layout.sort = {
+      column: "region", direction: "asc",
+      thenBy: [{ column: "sold", direction: "desc" }, { column: "created", direction: "asc" }],
+    };
+    const grid = resolveBoardSqlTable(result, undefined, layout)!;
+    expect(grid.sort).toEqual({
+      columnId: "region", direction: "asc",
+      thenBy: [
+        { columnId: "sold", direction: "desc", semanticType: "date" },
+        { columnId: "created", direction: "asc", semanticType: "date" },
+      ],
+    });
+    const stored = storedVisualTableLayout(grid, layout);
+    expect(stored.sort).toBeUndefined();
+    expect(evaluatedVisualTableLayout(grid, stored).sort).toBeUndefined();
+    const reopened = visualTableLayout(grid, stored);
+    expect(reopened.sort).toEqual(layout.sort);
+    expect(applyVisualTableLayout(grid, reopened, reopened)).toBe(grid);
+    const changed = applyVisualTableLayout(grid, reopened, {
+      ...reopened, columns: { sold: { dataType: "auto" } },
+    });
+    expect(changed.sort?.thenBy).toEqual([
+      { columnId: "sold", direction: "desc" },
+      { columnId: "created", direction: "asc", semanticType: "date" },
+    ]);
+    expect(savedBoardSqlTable({
+      visualTable: grid, visualTableEnabled: false,
+      table: { ...layout, columns: {} },
+    }, result)).toBeUndefined();
+  });
+  it.each([
+    { pivot: { row: "day", column: "region", value: "sales", aggregate: "sum" as const }, output: "pivot:string:West" },
+    { reshape: { kind: "melt" as const, columns: ["sales"] }, output: "reshape:melt:value" },
+  ])("keeps source priorities independent of the output sort for $output", ({ output, ...shape }) => {
+    const grid = createEmptyVisualTable();
+    grid.columns = [
+      { id: "day", name: "Дата", type: "text" },
+      { id: "region", name: "Регион", type: "text" },
+      { id: "sales", name: "Продажи", type: "number" },
+    ];
+    grid.sort = {
+      columnId: "region", direction: "desc",
+      thenBy: [{ columnId: "day", direction: "asc", semanticType: "date" }],
+    };
+    const before = evaluatedVisualTableLayout(grid, {
+      ...visualTableLayout(grid), ...shape, columns: { day: { dataType: "date" } },
+    });
+    const after = {
+      ...before,
+      sort: {
+        column: output, direction: "desc" as const,
+        thenBy: [{ column: "day", direction: "asc" as const }],
+      },
+    };
+    const changed = applyVisualTableLayout(grid, before, after);
+    expect(changed.sort).toEqual(grid.sort);
+    const stored = storedVisualTableLayout(changed, after);
+    expect(visualTableLayout(changed, stored).sort).toEqual(after.sort);
+    expect(applyVisualTableLayout(changed, after, { ...after, sort: undefined }).sort).toEqual(grid.sort);
+    const resetDate = applyVisualTableLayout(changed, after, {
+      ...after, columns: { day: { dataType: "auto" } },
+    });
+    expect(resetDate.sort).toEqual({
+      columnId: "region", direction: "desc",
+      thenBy: [{ columnId: "day", direction: "asc" }],
+    });
+    const plain = { ...after, pivot: undefined, reshape: undefined, sort: undefined };
+    expect(applyVisualTableLayout(changed, after, plain).sort).toBeUndefined();
   });
   it("keeps the inspector, sheet and chart on the same fields after a formula rename, resize, sort and filter", () => {
     const grid = createEmptyVisualTable();
@@ -144,7 +238,9 @@ describe("editable table board contract", () => {
     )!;
     expect(a.data.kind).toBe("table");
     expect(a.data.title).toBe("");
-    expect(a.height).toBe(189);
+    expect(a.data.visualTable?.headerRow).toBe(false);
+    expect(a.width).toBe(3 * 160 + 2);
+    expect(a.height).toBe(93);
     expect(b.data.title).toBe("");
     const slideTable = createToolNode(
       { kind: "table" },
@@ -152,7 +248,10 @@ describe("editable table board contract", () => {
       { id: "slide-table", slideId: "slide" },
     );
     expect(slideTable.data.title).toBe("");
-    expect(slideTable.height).toBe(232);
+    expect(slideTable.data.visualTable?.headerRow).toBe(false);
+    expect(slideTable.width).toBe(3 * 160);
+    expect(slideTable.position.x + slideTable.width / 2).toBe(400);
+    expect(slideTable.height).toBe(115);
     expect(slideTable.position.y + slideTable.height / 2).toBe(300);
     expect(a.position.x + a.width! / 2).toBe(400);
     expect(a.position.y + a.height! / 2).toBe(300);

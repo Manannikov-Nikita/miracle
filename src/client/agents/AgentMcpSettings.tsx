@@ -67,7 +67,6 @@ function McpSwitch({
       role="switch"
       aria-label={label}
       aria-checked={checked}
-      title={label}
       onClick={onClick}
       disabled={disabled}
     />
@@ -271,7 +270,7 @@ function ServerEditor({
         </p>
       )}
       <div className="agent-mcp-actions">
-        <button type="button" className="button small" onClick={onClose}>
+        <button type="button" className="button small" onClick={onClose} data-tooltip="Отменить изменения" data-shortcut="Escape">
           Отмена
         </button>
         <button
@@ -525,7 +524,6 @@ export default function AgentMcpSettingsEditor({
           type="button"
           className="agent-icon-button"
           ref={add}
-          title="Добавить MCP-сервер"
           aria-label="Добавить MCP-сервер"
           disabled={locked || value.servers.length >= 20}
           onClick={() => edit({ kind: "edit", index: value.servers.length })}
@@ -538,7 +536,7 @@ export default function AgentMcpSettingsEditor({
           <div className="agent-mcp-row">
             <span className="agent-mcp-name">Miracle</span>
             <small>Встроенный</small>
-            <LockSimple size={14} aria-label="Всегда включён" />
+            <LockSimple size={14} aria-label="Всегда включён" data-tooltip="Встроенный сервер всегда включён" />
           </div>
           {review && value.servers.length > 0 && (
             <p className="agent-hint">
@@ -632,6 +630,8 @@ export default function AgentMcpSettingsEditor({
                   type="button"
                   autoFocus
                   className="button small"
+                  data-tooltip="Отменить удаление"
+                  data-shortcut="Escape"
                   onClick={() => finish()}
                 >
                   Отмена

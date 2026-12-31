@@ -345,6 +345,66 @@ describe("date type settings persistence", () => {
   });
 });
 
+it("names generated pivot sort keys without fetching the rows again", async () => {
+  const spec = {
+    ...createTableSpec(result.columns),
+    pivot: { row: "date", column: "extra", value: "value", aggregate: "sum" as const },
+  };
+  const [, west, east] = buildTable(result.columns, [["d", 3, "Запад"], ["d", 2, "Восток"]], spec).columns;
+  await act(async () => root.render(createElement(TableSettings, {
+    result,
+    spec: { ...spec, sort: { column: east.id, direction: "desc", thenBy: [{ column: west.id, direction: "asc" }] } },
+    target: { section: "data" },
+    onChange: vi.fn(),
+  })));
+  expect(Array.from(host.querySelectorAll(".table-sort option:checked"), el => el.textContent))
+    .toEqual(["Восток", "Запад"]);
+  expect(api).not.toHaveBeenCalled();
+});
+
+it("edits numbered sort keys independently and promotes the next key on removal", async () => {
+  const date = { column: "date", direction: "asc" } as const;
+  const value = { column: "value", direction: "desc" } as const;
+  let current: TableSpec = { ...savedTable(), sort: { ...date, thenBy: [value] } };
+  function render() {
+    root.render(
+      createElement(TableSettings, {
+        result,
+        spec: current,
+        target: { section: "data" },
+        onChange(next) {
+          current = tableSpecSchema.parse(next);
+          render();
+        },
+      }),
+    );
+  }
+  await act(async () => render());
+  const primary = "Сортировать по · Приоритет 1";
+  const secondary = "Сортировать по · Приоритет 2";
+  const click = async (label: string) => {
+    await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  };
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(primary);
+  expect([...host.querySelectorAll(".table-sort label > span")].map(s => s.textContent)).toEqual(["1", "2"]);
+  expect(host.querySelector(`[aria-label="${secondary}"] option[value="date"]`)).toBeNull();
+  await click("По возрастанию · Приоритет 2");
+  expect(current.sort).toEqual({ ...date, thenBy: [{ column: "value", direction: "asc" }] });
+  await choose(secondary, "extra");
+  expect(current.sort).toEqual({ ...date, thenBy: [{ column: "extra", direction: "asc" }] });
+  await choose(primary, "");
+  expect(current.sort).toEqual({ column: "extra", direction: "asc" });
+  await choose("Сортировать по", "");
+  expect(current.sort).toBeUndefined();
+  await choose("Сортировать по", "date");
+  expect(current.sort).toEqual(date);
+  current = { ...current, sort: { ...value, thenBy: [date] } };
+  await act(async () => render());
+  await click("Сбросить сортировку");
+  expect(current.sort).toBeUndefined();
+  expect(current.filters).toEqual(savedTable().filters);
+});
+
 it.each(["blur", "Enter"])(
   "commits an edited numeric filter once on %s",
   async (action) => {

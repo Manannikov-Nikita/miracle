@@ -282,7 +282,7 @@ const waitFor = async <
 };
 const fixtureCommand = (provider: string, scenario: string) =>
   `FIXTURE_PROVIDER=${provider} FIXTURE_SCENARIO=${scenario} '${process.execPath}' '${resolve("tests/fixtures/agents/provider.mjs")}'`;
-it("persists per-chat auto-approval preferences and requires a boolean authenticated update", async () => {
+it("persists native permissions locally per chat and requires an authenticated mode update", async () => {
   const s = await open();
   const profile = (
     await s.request("POST", "/api/agent-profiles", {
@@ -297,12 +297,12 @@ it("persists per-chat auto-approval preferences and requires a boolean authentic
   const automatic = (
     await s.request("POST", "/api/chats", {
       profileId: profile.id,
-      autoApprove: true,
+      permissionMode: "auto",
     })
   ).json();
-  expect(manual.autoApprove).toBe(false);
-  expect(automatic.autoApprove).toBe(true);
-  for (const payload of [{}, { autoApprove: "true" }, { autoApprove: null }])
+  expect(manual.permissionMode).toBe("manual");
+  expect(automatic.permissionMode).toBe("auto");
+  for (const payload of [{}, { permissionMode: "unknown" }, { permissionMode: null }, { workerShellMode: "full" }, { autoApprove: "legacy" }])
     expect(
       (await s.request("PATCH", `/api/chats/${manual.id}`, payload)).statusCode,
     ).toBe(400);
@@ -311,7 +311,7 @@ it("persists per-chat auto-approval preferences and requires a boolean authentic
       await s.app.inject({
         method: "PATCH",
         url: `/api/chats/${manual.id}`,
-        payload: { autoApprove: true },
+        payload: { permissionMode: "auto" },
         headers: { host: "127.0.0.1:3001" },
       })
     ).statusCode,
@@ -321,104 +321,81 @@ it("persists per-chat auto-approval preferences and requires a boolean authentic
       await s.app.inject({
         method: "PATCH",
         url: `/api/chats/${manual.id}`,
-        payload: { autoApprove: true },
+        payload: { permissionMode: "auto" },
         headers: { ...s.headers, "x-csrf-token": "invalid" },
       })
     ).statusCode,
   ).toBe(403);
   expect(
     (
-      await s.request("PATCH", `/api/chats/${manual.id}`, { autoApprove: true })
+      await s.request("PATCH", `/api/chats/${manual.id}`, { permissionMode: "auto" })
     ).json(),
   ).toMatchObject({
     id: manual.id,
-    autoApprove: true,
+    permissionMode: "auto",
   });
   expect(
     (
       await s.request("PATCH", `/api/chats/${automatic.id}`, {
-        autoApprove: false,
+        permissionMode: "manual",
       })
     ).json(),
   ).toMatchObject({
     id: automatic.id,
-    autoApprove: false,
+    permissionMode: "manual",
   });
   await s.app.close();
   const reopened = await open(s.root);
   expect(
     (await reopened.request("GET", `/api/chats/${manual.id}`)).json().chat
-      .autoApprove,
-  ).toBe(true);
+      .permissionMode,
+  ).toBe("auto");
   expect(
     (await reopened.request("GET", `/api/chats/${automatic.id}`)).json().chat
-      .autoApprove,
-  ).toBe(false);
+      .permissionMode,
+  ).toBe("manual");
 });
-it.each([false, true])(
-  "automatically answers current and subsequent Codex MCP approvals (enabled initially: %s)",
-  async (initiallyEnabled) => {
+it.each(["manual", "auto", "full"])(
+  "forwards explicit provider approvals and locks permission mode during a %s turn",
+  async (permissionMode) => {
     const s = await open();
-    const profile = (
-      await s.request("POST", "/api/agent-profiles", {
-        name: "Auto approval fixture",
-        provider: "codex",
-        // Managed sessions reject native shell and patch requests before
-        // auto-approval. A form without fields still requires a decision.
-        command: fixtureCommand("codex", "elicitation-pair"),
-      })
-    ).json();
-    const chat = (
-      await s.request("POST", "/api/chats", {
-        profileId: profile.id,
-        autoApprove: initiallyEnabled,
-      })
-    ).json();
-    await s.request("POST", `/api/chats/${chat.id}/messages`, {
-      content: "Go",
-      clientRequestId: randomUUID(),
-      context: {},
+    const profile = (await s.request("POST", "/api/agent-profiles", {
+      name: "Approval fixture", provider: "codex",
+      command: fixtureCommand("codex", "elicitation-pair"),
+    })).json();
+    const chat = (await s.request("POST", "/api/chats", {
+      profileId: profile.id, permissionMode,
+    })).json();
+    const path = `/api/chats/${chat.id}`;
+    const read = async () => (await s.request("GET", path)).json();
+    await s.request("POST", path + "/messages", {
+      content: "Go", clientRequestId: randomUUID(), context: {},
     });
-    if (!initiallyEnabled) {
-      await waitFor(
-        async () => (await s.request("GET", `/api/chats/${chat.id}`)).json(),
-        (value) => value.turns[0]?.status === "waiting",
-      );
-      const updated = await s.request("PATCH", `/api/chats/${chat.id}`, {
-        autoApprove: true,
-      });
-      expect(updated.statusCode, updated.body).toBe(200);
+    for (let i = 0; i < 2; i++) {
+      const current = await waitFor(read, c => c.messages.some((m: any) =>
+        m.role === "approval" && !m.details.resolved));
+      expect(current.turns[0].status).toBe("waiting");
+      const next = permissionMode === "full" ? "manual" : "full";
+      expect((await s.request("PATCH", path, { permissionMode: next })).statusCode).toBe(409);
+      const approval = current.messages.find((m: any) => m.role === "approval" && !m.details.resolved);
+      const url = `/api/agent-approvals/${approval.details.approvalId}`;
+      expect((await s.request("POST", url, { decision: "allow" })).statusCode).toBe(200);
+      expect((await s.request("POST", url, { decision: "deny" })).statusCode).toBe(409);
     }
-    const done = await waitFor(
-      async () => (await s.request("GET", `/api/chats/${chat.id}`)).json(),
-      (value) => value.turns[0]?.status === "completed",
-    );
-    const approvals = done.messages.filter(
-      (message: any) => message.role === "approval",
-    );
+    const done = await waitFor(read, c => c.turns[0]?.status === "completed");
+    expect(done.chat.permissionMode).toBe(permissionMode);
+    const approvals = done.messages.filter((m: any) => m.role === "approval");
     expect(approvals).toHaveLength(2);
-    for (const approval of approvals)
+    for (const approval of approvals) {
       expect(approval.details).toMatchObject({
-        method: "mcpServer/elicitation/request",
-        serverName: "reports",
-        resolved: true,
-        decision: "allow",
-        automatic: true,
+        method: "mcpServer/elicitation/request", serverName: "reports",
+        resolved: true, decision: "allow",
       });
-    expect(
-      (
-        await s.request(
-          "POST",
-          `/api/agent-approvals/${approvals[0].details.approvalId}`,
-          {
-            decision: "deny",
-          },
-        )
-      ).statusCode,
-    ).toBe(409);
+      expect(approval.details.automatic).toBeUndefined();
+    }
   },
 );
-it("keeps Codex command and write escalation blocked even with chat auto-approval", async () => {
+it("routes Codex native command, file and permission requests without elevating legacy chats", async () => {
   const s = await open();
   const trace = join(s.root, "managed-approvals.jsonl");
   const profile = (
@@ -431,20 +408,29 @@ it("keeps Codex command and write escalation blocked even with chat auto-approva
   const chat = (
     await s.request("POST", "/api/chats", {
       profileId: profile.id,
-      autoApprove: true,
     })
   ).json();
+  const db = s.app.miracle.db;
+  db.query("UPDATE agent_chats SET auto_approve=1 WHERE id=?1", [chat.id]);
+  db.query("INSERT INTO app_settings(key,value) VALUES(?1,?2)", [
+    "agent-shell:" + chat.id, JSON.stringify({ shellMode: "full", workerShellMode: "full" }),
+  ]);
   const turn = await s.request("POST", `/api/chats/${chat.id}/messages`, {
     content: "Try native writes",
     clientRequestId: randomUUID(),
   });
   expect(turn.statusCode, turn.body).toBe(202);
-  const done = await waitFor(
-    async () => (await s.request("GET", `/api/chats/${chat.id}`)).json(),
-    (value) => value.turns[0]?.status === "completed",
-  );
-  expect(done.chat.autoApprove).toBe(true);
-  expect(done.messages.filter((m: any) => m.role === "approval")).toEqual([]);
+  const read = async () => (await s.request("GET", `/api/chats/${chat.id}`)).json();
+  for (const method of ["commandExecution", "fileChange", "permissions"]) {
+    const state = await waitFor(read, c => c.messages.some((m: any) =>
+      m.role === "approval" && !m.details.resolved));
+    const { details } = state.messages.find((m: any) => m.role === "approval" && !m.details.resolved);
+    expect(details.method).toBe(`item/${method}/requestApproval`);
+    if (method === "commandExecution") expect(details.command).toBe("pwd");
+    await s.request("POST", `/api/agent-approvals/${details.approvalId}`, { decision: "deny" });
+  }
+  const done = await waitFor(read, c => c.turns[0]?.status === "completed");
+  expect(done.chat.permissionMode).toBe("manual");
   const wire = readFileSync(trace, "utf8")
     .trim()
     .split("\n")
@@ -491,12 +477,12 @@ it("migrates existing chats with manual approvals and preserves the preference o
   const migrated = await open(s.root);
   expect(
     (await migrated.request("GET", `/api/chats/${chat.id}`)).json().chat
-      .autoApprove,
-  ).toBe(false);
+      .permissionMode,
+  ).toBe("manual");
   expect(
     (
       await migrated.request("PATCH", `/api/chats/${chat.id}`, {
-        autoApprove: true,
+        permissionMode: "auto",
       })
     ).statusCode,
   ).toBe(200);
@@ -504,8 +490,8 @@ it("migrates existing chats with manual approvals and preserves the preference o
   const reopened = await open(s.root);
   expect(
     (await reopened.request("GET", `/api/chats/${chat.id}`)).json().chat
-      .autoApprove,
-  ).toBe(true);
+      .permissionMode,
+  ).toBe("auto");
 });
 it.each([false, true])(
   "runs a persisted conversation independently of the browser and deduplicates sends (delayed stdout: %s)",
@@ -773,7 +759,7 @@ it("marks all running and waiting chats interrupted on restart without replay", 
   });
 });
 
-it("requires local profile confirmation after an auto-approved chat project is copied", async () => {
+it("drops native access and requires profile confirmation on a copied project", async () => {
   const s = await open();
   const profile = (
     await s.request("POST", "/api/agent-profiles", {
@@ -785,7 +771,7 @@ it("requires local profile confirmation after an auto-approved chat project is c
   const chat = (
     await s.request("POST", "/api/chats", {
       profileId: profile.id,
-      autoApprove: true,
+      permissionMode: "full",
     })
   ).json();
   await s.app.close();
@@ -795,6 +781,7 @@ it("requires local profile confirmation after an auto-approved chat project is c
   });
   const copied = await open(copiedRoot);
   expect(copied.session.json().workspaceId).toBe(s.session.json().workspaceId);
+  expect((await copied.request("GET", `/api/chats/${chat.id}`)).json().chat.permissionMode).toBe("manual");
   const oldTab = await copied.app.inject({
     method: "POST",
     url: "/api/boards",

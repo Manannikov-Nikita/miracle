@@ -51,8 +51,8 @@ let snapshot: FontPreferences | undefined;
 export function withTextStyles(fonts: FontPreferences, scope: TextStyleScope, presets: TextStylePreset[]): FontPreferences {
   const { textStyles, ...families } = fonts;
   const styles = { ...textStyles };
-  if (presets.length === defaultTextStyles.length && presets.every(({ name, fontSize, fontFamily }, i) =>
-    name === defaultTextStyles[i].name && fontSize === defaultTextStyles[i].fontSize && !fontFamily))
+  if (presets.length === defaultTextStyles.length && presets.every(({ name, fontSize, fontFamily, textColor }, i) =>
+    name === defaultTextStyles[i].name && fontSize === defaultTextStyles[i].fontSize && !fontFamily && !textColor))
     delete styles[scope];
   else styles[scope] = presets;
   return Object.keys(styles).length ? { ...families, textStyles: styles } : families;
@@ -64,7 +64,11 @@ export function textStylesFor(fonts: FontPreferences, presentation?: boolean) {
 
 export function bodyTextStyle(fonts: FontPreferences, kind: "text" | "shape", presentation?: boolean) {
   const body = textStylesFor(fonts, presentation)[1];
-  return { fontSize: body.fontSize, fontFamily: body.fontFamily ?? fonts[kind] };
+  return {
+    fontSize: body.fontSize,
+    fontFamily: body.fontFamily ?? fonts[kind],
+    ...(body.textColor && { textColor: body.textColor }),
+  };
 }
 
 export function isDefaultFonts(fonts: FontPreferences) {

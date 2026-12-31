@@ -1,6 +1,8 @@
 import {
   Eraser,
+  MouseScroll,
   PaintBucket,
+  Table,
   TextB,
   TextItalic,
   TextT,
@@ -11,8 +13,8 @@ import type { TableFormatStyle } from "../../shared/visual-table-format";
 import ColorPicker from "../colors/ColorPicker";
 import { useRoleColors } from "../colors/role-colors";
 import AlignmentMenu from "./AlignmentMenu";
+import LineSpacingMenu from "./LineSpacingMenu";
 import TextStyleMenu from "./TextStyleMenu";
-import { textAlignments } from "./text-alignment";
 import "./table-format-controls.css";
 
 const marks = [
@@ -21,12 +23,20 @@ const marks = [
   { field: "underline", label: "Подчёркнутый", Icon: TextUnderline },
 ] as const;
 
+export type TableFormatOption = {
+  kind: "headerRow" | "scrollable";
+  active: boolean;
+  toggle: () => void;
+};
+
 export default function TableFormatControls({
+  option,
   style,
   resolvedAlign,
   canReset,
   onChange,
 }: {
+  option?: TableFormatOption;
   style: TableFormatStyle;
   resolvedAlign: TableFormatStyle["textAlign"];
   canReset: boolean;
@@ -34,6 +44,8 @@ export default function TableFormatControls({
 }) {
   const controls = useRef<HTMLDivElement>(null);
   const ink = useRoleColors();
+  const optionLabel = option?.kind === "headerRow" ? "Строка заголовков" : "Прокрутка таблицы";
+  const OptionIcon = option?.kind === "headerRow" ? Table : MouseScroll;
   const colors = [
     { field: "textColor", label: "Цвет текста", Icon: TextT, base: ink.text },
     {
@@ -55,9 +67,22 @@ export default function TableFormatControls({
           event.preventDefault();
       }}
     >
+      {option && (
+        <button
+          type="button"
+          title={optionLabel}
+          aria-label={optionLabel}
+          aria-pressed={option.active}
+          onClick={option.toggle}
+        >
+          <OptionIcon size={17} weight={option.active ? "fill" : "regular"} aria-hidden="true" />
+        </button>
+      )}
       <TextStyleMenu
         fontSize={style.fontSize}
         fontFamily={style.fontFamily}
+        textColor={style.textColor}
+        hexOnly
         selection={false}
         onChange={onChange}
       />
@@ -94,15 +119,12 @@ export default function TableFormatControls({
           <Icon size={16} aria-hidden="true" />
         </span>
       ))}
-      {textAlignments.map(axis => (
-        <AlignmentMenu
-          key={axis.field}
-          axis={axis}
-          autoAlign={axis.field === "textAlign" ? resolvedAlign ?? "mixed" : undefined}
-          value={axis.field === "textAlign" && "textAlign" in style ? style.textAlign ?? "auto" : style[axis.field]}
-          onChange={onChange}
-        />
-      ))}
+      <AlignmentMenu value={style} autoAlign={resolvedAlign ?? "mixed"} onChange={onChange} />
+      <LineSpacingMenu
+        value={style.lineHeight}
+        mixed={!Object.hasOwn(style, "lineHeight")}
+        onChange={lineHeight => onChange({ lineHeight })}
+      />
       <button
         type="button"
         title="Сбросить форматирование"

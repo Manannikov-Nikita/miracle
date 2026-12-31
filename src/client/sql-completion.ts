@@ -1,9 +1,4 @@
-import type {
-  Engine,
-  QuerySource,
-  SchemaTable,
-  SqlFunctionCatalog,
-} from "../shared/types";
+import type { Engine, SchemaTable, SqlFunctionCatalog } from "../shared/types";
 import type { MetadataSchema } from "../shared/metadata";
 import { duckdbIdentifier } from "../shared/local-duckdb";
 import { JDBC_DEFAULT_SCHEMA } from "../shared/jdbc";
@@ -40,10 +35,16 @@ import {
   type SqlRelation,
 } from "./sql-relations";
 
-type Context = Pick<QuerySource, "database" | "catalog" | "schema"> & {
-  engine?: Engine;
-  url?: string;
-};
+import {
+  matches,
+  nestedColumn,
+  normalize,
+  resolveRelationTables,
+  tableParts,
+  tablesForPath,
+  type Context,
+} from "./sql-relation-tables";
+
 export interface SqlSuggestion {
   label: string;
   insertText: string;
@@ -203,24 +204,11 @@ const clickhouseReserved = new Set([
 ]);
 const reservedFor = (context: Context) =>
   context.engine === "clickhouse" ? clickhouseReserved : reserved;
-const normalize = (value: string) => value.toLocaleLowerCase();
 const parts = (value: string) =>
   (value.match(new RegExp(identifier, "gu")) || []).map((part) =>
     /^["`]/.test(part)
       ? part.slice(1, -1).replace(/""/g, '"').replace(/``/g, "`")
       : part,
-  );
-const tableParts = (table: SchemaTable, context: Context) =>
-  context.engine === "jdbc" && table.schema === JDBC_DEFAULT_SCHEMA
-    ? [table.name]
-    : [table.catalog, table.schema, table.name].filter((part): part is string =>
-        Boolean(part),
-      );
-const matches = (actual: string[], suffix: string[]) =>
-  actual.length >= suffix.length &&
-  suffix.every(
-    (part, i) =>
-      normalize(part) === normalize(actual[actual.length - suffix.length + i]),
   );
 function quote(value: string, context: Context = {}) {
   if (context.engine === "duckdb") return duckdbIdentifier(value);
@@ -354,34 +342,6 @@ function keywordSuggestion(
   return { label: keyword, insertText: keyword, kind: "keyword" };
 }
 
-function tablesForPath(
-  path: string[],
-  tables: SchemaTable[],
-  context: Context,
-) {
-  if (!path.length) return [];
-  const candidates = tables.filter((table) =>
-    matches(tableParts(table, context), path),
-  );
-  if (context.engine === "trino" && context.catalog && path.length < 3)
-    return candidates.filter(
-      (table) =>
-        (!table.catalog || sameTrinoCatalog(table.catalog, context.catalog)) &&
-        (path.length > 1 ||
-          !context.schema ||
-          normalize(table.schema) === normalize(context.schema)),
-    );
-  const preferred = candidates.filter(
-    (table) =>
-      (context.engine === "jdbc" ||
-        !context.catalog ||
-        table.catalog === context.catalog) &&
-      (!(context.schema || context.database) ||
-        table.schema === (context.schema || context.database)),
-  );
-  return preferred.length ? preferred : candidates;
-}
-
 export function referencedSqlTables(
   sql: string,
   tables: SchemaTable[],
@@ -406,86 +366,6 @@ function referencedTablesFromRelations(
       ),
     ),
   ];
-}
-
-export function resolveRelationTables(
-  relations: SqlRelation[],
-  tables: SchemaTable[],
-  context: Context,
-  resolve: ReturnType<typeof sqlRelationResolver>,
-  // Suggestions can use partial metadata. Negative diagnostics require a
-  // single unambiguous source with its last page of columns loaded.
-  complete?: (table: SchemaTable) => boolean,
-) {
-  const cache = new Map<SqlRelation, SchemaTable[]>();
-  // Diagnostics cover the entire document. Scan large catalogs once even
-  // when a script contains many independent queries and repeated JOINs.
-  const candidates = new Map<string, SchemaTable[]>();
-  if (complete) {
-    for (const { path, output } of relations)
-      if (!output && path.length) candidates.set(normalize(path.at(-1)!), []);
-    if (candidates.size)
-      for (const table of tables)
-        candidates.get(normalize(table.name))?.push(table);
-  }
-  function load(relation: SqlRelation): SchemaTable[] {
-    const cached = cache.get(relation);
-    if (cached) return cached;
-    if (!relation.output) {
-      const byName = candidates.get(normalize(relation.path.at(-1) ?? ""));
-      let physical = tablesForPath(relation.path, byName ?? tables, context);
-      if (complete) {
-        const [table] = physical;
-        const schema = context.engine === "clickhouse"
-          ? context.database || context.schema
-          : context.schema || context.database;
-        if (
-          physical.length !== 1 ||
-          !table.columns?.length ||
-          !complete(table) ||
-          (relation.path.length === 1 && schema &&
-            (context.engine === "clickhouse"
-              ? table.schema !== schema
-              : normalize(table.schema) !== normalize(schema))) ||
-          (context.engine === "clickhouse" &&
-            !relation.path.every((part, i) =>
-              part === tableParts(table, context).at(i - relation.path.length)))
-        ) physical = [];
-      }
-      cache.set(relation, physical);
-      return physical;
-    }
-    const { scope, columns: names, stars } = relation.output;
-    const columns = new Map(names.map((name) => [name, { name, type: "" }]));
-    // Publish before expanding stars so a cyclic reference cannot recurse.
-    cache.set(relation, []);
-    if (complete && relation.output.incomplete) return [];
-    if (scope) {
-      for (const qualifier of stars) {
-        const sources = qualifier.length
-          ? [resolve([scope], qualifier)]
-          : relations.filter((source) => source.scope === scope);
-        if (complete && !sources.length) return [];
-        for (const source of sources) {
-          const inputs = source ? load(source) : [];
-          if (complete && !inputs[0]?.columns?.length) return [];
-          for (const table of inputs)
-            for (const column of table.columns ?? [])
-              columns.set(column.name, column);
-        }
-      }
-    }
-    const result = [
-      {
-        schema: "",
-        name: relation.path.at(-1) ?? relation.alias ?? "",
-        columns: [...columns.values()],
-      },
-    ];
-    cache.set(relation, result);
-    return result;
-  }
-  return load;
 }
 
 function projectionSuggestions(
@@ -660,17 +540,46 @@ export function sqlSuggestions(
   const sourceClause = analysis.clause === "from" || analysis.clause === "join";
   const aliasReference =
     qualifier.length && !sourceClause ? resolve(scopes, qualifier) : undefined;
-  const load = resolveRelationTables(relations, tables, context, resolve);
+  const { load, nestedFields } = resolveRelationTables(relations, tables, context, resolve);
   const bind = (relation: SqlRelation) =>
     load(relation).map((table) => ({ table, relation }));
+  const nestedMembers = () => {
+    if (
+      context.engine !== "clickhouse" ||
+      !qualifier.length ||
+      !scopes.length ||
+      sourceClause ||
+      aliasReference
+    )
+      return;
+    const source = resolve(scopes, qualifier.slice(0, -1));
+    if (qualifier.length > 1 && !source) return;
+    const prefix = qualifier.at(-1)! + ".";
+    const members = new Map<SqlRelation, NonNullable<SchemaTable["columns"]>>();
+    for (const [name, member] of nestedFields(scopes[0], source)) {
+      if (!name.startsWith(prefix) || !member) continue;
+      const { relation, column } = member;
+      if (!members.has(relation)) members.set(relation, []);
+      members
+        .get(relation)!
+        .push({ ...column, name: name.slice(prefix.length) });
+    }
+    if (!members.size) return;
+    return [...members].map(([relation, columns]) => ({
+      relation,
+      table: { ...load(relation)[0], columns },
+    }));
+  };
+  const members = nestedMembers();
   const bindings: { table: SchemaTable; relation?: SqlRelation }[] =
-    aliasReference
+    members ??
+    (aliasReference
       ? bind(aliasReference)
       : qualifier.length
         ? tables
             .filter((table) => matches(tableParts(table, context), qualifier))
             .map((table) => ({ table }))
-        : local.flatMap(bind);
+        : local.flatMap(bind));
   const columnTables = bindings.map(({ table }) => table);
   const projected = projectionSuggestions(
     analysis,
@@ -732,7 +641,13 @@ export function sqlSuggestions(
       relation?.names.map((token) => token.text).join(".");
     const qualify = !qualifier.length && local.length > 1 && source;
     for (const column of table.columns || []) {
-      const inserted = quote(column.name, context);
+      const inserted =
+        context.engine === "clickhouse" && nestedColumn(column)
+          ? column.name
+              .split(".")
+              .map((part) => quote(part, context))
+              .join(".")
+          : quote(column.name, context);
       const insertText = qualify ? `${source}.${inserted}` : inserted;
       const columnKey =
         projected.excluded.size &&
@@ -763,7 +678,7 @@ export function sqlSuggestions(
         );
     }
   }
-  if (!aliasReference) {
+  if (!aliasReference && !members) {
     for (const table of tables) {
       if (!canAdd("table")) break;
       const path = tableParts(table, context);

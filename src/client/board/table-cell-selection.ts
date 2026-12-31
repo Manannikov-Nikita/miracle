@@ -4,7 +4,46 @@ import type { VisualTableRow } from "../../shared/visual-table";
 import type { TableFormatSelection, TableFormatTarget } from "../../shared/visual-table-format";
 
 export type Cell = Extract<TableFormatTarget, { kind: "cell" | "headerCell" }>;
-type BodyCell = Extract<Cell, { kind: "cell" }>;
+
+function sameCell(a: Cell, b: Cell) {
+  return a.columnId === b.columnId && a.kind === b.kind &&
+    (a.kind === "headerCell" || (b.kind === "cell" && a.rowId === b.rowId));
+}
+
+// A cell identifies both axes. A range only identifies an axis when all
+// selected cells belong to one row or one column. Grips select one axis.
+export function tableMenuAxes(selection: TableFormatSelection, hit?: Cell):
+  { rowId?: string; columnId?: string; firstRow?: boolean } | undefined {
+  switch (selection.kind) {
+    case "table":
+      return;
+    case "cell":
+    case "headerCell":
+      if (hit && !sameCell(selection, hit)) return;
+      return selection.kind === "cell"
+        ? { rowId: selection.rowId, columnId: selection.columnId }
+        : { firstRow: true, columnId: selection.columnId };
+    case "header":
+      if (hit && hit.kind !== "headerCell") return;
+      return { firstRow: true };
+    case "row":
+      if (hit && (hit.kind !== "cell" || hit.rowId !== selection.rowId)) return;
+      return { rowId: selection.rowId };
+    case "column":
+      if (hit && hit.columnId !== selection.columnId) return;
+      return { columnId: selection.columnId };
+    case "range": {
+      const { rowIds, columnIds, includeHeader } = selection;
+      if (hit && (!columnIds.includes(hit.columnId) ||
+          (hit.kind === "headerCell" ? !includeHeader : !rowIds.includes(hit.rowId)))) return;
+      return {
+        rowId: !includeHeader && rowIds.length === 1 ? rowIds[0] : undefined,
+        firstRow: includeHeader && rowIds.length === 0,
+        columnId: columnIds.length === 1 ? columnIds[0] : undefined,
+      };
+    }
+  }
+}
 
 export function formatCellAt(element: Element): Cell | undefined {
   const cell = element.closest(".ag-cell[col-id], .ag-header-cell[col-id]");
@@ -17,26 +56,30 @@ export function formatCellAt(element: Element): Cell | undefined {
 
 // Collect IDs from the displayed model, including cells virtualized out of
 // the DOM, but never filtered rows, hidden fields or the pinned totals.
-function rectangle(api: GridApi<VisualTableRow>, start: BodyCell, end: BodyCell): TableFormatSelection | undefined {
-  if (start.rowId === end.rowId && start.columnId === end.columnId) return start;
-  const first = api.getRowNode(start.rowId)?.rowIndex;
-  const last = api.getRowNode(end.rowId)?.rowIndex;
+function rectangle(api: GridApi<VisualTableRow>, start: Cell, end: Cell): TableFormatSelection | undefined {
+  if (sameCell(start, end)) return start;
+  // Captions occupy the row before the data, with no synthetic data ID.
+  const first = start.kind === "headerCell" ? -1 : api.getRowNode(start.rowId)?.rowIndex;
+  const last = end.kind === "headerCell" ? -1 : api.getRowNode(end.rowId)?.rowIndex;
   if (first == null || last == null) return;
   const columns = api.getAllDisplayedColumns().map(column => column.getColId());
   const from = columns.indexOf(start.columnId);
   const to = columns.indexOf(end.columnId);
   if (from < 0 || to < 0) return;
   const rowIds: string[] = [];
-  for (let index = Math.min(first, last); index <= Math.max(first, last); index++) {
+  for (let index = Math.max(0, Math.min(first, last)); index <= Math.max(first, last); index++) {
     const row = api.getDisplayedRowAtIndex(index);
     if (!row?.data || row.rowPinned) return;
     rowIds.push(row.data.id);
   }
-  return { kind: "range", rowIds, columnIds: columns.slice(Math.min(from, to), Math.max(from, to) + 1) };
+  return {
+    kind: "range", rowIds, columnIds: columns.slice(Math.min(from, to), Math.max(from, to) + 1),
+    ...((first === -1 || last === -1) && { includeHeader: true }),
+  };
 }
 
-export function containsSequence(visible: { id: string }[], selected: string[]) {
-  const index = visible.findIndex(item => item.id === selected[0]);
+export function containsSequence(visible: { id: string }[], selected: string[], fromStart = false) {
+  const index = fromStart ? 0 : visible.findIndex(item => item.id === selected[0]);
   return index >= 0 && selected.every((id, i) => visible[index + i]?.id === id);
 }
 
@@ -62,9 +105,11 @@ export function useTableCellRange(grid: HTMLElement, gesture: RefObject<TableCel
       if (down.button || down.pointerType === "touch" || down.altKey || down.metaKey || down.ctrlKey || down.shiftKey) return;
       state.suppressClick = false;
       const element = down.target;
-      if (!(element instanceof Element) || element.closest(".ag-cell-inline-editing, textarea, [contenteditable=true]")) return;
+      if (!(element instanceof Element) ||
+          element.closest(".ag-cell-inline-editing, textarea, [contenteditable]:not([contenteditable=false]), .ag-header-cell-resize, .sql-table-column-action")) return;
       const anchor = formatCellAt(element);
-      if (anchor?.kind !== "cell") return;
+      const plainFirstRow = !!grid.closest("[data-plain-first-row]");
+      if (!anchor || (anchor.kind === "headerCell" && !plainFirstRow)) return;
       cancel?.();
       // Capture stable IDs before the grid can replace the cell on focus.
       select(anchor);
@@ -82,7 +127,9 @@ export function useTableCellRange(grid: HTMLElement, gesture: RefObject<TableCel
         const box = (viewport ?? grid).getBoundingClientRect();
         const header = grid.querySelector(".ag-header")?.getBoundingClientRect();
         const totals = grid.querySelector(".ag-grid-pinned-bottom-rows")?.getBoundingClientRect();
-        const top = Math.max(box.top, header?.bottom ?? box.top);
+        const top = plainFirstRow
+          ? grid.getBoundingClientRect().top
+          : Math.max(box.top, header?.bottom ?? box.top);
         const bottom = totals?.height ? Math.min(box.bottom, totals.top) : box.bottom;
         // Once the grid captures the pointer, event.target is the grid itself.
         const hit = doc.elementFromPoint?.(
@@ -90,7 +137,7 @@ export function useTableCellRange(grid: HTMLElement, gesture: RefObject<TableCel
           Math.max(top + 2, Math.min(bottom - 2, y)),
         ) ?? pointer.target;
         const cell = hit instanceof Element && grid.contains(hit) ? formatCellAt(hit) : undefined;
-        if (cell?.kind === "cell" && (cell.rowId !== last.rowId || cell.columnId !== last.columnId)) {
+        if (cell && (cell.kind === "cell" || plainFirstRow) && !sameCell(cell, last)) {
           const next = rectangle(api.current, anchor, cell);
           if (next) {
             if (!state.dragging) {
@@ -102,7 +149,7 @@ export function useTableCellRange(grid: HTMLElement, gesture: RefObject<TableCel
             if (pointer.type === "pointermove") setPreview(next);
           }
         }
-        if (!viewport || pointer.type !== "pointermove") return;
+        if (!viewport || pointer.type !== "pointermove" || grid.dataset.tableScrollable === "false") return;
         const delta = (p: number, min: number, max: number) => {
           const margin = Math.min(16, (max - min) / 4);
           return p < min + margin ? -10 : p > max - margin ? 10 : 0;

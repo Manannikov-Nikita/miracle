@@ -1,5 +1,6 @@
 import { toolInputSchema } from "./agents/tool-schema.js";
 import { chartSpecSchema } from "../shared/board-schema.js";
+import { BOARD_NODE_LIMIT } from "../shared/board-limits.js";
 import { DEFAULT_CHART_SIZE } from "../shared/chart-size.js";
 import { BOARD_CARD_HEADING_SIZES } from "../shared/board-card-heading.js";
 import {
@@ -403,7 +404,7 @@ export const chartGuide = {
   limits: {
     maxPoints: CHART_POINT_LIMIT,
     maxMetrics: CHART_METRIC_LIMIT,
-    maxBoardNodes: 200,
+    maxBoardNodes: BOARD_NODE_LIMIT,
     maxOperations: 200,
   },
   example: {

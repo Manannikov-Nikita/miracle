@@ -4,8 +4,7 @@ import { getNodeVisualBounds } from "../../shared/board-geometry";
 import { paddingSides, type BoardPadding } from "../../shared/board-padding";
 import type { BoardNode } from "../../shared/types";
 import type { ArtifactFlowNode } from "./ArtifactNode";
-import { frameGestureIds } from "../../shared/frame-gestures";
-import { visibleTableHeight } from "./flow-nodes";
+import { frameGestureIds, visibleTableSize } from "../../shared/frame-gestures";
 
 export { frameGestureIds, resizeFrameContents } from "../../shared/frame-gestures";
 
@@ -15,13 +14,14 @@ export function startFrameDrag(
   start: BoardNode[],
   changes: NodeChange<ArtifactFlowNode>[],
   tableHeights?: Map<string, number>,
+  tableWidths?: Map<string, number>,
 ) {
   const positions = changes.flatMap(c => c.type === "position" && c.position ? [c] : []);
   if (!positions.length) return;
   const moving = new Set(positions.map(item => item.id));
   const frame = start.find(node => moving.has(node.id) && node.data.kind === "frame");
   if (!frame) return;
-  const ids = frameGestureIds(start, moving, tableHeights);
+  const ids = frameGestureIds(start, moving, tableHeights, tableWidths);
   const followers = start
     .filter(node => !moving.has(node.id) && ids.has(node.id))
     .map(node => ({ id: node.id, bounds: getNodeVisualBounds(node) }));
@@ -47,11 +47,12 @@ function boundsWithPadding(
   members: BoardNode[],
   padding: BoardPadding,
   tableHeights?: Map<string, number>,
+  tableWidths?: Map<string, number>,
 ) {
   const { top, right, bottom, left } = paddingSides(padding);
   const bounds = members.map(node => {
-    const height = visibleTableHeight(node, tableHeights);
-    return getNodeVisualBounds(height ? { ...node, height } : node);
+    const size = visibleTableSize(node, tableHeights, tableWidths);
+    return getNodeVisualBounds(size ? { ...node, ...size } : node);
   });
   const x = Math.min(...bounds.map((box) => box.x)) - left;
   const y = Math.min(...bounds.map((box) => box.y)) - top;
@@ -69,6 +70,7 @@ export function wrapInFrame(
   newFrame: BoardNode,
   selection: ReadonlySet<string>,
   tableHeights?: Map<string, number>,
+  tableWidths?: Map<string, number>,
 ) {
   const members = nodes.filter(
     (node) => selection.has(node.id) && node.slideId === newFrame.slideId,
@@ -101,7 +103,7 @@ export function wrapInFrame(
     ...grouped,
     {
       ...newFrame,
-      ...boundsWithPadding(roots, spec.padding, tableHeights),
+      ...boundsWithPadding(roots, spec.padding, tableHeights, tableWidths),
       data: {
         ...newFrame.data,
         frame: { ...spec, childIds: roots.map((node) => node.id) },
@@ -111,7 +113,9 @@ export function wrapInFrame(
 }
 
 /** Adding through the inspector brings an outside block into the free frame. */
-export function updateFrameNode(nodes: BoardNode[], next: BoardNode, tableHeights?: Map<string, number>) {
+export function updateFrameNode(
+  nodes: BoardNode[], next: BoardNode, tableHeights?: Map<string, number>, tableWidths?: Map<string, number>,
+) {
   const old = getBoardFrame(nodes.find((node) => node.id === next.id)?.data);
   const frame = getBoardFrame(next.data);
   const padding = paddingSides(frame?.padding);
@@ -124,7 +128,7 @@ export function updateFrameNode(nodes: BoardNode[], next: BoardNode, tableHeight
     const ids = new Set(frame.childIds);
     const members = nodes.filter((node) => ids.has(node.id));
     if (members.length) {
-      const { position, width, height } = boundsWithPadding(members, frame.padding, tableHeights);
+      const { position, width, height } = boundsWithPadding(members, frame.padding, tableHeights, tableWidths);
       const dx = next.position.x - position.x;
       const dy = next.position.y - position.y;
       return nodes.map((node) => {
@@ -144,7 +148,8 @@ export function updateFrameNode(nodes: BoardNode[], next: BoardNode, tableHeight
       old?.childIds.includes(node.id)
     )
       return node;
-    const bounds = getNodeVisualBounds(node);
+    const size = visibleTableSize(node, tableHeights, tableWidths);
+    const bounds = getNodeVisualBounds(size ? { ...node, ...size } : node);
     const parent = getNodeVisualBounds(next);
     if (
       bounds.x >= parent.x &&

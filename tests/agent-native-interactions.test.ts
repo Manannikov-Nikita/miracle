@@ -177,6 +177,53 @@ it("rejects a Codex question answer once the native turn ended even while proces
   ).toBe(false);
 });
 
+it.each(["codex", "claude"] as const)(
+  "%s only interrupts the selected live child and lets its sibling and parent return their answers",
+  async (provider) => {
+    const f = launch(provider, "stop-child");
+    const history = (id: string) => f.events.flatMap(event =>
+      event.type === "subagent" && event.subagent.id === id ? [event.subagent] : []);
+    await vi.waitFor(() => expect(history("two").at(-1)?.stopId).toBeTruthy(), { timeout: 5000 });
+    const one = history("one").at(-1)!;
+    const two = history("two").at(-1)!;
+    expect(one).toMatchObject({ status: "running", stopId: expect.any(String) });
+    if (provider === "claude") {
+      // task_updated → task_progress must keep the original stop button live.
+      expect(history("one").map(child => child.stopId)).toEqual([one.stopId, one.stopId, one.stopId]);
+    } else {
+      // A late error for a previous turn cannot invalidate the new execution.
+      expect(history("one").some(child => child.status === "failed")).toBe(false);
+    }
+    const cancel = f.p.cancelSubagent!;
+    expect(cancel(provider + "-session", one.stopId!)).toBeUndefined();
+    expect(cancel("one", two.stopId!)).toBeUndefined();
+    if (provider === "codex") {
+      const old = history("one").find(agent => agent.stopId)!;
+      expect(old.stopId).not.toBe(one.stopId);
+      expect(cancel("one", old.stopId!)).toBeUndefined();
+    }
+    await expect(cancel("two", two.stopId!)).rejects.toThrow();
+    await Promise.all([cancel("one", one.stopId!), cancel("one", one.stopId!)]);
+    await expect(f.p.completion).resolves.toEqual({ sessionId: provider + "-session" });
+    expect(cancel("one", one.stopId!)).toBeUndefined();
+    expect(history("one").at(-1)?.status).toBe("cancelled");
+    expect(history("one").at(-1)?.stopId).toBeUndefined();
+    expect(history("two").at(-1)).toMatchObject({
+      status: "completed", message: "Sibling done", model: provider === "codex" ? "gpt-6" : "sonnet", effort: "high",
+    });
+    expect(JSON.stringify(f.events)).not.toContain("private");
+    expect(f.events.filter(event => event.type === "message")).toMatchObject([{ text: "Parent done" }]);
+    if (provider === "codex")
+      expect(f.wires().filter(m => m.method === "turn/interrupt").map(m => m.params)).toEqual([
+        { threadId: "two", turnId: "turn-two" }, { threadId: "one", turnId: "turn-one" },
+      ]);
+    else
+      expect(f.wires().filter(m => m.type === "control_request").map(m => m.request)).toEqual([
+        { subtype: "stop_task", task_id: "two" }, { subtype: "stop_task", task_id: "one" },
+      ]);
+  },
+);
+
 it("normalizes Codex subAgentActivity lifecycle by kind rather than item phase", async () => {
   const f = launch("codex", "subagent-activity");
   await f.p.completion;
@@ -193,6 +240,8 @@ it("normalizes Codex subAgentActivity lifecycle by kind rather than item phase",
     children.every((event) => event.subagent.parentId === "codex-session"),
   ).toBe(true);
   expect(children[0].subagent.name).toContain("child");
+  expect(children[0].subagent).toMatchObject({ model: "gpt-6-astra", effort: "xhigh" });
+  expect(children.every(item => !item.subagent.stopId)).toBe(true);
   expect(f.events.filter((event) => event.type === "message")).toEqual([
     { type: "message", text: "Parent complete", messageStart: true },
   ]);

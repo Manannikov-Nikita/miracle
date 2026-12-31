@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { ResultSet } from "../../shared/types.js";
 import { problem } from "../project-store.js";
 
+export const maxPreviewRows = 64;
 const index = z.number().int().nonnegative().safe();
 const fragment = z.object({
   offset: index.default(0),
@@ -127,7 +128,7 @@ export async function readResultPage(services: Reader, input: unknown) {
   // Never pick the number of rows based on the contents of the current horizontal projection.
   const requested = Math.max(
     0,
-    Math.min(args.limit, detail ? 500 : 64, total - offset),
+    Math.min(args.limit, detail ? 500 : maxPreviewRows, total - offset),
   );
   const rawRows = requested
     ? (await services.rows(args.id, offset, requested)).slice(0, requested)

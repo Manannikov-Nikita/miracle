@@ -16,12 +16,12 @@ import {
   CaretDown,
   Function as FunctionIcon,
   SlidersHorizontal,
-  Trash,
   X,
 } from "@phosphor-icons/react";
-import { columnTypes, nextColumnName } from "./sql-column-types";
+import { columnTypes } from "./sql-column-types";
 import type { TableSpec } from "../../shared/tableTypes";
 import {
+  nextColumnName,
   visualTableErrorMessage,
   VISUAL_TABLE_LIMITS,
   type VisualTableColumn,
@@ -856,7 +856,6 @@ export default function SqlTableColumnEditor({
         title={removeHint}
         onClick={remove}
       >
-        <Trash size={15} aria-hidden="true" />
         Удалить столбец
       </button>
     );
@@ -951,7 +950,7 @@ export default function SqlTableColumnEditor({
             ref={closeButton}
             type="button"
             aria-label="Закрыть редактор столбца"
-            title="Закрыть редактор столбца"
+            data-shortcut="Escape"
             onClick={close}
           >
             <X size={16} aria-hidden="true" />
@@ -1154,12 +1153,13 @@ export default function SqlTableColumnEditor({
           {anchored && !error && preview}
           <div className="sql-column-actions">
             {!anchored && removeButton}
-            <button type="button" onClick={close}>
+            <button type="button" data-shortcut="Escape" onClick={close}>
               Отмена
             </button>
             <button
               type="submit"
               className="primary"
+              data-shortcut="Mod+Enter"
               disabled={saving || Boolean(draftHint) || missingFormula}
             >
               {saving

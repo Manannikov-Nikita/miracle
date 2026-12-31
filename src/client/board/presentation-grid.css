@@ -44,11 +44,12 @@
   pointer-events: none;
 }
 .presentation-grid-overlay rect {
-  fill: #4a82fc12;
+  fill: #4a82fc05;
 }
 .presentation-grid-overlay line {
-  stroke: #4a82fc66;
+  stroke: #4a82fc40;
   stroke-width: 1;
+  stroke-dasharray: 3 4;
   vector-effect: non-scaling-stroke;
 }
 .board-alignment-guides .presentation-grid-snap {

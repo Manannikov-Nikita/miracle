@@ -1,13 +1,18 @@
 import type { AgentObjectLink } from "../../shared/agent-object-link.js";
-import type { AgentPanel } from "../../shared/agent-windows.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  agentArrangementReceipt,
+  agentFocusTargetSchema,
+  agentPanelSchema,
   agentWindowSchema,
   agentNodeObservation,
-  type AgentNodeObservation,
+  findObjectWindow,
   focusTargetError,
+  type AgentArrangement,
+  type AgentArrangementReceipt,
   type AgentFocusTarget,
+  type AgentPanel,
   type AgentWindow,
 } from "../../shared/agent-windows.js";
 import { problem } from "../project-store.js";
@@ -25,17 +30,78 @@ type Action =
   | { kind: "inspect"; id: string; nodeIds: string[]; turnId: string }
   | { kind: "open"; target: AgentObjectLink; turnId: string }
   | { kind: "panel"; target: AgentPanel; turnId: string }
+  | { kind: "arrange"; target: AgentArrangement; turnId: string }
   | { kind: "focus"; target: AgentFocusTarget; turnId: string };
-type Result =
-  | { windows: AgentWindow[] }
-  | { focused: true }
-  | { nodes: AgentNodeObservation[] };
 const replySchema = z.union([
   z.strictObject({ nodes: z.array(agentNodeObservation).min(1).max(4) }),
-  z.object({ windows: z.array(agentWindowSchema).max(10000) }),
-  z.object({ focused: z.literal(true) }),
-  z.object({ error: z.string().min(1).max(1000) }),
+  z.strictObject({ windows: z.array(agentWindowSchema).max(10000) }),
+  agentArrangementReceipt,
+  z.strictObject({
+    focused: z.boolean(),
+    window: agentWindowSchema.optional(),
+    target: agentFocusTargetSchema.optional(),
+    panel: agentPanelSchema.optional(),
+  }),
+  z.strictObject({ error: z.string().min(1).max(1000) }),
 ]);
+type Result = Exclude<z.infer<typeof replySchema>, { error: string }>;
+
+function matchesLocation(target: AgentFocusTarget, requested: Omit<AgentFocusTarget, "windowId">) {
+  return (["line", "slideId", "cellId", "nodeId", "edgeId"] as const).every(
+    (key) => target[key] === requested[key],
+  );
+}
+
+function matchesArrangement(request: AgentArrangement, result: AgentArrangementReceipt) {
+  const { windows, targets, closedWindowId, restored } = result;
+  const ids = new Set(windows.map((w) => w.windowId));
+  if (
+    request.closeWindowId !== closedWindowId ||
+    request.restore !== restored ||
+    ids.size !== windows.length ||
+    windows.some((w) => !w.visible || w.windowId === closedWindowId) ||
+    targets?.some((t) => focusTargetError(windows, t))
+  )
+    return false;
+  if (request.moveWindowId) return ids.has(request.moveWindowId);
+  if (!request.windows) return !targets?.length;
+  if (targets && targets.length !== request.windows.length) return false;
+  return request.windows.every((cell, index) => {
+    const item = cell.target
+      ? findObjectWindow(windows, cell.target)
+      : windows.find((w) => w.windowId === cell.windowId);
+    if (!item || item.gridColumn !== cell.column || item.row !== (cell.row ?? 1)) return false;
+    const target = targets?.[index];
+    return !target || (target.windowId === item.windowId && matchesLocation(target, cell.target ?? cell));
+  });
+}
+
+function matchesAction(action: Action, result: Result) {
+  if ("nodes" in result)
+    return (
+      action.kind === "inspect" &&
+      result.nodes.length === action.nodeIds.length &&
+      result.nodes.every((node, i) => node.nodeId === action.nodeIds[i])
+    );
+  if ("arranged" in result) return action.kind === "arrange" && matchesArrangement(action.target, result);
+  if ("windows" in result) return action.kind === "list";
+  if (action.kind === "panel")
+    return (
+      result.focused && !result.window && !result.target && (!result.panel || result.panel === action.target)
+    );
+  if (result.panel || (action.kind !== "focus" && action.kind !== "open")) return false;
+  const { window, target } = result;
+  // Older pages only acknowledge success with {focused:true}.
+  if (!window) return result.focused && !target;
+  if (
+    !window.visible ||
+    window.focused !== result.focused ||
+    (target && (focusTargetError([window], target) || !matchesLocation(target, action.target)))
+  )
+    return false;
+  if (action.kind === "focus") return window.windowId === action.target.windowId;
+  return !!findObjectWindow([window], action.target);
+}
 
 /** UI state belongs to the browser page that submitted this chat turn. */
 export class AgentWindows {
@@ -88,7 +154,7 @@ export class AgentWindows {
   }
   navigate(
     viewId: string | undefined,
-    action: Extract<Action, { kind: "open" | "panel" }>,
+    action: Extract<Action, { kind: "open" | "panel" | "arrange" }>,
     active: () => boolean,
   ) {
     return this.request(viewId, action, active);
@@ -165,16 +231,7 @@ export class AgentWindows {
         problem(409, result.error, "WINDOW_TARGET_UNAVAILABLE"),
       );
     else {
-      const { action } = entry;
-      const matches =
-        action.kind === "list"
-          ? "windows" in result
-          : action.kind === "inspect"
-            ? "nodes" in result &&
-              result.nodes.length === action.nodeIds.length &&
-              result.nodes.every((node, i) => node.nodeId === action.nodeIds[i])
-            : "focused" in result;
-      if (!matches)
+      if (!matchesAction(entry.action, result))
         throw problem(400, "Ответ не соответствует запросу к окну.");
       entry.finish(result);
     }

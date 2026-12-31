@@ -7,12 +7,14 @@ import type {
   TableViewData,
 } from "../../shared/tableTypes";
 import type { Cell } from "../../shared/types";
+import { sortPriorities } from "../../shared/table-sort";
 import { tableColumnWidths } from "../../shared/tableTypes";
 import {
   boardTableGridOptions,
   userResizedColumnWidths,
 } from "./board-table-grid";
 import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
+import { bindBodyColumnResize } from "./table-column-resize";
 import { liveTableRowHeight, observeWrappedRows, registerBoardTableGrid } from "./table-content-size";
 import { observeTableColumnWidths } from "./board-table-column-sizing";
 import { tableHeaderHeight, tableRowHeight } from "./table-appearance";
@@ -48,6 +50,7 @@ export default function SnapshotTableGrid({
   const callbacks = useRef({ onSort, onRename, onResize, onToggle });
   callbacks.current = { onSort, onRename, onResize, onToggle };
   const editable = Boolean(onRename);
+  const priorities = useMemo(() => sortPriorities(spec.sort), [spec.sort]);
   const columns = useMemo(
     () =>
       data.columns.map((column, index): ColDef<Cell[]> => {
@@ -64,8 +67,7 @@ export default function SnapshotTableGrid({
             editable,
             rename: (name) => callbacks.current.onRename?.(column.id, name) ?? false,
             sortable: true,
-            direction:
-              spec.sort?.column === column.id ? spec.sort.direction : undefined,
+            order: priorities.get(column.id),
             sort: () => callbacks.current.onSort(column),
           } satisfies SqlTableHeaderOptions,
           width: options.width ?? 160,
@@ -124,7 +126,7 @@ export default function SnapshotTableGrid({
             ),
         };
       }),
-    [data, branches, branchIndexes, spec.sort, spec.frozenColumns, spec.wrap, spec.appearance?.headerAlign, editable],
+    [data, branches, branchIndexes, priorities, spec.frozenColumns, spec.wrap, spec.appearance?.headerAlign, editable],
   );
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -150,8 +152,13 @@ export default function SnapshotTableGrid({
       },
     });
     const unregisterSize = registerBoardTableGrid(host.current, api);
+    const card = host.current.closest("[data-board-table-card]");
+    const unbindResize = bindBodyColumnResize(host.current, api, () =>
+      !!callbacks.current.onResize && (!card || card.classList.contains("board-artifact-selected")),
+    );
     grid.current = api;
     return () => {
+      unbindResize();
       unregisterSize();
       grid.current = undefined;
       api.destroy();

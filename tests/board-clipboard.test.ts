@@ -955,7 +955,8 @@ describe("board clipboard", () => {
   it("enforces the destination board limit atomically", async () => {
     await open();
     const data = await copied();
-    boards[1].document.nodes = Array.from({ length: 199 }, (_, i) => ({
+    const single = await copied(["c"]);
+    boards[1].document.nodes = Array.from({ length: 999 }, (_, i) => ({
       id: `existing-${i}`,
       type: "artifact",
       position: { x: i * 2, y: 0 },
@@ -963,11 +964,18 @@ describe("board clipboard", () => {
     }));
     await open("second");
     await event("paste", data);
-    expect(nodes()).toHaveLength(199);
+    // The rendered window no longer represents all nodes in the document.
+    await act(async () => vi.advanceTimersByTimeAsync(10_100));
+    expect(writes).toBe(0);
+    expect(boards[1].document.nodes).toHaveLength(999);
     expect(notify).toHaveBeenCalledWith(
-      expect.stringContaining("200"),
+      expect.stringContaining("1000 блоков"),
       "error",
     );
+    await event("paste", single);
+    await act(async () => vi.advanceTimersByTimeAsync(10_100));
+    expect(writes).toBe(1);
+    expect(boards[1].document.nodes).toHaveLength(1000);
   });
 
   it("preserves an existing clipboard without a selection and respects a handled event", async () => {

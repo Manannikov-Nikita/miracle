@@ -9,12 +9,11 @@ import {
   ClockCounterClockwise,
   Database,
   Pause,
-  Sparkle,
   UsersThree,
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
-import type { AgentSubagent } from "../../shared/agent-interactions";
+import { HelperList } from "./AgentHelpers";
 import type { AgentSqlRunActivity } from "../../shared/agent-sql-activity";
 import type { AgentChatState } from "./useAgentChat";
 import { activeSubagentStatuses, agentSubagents } from "./agent-subagents";
@@ -31,17 +30,6 @@ const runLabels: Record<AgentSqlRunActivity["status"], string> = {
   cancelled: "Отменён",
   interrupted: "Прерван",
 };
-const childLabels: Record<AgentSubagent["status"], string> = {
-  pending: "Запускается",
-  running: "Работает",
-  waiting: "Ожидает",
-  completed: "Завершён",
-  failed: "Ошибка",
-  cancelled: "Отменён",
-  closed: "Закрыт",
-  unknown: "Статус неизвестен",
-};
-
 function RunRing({ run }: { run: AgentSqlRunActivity }) {
   const batch = run.dateBatch;
   const paused = run.status === "paused";
@@ -58,6 +46,7 @@ function RunRing({ run }: { run: AgentSqlRunActivity }) {
       className={`agent-run-ring${!batch && active ? " is-indeterminate" : ""}${paused ? " is-paused" : ""}`}
       role="progressbar"
       aria-label={label}
+      data-tooltip={label}
       aria-valuemin={batch ? 0 : undefined}
       aria-valuemax={batch?.total}
       aria-valuenow={batch?.completed}
@@ -151,57 +140,6 @@ function SqlDetails({
   );
 }
 
-function SubagentDetails({
-  children,
-  live,
-}: {
-  children: ReturnType<typeof agentSubagents>;
-  live: boolean;
-}) {
-  if (!children.length)
-    return (
-      <p className="agent-rail-empty">
-        В этой задаче нет сведений о саб-агентах.
-      </p>
-    );
-  return (
-    <>
-      <p className="agent-rail-hint">
-        {live
-          ? "Статусы исполнителей."
-          : "Последние известные статусы исполнителей."}
-      </p>
-      <div className="agent-rail-items">
-        {children.map((child) => (
-          <article className="agent-rail-item" key={child.id}>
-            <div className="agent-rail-child-heading">
-              <strong className="agent-rail-child-name">
-                {child.color && (
-                  <Sparkle
-                    size={14}
-                    weight="fill"
-                    color={child.color}
-                    aria-hidden="true"
-                  />
-                )}
-                {child.name || child.id}
-              </strong>
-              <span>{childLabels[child.status]}</span>
-            </div>
-            {child.name && (
-              <small className="agent-rail-child-id">{child.id}</small>
-            )}
-            {child.task && <p>{child.task}</p>}
-            {child.message && child.message !== child.task && (
-              <p className="agent-rail-hint">{child.message}</p>
-            )}
-          </article>
-        ))}
-      </div>
-    </>
-  );
-}
-
 export type ActivitySection = "sql" | "agents";
 
 export default function AgentChatMenu({
@@ -232,7 +170,8 @@ export default function AgentChatMenu({
   const active = state.active?.chatId === state.selected ? state.active : null;
   const conversation =
     state.conversation?.chat.id === state.selected ? state.conversation : null;
-  const turnId = active?.id || conversation?.turns.at(-1)?.id || null;
+  const turn = active ?? conversation?.turns.at(-1);
+  const turnId = turn?.id ?? null;
   const sql = useAgentSqlActivity({
     chatId: state.selected,
     open: state.open && section === "sql",
@@ -262,7 +201,6 @@ export default function AgentChatMenu({
             }}
             className="agent-icon-button agent-composer-control"
             aria-label="Действия чата"
-            title="Действия чата"
           >
             <DotsThree size={18} weight="bold" />
           </button>
@@ -342,6 +280,7 @@ export default function AgentChatMenu({
               <Dialog.Close
                 className="agent-icon-button"
                 aria-label="Закрыть подробности активности"
+                data-shortcut="Escape"
               >
                 <X size={18} />
               </Dialog.Close>
@@ -409,7 +348,9 @@ export default function AgentChatMenu({
                         : `В последней задаче: ${children.length}`}
                     </p>
                   )}
-                  <SubagentDetails children={children} live={Boolean(active)} />
+                  {turn && children.length ? (
+                    <HelperList key={turn.id} helpers={children} turn={turn} messages={conversation?.messages ?? []} />
+                  ) : <p className="agent-rail-empty">В этой задаче нет сведений о саб-агентах.</p>}
                 </>
               )}
             </div>

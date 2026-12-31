@@ -18,7 +18,24 @@ import {
 import { useBoardTableMenu } from "./board-table-menu";
 import TableView from "./TableView";
 
-const SqlTableView = lazy(() => import("./SqlTableView"));
+const loadGrid = () => import("./SqlTableView");
+const SqlTableView = lazy(loadGrid);
+let readyGrid: typeof import("./SqlTableView").default | undefined;
+
+// Warm the implementation only. Data and grid instances still wait for a
+// visible card. A failed speculative import leaves the normal lazy path intact.
+export function prepareBoardGrid() {
+  if (readyGrid) return;
+  const load = () => {
+    void loadGrid().then(module => { readyGrid = module.default; }, () => {});
+  };
+  if (typeof requestIdleCallback === "function") {
+    const idle = requestIdleCallback(load);
+    return () => cancelIdleCallback(idle);
+  }
+  const timer = setTimeout(load, 100);
+  return () => clearTimeout(timer);
+}
 const emptyRows: Cell[][] = [];
 
 export default function BoardVisualTable({
@@ -36,6 +53,8 @@ export default function BoardVisualTable({
   snapshotRows?: Cell[][];
 }) {
   const { spec } = props;
+  // Keep the component type stable for the lifetime of a mounted editor.
+  const [Grid] = useState(() => readyGrid ?? SqlTableView);
   const transformed = !!(table?.pivot || table?.reshape || table?.nesting);
   const [editingRows, setEditingRows] = useState(false);
   const [formulaColumn, setFormulaColumn] = useState<string>();
@@ -138,7 +157,7 @@ export default function BoardVisualTable({
         </div>
       }
     >
-      <SqlTableView
+      <Grid
         {...props}
         layout={layout}
         onHideColumn={onTableChange && !transformed ? (id) => {

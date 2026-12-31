@@ -8,6 +8,7 @@ import {
 import { createPortal } from "react-dom";
 import type { Board, PresentationSlide } from "../../shared/types";
 import { useAnimationsEnabled } from "../appearance";
+import { installTooltips } from "../tooltips";
 import PresentationThumbnail from "./PresentationThumbnail";
 
 export function openPresentationPresenter(): Window | null {
@@ -110,6 +111,9 @@ export default function PresentationPresenter({
 }) {
   const [closed, setClosed] = useState(popup.closed);
   const animations = useAnimationsEnabled();
+  useEffect(() => {
+    if (!closed && !popup.closed) return installTooltips(popup.document);
+  }, [popup, closed]);
   useLayoutEffect(() => {
     if (!closed && !popup.closed)
       popup.document.documentElement.toggleAttribute("data-no-animations", !animations);
@@ -168,6 +172,7 @@ export default function PresentationPresenter({
         </span>
         <button
           aria-label="Предыдущий слайд"
+          data-shortcut="ArrowLeft"
           disabled={index === 0}
           onClick={() => {
             if (index === 1) controls.current?.focus({ preventScroll: true });
@@ -178,6 +183,7 @@ export default function PresentationPresenter({
         </button>
         <button
           aria-label="Следующий слайд"
+          data-shortcut="ArrowRight"
           disabled={index === slides.length - 1}
           onClick={() => {
             if (index === slides.length - 2)
@@ -187,7 +193,7 @@ export default function PresentationPresenter({
         >
           Далее
         </button>
-        <button onClick={close}>Завершить показ</button>
+        <button data-shortcut="Escape" onClick={close}>Завершить показ</button>
       </header>
       <div className="presentation-presenter-previews">
         <PresenterPreview board={board} slide={slide} label="Текущий слайд" />

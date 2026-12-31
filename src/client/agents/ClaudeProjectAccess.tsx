@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowClockwise, FolderOpen } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretRight, FolderOpen } from "@phosphor-icons/react";
 import type { ClaudeProjectTrust } from "../../shared/agents";
 import { api } from "../api";
 
@@ -73,16 +73,23 @@ export function ClaudeProjectAccess({
     if (changed && (review || error))
       section.current?.scrollIntoView?.({ block: "nearest" });
   }, [changed, review, error]);
+  const folder =
+    review?.root.split(/[\\/]/).filter(Boolean).at(-1) ?? review?.root;
+  const needsReview =
+    review &&
+    !review.trusted &&
+    (changed || review.files.length > 0 || !!review.links?.length);
   return (
     <section
       ref={section}
       className="agent-project-access"
       aria-label="Доверие к проекту"
     >
-      <div className="agent-launch-row">
-        <FolderOpen size={16} aria-hidden="true" />
-        <strong>Настройки проекта Claude</strong>
-        {error && (
+      {error ? (
+        <div className="agent-launch-row">
+          <p className="agent-hint" role="alert">
+            {error}
+          </p>
           <button
             type="button"
             className="agent-launch-action"
@@ -90,54 +97,67 @@ export function ClaudeProjectAccess({
           >
             <ArrowClockwise size={14} /> Обновить
           </button>
-        )}
-      </div>
-      {review && <code>{review.root}</code>}
-      {!!review?.links?.length && (
-        <ul className="agent-project-links" aria-label="Символические ссылки">
-          {review.links.map(({ path, target }) => (
-            <li key={path}>
-              <code>{path}</code> → <code>{target}</code>
-            </li>
-          ))}
-        </ul>
-      )}
-      {error ? (
-        <p className="agent-hint" role="alert">
-          {error}
-        </p>
+        </div>
       ) : !review ? (
         <p className="agent-hint" role="status">
           Проверяем настройки проекта…
         </p>
       ) : (
-        <>
-          {changed && !review.trusted && (
-            <p className="agent-hint" role="alert">
-              Настройки проекта изменились. Проверьте их и подтвердите доверие
-              ещё раз.
-            </p>
-          )}
-          {review.files.length > 0 && (
-            <ul>
-              {review.files.map(({ path, hooks }) => (
-                <li key={path}>
-                  <code>{path}</code>
-                  {hooks.length > 0 && <span> · {hooks.join(", ")}</span>}
-                </li>
-              ))}
-            </ul>
-          )}
-          <p className="agent-hint">
-            {review.trusted
-              ? "Вы разрешили Claude применять настройки этой папки."
-              : review.links?.length
-                ? "Подтверждая доверие, вы разрешаете Miracle читать файлы по ссылкам даже за пределами проекта, а Claude — применять настройки этой папки. Хуки могут выполнять команды."
-                : "Подтверждая доверие, вы разрешаете Claude применять настройки этой папки."}{" "}
-            Если настройки или хуки изменятся, Miracle снова попросит
-            подтверждение.
+        changed &&
+        !review.trusted && (
+          <p className="agent-hint" role="alert">
+            Настройки проекта изменились. Проверьте их и подтвердите доверие ещё
+            раз.
           </p>
-        </>
+        )
+      )}
+      {review && (
+        <details open={needsReview}>
+          <summary>
+            <CaretRight size={14} aria-hidden="true" />
+            <strong>Настройки проекта Claude</strong>
+            <span className="agent-project-folder">
+              <FolderOpen size={15} aria-hidden="true" />
+              <bdi>{folder}</bdi>
+            </span>
+          </summary>
+          <div className="agent-project-info">
+            <code>{review.root}</code>
+            {!!review.links?.length && (
+              <ul
+                className="agent-project-links"
+                aria-label="Символические ссылки"
+              >
+                {review.links.map(({ path, target }) => (
+                  <li key={path}>
+                    <code>{path}</code> → <code>{target}</code>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {!error && review.files.length > 0 && (
+              <ul>
+                {review.files.map(({ path, hooks }) => (
+                  <li key={path}>
+                    <code>{path}</code>
+                    {hooks.length > 0 && <span> · {hooks.join(", ")}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {!error && (
+              <p className="agent-hint">
+                {review.trusted
+                  ? "Вы разрешили Claude применять настройки этой папки."
+                  : review.links?.length
+                    ? "Подтверждая доверие, вы разрешаете Miracle читать файлы по ссылкам даже за пределами проекта, а Claude — применять настройки этой папки. Хуки могут выполнять команды."
+                    : "Подтверждая доверие, вы разрешаете Claude применять настройки этой папки."}{" "}
+                Если настройки или хуки изменятся, Miracle снова попросит
+                подтверждение.
+              </p>
+            )}
+          </div>
+        </details>
       )}
     </section>
   );

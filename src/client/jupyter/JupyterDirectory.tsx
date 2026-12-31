@@ -31,6 +31,7 @@ import SearchHighlight from "../components/SearchHighlight";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { connectionPath, type NotebookWorkspace } from "./useJupyterNotebook";
 import { fileOpenEvents } from "../file-open-events";
+import { formatShortcut } from "../shortcuts";
 import { startCatalogDrag } from "../catalog-drag";
 import { jupyterFileUrl } from "./jupyter-files";
 import { AgentFileLock, workStyle, workTitle } from "../agents/AgentWorkIndicator";
@@ -859,6 +860,7 @@ function DirectoryBranch(
                         {!directory && (!notebook || onOpenNotebook) && (
                           <ContextMenu.Item onSelect={() => void openEntry(entry, true)}>
                             <PlusSquare size={16} /> Открыть в новой вкладке
+                            <span className="project-menu-shortcut">{formatShortcut("Alt+Enter")}</span>
                           </ContextMenu.Item>
                         )}
                         {openBeside && (
@@ -871,6 +873,7 @@ function DirectoryBranch(
                           void copyPath(entry.path);
                         }}>
                           <Copy size={16} /> Копировать путь
+                          <span className="project-menu-shortcut">{formatShortcut("Mod+Shift+C")}</span>
                         </ContextMenu.Item>
                         {(directory || (notebook && onRenameNotebook)) && (
                           <ContextMenu.Item

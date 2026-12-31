@@ -14,6 +14,7 @@ import {
 } from "../src/server/agents/manager";
 import { startAgentTurn } from "../src/server/agents/adapter";
 import { callMiracleTool } from "../src/server/agents/tools";
+import { miracleToolSummary } from "../src/server/agents/tool-activity";
 
 vi.mock("../src/server/agents/adapter", () => ({ startAgentTurn: vi.fn() }));
 let root: string,
@@ -23,6 +24,20 @@ let root: string,
   chatId: string;
 let finish: () => void;
 let services: AgentToolServices;
+
+it("keeps qualified table names and counts without exposing SQL, values or board content", () => {
+  expect(miracleToolSummary("read_schema", { items: [] }, {
+    catalog: "lake", schema: "sales", table: "orders",
+  })).toEqual({ schemaTable: "lake.sales.orders", summary: "Получено объектов: 0" });
+  expect(miracleToolSummary("run_query", {
+    rowCount: 0, status: "completed", preview: [["secret"]],
+  }, { sql: "private" })).toEqual({
+    summary: "Запрос выполнен", queryStatus: "completed", rowCount: 0,
+  });
+  expect(miracleToolSummary("board_patch", { revision: 3 }, { operations: [
+    { type: "add_node", content: "private" }, { type: "move_node" }, { type: "add_node" },
+  ] })).toEqual({ summary: "Версия 3", addedNodes: 2 });
+});
 beforeEach(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "miracle-tool-activity-")));
   vi.stubEnv("MIRACLE_INSTALL_ROOT", join(root, "install"));
@@ -90,6 +105,27 @@ const actions = () =>
     .messages.filter((message) => message.role === "action");
 const call = (name: string, args: unknown = {}) =>
   callMiracleTool(manager, manager.active!, name, args);
+
+it("keeps shell execution out of the parent and reader MCP catalogs", async () => {
+  const active = manager.active!;
+  for (const helper of [false, true])
+    expect(manager.availableTools(active, helper).some(t => t.name === "run_shell")).toBe(false);
+  await expect(call("run_shell", { command: "pwd" })).rejects.toThrow();
+  expect(() => manager.updateChat(chatId, { permissionMode: "full" })).toThrow(/завершения задачи/);
+});
+
+it("cancels a pending native command when the turn stops", async () => {
+  const active = manager.active!;
+  const permission = manager.requestPermission(active, {
+    tool_name: "Bash", input: { command: "pwd" },
+  });
+  const [id] = active.approvals.keys();
+  expect(store.conversation(chatId).messages.at(-1)?.details)
+    .toMatchObject({ tool: "Bash", input: { command: "pwd" } });
+  await manager.cancel(active.turn.id);
+  await expect(permission).resolves.toMatchObject({ behavior: "deny" });
+  expect(() => manager.respond(id, "allow")).toThrow(/не активен/);
+});
 
 it("persists a running step before asynchronous work and completes the same call identity", async () => {
   let resolve!: (value: unknown) => void;
@@ -271,6 +307,109 @@ it("reports run_query as launched rather than SQL execution completed", async ()
     summary: "Запрос запущен",
   });
   expect(JSON.stringify(actions())).not.toContain("SELECT private");
+  expect(services.status).not.toHaveBeenCalled();
+  expect(services.result).not.toHaveBeenCalled();
+});
+
+function previewRun() {
+  const source = { connectionId: randomUUID(), sql: "SELECT PRIVATE_SQL" };
+  const args = { ...source, mutationId: randomUUID(), previewRows: 1 };
+  const run = { id: randomUUID(), source, startedAt: new Date().toISOString(), status: "running" as const };
+  const done = { ...run, status: "completed" as const, resultSetId: randomUUID(), rowCount: 2 };
+  vi.mocked(services.run).mockResolvedValue(run);
+  vi.mocked(services.status).mockResolvedValue(done);
+  vi.mocked(services.result).mockResolvedValue({
+    id: done.resultSetId, source, rowCount: 2, byteCount: 500, createdAt: run.startedAt,
+    columns: [{ id: "c", name: "value", type: "VARCHAR" }], partial: true,
+  });
+  vi.mocked(services.rows).mockResolvedValue([["PRIVATE_ROW".repeat(40)]]);
+  return { source, args, run, done };
+}
+
+it("waits once, keeps preview limits and hides SQL and row contents from activity", async () => {
+  const { args, source, run, done } = previewRun();
+  const response = await call("run_query", args);
+  expect(services.run).toHaveBeenCalledWith(source, args.mutationId);
+  expect(services.status).toHaveBeenCalledExactlyOnceWith(run.id, 10000);
+  expect(services.rows).toHaveBeenCalledWith(done.resultSetId, 0, 1);
+  expect(response).toMatchObject({
+    id: run.id, status: "completed", resultSetId: done.resultSetId,
+    preview: { result: { partial: true }, nextOffset: 1, truncatedCells: [[0, 0]] },
+  });
+  expect(JSON.stringify(response)).not.toContain("PRIVATE_SQL");
+  expect(actions()[1].details).toMatchObject({ summary: "Запрос выполнен" });
+  expect(JSON.stringify(actions())).not.toMatch(/PRIVATE_ROW|PRIVATE_SQL/);
+});
+
+it("resumes a timed out preview with query_status and never reads an unfinished batch", async () => {
+  const { args, run, done } = previewRun();
+  vi.mocked(services.status).mockResolvedValueOnce({ ...run, resultSetId: done.resultSetId });
+  const pending = await call("run_query", { ...args, waitMs: 150 });
+  expect(pending).toMatchObject({ id: run.id, status: "running" });
+  expect(pending).not.toHaveProperty("preview");
+  expect(services.result).not.toHaveBeenCalled();
+  expect(await call("query_status", { id: run.id, previewRows: 1 })).toHaveProperty("preview");
+  expect(vi.mocked(services.status).mock.calls).toEqual([[run.id, 150], [run.id, 10000]]);
+  expect(services.run).toHaveBeenCalledOnce();
+});
+
+it("honors zero wait and does not take ownership of an existing run", async () => {
+  const { args, run } = previewRun();
+  vi.mocked(services.run).mockResolvedValue({ ...run, ownedByTurn: false });
+  await expect(call("run_query", { ...args, waitMs: 0 })).resolves.toMatchObject({ status: "running" });
+  expect(services.status).not.toHaveBeenCalled();
+  expect(services.rows).not.toHaveBeenCalled();
+  expect(manager.active!.runIds.has(run.id)).toBe(false);
+});
+
+it("registers the run before waiting and does not start a preview after cancellation", async () => {
+  const { args, run, done } = previewRun();
+  const active = manager.active!;
+  vi.mocked(services.status).mockImplementation(() => {
+    expect(active.runIds.has(run.id)).toBe(true);
+    active.cancelled = true;
+    return done;
+  });
+  await expect(call("run_query", args)).rejects.toThrow();
+  expect(services.result).not.toHaveBeenCalled();
+});
+
+it("validates preview and wait bounds before starting SQL or polling", async () => {
+  const { args, run } = previewRun();
+  for (const invalid of [{ previewRows: 0 }, { previewRows: 65 }, { previewRows: 1.5 },
+    { waitMs: -1 }, { waitMs: 10001 }, { waitMs: 0.1 }]) {
+    await expect(call("run_query", { ...args, ...invalid })).rejects.toThrow();
+    await expect(call("query_status", { id: run.id, ...invalid })).rejects.toThrow();
+  }
+  expect(services.run).not.toHaveBeenCalled();
+  expect(services.status).not.toHaveBeenCalled();
+});
+
+it("keeps receipts on wait or snapshot errors, without exposing service details", async () => {
+  const { args, run, done } = previewRun();
+  vi.mocked(services.status).mockRejectedValueOnce(new Error("PRIVATE_STATUS"));
+  const pending = await call("run_query", args);
+  expect(pending).toMatchObject({ id: run.id, waitError: expect.stringContaining("query_status") });
+  vi.mocked(services.result).mockRejectedValueOnce(new Error("PRIVATE_SNAPSHOT"));
+  const receipt = await call("query_status", { id: run.id, previewRows: 1 });
+  expect(receipt).toMatchObject({
+    status: "completed", resultSetId: done.resultSetId, previewError: expect.stringContaining("read_result"),
+  });
+  expect(JSON.stringify([pending, receipt, actions()])).not.toContain("PRIVATE_");
+  expect(services.run).toHaveBeenCalledOnce();
+});
+
+it("skips previews for failed, stopped and resultless runs, or when only waiting", async () => {
+  const { run, done, args } = previewRun();
+  await expect(call("run_query", { ...args, waitMs: 200, previewRows: undefined }))
+    .resolves.toMatchObject({ status: "completed", resultSetId: done.resultSetId });
+  for (const status of ["cancelling", "cancelled", "interrupted", "failed", "paused", "completed"] as const) {
+    vi.mocked(services.status).mockResolvedValueOnce({ ...(status === "completed" ? run : done), status });
+    const receipt = await call("query_status", { id: run.id, previewRows: 5, waitMs: 0 });
+    expect(receipt).toMatchObject({ status });
+    expect(receipt).not.toHaveProperty("preview");
+  }
+  expect(services.result).not.toHaveBeenCalled();
 });
 
 it("uses the saved editor name and revision without exposing its SQL", async () => {
@@ -327,9 +466,9 @@ it("does not append successful work after its original agent task has ended", as
 });
 
 it("keeps permission callbacks in their existing approval flow without tool steps", async () => {
-  manager.updateChat(chatId, { autoApprove: true });
-  await expect(
-    call("permission_prompt", { tool_name: "Read", input: { file_path: "report.md" } }),
-  ).resolves.toMatchObject({ behavior: "allow" });
+  const pending = call("permission_prompt", { tool_name: "Read", input: { file_path: "report.md" } });
+  await vi.waitFor(() => expect(manager.active!.approvals.size).toBe(1));
+  manager.respond([...manager.active!.approvals.keys()][0], "allow");
+  await expect(pending).resolves.toMatchObject({ behavior: "allow" });
   expect(actions()).toHaveLength(0);
 });

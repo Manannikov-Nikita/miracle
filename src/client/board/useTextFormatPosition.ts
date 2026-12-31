@@ -15,6 +15,7 @@ export function useTextFormatPosition(
     if (!editor || !bar || !layer || !view) return;
 
     const viewport = editor.closest(".react-flow__viewport");
+    const minimap = host.querySelector(".react-flow__minimap");
     const node = editor.closest(".react-flow__node");
     const card = editor.closest(".board-artifact") ?? editor;
     // The flow node tracks the painted bounds of a rotated shape.
@@ -26,9 +27,22 @@ export function useTextFormatPosition(
       const visible = box.right > bounds.left && box.left < bounds.right &&
         box.bottom > bounds.top && box.top < bounds.bottom;
       layer.style.visibility = visible ? "" : "hidden";
-      if (!visible) return;
-      const badge = card.querySelector(".shape-rotation-handle, .text-rotation-handle")?.getBoundingClientRect();
-      placeFormatBar(bar, bounds, box, { badge });
+      if (!visible) {
+        layer.removeAttribute("data-corner-over-minimap");
+        return;
+      }
+      const handles = Array.from(
+        card.querySelectorAll(".shape-rotation-handle, .text-rotation-handle"),
+        handle => handle.getBoundingClientRect(),
+      );
+      if (minimap) {
+        const map = minimap.getBoundingClientRect();
+        layer.toggleAttribute("data-corner-over-minimap", handles.some(rect =>
+          rect.left < map.right && rect.right > map.left &&
+          rect.top < map.bottom && rect.bottom > map.top,
+        ));
+      }
+      placeFormatBar(bar, bounds, box, { handles });
     };
 
     place();
@@ -44,7 +58,7 @@ export function useTextFormatPosition(
     const movement = new MutationObserver(schedule);
     if (viewport) movement.observe(viewport, { attributeFilter: ["style"] });
     if (node) movement.observe(node, { attributeFilter: ["style"] });
-    movement.observe(card, { attributeFilter: ["style"], childList: shape });
+    movement.observe(card, { attributeFilter: ["style"], childList: true });
     view.addEventListener("scroll", schedule, true);
     return () => {
       if (frame) view.cancelAnimationFrame(frame);

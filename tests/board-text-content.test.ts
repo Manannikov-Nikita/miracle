@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, createElement, useState } from "react";
+import { act, createElement, useContext, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { requestCanvasTextEdit } from "../src/client/board/canvas-text-edit";
-import TextBlockContent from "../src/client/board/TextBlockContent";
+import { restoreTextSelection } from "../src/client/board/text-editor-selection";
+import TextBlockContent, { type TextEdit } from "../src/client/board/TextBlockContent";
 import TextBlockSettings from "../src/client/board/TextBlockSettings";
+import TableFormatControls from "../src/client/board/TableFormatControls";
+import * as fontPreferences from "../src/client/font-preferences";
+import { defaultTextStyles } from "../src/shared/font-preferences";
+import { resolveColorRoles } from "../src/shared/color-roles";
 import type { TextStyleRun, TextStyleSpec } from "../src/shared/text-style";
 import BoardFlow from "../src/client/board/BoardFlow";
 import ArtifactNode, { BoardActions } from "../src/client/board/ArtifactNode";
@@ -246,6 +251,58 @@ describe("standalone text content", () => {
     expect(document.querySelector(".text-style-trigger")?.textContent).toContain("Extra large");
   });
 
+  it.each(["role:accent", "#aabbcc"])("applies %s to mixed selection colors at the same size and keeps it on Auto", async textColor => {
+    const preset = { name: "Акцент", fontFamily: "serif" as const, fontSize: 42, textColor };
+    vi.spyOn(fontPreferences, "useFonts").mockReturnValue({
+      ...fontPreferences.defaultFonts,
+      textStyles: { board: defaultTextStyles.map(item => item.name === "Large" ? preset : item) },
+    });
+    await render(false, true, [{ start: 3, end: 6, textColor }]);
+    await edit();
+    const editor = host.querySelector<HTMLElement>(textEditor)!;
+    await act(async () => {
+      restoreTextSelection(editor, { start: 3, end: 12 });
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await openSelectionStyles();
+    const choice = document.querySelector<HTMLElement>('[aria-label="Акцент 42"]')!;
+    expect(choice.getAttribute("aria-checked")).toBe("false");
+    await act(async () => choice.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor));
+    expect(document.getSelection()!.toString()).toBe("Заголовок");
+    const run = { start: 3, end: 12, fontFamily: "serif", textColor };
+    expect(current.textRuns).toEqual([{ ...run, fontSize: 42 }]);
+    expect(document.querySelector(".text-style-trigger")?.textContent).toContain("Акцент");
+    await openSelectionStyles();
+    await act(async () => document.querySelector<HTMLElement>('[aria-label="Body 16"]')!.click());
+    expect(current.textRuns).toEqual([{ ...run, fontSize: 16 }]);
+    expect(current.textStyle).toEqual(style);
+  });
+
+  it("projects a slide preset's color role to a literal hex for table cells", async () => {
+    vi.spyOn(fontPreferences, "useFonts").mockReturnValue({
+      ...fontPreferences.defaultFonts,
+      textStyles: { presentation: defaultTextStyles.map(item =>
+        item.name === "Body" ? { ...item, textColor: "role:accent" } : item) },
+    });
+    const change = vi.fn();
+    function SlideTable() {
+      const actions = useContext(BoardActions);
+      return createElement(BoardActions.Provider, { value: { ...actions, presentation: true } },
+        createElement(TableFormatControls, {
+          style: { fontSize: 16, textColor: "#123456" }, resolvedAlign: "left", canReset: true, onChange: change,
+        }));
+    }
+    await act(async () => root.render(createElement(SlideTable)));
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Стиль текста"]')!;
+    expect(trigger.textContent).not.toContain("Body");
+    await act(async () => {
+      trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    });
+    await act(async () => document.querySelector<HTMLElement>('[aria-label="Body 16"]')!.click());
+    expect(change).toHaveBeenCalledExactlyOnceWith({ fontSize: 16, textColor: resolveColorRoles("miracle").accent });
+  });
+
   it("keeps a backward selection across the font popup, toggles inherited marks and resets only that selection", async () => {
     await render();
     await edit();
@@ -308,6 +365,12 @@ describe("standalone text content", () => {
       expect(event.defaultPrevented).toBe(true);
     };
     await select();
+    const shortcut = (label: string) =>
+      document.querySelector<HTMLElement>(`[role="toolbar"] button[aria-label="${label}"]`)?.dataset.shortcut;
+    expect(shortcut("Курсив")).toBe("Mod+I");
+    expect(shortcut("Подчёркнутый")).toBe("Mod+U");
+    expect(shortcut("Зачёркнутый")).toBe("Mod+Shift+X");
+    expect(shortcut("Сбросить форматирование")).toBe("Mod+Backslash");
     await key("KeyI");
     await key("KeyU");
     await key("KeyX", true);
@@ -510,10 +573,11 @@ describe("standalone text content", () => {
   });
 
   it.each([false, true])(
-    "renders text artifacts without a card header on presentation=%s",
+    "fits old overflowing text only on edit, without a card header or warning on presentation=%s",
     async (presentation) => {
+      const update = vi.fn();
       vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
-        return this.matches(".board-text-value") ? 100 : 0;
+        return this.matches(".board-text-value, .board-text-editor") ? 100 : 0;
       });
       vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
         return this.matches(".board-text-content") ? 35 : 0;
@@ -528,7 +592,7 @@ describe("standalone text content", () => {
                 editable: true,
                 presentation,
                 slideBackground: "#ffffff",
-                update() {},
+                update,
                 remove() {},
                 refresh() {},
                 openSource() {},
@@ -568,8 +632,11 @@ describe("standalone text content", () => {
       expect(content.textContent).toBe("Надпись");
       expect(content.style.color).toBe("var(--board-text)");
       expect(content.style.fontSize).toBe("32px");
-      expect(!!host.querySelector('[aria-label^="Текст не помещается"]')).toBe(presentation);
+      expect(host.querySelector('[aria-label^="Текст не помещается"]')).toBeNull();
+      expect(update).not.toHaveBeenCalled();
       await edit();
+      expect(update).toHaveBeenCalledWith("text", {});
+      expect(update).toHaveBeenCalledTimes(1);
       expect(document.activeElement).toBe(host.querySelector(textEditor));
       await act(async () => host.querySelector<HTMLElement>(textEditor)!.blur());
       if (presentation) {
@@ -598,6 +665,141 @@ describe("standalone text content", () => {
       expect(document.querySelector('[role="menu"]')).toBeNull();
     },
   );
+
+  async function renderToolbar(kind: "text" | "shape" | "note", text = "План") {
+    let data: TextEdit;
+    function Canvas() {
+      const [value, setValue] = useState<TextEdit>({
+        text,
+        ...(kind === "shape"
+          ? { shape: { type: "rectangle", textAlign: "right", verticalAlign: "bottom" } }
+          : { textStyle: style }),
+      });
+      data = value;
+      return createElement(BoardActions.Provider, {
+        value: {
+          boardId: "deck", presentation: true, editable: true,
+          update: (_id, patch) => setValue(prev => ({ ...prev, ...patch })),
+          remove() {}, openSource() {}, inspect() {}, metadata() {}, resizeStart() {}, resize() {},
+        },
+      }, createElement(BoardFlow, {
+        width: 800, height: 600, nodeTypes,
+        nodes: [{ id: "block", type: "artifact", position: { x: 0, y: 0 }, width: 320, height: 160,
+          data: { kind, title: "", ...value },
+        }],
+      }));
+    }
+    await act(async () => root.render(createElement(Canvas)));
+    await act(async () => { requestCanvasTextEdit(host); });
+    return () => data;
+  }
+
+  it.each(["text", "shape", "note"] as const)("changes spacing only on the selected paragraphs in a %s", async kind => {
+    const text = "1. Первый\n2. Второй\n3. Третий";
+    const data = await renderToolbar(kind, text);
+    const editor = host.querySelector<HTMLElement>(textEditor)!;
+    const control = document.querySelector<HTMLButtonElement>('[role="toolbar"] button[aria-label="Межстрочный интервал"]')!;
+    const select = (start: number, end: number) => act(async () => {
+      restoreTextSelection(editor, { start, end, backwards: true });
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const choose = async (label: string) => {
+      await act(async () => {
+        control.focus();
+        control.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+      await act(async () => document.querySelector<HTMLElement>(`[role="menuitemradio"][aria-label="${label}"]`)!.click());
+      await vi.waitFor(() => expect(document.activeElement).toBe(editor));
+    };
+    await choose("2.0");
+    const start = text.indexOf("Второй"), end = text.indexOf("3.");
+    await select(start, end);
+    await choose("1.0");
+    expect((data().shape ?? data().textStyle)?.lineHeight).toBe(2);
+    expect(data().textRuns).toEqual([{ start: text.indexOf("2."), end, lineHeight: 1 }]);
+    expect(document.getSelection()?.toString()).toBe(text.slice(start, end));
+    expect(control.getAttribute("aria-description")).toBe("1.0");
+    expect(editor.textContent).toBe(text);
+    const check = (el: Element) => {
+      const spans = [...el.querySelectorAll<HTMLElement>("span[style*='line-height']")];
+      expect(spans.find(s => s.textContent?.includes("Второй"))?.style.lineHeight).toBe("1");
+      expect(spans.find(s => s.textContent?.includes("Третий"))?.style.lineHeight).toBe("2");
+    };
+    check(editor);
+    if (kind === "note") check(host.querySelector(".board-note-measure")!);
+    await choose("Авто");
+    expect(data().textRuns?.[0].lineHeight).toBe("auto");
+    await select(0, end);
+    expect(control.getAttribute("aria-description")).toBe("Разные");
+    await choose("1.5");
+    expect(data().textRuns).toEqual([{ start: 0, end, lineHeight: 1.5 }]);
+    await select(end, end);
+    await choose("Авто");
+    expect(data().textRuns).toBeUndefined();
+    expect((data().shape ?? data().textStyle)?.lineHeight).toBeUndefined();
+  });
+
+  it.each(["text", "shape", "note"] as const)("sets and clears whole-block line spacing in the %s toolbar", async kind => {
+    const text = "Первый\nВторой";
+    const data = await renderToolbar(kind, text);
+    const control = document.querySelector<HTMLButtonElement>('[role="toolbar"] button[aria-label="Межстрочный интервал"]')!;
+    expect(control.previousElementSibling?.getAttribute("aria-label")).toBe("Список");
+    const editor = host.querySelector<HTMLElement>(textEditor)!;
+    const area = editor.parentElement!;
+    async function choose(label: string, previous: string) {
+      await act(async () => {
+        control.focus();
+        control.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      });
+      const options = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+      expect(options.map(item => item.textContent)).toEqual(["Авто", "1.0", "1.15", "1.5", "2.0"]);
+      expect(options.find(item => item.getAttribute("aria-checked") === "true")?.textContent).toBe(previous);
+      await act(async () => options.find(item => item.textContent === label)!.click());
+      await vi.waitFor(() => expect(document.activeElement).toBe(editor));
+    }
+    await choose("1.15", "Авто");
+    expect(data().shape ?? data().textStyle).toMatchObject({
+      textAlign: "right", verticalAlign: "bottom", lineHeight: 1.15,
+    });
+    expect(area.style.lineHeight).toBe("1.15");
+    expect(editor.style.minHeight).toContain("1.15em");
+    if (kind === "note") expect(host.querySelector<HTMLElement>(".board-note-measure")!.style.lineHeight).toBe("1.15");
+    await choose("Авто", "1.15");
+    expect(area.style.lineHeight).toBe("");
+    expect(data().shape ?? data().textStyle).not.toHaveProperty("lineHeight");
+    expect(data().text).toBe(text);
+  });
+
+  it.each(["text", "shape", "note"] as const)("aligns %s on both axes from a single menu and returns to the editor", async kind => {
+    const data = await renderToolbar(kind);
+    const editor = host.querySelector<HTMLElement>(textEditor)!;
+    const buttons = document.querySelectorAll<HTMLButtonElement>('[role="toolbar"] button[aria-label^="Выравнивание текста"]');
+    expect(buttons).toHaveLength(1);
+    const key = (key: string) => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    });
+    await act(async () => buttons[0].focus());
+    await key("ArrowDown");
+    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Выравнивание текста"]')!;
+    const choices = menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]');
+    expect(choices).toHaveLength(6);
+    const selected = () => [...menu.querySelectorAll('[aria-checked="true"]')].map(el => el.getAttribute("aria-label"));
+    expect(selected()).toEqual(["Текст по правому краю", "Текст снизу"]);
+    await act(async () => choices[0].focus());
+    await key("ArrowRight");
+    expect(document.activeElement).toBe(choices[1]);
+    await key("Enter");
+    expect(selected()).toEqual(["Текст по центру", "Текст снизу"]);
+    await key("ArrowDown");
+    expect(document.activeElement).toBe(choices[4]);
+    await act(async () => choices[4].click());
+    expect(selected()).toEqual(["Текст по центру", "Текст посередине"]);
+    expect(data().shape ?? data().textStyle).toMatchObject({ textAlign: "center", verticalAlign: "middle" });
+    expect(data().text).toBe("План");
+    await key("Escape");
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor));
+    expect(menu.isConnected).toBe(false);
+  });
 
   it.each(["shape", "note", "markdown"] as const)("edits slide %s content and closes on Escape or a claim", async (kind) => {
     const update = vi.fn();

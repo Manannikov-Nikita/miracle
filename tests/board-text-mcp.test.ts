@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Ajv2020 from "ajv/dist/2020";
@@ -27,8 +27,9 @@ vi.mock("../src/server/agents/adapter", () => ({
 }));
 
 let root: string, db: Database, store: ProjectStore, manager: AgentManager;
-const presets = (fontSize: number) => defaultTextStyles.map((style, index) =>
-  index === 1 ? { name: "Подпись", fontSize, fontFamily: "humanist" } : style);
+const presets = (fontSize: number, textColor: string): TextStylePreset[] =>
+  defaultTextStyles.map((style, index) =>
+    index === 1 ? { name: "Подпись", fontSize, fontFamily: "humanist", textColor } : style);
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "miracle-text-mcp-")));
   vi.stubEnv("MIRACLE_INSTALL_ROOT", join(root, "install"));
@@ -48,7 +49,7 @@ beforeEach(() => {
     content: "Format labels", clientRequestId: randomUUID(),
     colorContext: {
       theme: "material-dark",
-      fonts: { textStyles: { board: presets(18), presentation: presets(26) } },
+      fonts: { textStyles: { board: presets(18, "role:accent"), presentation: presets(26, "#123aBc") } },
     },
   });
 });
@@ -90,6 +91,16 @@ it("keeps every presentation_guide section discoverable and readable in one resp
   expect(accepts({ start: 0, end: 1, bold: false })).toBe(true);
 });
 
+it("reads project preset colors ahead of personal settings and leaves automatic colors unset", async () => {
+  const styles = presets(20, "#627a91");
+  writeFileSync(join(root, ".mir"), JSON.stringify({
+    version: 1, fonts: { textStyles: { board: styles } },
+  }));
+  const result = await call("read_tool", "get_text_styles", { kind: "board" });
+  expect(result).toMatchObject({ source: ".mir", styles, usage: expect.stringContaining("textColor") });
+  expect(result).not.toHaveProperty("styles.0.textColor");
+});
+
 it.each(["board", "presentation"])("applies the published text recipes through MCP on a %s", async kind => {
   const text = await guide("text");
   const sticky = await guide("sticky");
@@ -128,22 +139,25 @@ it.each(["board", "presentation"])("applies the published text recipes through M
   expect(data[2].shape).toEqual(shapes.operation.node.data.shape);
 
   const { styles } = await call("read_tool", "get_text_styles", { kind }) as { styles: TextStylePreset[] };
-  const { fontSize, fontFamily } = styles.find(style => style.name === "Подпись")!;
+  const { fontSize, fontFamily, textColor } = styles.find(style => style.name === "Подпись")!;
   expect(fontSize).toBe(kind === "board" ? 18 : 26);
   expect(fontFamily).toBe("humanist");
+  expect(textColor).toBe(kind === "board" ? "role:accent" : "#123aBc");
+  const textStyle = { ...data[0].textStyle, fontFamily, fontSize, textColor };
   const edited = await patch(created.revision, [
     sticky.reset,
-    { type: "update_node", id: nodeIds[0], patch: { data: { text: "Итог " + data[0].text } } },
+    { type: "update_node", id: nodeIds[0], patch: { data: { text: "Итог " + data[0].text, textStyle } } },
     { type: "update_node", id: nodeIds[2], patch: {
-      data: { shape: { ...data[2].shape, fontFamily, fontSize } },
+      data: { shape: { ...data[2].shape, fontFamily, fontSize, textColor } },
     } },
   ]);
   const [heading, note, shape] = await read(edited.revision);
+  expect(heading.textStyle).toEqual(textStyle);
   expect(heading.textRuns).toEqual([{ start: 13, end: 16, bold: true, fontSize: 48 }]);
   expect(note).not.toHaveProperty("color");
   expect(note.textStyle).toEqual({ italic: true });
   expect(note.textRuns).toEqual(data[1].textRuns);
-  expect(shape.shape).toEqual({ ...data[2].shape, fontFamily, fontSize });
+  expect(shape.shape).toEqual({ ...data[2].shape, fontFamily, fontSize, textColor });
   expect(shape.textRuns).toEqual(data[2].textRuns);
   // The emoji starts at UTF-16 offset 5. Splitting it must reject the entire batch.
   await expect(patch(edited.revision, [

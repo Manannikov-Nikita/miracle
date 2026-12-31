@@ -7,8 +7,9 @@ import {
   searchTools,
 } from "../src/server/agents/tool-search";
 import { estimateContextText } from "../src/server/agents/context-tokenizer";
-import { sessionInstructions } from "../src/server/agents/prompt";
-import { boardAgentInstructions } from "../src/server/agents/board-context";
+import { sessionInstructions, sqlAnalysisInstructions, sqlInstructions } from "../src/server/agents/prompt";
+import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb";
+import { boardAgentInstructions, linkedChartInstructions, mentionsChart } from "../src/server/agents/board-context";
 import Ajv2020 from "ajv/dist/2020";
 
 const serialized = (data: unknown) => JSON.stringify(data);
@@ -41,7 +42,7 @@ it("keeps the bootstrap independent of the catalog, with bounded topical reads",
     expect(
       [
         serialized(exposed),
-        sessionInstructions,
+        sessionInstructions(),
         boardAgentInstructions,
         serialized(board),
       ].join(" "),
@@ -57,6 +58,185 @@ it("keeps the bootstrap independent of the catalog, with bounded topical reads",
   );
   expect(serialized(search("research"))).toContain("delegate_review");
   expect(exposedTools(miracleTools, false)).toEqual(exposed);
+});
+
+it("explains gateway calls without listing gateways as actions or dropping requested schemas", () => {
+  for (const query of [
+    "read_tool,call_tool", "search_tools", "как вызвать инструмент?", "How do I use read_tool?",
+  ]) {
+    const result = search(query, true);
+    expect(result, query).toMatchObject({
+      items: [],
+      hint: expect.stringMatching(/search_tools.*read_tool\(\{name, arguments\}\).*call_tool\(\{name, arguments\}\)/),
+    });
+    expect(tokens(result)).toBeLessThan(80);
+  }
+  const names = ["list_connections", "read_schema", "run_query", "query_status", "read_result"];
+  for (const query of [
+    `read_tool,call_tool,${names.join(",")}`,
+    `Схемы для read_tool и call_tool: ${names.join(", ")}`,
+    `Search_tools, permission_prompt, unknown_tool, ${names.join(" ")}`,
+  ]) {
+    expect(search(query, true), query).toEqual({
+      hint: expect.stringContaining("read_tool"),
+      items: names.map(name => search(name, true)),
+    });
+  }
+  expect(search("как использовать инструмент для текста")).toEqual(search("текст"));
+  expect(search("how to use a tool for charts")).toEqual(search("chart"));
+});
+
+it("returns exact schemas together, preserving order and paging by count and size", () => {
+  for (const names of [
+    ["run_query", "query_status", "read_result", "list_connections", "read_schema",
+      "list_queries", "read_query", "list_editors", "read_editor"],
+    ["board_patch", "board_table_patch", "read_board_scene"],
+  ]) {
+    const query = ["read_tool", names[0], "missing_tool", "call_tool", ...names.slice(1)].join(", ");
+    const first = search(query, true);
+    if (!("items" in first)) throw Error(query);
+    const count = names[0] === "run_query" ? 8 : 1;
+    expect(first.nextOffset).toBe(count);
+    expect(first).toHaveProperty("hint");
+    expect(Buffer.byteLength(serialized(first))).toBeLessThanOrEqual(12 * 1024);
+    const last = searchTools(miracleTools, { query, schema: true, offset: first.nextOffset });
+    if (!("items" in last)) throw Error(query);
+    expect(last.nextOffset).toBeUndefined();
+    expect(last).not.toHaveProperty("hint");
+    expect([...first.items, ...last.items]).toEqual(names.map(name => search(name, true)));
+  }
+});
+
+it("respects scope and schema projections for every action in a batch", () => {
+  const scoped = AgentManager.prototype.availableTools({ worker: { proposalOnly: true } } as ActiveAgent);
+  const names = ["read_board_scene", "read_board_items"];
+  expect(searchTools(scoped, { query: names.join(","), schema: true }, true)).toEqual({
+    items: names.map(query => searchTools(scoped, { query, schema: true }, true)),
+  });
+  for (const name of ["board_patch", "run_query", "permission_prompt", "missing_tool"])
+    expect(() => searchTools(scoped, { query: `read_board_items,${name}`, schema: true }, true)).toThrow();
+  const board = boardToolDetails(miracleTools);
+  const schemas = searchTools(board, { query: "begin_entity_work,get_object_link", schema: true });
+  expect(serialized(schemas)).not.toMatch(/notebook|jupyter|editor|connectionId/i);
+  for (const available of [miracleTools, board]) {
+    for (const [query, modes] of [
+      ["begin_entity_work", ["compact", "locks", "items"]],
+      ["end_entity_work", ["compact", "locks"]],
+      ["board_patch", ["compact", "document", "items"]],
+    ] as const) {
+      expect(searchTools(available, { query, schema: true })).toMatchObject({
+        via: "call_tool",
+        inputSchema: { properties: { response: { enum: modes } } },
+      });
+    }
+  }
+  const economical = AgentManager.prototype.availableTools({ economical: true } as ActiveAgent);
+  expect(() => searchTools(economical, {
+    query: "read_board_items,delegate_review", schema: true,
+  })).toThrow();
+});
+
+it("avoids repeating an attached document's instructions and keeps unrelated guidance", () => {
+  const targets = {
+    boardId: "board", editorDocumentId: "editor",
+    jupyterNotebook: { connectionId: "connection", path: "analysis.ipynb" },
+  };
+  for (const query of ["sql", "board", "jupyter"]) {
+    const original = search(query);
+    const focused = searchTools(miracleTools, { query }, false, targets);
+    if (!("items" in original) || !("items" in focused)) throw Error(query);
+    expect(focused.items).toEqual(original.items);
+    expect(tokens(focused)).toBeLessThan(tokens(original) - 80);
+  }
+  expect(searchTools(miracleTools, { query: "sql" }, false, { boardId: "board" }))
+    .toMatchObject({ guidance: sqlInstructions });
+  expect(sqlInstructions).toContain("previewRows:5");
+  expect(serialized(searchTools(miracleTools, { query: "jupyter" }, false, targets)))
+    .toContain("advance offset");
+});
+
+it("routes engine metadata searches to SQL and keeps the project ID specific to DuckDB", () => {
+  for (const query of ["DuckDB", "research DuckDB SQL table schema", "исследуй колонки ClickHouse", "Trino", "JDBC", "PostgreSQL"]) {
+    const result = search(query);
+    if (!("items" in result)) throw Error(query);
+    expect(result.items.map(item => item.name)).toEqual(expect.arrayContaining(["read_schema", "run_query"]));
+    const hint = sqlAnalysisInstructions(query)!;
+    expect(result).toHaveProperty("guidance", hint);
+    expect(hint).toContain('kind:"columns"');
+    expect(hint.includes(LOCAL_DUCKDB_ID)).toBe(query.includes("DuckDB"));
+    expect(tokens(hint)).toBeLessThan(320);
+    expect(searchTools(miracleTools, { query }, false, { editorDocumentId: "editor" }))
+      .not.toHaveProperty("guidance");
+  }
+  expect(search("research DuckDB")).toHaveProperty("workflow");
+  expect(searchTools(miracleTools, { query: "duckdb" }, true)).not.toHaveProperty("guidance");
+});
+
+it("only adds the standalone hint for SQL markers or a qualified table", () => {
+  for (const message of ["SELECT region FROM sales", "В таблице mart.orders", "Use table retail.sales", "Составь SQL"])
+    expect(sqlAnalysisInstructions(message)).toContain("list_connections");
+  for (const message of ["Отформатируй таблицу", "Заголовок на доске", "myduckdb2", "sqlalchemy", "Запрос от клиента"])
+    expect(sqlAnalysisInstructions(message)).toBeUndefined();
+});
+
+it("keeps the chart workflow and ready-made links specific to chart requests", () => {
+  for (const text of ["Построй графики", "Проверь диаграмму", "Plot sales", "linked charts"])
+    expect(mentionsChart.test(text)).toBe(true);
+  for (const text of ["Измени цвет статуса", "Поправь таблицу", "Update the labels"])
+    expect(mentionsChart.test(text)).toBe(false);
+  expect(sessionInstructions()).not.toContain("Reuse returned markdown");
+  expect(sessionInstructions(true, true)).toContain("Reuse returned markdown");
+  expect(linkedChartInstructions).toContain("inspect_board_charts");
+  expect(linkedChartInstructions).toContain("create_linked_charts");
+  expect(tokens(linkedChartInstructions)).toBeLessThan(400);
+});
+
+it("discovers bounded linked chart schemas and restricts board reviewers to inspection", () => {
+  const inspect = "inspect_board_charts", create = "create_linked_charts";
+  const ajv = new Ajv2020({ strict: false, validateFormats: false });
+  const tools = search("проверить графики");
+  expect(tools).toMatchObject({
+    items: expect.arrayContaining([expect.objectContaining({ name: inspect }), expect.objectContaining({ name: create })]),
+  });
+  for (const action of [inspect, create]) {
+    const result = search(action, true);
+    if (!("inputSchema" in result) || !result.inputSchema) throw Error(action);
+    expect(result.via).toBe(action === inspect ? "read_tool" : "call_tool");
+    const validate = ajv.compile(result.inputSchema);
+    const batch = (n: number) => action === inspect
+      ? { id: "board", chartIds: Array.from({ length: n }, (_, i) => "chart" + i) }
+      : { id: "board", baseRevision: 1, mutationId: "uuid", sourceId: "table",
+          charts: Array.from({ length: n }, (_, i) => ({
+            id: "chart" + i, title: "Sales", x: 640 * i, y: 0, width: 640, height: 360,
+            chart: { kind: "bar", x: "month", y: ["sales"], legend: true, stacked: true },
+          })) };
+    expect(validate(batch(8))).toBe(true);
+    expect(validate(batch(9))).toBe(false);
+    expect(validate(batch(0))).toBe(false);
+  }
+  const assigned = (worker: Partial<NonNullable<ActiveAgent["worker"]>>) =>
+    AgentManager.prototype.availableTools({ worker } as ActiveAgent).map(t => t.name);
+  const review = assigned({ review: { kind: "board", id: "board" } });
+  expect(review).toContain(inspect);
+  expect(review).not.toContain(create);
+  expect(assigned({ proposalOnly: true })).not.toContain(create);
+});
+
+it("exposes bounded optional SQL waits and previews through the correct gateways", () => {
+  const ajv = new Ajv2020({ strict: false, validateFormats: false });
+  for (const name of ["run_query", "query_status"]) {
+    const result = search(name, true);
+    if (!("inputSchema" in result) || !result.inputSchema) throw Error(name);
+    expect(result.via).toBe(name === "run_query" ? "call_tool" : "read_tool");
+    const validate = ajv.compile(result.inputSchema);
+    const required = name === "run_query"
+      ? { connectionId: "a", mutationId: "b", sql: "SELECT 1" } : { id: "c" };
+    expect(validate(required)).toBe(true);
+    expect(validate({ ...required, waitMs: 10000, previewRows: 64 })).toBe(true);
+    expect(validate({ ...required, waitMs: 0, previewRows: 1 })).toBe(true);
+    expect(validate({ ...required, waitMs: 10001 })).toBe(false);
+    expect(validate({ ...required, previewRows: 65 })).toBe(false);
+  }
 });
 
 it("routes canvas vocabulary to compact guides, typed actions and the right gateway", () => {
@@ -347,6 +527,47 @@ it("finds guides, folders, window actions and helpers by user-facing terms", () 
   }
 });
 
+it("routes navigation and pane requests to the first UI page in English and Russian", () => {
+  for (const [name, terms] of [
+    ["list_open_windows", ["Список окон?", "Что сейчас открыто?", "активный документ", "what's on screen?", "active document"]],
+    ["focus_window", ["Переключись на доску", "фокус", "перейди в редактор", "switch to the board", "go to editor"]],
+    ["open_object", ["Открой SQL-файл", "покажи слайд 3", "open a notebook", "open presentation", "show slide"]],
+    ["show_panel", ["история запросов", "настройки", "покажи источники", "справка", "query history", "help", "settings", "open search", "show connections"]],
+    ["start_walkthrough", ["Покажи по шагам", "пошаговый показ", "guided tour", "walk me through"]],
+    ["arrange_windows", ["разделить экран", "поменять раскладку", "Закрой вкладку", "доска и SQL рядом", "две доски рядом", "split", "resize panes", "restore layout", "board and editor side by side"]],
+  ] as const) {
+    for (const query of terms) {
+      expect(search(query), query).toMatchObject({
+        items: expect.arrayContaining([expect.objectContaining({ name })]),
+      });
+    }
+  }
+  const ui = search("окна");
+  expect(ui).toMatchObject({ guidance: expect.stringMatching(/arrange_windows.*gridColumn/) });
+  expect(tokens(ui)).toBeLessThan(450);
+  expect(exposedTools(miracleTools, false).find(t => t.name === "call_tool")?.description)
+    .toMatch(/only if .*mutationId/i);
+});
+
+it("keeps analysis and document editing distinct from window management", () => {
+  for (const [query, name] of [
+    ["покажи схему источника", "read_schema"],
+    ["SQL window functions", "run_query"],
+    ["show tables", "board_table_patch"],
+    ["place two charts side by side on a board", "chart_guide"],
+    ["настройки графика", "chart_guide"],
+    ["разместить стикер рядом с графиком на доске", "chart_guide"],
+    ["изменить размер фигуры", "board_spatial"],
+    ["отредактировать ноутбук", "jupyter_read_notebook"],
+    ["показатели графика", "chart_guide"],
+    ["поместить фигуры рядом на доске", "board_patch"],
+  ]) {
+    const names = catalog(miracleTools, query).map(item => item.name);
+    expect(names, query).toContain(name);
+    expect(names, query).not.toContain("arrange_windows");
+  }
+});
+
 it("isolates reviews and prevents recursion or permission callbacks via a gateway", () => {
   const subset = miracleTools.filter((t) =>
     ["read_result", "permission_prompt"].includes(t.name),
@@ -356,9 +577,7 @@ it("isolates reviews and prevents recursion or permission callbacks via a gatewa
     "read_tool",
   ]);
   for (const name of [
-    "read_tool",
     "call_tool",
-    "search_tools",
     "permission_prompt",
     "run_query",
     "__proto__",
@@ -370,6 +589,19 @@ it("isolates reviews and prevents recursion or permission callbacks via a gatewa
       searchTools(subset, { query: name, schema: true }, true),
     ).toThrow();
   }
+  for (const name of ["read_tool", "call_tool", "search_tools"]) {
+    const catalogWithGateway = [...miracleTools, { ...subset[0], name }];
+    for (const via of ["read_tool", "call_tool"])
+      expect(() => resolveMcpCall(catalogWithGateway, via, { name })).toThrow();
+  }
+  const scoped = searchTools(subset, {
+    query: "search_tools,read_tool,call_tool,permission_prompt,run_query,read_result", schema: true,
+  }, true);
+  expect(scoped).toEqual({
+    hint: expect.stringContaining("read_tool"),
+    items: [searchTools(subset, { query: "read_result", schema: true }, true)],
+  });
+  expect(serialized(scoped)).not.toMatch(/call_tool|permission_prompt|run_query/);
   expect(searchTools(subset, { query: "board" }, true)).toMatchObject({
     items: [],
   });
@@ -379,4 +611,15 @@ it("isolates reviews and prevents recursion or permission callbacks via a gatewa
   expect(searchTools(subset, { query: "sql" }, true)).not.toHaveProperty(
     "guidance",
   );
+});
+
+it("leaves delegation optional and describes automatic result delivery", () => {
+  const instructions = [sessionInstructions(), boardAgentInstructions, serialized(search("research")), serialized(search("parallel"))].join(" ");
+  expect(instructions).not.toMatch(/start two|start scoped helpers early|as soon as evidence exists|board_task_status with waitMs/i);
+  expect(instructions).toContain("Delegation is optional");
+  expect(instructions).toContain("native read-only helpers");
+  expect(instructions).toContain('fork_turns:"none"');
+  expect(sessionInstructions(true)).not.toContain("fork_turns");
+  expect(instructions).toContain("Miracle resumes you");
+  expect(instructions).toContain("disjoint");
 });

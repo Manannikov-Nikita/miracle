@@ -2,6 +2,11 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { AdapterEvent } from "./adapter.js";
 import { AgentLaunchError } from "./executable.js";
 import {
+  cachedVersion,
+  compatibilityKey,
+  rememberVersion,
+} from "./compatibility-cache.js";
+import {
   buildAgentCommand,
   childAgentEnvironment,
   type AgentProvider,
@@ -55,6 +60,7 @@ export function sanitizeAgentEvent(event: AdapterEvent, secrets: string[]): Adap
   if (event.type === "subagent" && result.type === "subagent") {
     result.subagent.id = event.subagent.id;
     result.subagent.status = event.subagent.status;
+    if (event.subagent.stopId) result.subagent.stopId = event.subagent.stopId;
     if (event.subagent.parentId) result.subagent.parentId = event.subagent.parentId;
   }
   return result;
@@ -214,6 +220,10 @@ export class AgentTransport {
   }
 }
 
+function compatibilityError(message: string) {
+  return agentError(message, "AGENT_CLI_INCOMPATIBLE");
+}
+
 async function probe(
   executable: string,
   args: string[],
@@ -250,7 +260,7 @@ async function probe(
   const timeout = setTimeout(() => {
     timedOut = true;
     interrupt(
-      agentError(
+      compatibilityError(
         "Agent capability check timed out; verify the CLI command in a terminal",
       ),
     );
@@ -262,11 +272,11 @@ async function probe(
       throw agentError("Agent turn stopped", "AGENT_CANCELLED");
     if (result.error instanceof AgentLaunchError) throw result.error;
     if (result.error)
-      throw agentError(
+      throw compatibilityError(
         `Unable to launch the agent executable: ${(result.error as NodeJS.ErrnoException).code || result.error.message}`,
       );
     if (timedOut)
-      throw agentError(
+      throw compatibilityError(
         "Agent capability check timed out; verify the CLI command in a terminal",
       );
     // env and other wrappers may have started, but failed to find a nested command.
@@ -280,7 +290,7 @@ async function probe(
         { statusCode: 400 },
       );
     if (result.code !== 0)
-      throw agentError(
+      throw compatibilityError(
         `Agent capability check failed (${result.code}): ${sanitizeAgentText(
           stderr,
           Object.values(env).filter((v): v is string => !!v && v.length > 12),
@@ -294,17 +304,7 @@ async function probe(
   }
 }
 
-/** Load settings without creating a thread, invoking a model, or running tools. */
-async function checkCodexConfiguration(
-  executable: string,
-  args: string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  signal?: AbortSignal,
-) {
-  if (signal?.aborted)
-    throw agentError("Agent turn stopped", "AGENT_CANCELLED");
-  const transport = new AgentTransport(executable, args, cwd, env);
+export function codexConfigurationError(args: string[], env: NodeJS.ProcessEnv) {
   const secrets = Object.entries(env)
     .filter(
       ([key, value]) =>
@@ -326,7 +326,7 @@ async function checkCodexConfiguration(
         secrets.push(value.slice(1, -1));
     }
   }
-  const configurationError = (detail: string) =>
+  return (detail: string) =>
     Object.assign(
       agentError(
         "Не удалось проверить конфигурацию Codex. Проверьте совместимость версии CLI с настройками config.toml и командой профиля Miracle. " +
@@ -336,6 +336,20 @@ async function checkCodexConfiguration(
       ),
       { statusCode: 400 },
     );
+}
+
+/** Load settings without creating a thread, invoking a model, or running tools. */
+async function checkCodexConfiguration(
+  executable: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+) {
+  if (signal?.aborted)
+    throw agentError("Agent turn stopped", "AGENT_CANCELLED");
+  const transport = new AgentTransport(executable, args, cwd, env);
+  const configurationError = codexConfigurationError(args, env);
   let stderr = "";
   transport.child.stderr.setEncoding("utf8");
   transport.child.stderr.on("data", (chunk) => {
@@ -428,15 +442,14 @@ async function checkCodexConfiguration(
   }
 }
 
-export async function checkAgentCommand(
+async function probeCompatibility(
   provider: AgentProvider,
-  command: string,
+  built: ReturnType<typeof buildAgentCommand>,
   cwd: string,
+  env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
-  assertClaudeProjectTrusted?: () => void,
+  assertProjectTrusted?: () => void,
 ) {
-  const built = buildAgentCommand(provider, command);
-  const env = childAgentEnvironment(process.env, built.env);
   const providerName = provider === "claude" ? "Claude Code" : "Codex";
   const protocol = provider === "claude" ? "stream-json" : "app-server";
   const compatibilityHint =
@@ -445,7 +458,6 @@ export async function checkAgentCommand(
     `Use a compatible ${providerName} CLI directly or a wrapper that forwards all managed protocol arguments.`;
   // Keep the complete launcher for every check. Help checks protocol flags;
   // Codex only loads and validates its effective settings through config/read.
-  const assertProjectTrusted = provider === "claude" ? assertClaudeProjectTrusted : undefined;
   const version = (
     await probe(
       built.executable,
@@ -458,7 +470,7 @@ export async function checkAgentCommand(
     )
   ).trim();
   if (!version || version.length > 500)
-    throw agentError("The configured executable did not report a CLI version");
+    throw compatibilityError("The configured executable did not report a CLI version");
   const help = await probe(
     built.executable,
     [...built.args, "--help"],
@@ -481,10 +493,43 @@ export async function checkAgentCommand(
         ];
   const missing = required.filter((flag) => !help.includes(flag));
   if (missing.length)
-    throw agentError(
+    throw compatibilityError(
       `The configured ${providerName} command (${version}) does not advertise ${missing.join(", ")}. ${compatibilityHint}`,
     );
-  if (provider === "codex")
+  return version;
+}
+
+export async function checkAgentCommand(
+  provider: AgentProvider,
+  command: string,
+  cwd: string,
+  signal?: AbortSignal,
+  assertClaudeProjectTrusted?: () => void,
+  options: { reuseCompatibility?: boolean; skipCodexConfig?: boolean } = {},
+) {
+  if (signal?.aborted)
+    throw agentError("Agent turn stopped", "AGENT_CANCELLED");
+  const built = buildAgentCommand(provider, command);
+  const env = childAgentEnvironment(process.env, built.env);
+  const key = await compatibilityKey(provider, built, cwd, env);
+  if (signal?.aborted)
+    throw agentError("Agent turn stopped", "AGENT_CANCELLED");
+  const assertProjectTrusted =
+    provider === "claude" ? assertClaudeProjectTrusted : undefined;
+  const cached = key && cachedVersion(key, !!options.reuseCompatibility);
+  if (cached) assertProjectTrusted?.();
+  const version =
+    cached ||
+    (await probeCompatibility(
+      provider,
+      built,
+      cwd,
+      env,
+      signal,
+      assertProjectTrusted,
+    ));
+  // The working app-server can perform config/read itself. Never cache that check.
+  if (provider === "codex" && !options.skipCodexConfig)
     await checkCodexConfiguration(
       built.executable,
       built.args,
@@ -492,7 +537,9 @@ export async function checkAgentCommand(
       env,
       signal,
     );
+  if (key && !cached) rememberVersion(key, version);
   return {
+    ...(options.reuseCompatibility && { compatibilityKey: key }),
     version,
     commandPreview: built.preview,
     executable: built.executable,

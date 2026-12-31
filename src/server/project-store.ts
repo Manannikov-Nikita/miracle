@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { appendAgentText, type AgentTextDelta } from "../shared/agents.js";
+import { agentPermissionModes, appendAgentText, type AgentTextDelta } from "../shared/agents.js";
 import { activityItems } from "../shared/agent-activity-model.js";
+import { codexActivitySubagent } from "../shared/agent-interactions.js";
 import type { Database } from "./db.js";
 import type { BoardDocument, QuerySource } from "../shared/types.js";
 import type { SecretBox } from "./secrets.js";
@@ -85,8 +86,7 @@ const profileRows = `SELECT p.*,s.value AS mcp_encrypted,h.value AS allow_claude
   LEFT JOIN app_settings s ON s.key='agent-mcp:' || p.id
   LEFT JOIN app_settings h ON h.key='agent-claude-hooks:' || p.id`;
 
-// 0.25.3 validates every chat's model settings against a strict schema.
-// Keep the helper toggle separate, preserving NULL (legacy) versus {} (reset).
+const permissionMode = z.enum(agentPermissionModes);
 const chatRows = `SELECT c.*,s.value AS economical FROM agent_chats c
   LEFT JOIN app_settings s ON s.key='agent-economical:' || c.id`;
 function nativeSettings(settings?: AgentModelSettings) {
@@ -675,7 +675,7 @@ export class ProjectStore {
       title: r.title,
       profileId: r.profile_id,
       provider: r.provider,
-      autoApprove: Boolean(r.auto_approve),
+      permissionMode: this.chatPermission(r.id, r.profile_id),
       ...(r.economical === "1"
         ? { modelSettings: { ...settings, economical: true } }
         : settings && { modelSettings: settings }),
@@ -694,34 +694,59 @@ export class ProjectStore {
       this.db.query("INSERT OR REPLACE INTO app_settings(key,value) VALUES(?1,'1')", [key]);
     else this.db.query("DELETE FROM app_settings WHERE key=?1", [key]);
   }
+  // A copied project or a legacy auto-approval must never grant native access.
+  // Keep the user's choice alongside the local profile trust record.
+  private permissionPath(id: string, profileId: string) {
+    return join(this.trustDir, hash(JSON.stringify([
+      "chat-permissions-v1", resolve(this.context.projectRoot),
+      resolve(this.context.dataDir), profileId, id,
+    ])));
+  }
+  private chatPermission(id: string, profileId: string) {
+    const path = this.permissionPath(id, profileId);
+    if (!existsSync(path)) return "manual";
+    try {
+      return permissionMode.parse(readFileSync(path, "utf8"));
+    } catch {
+      return "manual";
+    }
+  }
+  private setPermissionMode(id: string, profileId: string, mode: AgentChat["permissionMode"]) {
+    if (mode === undefined) return;
+    const path = this.permissionPath(id, profileId);
+    if (mode === "manual" && !existsSync(path)) return;
+    mkdirSync(this.trustDir, { recursive: true, mode: 0o700 });
+    writeFileSync(path, mode, { mode: 0o600 });
+  }
   createChat(input: unknown): AgentChat {
     const b = z
       .object({
         profileId: z.uuid(),
         title: z.string().trim().min(1).max(200).optional(),
-        autoApprove: z.boolean().default(false),
+        permissionMode: permissionMode.optional(),
         modelSettings: agentModelSettingsSchema.optional(),
       })
+      .strict()
       .parse(input);
     const p = this.profile(b.profileId);
     const id = randomUUID(),
       time = now();
     return this.atomic(() => {
       this.db.query(
-        "INSERT INTO agent_chats(id,title,profile_id,provider,created_at,updated_at,auto_approve,model_settings_json) VALUES(?1,?2,?3,?4,?5,?5,?6,?7)",
+        "INSERT INTO agent_chats(id,title,profile_id,provider,created_at,updated_at,model_settings_json) VALUES(?1,?2,?3,?4,?5,?5,?6)",
         [
           id,
           b.title || "Новый чат",
           p.id,
           p.provider,
           time,
-          b.autoApprove,
           b.modelSettings?.model || b.modelSettings?.reasoningEffort
             ? nativeSettings(b.modelSettings)
             : null,
         ],
       );
       if (b.modelSettings?.economical) this.setEconomical(id, true);
+      this.setPermissionMode(id, p.id, b.permissionMode);
       const chat = this.chat(id);
       this.publish("chat.updated", id, chat);
       return chat;
@@ -730,18 +755,14 @@ export class ProjectStore {
   updateChat(id: string, input: unknown): AgentChat {
     const b = z
       .object({
-        autoApprove: z.boolean().optional(),
+        permissionMode: permissionMode.optional(),
         modelSettings: agentModelSettingsSchema.optional(),
       })
       .strict()
-      .refine(
-        (value) =>
-          value.autoApprove !== undefined || value.modelSettings !== undefined,
-      )
+      .refine(value => value.modelSettings !== undefined || value.permissionMode !== undefined)
       .parse(input);
     const current = this.chat(id);
     if (
-      b.modelSettings !== undefined &&
       this.db.query(
         "SELECT id FROM agent_turns WHERE chat_id=?1 AND status IN ('running','waiting')",
         [id],
@@ -749,7 +770,9 @@ export class ProjectStore {
     )
       throw problem(
         409,
-        "Дождитесь завершения задачи перед изменением модели",
+        b.modelSettings !== undefined
+          ? "Дождитесь завершения задачи перед изменением модели"
+          : "Дождитесь завершения задачи перед изменением разрешений чата",
         "AGENT_BUSY",
       );
     return this.atomic(() => {
@@ -777,10 +800,9 @@ export class ProjectStore {
       );
       const resetSession = current.provider === "claude" && settingsChanged;
       this.db.query(
-        "UPDATE agent_chats SET auto_approve=?2,updated_at=?3,model_settings_json=?4,native_session_reset=CASE WHEN ?5 AND native_session_id IS NOT NULL THEN 1 ELSE native_session_reset END,native_session_id=CASE WHEN ?5 THEN NULL ELSE native_session_id END WHERE id=?1",
+        "UPDATE agent_chats SET updated_at=?2,model_settings_json=?3,native_session_reset=CASE WHEN ?4 AND native_session_id IS NOT NULL THEN 1 ELSE native_session_reset END,native_session_id=CASE WHEN ?4 THEN NULL ELSE native_session_id END WHERE id=?1",
         [
           id,
-          b.autoApprove ?? current.autoApprove ?? false,
           now(),
           nativeSettings(nextSettings),
           resetSession,
@@ -788,6 +810,7 @@ export class ProjectStore {
       );
       if (nextSettings?.economical !== current.modelSettings?.economical)
         this.setEconomical(id, !!nextSettings?.economical);
+      this.setPermissionMode(id, current.profileId, b.permissionMode);
       if (settingsChanged) this.clearContextUsage(id);
       const chat = this.chat(id);
       this.publish("chat.updated", id, chat);
@@ -966,8 +989,16 @@ export class ProjectStore {
       }
       let summary = this.activity.get(turn.id);
       if (!summary) {
-        const items = activityItems(this.turnActions(id, turn.id), turn);
-        summary = { count: items.length, hasFailures: items.some(item => item.state === "failed") };
+        const actions = this.turnActions(id, turn.id);
+        const items = activityItems(actions, turn);
+        const subagentCount = new Set(actions.map(({ details }) =>
+          details?.subagent?.id || codexActivitySubagent(details)?.id,
+        ).filter(Boolean)).size;
+        summary = {
+          count: items.length,
+          hasFailures: items.some(item => item.state === "failed"),
+          ...(subagentCount && { subagentCount }),
+        };
         if (this.activity.size >= 128) this.activity.delete(this.activity.keys().next().value!);
         this.activity.set(turn.id, summary);
       }

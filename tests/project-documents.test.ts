@@ -313,6 +313,44 @@ it("keeps folder settings and native files local to each project", async () => {
   }
 });
 
+it("saves and reopens a 1000-block board unchanged after rejecting a 1001st block", async () => {
+  const nodes = Array.from({ length: 1000 }, (_, i) => ({
+    id: String(i),
+    type: "artifact",
+    position: { x: (i % 35) * 224, y: Math.floor(i / 35) * 166 },
+    data: { kind: "text", title: "", text: `Блок ${i + 1}` },
+  }));
+  const edges = Array.from({ length: 200 }, (_, i) => ({
+    id: `edge-${i}`, source: String(i * 5 + 3), target: String(i * 5 + 4), label: String(i),
+  }));
+  const document = { schemaVersion: 1, nodes, edges };
+  const board = await request("POST", "/api/boards", { name: "Large", document }, 201);
+  expect(board.document).toEqual(document);
+  const url = "/api/boards/" + board.id;
+  nodes[999].data.text = "Сохранённая правка";
+  const saved = await request("PATCH", url, { baseRevision: board.revision, document });
+  expect(saved.revision).toBe(board.revision + 1);
+  expect(saved.document).toEqual(document);
+
+  const path = "boards/Large.board.json";
+  const onDisk = () => readFileSync(join(root, path), "utf8");
+  const before = onDisk();
+  expect(JSON.parse(before)).toEqual(document);
+  const oversized = { ...document, nodes: [...nodes, { ...nodes[0], id: "extra" }] };
+  await request("PATCH", url, { baseRevision: saved.revision, document: oversized }, 400);
+  await request("POST", "/api/boards", { name: "Overflow", document: oversized }, 400);
+  expect(existsSync(join(root, "boards/Overflow.board.json"))).toBe(false);
+  expect(onDisk()).toBe(before);
+
+  await app.close();
+  await open();
+  const reopened = await request("POST", "/api/project/document/open", { path });
+  expect(reopened.document.id).toBe(board.id);
+  const restored = await request("GET", url);
+  expect(restored.revision).toBe(saved.revision);
+  expect(restored.document).toEqual(document);
+});
+
 it("materializes legacy boards after upgrade, restores missing document files and validates disk edits", async () => {
   const id = randomUUID();
   const board = { schemaVersion: 1, nodes: [], edges: [] };

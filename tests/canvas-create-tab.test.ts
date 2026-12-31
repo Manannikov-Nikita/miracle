@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act, createElement, useState } from "react";
+import { act, createElement, createRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../src/client/api";
 import { readCanvasTabs, saveCanvasTabs } from "../src/client/canvas-tabs";
+import type { CanvasWorkspace } from "../src/client/canvas-workspace";
+import { WorkspaceCanvasTab } from "../src/client/components/WorkspaceFileTab";
 import { useCanvasTabs } from "../src/client/useCanvasTabs";
 import {
   orderedPanes,
@@ -71,6 +73,51 @@ afterEach(async () => {
   host.remove();
   vi.unstubAllGlobals();
   vi.mocked(api).mockReset();
+});
+
+it("closes only the background namesake when the canvas provider reloads independently of the tabs", async () => {
+  // Vite can refresh the canvas module while the tab strip still uses its previous import.
+  const { CanvasWorkspaceProvider } = await vi.importActual<typeof import("../src/client/canvas-workspace")>(
+    "../src/client/canvas-workspace.tsx?updated",
+  );
+  const registry = createRef<CanvasWorkspace>();
+  const first = { ...oldTab, name: "Новая доска" };
+  const second = { ...first, id: "second" };
+  saveCanvasTabs("namesakes", {
+    tabs: [first, second], selected: { board: second.id, presentation: null }, library: {},
+  });
+  const onError = vi.fn();
+  function Tabs() {
+    const [layout, setLayout] = useState(original);
+    const documents = useCanvasTabs("namesakes", layout, setLayout, (_, select) => select());
+    return createElement(CanvasWorkspaceProvider, {
+      workspaceId: "namesakes", documentTabs: true, registryRef: registry,
+      onOpen() {}, onTransferOpen() {}, onNotify() {},
+      children: documents.layout.tabs.map(tab => createElement(WorkspaceCanvasTab, {
+        key: tab.id, path: tab.name, name: tab.name, boardId: tab.id, canvasKind: tab.kind,
+        active: documents.layout.selected.board === tab.id, onError,
+        onClose: () => documents.close(tab.id), onSelect() {}, onDragStart() {},
+      })),
+    });
+  }
+  await act(async () => root.render(createElement(Tabs)));
+  const flush = vi.fn<(id: string) => Promise<void>>().mockResolvedValue(undefined);
+  await act(async () => {
+    for (const tab of [first, second]) registry.current!.register("board", {
+      destination: () => ({ kind: "board", boardId: tab.id }),
+      flush: () => flush(tab.id),
+      containsPoint: () => false, screenToCanvas: point => point,
+      async insertResult() {}, async insertFragment() {},
+    }, tab.id);
+  });
+  const buttons = host.querySelectorAll<HTMLButtonElement>('[aria-label="Закрыть вкладку Новая доска"]');
+  expect(buttons).toHaveLength(2);
+  await act(async () => buttons[0].click());
+  expect(onError).not.toHaveBeenCalled();
+  expect(flush).toHaveBeenCalledExactlyOnceWith(first.id);
+  expect(readCanvasTabs("namesakes")).toMatchObject({ tabs: [second], selected: { board: second.id } });
+  expect(host.querySelectorAll("[data-close-tab]")).toHaveLength(1);
+  expect(host.querySelector('[role=tab]')?.getAttribute("aria-selected")).toBe("true");
 });
 
 it("keeps the third and fourth canvas slots independent of the two document kinds", async () => {

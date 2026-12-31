@@ -150,7 +150,7 @@ it("explains an invalid column width without returning schema diagnostics", asyn
   });
   expect(response.statusCode).toBe(400);
   expect(response.json().error).toBe(
-    "Ширина столбца должна быть целым числом от 60 до 2000 пикселей.",
+    "Ширина столбца должна быть целым числом от 48 до 2000 пикселей.",
   );
 });
 it("accepts pagination beyond the SQL snapshot limit for added rows", async () => {

@@ -84,11 +84,11 @@ it("persists choices per chat and keeps approval and profile command independent
   const second = store.createChat({ profileId: first.profileId });
   expect(store.chat(first.id).modelSettings).toEqual(settings);
   expect(store.chat(second.id).modelSettings).toBeUndefined();
-  store.updateChat(first.id, { autoApprove: true });
+  store.updateChat(first.id, { permissionMode: "auto" });
   expect(store.chat(first.id).modelSettings).toEqual(settings);
   store.updateChat(first.id, { modelSettings: {} });
   expect(store.chat(first.id)).toMatchObject({
-    autoApprove: true,
+    permissionMode: "auto",
     modelSettings: {},
   });
   expect(store.profile(first.profileId).command).toBe("codex");
@@ -107,7 +107,7 @@ it("keeps economical settings readable by the strict 0.25.3 chat parser", () => 
   expect(JSON.parse(persisted(customised.id))).toEqual(settings);
   expect(store.chat(first.id).modelSettings).toBeUndefined();
   expect(store.chats().find(c => c.id === plain.id)?.modelSettings).toEqual({ economical: true });
-  store.updateChat(plain.id, { autoApprove: true });
+  store.updateChat(plain.id, { permissionMode: "auto" });
   expect(store.chat(plain.id).modelSettings).toEqual({ economical: true });
   store.updateChat(plain.id, { modelSettings: {} });
   expect(store.chat(plain.id).modelSettings).toBeUndefined();
@@ -176,7 +176,7 @@ it("passes saved choices to the adapter and preserves Codex resume", async () =>
   expect((await run(chat().id)).modelSettings).toBeUndefined();
 });
 
-it("refuses model changes during a turn while still allowing approval changes", async () => {
+it("refuses model and permission changes during a turn", async () => {
   let finish!: () => void;
   vi.mocked(startAgentTurn).mockImplementationOnce(() => ({
     completion: new Promise<any>((resolve) => {
@@ -197,9 +197,7 @@ it("refuses model changes during a turn while still allowing approval changes", 
       first.profileId,
     ),
   ).toThrow(/завершения/);
-  expect(store.updateChat(first.id, { autoApprove: true }).autoApprove).toBe(
-    true,
-  );
+  expect(() => store.updateChat(first.id, { permissionMode: "full" })).toThrow(/завершения/);
   finish();
   await manager.active!.completion;
 });

@@ -1,5 +1,6 @@
 import { applyNodeChanges, type NodeChange } from "@xyflow/react";
 import { isBoardTableCard } from "../../shared/board-card-heading";
+import { visibleTableSize } from "../../shared/frame-gestures";
 import type { BoardNode } from "../../shared/types";
 import type { ArtifactFlowNode } from "./ArtifactNode";
 import { getNodeRotation, getNodeVisualBounds } from "./shape-geometry";
@@ -12,34 +13,45 @@ const boardTableDragSelector =
 export type TableMeasurements = {
   scope: string;
   heights: Map<string, number>;
+  widths: Map<string, number>;
 };
 
-// Table content can shrink a short page or grow a wrapped one. Keep the
-// painted height through selection and position changes, outside the document.
+// Retain the painted size through selection and position changes without
+// replacing the authored viewport when the content grows or shrinks.
 export function updateTableMeasurements(
   previous: TableMeasurements | undefined,
   scope: string,
   nodes: BoardNode[],
   changes: NodeChange<ArtifactFlowNode>[],
 ) {
-  const current = previous?.scope === scope ? previous.heights : undefined;
+  const current = previous?.scope === scope ? previous : undefined;
   const tables = new Map(nodes.filter(node => isBoardTableCard(node.data)).map(node => [node.id, node]));
-  const heights = new Map(current);
+  const heights = new Map(current?.heights);
+  const widths = new Map(current?.widths);
   for (const change of changes) {
-    if (change.type !== "dimensions" || change.resizing !== undefined) continue;
-    const height = change.dimensions?.height;
+    if (change.type !== "dimensions" || change.resizing !== undefined || !change.dimensions) continue;
+    const { height, width } = change.dimensions;
     const table = tables.get(change.id);
-    if (!table || !height || height <= 0) continue;
+    if (!table || height <= 0 || width <= 0) continue;
     if (height !== (table.height ?? 300)) heights.set(table.id, height);
     else heights.delete(table.id);
+    if (width > Math.round(table.width ?? 480)) widths.set(table.id, width);
+    else widths.delete(table.id);
   }
-  for (const id of heights.keys()) if (!tables.has(id)) heights.delete(id);
-  if (heights.size === (current?.size ?? 0) &&
-      [...heights].every(([id, value]) => current?.get(id) === value)) return previous;
-  return { scope, heights };
+  for (const sizes of [heights, widths])
+    for (const id of sizes.keys()) if (!tables.has(id)) sizes.delete(id);
+  const unchanged = (next: Map<string, number>, prior?: Map<string, number>) =>
+    next.size === (prior?.size ?? 0) && [...next].every(([id, value]) => prior?.get(id) === value);
+  if (unchanged(heights, current?.heights) && unchanged(widths, current?.widths)) return previous;
+  return { scope, heights, widths };
 }
 
-export { visibleTableHeight } from "../../shared/frame-gestures";
+export { visibleTableSize };
+
+export function withTableSize(node: BoardNode, tables?: TableMeasurements) {
+  const size = visibleTableSize(node, tables?.heights, tables?.widths);
+  return size ? { ...node, ...size } : node;
+}
 
 // Board nodes are immutable. Retain at most the two selection variants per
 // live node without keeping discarded documents or history entries alive.
@@ -63,6 +75,13 @@ export function toArtifactFlowNode(
   const variant = isSelected ? "selected" : "unselected";
   let cached = flowNodes.get(node);
   if (cached?.[variant]) return cached[variant];
+  // The local frame and projected data are identical for both variants.
+  const other = cached?.unselected ?? cached?.selected;
+  if (cached && other) {
+    const result = { ...other, selected: isSelected };
+    cached[variant] = result;
+    return result;
+  }
   const width = node.width ?? 480;
   const height = node.height ?? 300;
   const visible = getNodeVisualBounds(node);
@@ -93,7 +112,7 @@ export function toArtifactFlowNode(
     }),
     selected: isSelected,
     dragHandle:
-      node.data.kind === "frame" || node.data.kind === "note"
+      node.data.kind === "frame" || node.data.kind === "note" || node.data.kind === "markdown"
         ? `.board-artifact-${node.data.kind}`
         : node.data.kind === "shape"
           ? ".board-shape-content"

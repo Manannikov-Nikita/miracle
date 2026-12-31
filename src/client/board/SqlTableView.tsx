@@ -37,7 +37,6 @@ import {
   Copy,
   PencilSimple,
   Plus,
-  Trash,
   SlidersHorizontal,
   X,
 } from "@phosphor-icons/react";
@@ -49,10 +48,12 @@ import {
   insertVisualTableRow,
   isVisualTableSourceCell,
   moveVisualTableRow,
+  nextColumnName,
   rebindVisualTableColumns,
   renameVisualTableColumn,
   setVisualTableCell,
   visualTableBoolean,
+  visualTableCaption,
   visualTableErrorMessage,
   visualTableSpecSchema,
   type VisualTableColumn,
@@ -64,8 +65,10 @@ import { Select } from "../components/Select";
 import BoardTableSurface from "./BoardTableSurface";
 import { BoardActions } from "./board-actions";
 import {
+  BoardTableMenuContext,
   useBoardTableMenu,
   type BoardColumnMenu,
+  type BoardTableMenuTarget,
   type BoardTableMenuItem,
 } from "./board-table-menu";
 import { columnRemovalHint, lastVisibleColumn } from "./sql-table-column-candidate";
@@ -76,12 +79,15 @@ import SqlTableFormulaPopover from "./SqlTableFormulaPopover";
 import SqlTableColumnTypeMenu, { ColumnTypeButton } from "./SqlTableColumnTypeMenu";
 import SqlTableGridFrame, { type InsertPosition } from "./SqlTableGridFrame";
 import TableFormatOverlay from "./TableFormatOverlay";
-import { containsSequence, formatCellAt, type TableCellGesture } from "./table-cell-selection";
+import { containsSequence, formatCellAt, tableMenuAxes, type TableCellGesture } from "./table-cell-selection";
+import { removePlainFirstRow } from "./table-first-row-removal";
+import { cycleSort, packSort, sortKeys, sortPriorities } from "../../shared/table-sort";
 import { moveTableColumn } from "./table-column-move";
 import { formatGridCell, showsTableCheckbox, tableSelectionAlignment } from "./table-format-view";
-import { columnTypes, nextColumnName } from "./sql-column-types";
+import { columnTypes } from "./sql-column-types";
 import { evaluateVisualTable } from "../api";
 import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
+import { bindBodyColumnResize } from "./table-column-resize";
 import {
   rememberTextCellClick,
   SqlTableTextEditor,
@@ -101,7 +107,8 @@ import { useSlideTable, useSlideTableMeasure } from "./slide-table-context";
 import { writeClipboardText } from "../clipboard-text";
 import { visualTableMarkdown } from "./visual-table-markdown";
 import { liveTableRowHeight, observeWrappedRows, registerBoardTableGrid } from "./table-content-size";
-import { observeTableColumnWidths, syncColumnWidth } from "./board-table-column-sizing";
+import { observeTableColumnWidths, syncColumnWidth, syncTableMinimumWidth } from "./board-table-column-sizing";
+import { visualTableColumnWidth } from "./table-column-widths";
 import {
   tableAppearanceProps,
   tableHeaderHeight,
@@ -135,6 +142,8 @@ type ColumnEditorTarget = {
 const hasFormulaAction = (column: VisualTableColumn) =>
   Boolean(column.sourceColumnId || column.formula);
 const columnEditorOpened = "miracle:column-editor-opened";
+const wholeTable = { kind: "table" } as const;
+const fixedTableTheme = boardTableGridOptions.theme.withParams({ bodyScrollbarBorder: false });
 const copyError = "Не удалось скопировать таблицу";
 const draftKey = (id: string | null | undefined, source = false) =>
   JSON.stringify([id, source]);
@@ -169,7 +178,7 @@ export default function SqlTableView(props: Props) {
   ]);
   const spec = useMemo(
     () =>
-      !canAuthor && allowReaderSort && readerSort?.scope === sortScope
+      !canAuthor && allowReaderSort && props.spec.headerRow !== false && readerSort?.scope === sortScope
         ? { ...props.spec, sort: readerSort.sort }
         : props.spec,
     [canAuthor, allowReaderSort, readerSort, sortScope, props.spec],
@@ -180,12 +189,31 @@ export default function SqlTableView(props: Props) {
   const [gridOffset, setOffset] = useState(0);
   const frame = useSlideTable();
   const slide = !expanded ? frame : null;
-  const offset = slide?.start ?? gridOffset;
+  const menu = useContext(BoardTableMenuContext);
+  const canvas = !expanded && (!!menu || !!slide);
+  // Only short SQL results auto-fit by default, so the first page is enough
+  // to decide that case. An explicit opt-out must include every result page.
+  const allRows = canvas && !(spec.scrollable ?? !!spec.sourceResultSetId);
+  const offset = slide?.start ?? (allRows ? 0 : gridOffset);
   const layout = props.layout;
   const roles = useRoleColors();
-  const displayed = useMemo(() => slide
-    ? { ...layout!, appearance: slide.style.appearance }
-    : layout && resolveTableColors(layout, roles), [layout, roles, slide]);
+  const headerRow = spec.headerRow !== false;
+  const displayed = useMemo(() => {
+    const view = slide
+      ? { ...layout!, appearance: slide.style.appearance }
+      : layout && resolveTableColors(layout, roles);
+    const appearance = view?.appearance;
+    if (headerRow || !appearance) return view;
+    // Keep column metadata and authored header defaults intact for toggling back.
+    return { ...view, appearance: {
+      ...appearance,
+      headerBackground: appearance.rowBackground,
+      headerColor: appearance.rowColor,
+      headerFontFamily: appearance.rowFontFamily,
+      headerFontSize: appearance.rowFontSize,
+      headerAlign: appearance.rowAlign,
+    } };
+  }, [layout, roles, slide, headerRow]);
   const rangeColumns = useMemo(
     () =>
       spec.columns
@@ -205,7 +233,10 @@ export default function SqlTableView(props: Props) {
     spec,
     offset,
     rangeColumns.length ? rangeColumns : undefined,
+    allRows ? slide?.limit ?? Infinity : undefined,
   );
+  const scrollable = spec.scrollable ??
+    (Boolean(spec.sourceResultSetId) && (evaluation.data?.totalRowCount ?? 0) > 20);
   const ranges = useRef(evaluation.data?.ranges);
   ranges.current = evaluation.data?.ranges;
   // Unsaved SQL grids become writable once the evaluator has read the source values.
@@ -268,17 +299,21 @@ export default function SqlTableView(props: Props) {
     (!columnEditor || columnEditor.fromToolbar);
   const format = useMemo(() => createTableFormatLookup(spec.formatting), [spec.formatting]);
   const sizeKey = useMemo(() => {
-    const sizes = spec.formatting?.filter(({ style }) => style.fontSize)
-      .map(({ target, style }) => [target, style.fontSize]);
+    const sizes = spec.formatting?.filter(({ style }) => style.fontSize || style.lineHeight)
+      .map(({ target, style }) => [target, style.fontSize, style.lineHeight]);
     return sizes?.length ? JSON.stringify(sizes) : undefined;
   }, [spec.formatting]);
   const fontKey = useMemo(() => spec.formatting
     ?.filter(({ style }) => style.fontFamily || style.bold || style.italic)
     .map(({ target, style }) => [target, style.fontFamily, style.bold, style.italic]), [spec.formatting]);
   const rowHeight = tableRowHeight(displayed);
-  const headerHeight = Math.max(tableHeaderHeight(displayed), ...spec.columns
+  const rowFontSize = displayed?.appearance?.rowFontSize;
+  const headerHeight = Math.max(headerRow ? tableHeaderHeight(displayed) : rowHeight, ...spec.columns
     .filter(({ id }) => !layout?.columns?.[id]?.hidden)
-    .map(({ id }) => tableTextHeight(format({ kind: "headerCell", columnId: id }).fontSize, 0)));
+    .map(({ id }) => {
+      const { fontSize, lineHeight } = format({ kind: "headerCell", columnId: id });
+      return tableTextHeight(fontSize ?? displayed?.appearance?.headerFontSize, 0, lineHeight);
+    }));
   // Cell rules run for every visible row. Index once, including formula
   // overrides in handwritten tables, but not their ordinary data entry.
   const overrides = useMemo(() => {
@@ -302,21 +337,6 @@ export default function SqlTableView(props: Props) {
   const recordEdit = useHistoryRecorder<VisualTableSpec>(history, future, equals, 20);
   const [mountedHost, setMountedHost] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    if (!formattingActive || expanded || !mountedHost) return;
-    const card = mountedHost.closest<HTMLElement>("[data-board-card-menu]");
-    if (!card) return;
-    // Keep the command target separate from AG Grid's asynchronous focus
-    // events. A menu on another row or the card must never edit this cell.
-    const capture = (event: MouseEvent) => {
-      const target = event.target;
-      const cell = target instanceof Element && mountedHost.contains(target)
-        ? formatCellAt(target) : undefined;
-      setMenuCell(cell?.kind === "cell" ? cell : undefined);
-    };
-    card.addEventListener("contextmenu", capture, true);
-    return () => card.removeEventListener("contextmenu", capture, true);
-  }, [formattingActive, expanded, mountedHost]);
-  useLayoutEffect(() => {
     if (!formattingActive) setFormatTarget(undefined);
   }, [formattingActive]);
   useLayoutEffect(() => {
@@ -331,11 +351,20 @@ export default function SqlTableView(props: Props) {
     setFormatTarget(undefined);
     gridHost.current?.focus({ preventScroll: true });
   }, []);
+  const selectCell = useCallback((target: TableFormatSelection | undefined) => {
+    // AG Grid only tracks body focus. Do not copy or edit the last data
+    // cell when the selection has moved onto a column name.
+    if (target?.kind === "headerCell") {
+      grid.current?.clearFocusedCell();
+      setSelectedCell(undefined);
+    }
+    setFormatTarget(target);
+  }, []);
   const gesture = useRef<TableCellGesture>({
-    api: grid, select: setFormatTarget, dragging: false, suppressClick: false,
+    api: grid, select: selectCell, dragging: false, suppressClick: false,
   });
   const headers = useRef(new Map<string, SqlTableHeader>());
-  const installedColumns = useRef("");
+  const installed = useRef({ structureKey: "", columnKey: "", hasData: false });
   const markedColumns = useRef<string[]>([]);
   const bindGridHost = useCallback((element: HTMLDivElement | null) => {
     gridHost.current = element;
@@ -350,6 +379,7 @@ export default function SqlTableView(props: Props) {
     ...props,
     format,
     rowHeight,
+    rowFontSize,
     sizeKey,
     spec,
     overrides,
@@ -363,6 +393,7 @@ export default function SqlTableView(props: Props) {
     ...props,
     format,
     rowHeight,
+    rowFontSize,
     sizeKey,
     spec,
     overrides,
@@ -585,9 +616,12 @@ export default function SqlTableView(props: Props) {
   );
   const definitions = useCallback(() => {
     const { layout, spec } = latest.current;
+    const heading = spec.headerRow !== false;
+    const priorities = sortPriorities(spec.sort);
     let visibleIndex = 0;
     return spec.columns.map((column): ColDef<VisualTableRow> => {
       const options = layout?.columns?.[column.id] ?? {};
+      const caption = visualTableCaption(spec, column);
       const headerFormat = latest.current.format({ kind: "headerCell", columnId: column.id });
       const cellOptions = { ...options, nullText: options.nullText ?? "" };
       const active =
@@ -625,17 +659,18 @@ export default function SqlTableView(props: Props) {
           },
           definition: column,
           editable: latest.current.editable,
-          sortable: latest.current.editable || latest.current.allowReaderSort,
-          reserveActions: Boolean(latest.current.presentationBackground),
+          plain: !heading,
+          manualCaption: !heading && !spec.sourceResultSetId ? caption : undefined,
+          sortable: heading && (latest.current.editable || latest.current.allowReaderSort),
+          reserveActions: heading && Boolean(latest.current.presentationBackground),
           // Captions share a left edge by default, independently of cell types.
-          align: headerFormat.textAlign ?? layout?.appearance?.headerAlign ?? options.align,
+          align: headerFormat.textAlign ?? (!heading
+            ? options.align ?? layout?.appearance?.rowAlign
+            : layout?.appearance?.headerAlign ?? options.align),
           format: headerFormat,
           referenced:
             !active && latest.current.referencedColumns?.has(column.id),
-          direction:
-            latest.current.spec.sort?.columnId === column.id
-              ? latest.current.spec.sort.direction
-              : undefined,
+          order: priorities.get(column.id),
           selected: active && !latest.current.columnEditor?.anchor,
           actionSelected:
             active && Boolean(latest.current.columnEditor?.anchor),
@@ -645,28 +680,22 @@ export default function SqlTableView(props: Props) {
           openEditor: () => inspectColumn(column.id),
           rename: (name: string) =>
             commitValidated((current) => renameVisualTableColumn(current, column.id, name)),
-          openAction: hasFormulaAction(column)
+          openAction: heading && hasFormulaAction(column)
             ? (anchor: HTMLButtonElement) => openColumnEditor(column.id, anchor)
             : undefined,
           sort: () => {
             const current = latest.current;
-            const previous = current.spec.sort;
-            const semantic =
-              current.layout?.columns?.[column.id]?.dataType === "date"
-                ? { semanticType: "date" as const }
-                : {};
-            const sort: VisualTableSpec["sort"] =
-              previous?.columnId !== column.id
-                ? { columnId: column.id, direction: "asc", ...semantic }
-                : previous.direction === "asc"
-                  ? { columnId: column.id, direction: "desc", ...semantic }
-                  : undefined;
+            const sort = cycleSort(current.spec.sort, {
+              columnId: column.id,
+              direction: "asc",
+              ...(current.layout?.columns?.[column.id]?.dataType === "date" && { semanticType: "date" as const }),
+            });
             if (current.editable) change((table) => ({ ...table, sort }));
             else if (current.allowReaderSort)
               setReaderSort({ scope: current.sortScope, sort });
           },
         },
-        width: column.width ?? (column.formula ? 210 : 160),
+        width: visualTableColumnWidth(column),
         flex: column.width === undefined ? 1 : 0,
         minWidth: tableColumnWidths.visual.min,
         autoHeaderHeight: true,
@@ -689,8 +718,8 @@ export default function SqlTableView(props: Props) {
             column.type === "number",
             node.rowPinned ? undefined : ranges.current?.[column.id],
           );
-          if (!data || node.rowPinned) return base;
-          return formatGridCell(base, latest.current.format({
+          if (!data) return base;
+          return formatGridCell(base, latest.current.format(node.rowPinned ? wholeTable : {
             kind: "cell", columnId: column.id, rowId: data.id,
           }));
         },
@@ -754,7 +783,8 @@ export default function SqlTableView(props: Props) {
   const columnKey = JSON.stringify([
     spec.columns,
     spec.sort,
-    layout?.appearance?.headerAlign,
+    headerRow,
+    displayed?.appearance?.headerAlign,
     spec.columns.map(({ id }) => format({ kind: "headerCell", columnId: id })),
     editable,
     allowReaderSort,
@@ -776,18 +806,26 @@ export default function SqlTableView(props: Props) {
   const minimumRowHeight = useCallback((node: IRowNode<VisualTableRow>) => {
     const current = latest.current;
     let height = current.rowHeight;
-    if (!node.data || node.rowPinned || !current.sizeKey) return height;
+    if (!node.data || !current.sizeKey) return height;
+    if (node.rowPinned) {
+      const { fontSize, lineHeight } = current.format(wholeTable);
+      return tableTextHeight(fontSize ?? current.rowFontSize, height, lineHeight);
+    }
     for (const { id } of current.spec.columns) {
       if (current.layout?.columns?.[id]?.hidden) continue;
-      const { fontSize } = current.format({ kind: "cell", rowId: node.data.id, columnId: id });
-      if (fontSize) height = tableTextHeight(fontSize, height);
+      const { fontSize, lineHeight } = current.format({ kind: "cell", rowId: node.data.id, columnId: id });
+      if (fontSize || lineHeight)
+        height = tableTextHeight(fontSize ?? current.rowFontSize, height, lineHeight);
     }
     return height;
   }, []);
   useLayoutEffect(() => {
-    if (!mountedHost) return;
+    if (!mountedHost || mountedHost !== gridHost.current) return;
     const api = createGrid<VisualTableRow>(mountedHost, {
       ...boardTableGridOptions,
+      // The canvas bounds the viewport of long tables in tableRowWindow.
+      // At low zoom more than AG Grid's default 500 rows can fit on screen.
+      suppressMaxRenderedRowRestriction: true,
       localeText: {
         ...boardTableGridOptions.localeText,
         ariaToggleCellValue: "Нажмите пробел, чтобы изменить значение",
@@ -867,13 +905,23 @@ export default function SqlTableView(props: Props) {
         }));
       },
     });
+    // AG Grid clears aria-sort after creating custom headers because we sort
+    // outside the grid. Restore it only on the mounted sortable headers.
+    for (const [id, header] of headers.current) {
+      const options = api.getColumn(id)?.getColDef().headerComponentParams as SqlTableHeaderOptions | undefined;
+      if (options?.sortable) header.update(options);
+    }
     const unregisterSize = registerBoardTableGrid(mountedHost, api);
+    const unbindResize = bindBodyColumnResize(mountedHost, api, () =>
+      latest.current.editable && (latest.current.formattingActive || latest.current.expanded),
+    );
     mountedHost.dataset.visibleColumnCount = String(
       api.getAllDisplayedColumns().length,
     );
     grid.current = api;
-    installedColumns.current = structureKey;
+    installed.current = { structureKey, columnKey, hasData: false };
     return () => {
+      unbindResize();
       unregisterSize();
       grid.current = undefined;
       api.destroy();
@@ -888,15 +936,15 @@ export default function SqlTableView(props: Props) {
     if (!api) return;
     const editingChanged = previousEditable.current !== editable;
     previousEditable.current = editable;
-    const nextDefinitions = definitions();
-    if (installedColumns.current !== structureKey) {
-      api.setGridOption("columnDefs", nextDefinitions);
+    // createGrid already installed the current definitions on a new host.
+    if (installed.current.structureKey !== structureKey) {
+      api.setGridOption("columnDefs", definitions());
       api.refreshCells({ force: true });
-      installedColumns.current = structureKey;
-    } else {
+      installed.current.structureKey = structureKey;
+    } else if (installed.current.columnKey !== columnKey) {
       // Replacing columnDefs (or refreshHeader) re-enters AG Grid's focus restoration.
       // Update live inputs in place; keep virtualized headers' future params current too.
-      for (const definition of nextDefinitions) {
+      for (const definition of definitions()) {
         const id = definition.colId!;
         const column = api.getColumn(id);
         if (!column) continue;
@@ -912,6 +960,12 @@ export default function SqlTableView(props: Props) {
         )?.width;
         syncColumnWidth(api, column, width);
       }
+      // Release the previous minimum before paint, in the same layout pass
+      // as the columns. Waiting for the next resize frame delays the right edge.
+      if (mountedHost?.dataset.tableScrollable === "false") {
+        const article = mountedHost.closest<HTMLElement>("article[data-canvas-table]");
+        if (article) syncTableMinimumWidth(article, mountedHost, api);
+      }
       // Selecting a slide table changes permissions, not data or flex
       // weights. Only checkbox renderers cache their disabled state.
       if (editingChanged) {
@@ -926,6 +980,7 @@ export default function SqlTableView(props: Props) {
           });
       }
     }
+    installed.current.columnKey = columnKey;
     if (focusColumn.current) {
       const id = focusColumn.current;
       focusColumn.current = undefined;
@@ -961,16 +1016,31 @@ export default function SqlTableView(props: Props) {
         ? ({ node }) => liveTableRowHeight(node, minimumRowHeight(node), Boolean(latest.current.layout?.wrap))
         : undefined,
     });
-  }, [mountedHost, presentationBackground, headerHeight, rowHeight, variableHeight, minimumRowHeight]);
+  }, [mountedHost, presentationBackground, headerRow, headerHeight, rowHeight, variableHeight, minimumRowHeight]);
   useLayoutEffect(() => {
     grid.current?.refreshCells({ force: true, suppressFlash: true });
   }, [format]);
   useLayoutEffect(() => {
     grid.current?.resetRowHeights();
-  }, [sizeKey]);
+  }, [sizeKey, rowFontSize]);
+  const canvasScroll = canvas ? scrollable : undefined;
+  const compactScroll = canvasScroll === true && !slide && !presentationBackground;
+  // Apply the buffer before AG Grid renders the first page. A theme change
+  // remeasures the scrollbar gutter without replacing the active grid.
+  useLayoutEffect(() => {
+    grid.current?.updateGridOptions({
+      theme: canvasScroll === false ? fixedTableTheme : boardTableGridOptions.theme,
+      suppressHorizontalScroll: canvasScroll === false,
+      rowBuffer: compactScroll ? 2 : undefined,
+    });
+  }, [mountedHost, canvasScroll, compactScroll]);
   const pendingEdits = evaluation.stale && !evaluation.error ? spec.edits : undefined;
   useLayoutEffect(() => {
     const data = evaluation.data;
+    const hadData = installed.current.hasData;
+    // A fresh grid is already empty. Still clear a previous result on source changes.
+    if (!grid.current || (!data && !hadData)) return;
+    installed.current.hasData = Boolean(data);
     // Keep the last successful result immutable for errors and undo. Only
     // the grid owns these row objects, with cell values copied on write.
     const rows = data?.rows ?? [];
@@ -986,11 +1056,11 @@ export default function SqlTableView(props: Props) {
         rowData[i].values[columnId] = value;
       }
     }
-    grid.current?.updateGridOptions({
+    grid.current.updateGridOptions({
       rowData,
       activeOverlay: data?.rows.length === 0 ? "agNoRowsOverlay" : undefined,
     });
-    if (data) {
+    if (data && Object.keys(data.summaries).length) {
       const values = { ...data.summaries };
       const label = spec.columns.find(
         (c) =>
@@ -998,14 +1068,10 @@ export default function SqlTableView(props: Props) {
           (c.summary === undefined || c.summary === "none"),
       );
       if (label) values[label.id] = "Итого";
-      grid.current?.setGridOption(
-        "pinnedBottomRowData",
-        Object.keys(data.summaries).length
-          ? [{ id: "__visual_totals__", values }]
-          : [],
-      );
-    } else grid.current?.setGridOption("pinnedBottomRowData", []);
-    grid.current?.refreshCells({ force: true, suppressFlash: true });
+      grid.current.setGridOption("pinnedBottomRowData", [{ id: "__visual_totals__", values }]);
+    } else if (hadData) grid.current.setGridOption("pinnedBottomRowData", []);
+    // Only existing cells can retain stale formatting across evaluations.
+    if (hadData) grid.current.refreshCells({ force: true, suppressFlash: true });
     const newRow = pendingRow.current;
     if (data && !evaluation.stale && newRow) {
       const index = data.rows.findIndex((row) => row.id === newRow);
@@ -1016,10 +1082,11 @@ export default function SqlTableView(props: Props) {
             canEditVisualTableCell(latest.current.spec, newRow, c.id),
         );
         pendingRow.current = undefined;
-        if (column) {
-          grid.current?.ensureIndexVisible(index);
-          grid.current?.setFocusedCell(index, column.id);
-          grid.current?.startEditingCell({
+        const api = grid.current;
+        if (column && mountedHost && api) {
+          api.ensureIndexVisible(index);
+          api.setFocusedCell(index, column.id);
+          api.startEditingCell({
             rowIndex: index,
             colKey: column.id,
           });
@@ -1031,20 +1098,21 @@ export default function SqlTableView(props: Props) {
     expanded ? null : mountedHost,
     evaluation.stale || evaluation.error ? undefined : evaluation.data?.totalRowCount,
     displayed,
+    scrollable,
   );
 
   // Slide headers reserve the same controls inside and outside edit mode.
-  const reserveActions = Boolean(presentationBackground || editable);
+  const reserveActions = headerRow && Boolean(presentationBackground || editable);
   const widthKey = useMemo(() => JSON.stringify([
     spec.columns.map((column) => [
-      column.name, column.width, reserveActions && hasFormulaAction(column),
+      visualTableCaption(spec, column), column.width, reserveActions && hasFormulaAction(column),
     ]),
     spec.sort,
     displayed?.appearance,
     sizeKey,
     fontKey,
-    reserveActions || allowReaderSort,
-  ]), [spec.columns, spec.sort, displayed?.appearance, sizeKey, fontKey, reserveActions, allowReaderSort]);
+    reserveActions || (headerRow && allowReaderSort),
+  ]), [spec, displayed?.appearance, sizeKey, fontKey, reserveActions, headerRow, allowReaderSort]);
   useEffect(() => {
     if (mountedHost && grid.current)
       return observeTableColumnWidths(
@@ -1058,6 +1126,7 @@ export default function SqlTableView(props: Props) {
     evaluation.data,
     structureKey,
     widthKey,
+    scrollable,
   ]);
 
   const openNewColumnMenu = () => {
@@ -1145,6 +1214,8 @@ export default function SqlTableView(props: Props) {
     const saved = change((current) => {
       const columns = [...current.columns];
       const existing = columns.findIndex((c) => c.id === column.id);
+      if (existing < 0 && !current.sourceResultSetId && column.name === nextColumnName(current))
+        column = { ...column, autoName: true };
       const target = editor?.insertAt;
       if (existing >= 0) columns[existing] = column;
       else if (target) {
@@ -1193,7 +1264,7 @@ export default function SqlTableView(props: Props) {
         filters: current.filters?.filter(
           (filter) => filter.columnId !== columnId,
         ),
-        sort: current.sort?.columnId === columnId ? undefined : current.sort,
+        sort: packSort(sortKeys(current.sort).filter(key => key.columnId !== columnId)),
       };
     });
     if (removed) {
@@ -1230,23 +1301,20 @@ export default function SqlTableView(props: Props) {
       pendingRow.current = undefined;
       return;
     }
-    setOffset(Math.floor(index / 500) * 500);
+    setOffset(allRows ? 0 : Math.floor(index / 500) * 500);
     setRowNotice(
       resetView
         ? "Фильтры и сортировка сняты, чтобы показать новую строку. Отмена восстановит их."
         : undefined,
     );
   };
-  const removeRow = () => {
-    if (
-      selectedRow &&
-      latest.current.spec.rows?.some((row) => row.id === selectedRow)
-    )
-      change((current) => ({
-        ...current,
-        rows: current.rows?.filter((row) => row.id !== selectedRow),
-        edits: current.edits.filter((edit) => edit.rowId !== selectedRow),
-      }));
+  const removeRow = (rowId: string) => {
+    grid.current?.stopEditing();
+    change((current) => current.rows?.some(row => row.id === rowId) ? {
+      ...current,
+      rows: current.rows.filter(row => row.id !== rowId),
+      edits: current.edits.filter(edit => edit.rowId !== rowId),
+    } : current);
   };
   const keydown = (event: KeyboardEvent) => {
     const contextualKey =
@@ -1410,7 +1478,6 @@ export default function SqlTableView(props: Props) {
     if (!column.sourceColumnId)
       items.push({
         label: "Удалить столбец",
-        icon: Trash,
         danger: true,
         disabled: !!hint,
         onSelect: () => removeColumn(id),
@@ -1444,8 +1511,6 @@ export default function SqlTableView(props: Props) {
         selectedCell?.rowId === formatTarget.rowId && selectedCell.columnId === formatTarget.columnId;
       if (selectedCellMenu && canRestoreFormula)
         menuItems.push({ label: "Вернуть формулу", icon: ArrowCounterClockwise, onSelect: restoreFormula });
-      if (selectedCellMenu && canRemoveRow)
-        menuItems.push({ label: "Удалить выбранную строку", icon: Trash, onSelect: removeRow });
       menuItems.push({
         label: "Фильтры таблицы",
         icon: Funnel,
@@ -1490,13 +1555,11 @@ export default function SqlTableView(props: Props) {
       ],
     });
   }
-  const boardCard = useBoardTableMenu(menuItems, formattingActive ? columnMenu : undefined);
-  const inlineControls = !boardCard || expanded;
-  const showEdgeButtons = inlineControls || !!presentationBackground;
   // Discard a selection if a filter, sort or page change breaks its rectangle.
   const rangeVisible = formatTarget?.kind !== "range" || (
+    (!formatTarget.includeHeader || !headerRow) &&
     containsSequence(spec.columns.filter(({ id }) => !layout?.columns?.[id]?.hidden), formatTarget.columnIds) &&
-    containsSequence(evaluation.data?.rows.slice(0, slide?.limit) ?? [], formatTarget.rowIds)
+    containsSequence(evaluation.data?.rows.slice(0, slide?.limit) ?? [], formatTarget.rowIds, formatTarget.includeHeader)
   );
   useLayoutEffect(() => {
     if (!rangeVisible) setFormatTarget(undefined);
@@ -1508,6 +1571,40 @@ export default function SqlTableView(props: Props) {
     (!("columnId" in formatTarget) || formatColumn) &&
     (!("rowId" in formatTarget) || evaluation.data?.rows.some(({ id }) => id === formatTarget.rowId))
     ? formatTarget : undefined;
+
+  // Resolve the selection when the menu opens. AG Grid may clear or move
+  // its focus while the user is choosing a command in the submenu.
+  const menuTarget = (target: Element): BoardTableMenuTarget | undefined => {
+    const cell = mountedHost?.contains(target) ? formatCellAt(target) : undefined;
+    setMenuCell(cell?.kind === "cell" ? cell : undefined);
+    if (!cell && target !== mountedHost) return;
+    const axes = activeFormat && tableMenuAxes(activeFormat, cell);
+    if (cell?.kind === "headerCell" && headerRow && !presentationBackground &&
+        (!axes || activeFormat?.kind === "headerCell"))
+      return { columnMenu: columnMenu(cell.columnId) };
+    if (!axes) return;
+    const { rowId, columnId, firstRow } = axes;
+    const removals: BoardTableMenuItem[] = [];
+    if (rowId && spec.rows?.some(row => row.id === rowId))
+      removals.push({ label: "Строку", danger: true, onSelect: () => removeRow(rowId) });
+    if (firstRow && !headerRow && offset === 0 && !evaluation.stale && removePlainFirstRow(spec))
+      removals.push({
+        label: "Строку", danger: true,
+        onSelect: () => {
+          grid.current?.stopEditing();
+          commitValidated(current => removePlainFirstRow(current) ?? current);
+        },
+      });
+    if (columnId && !columnRemovalHint(spec.columns, columnId, layout))
+      removals.push({ label: "Столбец", danger: true, onSelect: () => removeColumn(columnId) });
+    return { removals };
+  };
+  const boardCard = useBoardTableMenu(menuItems, formattingActive && !expanded ? menuTarget : undefined);
+  const inlineControls = !boardCard || expanded;
+  const showEdgeButtons = inlineControls || !!presentationBackground;
+  // The first click selects the card. Only an inner selection consumes Escape
+  // before the canvas and handles cell keyboard shortcuts.
+  const toolbarTarget = activeFormat ?? (formattingActive && boardCard && !expanded ? wholeTable : undefined);
   const hasCanvasSelection = boardCard && !expanded && !!activeFormat;
   useLayoutEffect(() => {
     if (!clearTableSelection || !hasCanvasSelection) return;
@@ -1522,26 +1619,31 @@ export default function SqlTableView(props: Props) {
     if (columnEditor?.fromToolbar && columnEditor.id !== typeColumn?.id)
       setColumnEditor(undefined);
   }, [columnEditor, typeColumn?.id]);
-  const headerFormatActive = activeFormat?.kind === "header" || activeFormat?.kind === "headerCell";
+  const headerFormatActive = activeFormat?.kind === "header" || activeFormat?.kind === "headerCell" ||
+    (activeFormat?.kind === "range" && activeFormat.includeHeader && !activeFormat.rowIds.length);
+  const tableOption = toolbarTarget?.kind === "table" ? "scrollable"
+    : headerFormatActive ? "headerRow" : undefined;
   const appearance = displayed?.appearance;
   const fontFamily = useBoardFont("table", headerFormatActive ? appearance?.headerFontFamily : appearance?.rowFontFamily);
   const fontSize = (headerFormatActive ? appearance?.headerFontSize : appearance?.rowFontSize) ?? tableFontSize.default;
   const selectedStyle = useMemo(() => {
     // An explicit undefined means Auto. commonRangeStyle drops the key for mixed values.
-    const defaults = { fontFamily, fontSize, textAlign: undefined, verticalAlign: "middle" as const };
-    return activeFormat?.kind === "range"
-      ? commonRangeStyle(activeFormat, format, defaults)
-      : { ...defaults, ...(activeFormat && format(activeFormat)) };
-  }, [activeFormat, format, fontFamily, fontSize]);
+    const defaults = { fontFamily, fontSize, lineHeight: undefined, textAlign: undefined, verticalAlign: "middle" as const };
+    return toolbarTarget?.kind === "range"
+      ? commonRangeStyle(toolbarTarget, format, defaults)
+      : { ...defaults, ...(toolbarTarget && format(toolbarTarget)) };
+  }, [toolbarTarget, format, fontFamily, fontSize]);
   const resolvedAlign = useMemo(() => {
-    if (!activeFormat || selectedStyle.textAlign) return selectedStyle.textAlign;
+    if (!toolbarTarget || selectedStyle.textAlign) return selectedStyle.textAlign;
     const rows = evaluation.data?.rows ?? [];
-    return tableSelectionAlignment(activeFormat, spec.columns,
-      slide ? rows.slice(0, slide.limit) : rows, displayed, format);
-  }, [activeFormat, selectedStyle.textAlign, spec.columns, evaluation.data, slide, displayed, format]);
-  const hasPages = (evaluation.data?.totalRowCount ?? 0) > 500;
+    return tableSelectionAlignment(toolbarTarget, spec.columns,
+      slide ? rows.slice(0, slide.limit) : rows, displayed, format, headerRow);
+  }, [toolbarTarget, selectedStyle.textAlign, spec.columns, evaluation.data, slide, displayed, format, headerRow]);
+  const hasPages = !allRows && (evaluation.data?.totalRowCount ?? 0) > 500;
+  const displayedRows = (evaluation.data?.totalRowCount ?? 0) + Number(!headerRow && !spec.sourceResultSetId);
   // A linked view can be moved even though its source cells are read-only.
-  const draggableHeader = boardCard && !expanded && (editable || !presentationBackground);
+  const draggableHeader = boardCard && !expanded && (editable || !presentationBackground) &&
+    (headerRow || !formattingActive);
   const focusCard = () =>
     gridHost.current
       ?.closest<HTMLElement>(".react-flow__node")
@@ -1654,10 +1756,12 @@ export default function SqlTableView(props: Props) {
       <Plus aria-hidden="true" />
     </button>
   );
+  const showRowLabel = !presentationBackground || expanded;
   const addRowButton = editable && (
     <button
       type="button"
       className="sql-table-edge-action sql-table-add-row nodrag nopan"
+      data-labeled={showRowLabel || undefined}
       onClick={(event) => {
         event.stopPropagation();
         addRow();
@@ -1667,13 +1771,14 @@ export default function SqlTableView(props: Props) {
       aria-label="Добавить строку"
     >
       <Plus aria-hidden="true" />
-      Строка
+      {showRowLabel && "Строка"}
     </button>
   );
   const body = (
     <div
       className={`board-sql-table ${draggableHeader ? "board-table-draggable-grid" : "nodrag"} nopan nowheel nokey${expanded ? " sql-table-expanded" : ""}`}
       data-format-selection={mountedHost ? activeFormat?.kind : undefined}
+      data-plain-first-row={!headerRow || undefined}
       {...tableAppearanceProps(displayed?.appearance, presentationStyle)}
       onKeyDown={keydown}
       onCopy={(event) => clipboard(event)}
@@ -1690,7 +1795,7 @@ export default function SqlTableView(props: Props) {
               <button
                 onClick={() => travel(true)}
                 disabled={!canUndo}
-                title="Отменить изменение таблицы"
+                data-shortcut="Mod+Z"
                 aria-label="Отменить изменение таблицы"
               >
                 <ArrowCounterClockwise size={15} />
@@ -1698,7 +1803,7 @@ export default function SqlTableView(props: Props) {
               <button
                 onClick={() => travel(false)}
                 disabled={!canRedo}
-                title="Повторить изменение таблицы"
+                data-shortcut="Mod+Shift+Z"
                 aria-label="Повторить изменение таблицы"
               >
                 <ArrowClockwise size={15} />
@@ -1742,11 +1847,11 @@ export default function SqlTableView(props: Props) {
               </DropdownMenu.Root>
               {canRemoveRow && (
                 <button
-                  onClick={removeRow}
+                  onClick={() => removeRow(selectedRow!)}
                   aria-label="Удалить выбранную строку"
                   title="Удалить выбранную строку"
                 >
-                  <Trash size={14} />
+                  Удалить строку
                 </button>
               )}
             </>
@@ -1910,8 +2015,17 @@ export default function SqlTableView(props: Props) {
           <div
             className="sql-table-grid"
             ref={bindGridHost}
+            data-table-scrollable={canvasScroll}
+            data-plain-first-row-height={headerRow ? undefined : headerHeight}
             tabIndex={-1}
             data-variable-row-height={sizeKey ? true : undefined}
+            onFocusCapture={(event) => {
+              // AG Grid moves DOM focus to the header without clearing the
+              // previous body cell. Sync before any queued cellFocused event.
+              if (!formattingActive || gesture.current.dragging ||
+                  !event.target.matches(".ag-header-cell[col-id]")) return;
+              selectCell(formatCellAt(event.target));
+            }}
             onClickCapture={(event) => {
               if (gesture.current.suppressClick && event.detail) {
                 gesture.current.suppressClick = false;
@@ -1925,7 +2039,7 @@ export default function SqlTableView(props: Props) {
               // AG Grid can replace a focused cell between pointerdown and click.
               // A click retargeted to the grid must not clear the selection.
               const cell = formatCellAt(target);
-              if (cell) setFormatTarget(cell);
+              if (cell) selectCell(cell);
             }}
             onDoubleClickCapture={(event) =>
               rememberTextCellClick(event.nativeEvent)
@@ -1956,7 +2070,23 @@ export default function SqlTableView(props: Props) {
           <TableFormatOverlay
             grid={mountedHost}
             gesture={gesture}
-            target={activeFormat}
+            headerRow={headerRow}
+            target={toolbarTarget}
+            option={tableOption && {
+              kind: tableOption,
+              active: tableOption === "headerRow" ? headerRow : scrollable,
+              toggle: () => {
+                grid.current?.stopEditing();
+                if (tableOption === "scrollable") {
+                  setOffset(0);
+                  change(current => ({ ...current, scrollable: !scrollable }));
+                } else {
+                  // Data settings can set a new sort while headings are off.
+                  change(current => ({ ...current, headerRow: !headerRow, sort: headerRow ? undefined : current.sort }));
+                  if (activeFormat?.kind === "range") setFormatTarget({ kind: "header" });
+                }
+              },
+            }}
             sorted={Boolean(spec.sort)}
             onMove={(source, drop) => {
               const { data, stale, error } = evaluation;
@@ -1978,7 +2108,7 @@ export default function SqlTableView(props: Props) {
                 onOpen={(anchor) => openColumnEditor(typeColumn.id, anchor)}
               />
             )}
-            canReset={!!activeFormat && hasTableFormatting(spec.formatting, activeFormat)}
+            canReset={!!toolbarTarget && hasTableFormatting(spec.formatting, toolbarTarget)}
             style={selectedStyle}
             resolvedAlign={resolvedAlign}
             onSelect={(target) => {
@@ -1989,9 +2119,9 @@ export default function SqlTableView(props: Props) {
               mountedHost.focus({ preventScroll: true });
             }}
             onChange={(patch) => {
-              if (!activeFormat) return;
+              if (!toolbarTarget) return;
               grid.current?.stopEditing();
-              change((current) => patchTableFormatting(current, activeFormat, patch));
+              change((current) => patchTableFormatting(current, toolbarTarget, patch));
             }}
           />
         )}
@@ -2017,7 +2147,7 @@ export default function SqlTableView(props: Props) {
                 {evaluation.busy
                   ? "Пересчёт…"
                   : evaluation.data
-                    ? `${spec.filters?.length ? "После фильтров" : "Строк"}: ${evaluation.data.totalRowCount.toLocaleString("ru-RU")}`
+                    ? `${spec.filters?.length ? "После фильтров" : "Строк"}: ${displayedRows.toLocaleString("ru-RU")}`
                     : null}
               </span>
             )}

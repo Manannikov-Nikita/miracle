@@ -880,6 +880,7 @@ export default function ProjectFileTree({
                 : "Создать файл с этим именем"
             }
             onClick={() => void createFile()}
+            data-shortcut="Enter"
             disabled={creating}
           >
             {creating ? <span aria-hidden="true">…</span> : <Check size={13} />}
@@ -889,6 +890,7 @@ export default function ProjectFileTree({
               folder ? "Отменить создание папки" : "Отменить создание файла"
             }
             onClick={() => cancelCreate(true)}
+            data-shortcut="Escape"
             disabled={creating}
           >
             <X size={13} />
@@ -1010,6 +1012,7 @@ export default function ProjectFileTree({
           />
           <IconButton
             label="Применить имя"
+            data-shortcut="Enter"
             onClick={() => void submitRename()}
             disabled={!!moving || !!work}
           >
@@ -1017,6 +1020,7 @@ export default function ProjectFileTree({
           </IconButton>
           <IconButton
             label="Отменить переименование"
+            data-shortcut="Escape"
             onClick={cancelRename}
             disabled={!!moving}
           >
@@ -1793,6 +1797,7 @@ export default function ProjectFileTree({
       <IconButton
         tabIndex={-1}
         className="project-row-more"
+        data-shortcut="Shift+F10"
         label={`Действия с ${name}`}
         onMouseDown={(event) => event.preventDefault()}
         onClick={(event) => {
@@ -2194,6 +2199,7 @@ export default function ProjectFileTree({
           {multiple.size > 1 ? (
             <IconButton
               label="Действия с выбранными"
+              data-shortcut="Shift+F10"
               disabled={busy}
               onClick={() => {
                 const row = selectedRow();
@@ -2214,6 +2220,7 @@ export default function ProjectFileTree({
                   busy || remoteTarget || !allowPaste(selectedDirectory)
                 }
                 onClick={() => void transfer(clipboard, selectedDirectory)}
+                data-shortcut={remoteTarget ? undefined : "Mod+V"}
               >
                 <ClipboardText size={15} />
               </IconButton>
@@ -2225,6 +2232,7 @@ export default function ProjectFileTree({
                 ? "Снять выделение"
                 : "Очистить буфер проводника"
             }
+            data-shortcut="Escape"
             disabled={busy}
             onClick={() => {
               if (multiple.size > 1) select("", true);

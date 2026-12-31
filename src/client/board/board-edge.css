@@ -90,6 +90,7 @@ button.board-edge-endpoint-snapping {
 .board-workspace .react-flow .board-edge-label {
   z-index: 7;
   display: block;
+  transform: translate(-50%, -50%) scale(var(--board-edge-label-scale, 1));
   /* The label layer only spans the viewport, while left is in board units.
      Auto width would collapse to one glyph beyond the layer's right edge. */
   width: max-content;
@@ -172,9 +173,6 @@ button.board-edge-endpoint-snapping {
   height: 20px;
   background: var(--board-border);
   flex: none;
-}
-.board-workspace .board-edge-toolbar .board-edge-delete:hover {
-  color: var(--board-danger);
 }
 .board-edge-menu {
   z-index: 110;

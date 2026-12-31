@@ -24,17 +24,21 @@ export function selectionBounds(grid: HTMLElement, target: TableFormatSelection)
   const rows = target.kind === "range" ? target.rowIds : "rowId" in target ? [target.rowId] : undefined;
   const columns = target.kind === "range" ? target.columnIds : "columnId" in target ? [target.columnId] : undefined;
 
-  let top = header.top;
+  const visibleTop = Math.max(grid.getBoundingClientRect().top, header.top);
+  let top = visibleTop;
   let bottom = target.kind === "column" ? end : header.bottom;
-  if (rows) {
-    top = Infinity;
-    bottom = -Infinity;
+  if (rows?.length) {
+    const includeHeader = target.kind === "range" && target.includeHeader;
+    if (!includeHeader) {
+      top = Infinity;
+      bottom = -Infinity;
+    }
     for (const row of rendered(grid, ".ag-row:not(.ag-row-pinned)", "row-id", rows)) {
       const box = row.getBoundingClientRect();
       top = Math.min(top, box.top);
       bottom = Math.max(bottom, box.bottom);
     }
-    top = Math.max(top, header.bottom, viewport.top);
+    top = includeHeader ? visibleTop : Math.max(top, header.bottom, viewport.top);
     bottom = Math.min(bottom, end);
     if (bottom <= top) return;
   }

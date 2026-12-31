@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { formatShortcut } from "../shortcuts";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowElbowDownLeft,
@@ -609,12 +610,13 @@ export default function WorkspaceSearch({
   const content = (
     <>
       <div className="workspace-search-input-row search-field">
-        <MagnifyingGlass size={24} aria-hidden="true" />
+        <MagnifyingGlass size={24} aria-hidden="true" data-tooltip="Поиск по проекту" data-shortcut="Mod+K" />
         <input
           ref={field}
           type="text"
           role="combobox"
           aria-label="Поиск по проекту"
+          data-shortcut="Mod+K"
           aria-autocomplete="list"
           aria-expanded={showResults}
           aria-controls={showResults ? `${id}-results` : undefined}
@@ -714,11 +716,11 @@ export default function WorkspaceSearch({
           ) : inlineExpanded ? (
             <kbd aria-hidden="true">Esc</kbd>
           ) : (
-            <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>
+            <kbd aria-hidden="true">{formatShortcut("Mod+K")}</kbd>
           )
         ) : (
           <Dialog.Close asChild>
-            <IconButton label="Закрыть поиск">
+            <IconButton label="Закрыть поиск" data-shortcut="Escape">
               <X size={20} />
             </IconButton>
           </Dialog.Close>
@@ -729,6 +731,7 @@ export default function WorkspaceSearch({
           <span className="workspace-search-sr-only" role="status">{action?.action}</span>
           {launcherActions.map(({ kind, action: title, label, Icon }, index) => (
             <IconButton key={kind} label={title} className={index === actionIndex ? "is-active" : ""}
+              data-shortcut={index === actionIndex ? "Enter" : undefined}
               disabled={!!opening}
               onClick={() => runLauncherAction(() => launcher.create(kind))}>
               <Icon size={20} />

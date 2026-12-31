@@ -131,9 +131,9 @@ describe("activity timeline model", () => {
     ]);
   });
 
-  it("pairs a Claude error response only with an enclosed server failure for that tool", () => {
+  it.each(["read_tool", "read_as_helper"])("pairs a Claude %s error only with an enclosed server failure for that tool", gateway => {
     const name = "custom_chart_guide";
-    const cli = "mcp__miracle__read_tool";
+    const cli = "mcp__miracle__" + gateway;
     const items = activityItems([
       event("start", cli, { id: "n", phase: "started", input: { name } }),
       event("server", name, {

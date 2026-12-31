@@ -1,0 +1,97 @@
+.agent-plan {
+  flex: none;
+  min-width: 0;
+  margin-inline: max(16px, (100cqi - var(--agent-chat-width)) / 2);
+  border: 1px solid var(--agent-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--agent-surface) 60%, var(--agent-bg));
+}
+.agent-plan-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--agent-text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.agent-plan-toggle:hover {
+  background: var(--agent-hover);
+}
+.agent-plan-toggle svg {
+  flex: none;
+  color: var(--agent-soft);
+}
+.agent-plan-toggle svg:last-child {
+  margin-left: auto;
+}
+.agent-plan-toggle[aria-expanded="true"] svg:last-child {
+  transform: rotate(90deg);
+}
+.agent-plan-count,
+.agent-plan-current {
+  color: var(--agent-muted);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.agent-plan-count {
+  font-variant-numeric: tabular-nums;
+}
+.agent-plan-current {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--agent-text);
+}
+.agent-plan-steps {
+  position: relative;
+  margin: 0;
+  padding: 0 12px 8px;
+  list-style: none;
+  max-height: min(164px, 22dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--agent-soft);
+}
+.agent-plan-steps li {
+  display: flex;
+  gap: 8px;
+  padding-block: 3px;
+  overflow-wrap: anywhere;
+}
+.agent-plan-steps [role="checkbox"] {
+  display: flex;
+  flex: none;
+  color: var(--agent-muted);
+  padding-top: 1px;
+}
+.agent-plan-steps [aria-current="step"] {
+  color: var(--agent-text);
+  font-weight: 500;
+}
+.agent-plan-steps [aria-checked="mixed"] {
+  color: var(--mint);
+}
+.agent-plan-steps [data-state="completed"] {
+  color: var(--agent-muted);
+  text-decoration: line-through;
+}
+@media (max-width: 600px) {
+  .agent-plan {
+    margin-inline: 12px;
+  }
+}
+@container agent-pane (max-width: 330px) {
+  .agent-plan {
+    margin-inline: 8px;
+  }
+}

@@ -167,10 +167,12 @@ function ResultTable({
         return {
           id: col.id,
           accessorFn: (r) => r[index],
-          header: ({ column }) => {
+          header: ({ column, table }) => {
             const direction = column.getIsSorted();
-            const priority = column.getSortIndex() + 1;
-            const order = direction ? ` · Приоритет ${priority}` : "";
+            const priority = direction && table.getState().sorting.length > 1
+              ? column.getSortIndex() + 1
+              : undefined;
+            const order = priority ? ` · Приоритет ${priority}` : "";
             const Arrow =
               direction === "asc"
                 ? ArrowUp
@@ -194,7 +196,7 @@ function ResultTable({
                 >
                   <span>{col.name}</span>
                   <Arrow size={13} weight="bold" aria-hidden="true" />
-                  {direction && <b aria-hidden="true">{priority}</b>}
+                  {priority && <b aria-hidden="true">{priority}</b>}
                   <small>{col.type}</small>
                 </button>
                 {(numeric || date) && (

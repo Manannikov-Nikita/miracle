@@ -75,6 +75,18 @@ describe("table resize bounds", () => {
     });
   });
 
+  it("keeps the bottom edge anchored when the top reaches the last row's minimum", () => {
+    const limited = limitTableResize(
+      { ...start, y: 190, height: 180 },
+      start,
+      { top: true },
+      tableResizeMaximum(),
+      220, 320, 208,
+    );
+    expect(limited.rectangle).toEqual({ ...start, y: 162, height: 208 });
+    expect(limited.snapSides.top).toBeFalsy();
+  });
+
   it("stretches from the visible edge of a short table and caps huge tables", () => {
     const maximum = tableResizeMaximum({ width: 30_000, height: 130 });
     expect(maximum).toEqual({ width: 10_000, height: 10_000 });
@@ -161,7 +173,7 @@ describe("slide edge resize snapping", () => {
       height: 300,
     });
     expect(result.guides).toHaveLength(2);
-    const tiny = [node("a", -4, 100, 280, 300)];
+    const tiny = [node("a", -4, 100, 40, 300)];
     expect(
       snapResizedNode(tiny, "a", { left: true }, 1, slideFrame).nodes,
     ).toBe(tiny);
@@ -416,7 +428,7 @@ describe("board resize snapping", () => {
 
   it.each<[BoardNode["data"]["kind"], number, number]>([
     ["markdown", 240, 140],
-    ["note", 280, 180],
+    ["note", 40, 40],
     ["result", 280, 180],
   ])(
     "rejects targets below %s minimum size and uses the next legal targets",
@@ -445,23 +457,44 @@ describe("board resize snapping", () => {
 
   it("allows snapping exactly to minimum dimensions from left and top", () => {
     const result = snapResizedNode(
-      [node("a", 96, 96, 284, 184), node("b", 100, 100)],
+      [node("a", 96, 96, 44, 44), node("b", 100, 100)],
       "a",
       { left: true, top: true },
       1,
     );
     expect(result.nodes[0]).toMatchObject({
       position: { x: 100, y: 100 },
-      width: 280,
-      height: 180,
+      width: 40,
+      height: 40,
     });
   });
 
   it("leaves geometry untouched when only illegal targets are nearby", () => {
-    const nodes = [node("a", 100, 100, 281, 181), node("b", 379, 279)];
+    const nodes = [node("a", 100, 100, 41, 41), node("b", 139, 139)];
     expect(
       snapResizedNode(nodes, "a", { right: true, bottom: true }, 1),
     ).toEqual({ nodes, guides: [] });
+  });
+
+  it("snaps a proportional corner to the closer scale and shows only its guide", () => {
+    const result = snapResizedNode(
+      [node("a", 104, 104, 396, 297), node("x", 100, 700), node("y", 700, 102)],
+      "a", { left: true, top: true, proportional: true }, 1,
+    );
+    expect(result.nodes[0].height).toBe(299);
+    expect(result.nodes[0].width).toBeCloseTo(299 * 4 / 3);
+    expect(result.nodes[0].position.x + result.nodes[0].width!).toBeCloseTo(500);
+    expect(result.nodes[0].position.y).toBe(102);
+    expect(result.guides.map(guide => guide.axis)).toEqual(["y"]);
+  });
+
+  it("skips proportional snaps that undershoot the other axis minimum", () => {
+    const result = snapResizedNode(
+      [node("a", 100, 100, 82, 41), node("illegal", 179, 900), node("legal", 187, 900)],
+      "a", { right: true, bottom: true, proportional: true }, 1,
+    );
+    expect(result.nodes[0]).toMatchObject({ width: 87, height: 43.5 });
+    expect(result.guides.map(guide => guide.coordinate)).toEqual([187]);
   });
 
   it("uses the nearest legal snap independently on each axis of a table", () => {
@@ -508,6 +541,22 @@ describe("board resize snapping", () => {
     expect(result.guides.map(({ coordinate }) => coordinate)).toEqual([
       290, 230,
     ]);
+  });
+
+  it("skips a closer guide that would crop an unscrollable table's last row", () => {
+    const table = node("table", 100, 100, 400, 301, "table");
+    const result = snapResizedNode(
+      [table, node("too-short", 900, 399), node("fits", 900, 405)],
+      table.id,
+      { bottom: true },
+      1,
+      undefined,
+      undefined,
+      tableResizeMaximum(),
+      350, 320, 300,
+    );
+    expect(result.nodes[0].height).toBe(305);
+    expect(result.guides.map(guide => guide.coordinate)).toEqual([405]);
   });
 
   it("uses only the active edge rather than the node center or fixed opposite edge", () => {

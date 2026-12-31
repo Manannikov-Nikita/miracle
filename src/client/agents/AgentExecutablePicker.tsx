@@ -96,6 +96,8 @@ export default function AgentExecutablePicker({
             type="button"
             className="button small"
             disabled={!path}
+            data-tooltip="Подставить путь к программе"
+            data-shortcut="Enter"
             onClick={() => apply(path)}
           >
             Подставить

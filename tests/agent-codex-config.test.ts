@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { checkAgentCommand } from "../src/server/agents/transport.js";
-import { startAgentTurn } from "../src/server/agents/adapter.js";
+import { startAgentTurn, type AdapterEvent } from "../src/server/agents/adapter.js";
+import { startCodexTurn } from "../src/server/agents/codex.js";
 
 const directories: string[] = [];
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -24,6 +25,66 @@ function setup(scenario = "normal") {
 afterEach(() => {
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
+});
+
+describe("Codex chat permissions", () => {
+  it.each([
+    ["manual", "read-only", "on-request", "user"],
+    ["auto", "workspace-write", "on-request", "auto_review"],
+    ["full", "danger-full-access", "never", "user"],
+  ] as const)("applies %s at launch and on both new and resumed native threads",
+    async (permissionMode, sandbox, approvalPolicy, approvalsReviewer) => {
+      for (const resumeSessionId of [undefined, "codex-session"]) {
+        const f = setup("native-background-finished");
+        const turn = startCodexTurn({
+          provider: "codex",
+          command: f.command + " -s workspace-write -a never",
+          cwd: f.cwd,
+          prompt: "hello",
+          permissionMode,
+          resumeSessionId,
+          nativeReads: true,
+          mcp: { url: "http://127.0.0.1/mcp", token: "fixture-token" },
+          onEvent() {},
+        });
+        await turn.completion;
+        const trace = f.events();
+        const args: string[] = trace.find(entry => entry.args).args;
+        const override = (key: string) => args.findLast(arg => arg.startsWith(key + "="));
+        expect(override("sandbox_mode")).toBe(`sandbox_mode="${sandbox}"`);
+        expect(override("approval_policy")).toBe(`approval_policy="${approvalPolicy}"`);
+        expect(override("approvals_reviewer")).toBe(`approvals_reviewer="${approvalsReviewer}"`);
+        expect(args).not.toContain("features.shell_tool=false");
+        expect(args).not.toContain("features.unified_exec=false");
+        const method = resumeSessionId ? "thread/resume" : "thread/start";
+        expect(trace.find(entry => entry.wire?.method === method).wire.params)
+          .toMatchObject({ sandbox, approvalPolicy, approvalsReviewer });
+      }
+    });
+
+  it("keeps the command and reason visible for a native approval", async () => {
+    const f = setup();
+    const approvals: AdapterEvent[] = [];
+    const turn = startCodexTurn({
+      provider: "codex",
+      command: f.command,
+      cwd: f.cwd,
+      prompt: "hello",
+      mcp: { url: "http://127.0.0.1/mcp", token: "fixture-token" },
+      onEvent(event) {
+        if (event.type !== "approval") return;
+        approvals.push(event);
+        turn.respond(event.id, "deny");
+      },
+    });
+    await turn.completion;
+    expect(approvals[0]).toMatchObject({
+      message: "Please approve",
+      details: { method: "item/commandExecution/requestApproval", command: "pwd" },
+    });
+    expect(f.events().find(entry => entry.wire?.id === 101)?.wire.result)
+      .toEqual({ decision: "decline" });
+  });
 });
 
 describe("Codex configuration preflight", () => {

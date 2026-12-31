@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildApp } from "../src/server/app";
 import { startAgentTurn } from "../src/server/agents/adapter";
-import type { AgentConversation } from "../src/shared/agents";
+import type { AgentConversation, AgentPermissionMode } from "../src/shared/agents";
 import type { AgentWorkSnapshot } from "../src/shared/agent-work";
 import type { Board } from "../src/shared/types";
 
@@ -25,7 +25,7 @@ afterEach(async () => {
   if (root) rmSync(root, { recursive: true, force: true });
 });
 
-async function open(provider: "claude" | "codex" = "claude") {
+async function open(provider: "claude" | "codex" = "claude", firstMode: AgentPermissionMode = "manual") {
   root = realpathSync(mkdtempSync(join(tmpdir(), "miracle-parallel-board-")));
   const projectRoot = join(root, "project");
   mkdirSync(projectRoot);
@@ -146,8 +146,8 @@ async function open(provider: "claude" | "codex" = "claude") {
       },
     };
   }
-  async function start(title: string) {
-    const chat = await api("POST", "/api/chats", { profileId: profile.id, title }, 201);
+  async function start(title: string, permissionMode: AgentPermissionMode) {
+    const chat = await api("POST", "/api/chats", { profileId: profile.id, title, permissionMode }, 201);
     const index = turns.mock.calls.length;
     const turn = await api(
       "POST",
@@ -160,9 +160,11 @@ async function open(provider: "claude" | "codex" = "claude") {
       202,
     );
     await vi.waitFor(() => expect(turns).toHaveBeenCalledTimes(index + 1));
+    expect(turns.mock.calls[index][0].permissionMode).toBe(permissionMode);
     return {
       chatId: chat.id,
       chatTitle: title,
+      permissionMode,
       ...client(index),
       cancel: () => api("POST", `/api/agent-turns/${turn.id}/cancel`),
     };
@@ -178,8 +180,8 @@ async function open(provider: "claude" | "codex" = "claude") {
     mutationId: randomUUID(),
     operations: [{ type: "update_node", id, patch: { data: { text } } }],
   });
-  const a = await start("Planning");
-  const b = await start("Analysis");
+  const a = await start("Planning", firstMode);
+  const b = await start("Analysis", "auto");
   const delegate = async (parent: typeof a, nodeId: string, proposalOnly = false) => {
     const index = turns.mock.calls.length;
     const task = await parent.call("delegate_board_task", {
@@ -195,6 +197,7 @@ async function open(provider: "claude" | "codex" = "claude") {
     expect(turns).toHaveBeenCalledTimes(index + 1);
     const [adapter] = turns.mock.calls[index];
     expect(adapter.provider).toBe(provider);
+    expect(adapter.permissionMode).toBe(parent.permissionMode);
     expect(adapter.workerMode).toBe(proposalOnly ? "read" : "edit");
     return {
       identity: { id: task.id, name: `Writer ${nodeId}` },
@@ -348,10 +351,9 @@ it.each(["claude", "codex"] as const)(
 );
 
 it.each(["claude", "codex"] as const)(
-  "keeps explicit %s proposals read-only even with automatic approval",
+  "keeps explicit %s proposals read-only even with full chat access",
   async (provider) => {
-    const { a, board, read, locks, patch, delegate, api } = await open(provider);
-    await api("PATCH", `/api/chats/${a.chatId}`, { autoApprove: true });
+    const { a, board, read, locks, patch, delegate } = await open(provider, "full");
     const reviewer = await delegate(a, "a", true);
     expect(await reviewer.tools()).not.toContain("call_tool");
     const result = await reviewer.call("read_tool", {
@@ -371,7 +373,7 @@ it("routes Codex edit approvals and denials to the worker in the correct parent 
   const { a, b, board, read, patch, delegate, api } = await open("codex");
   const manual = await delegate(a, "a");
   const automatic = await delegate(b, "b");
-  await api("PATCH", `/api/chats/${b.chatId}`, { autoApprove: true });
+  await api("PATCH", `/api/chats/${b.chatId}`, { permissionMode: "full" }, 409);
   const approvals = async (chatId: string) => {
     const history = await api<AgentConversation>("GET", `/api/chats/${chatId}`);
     return history.messages
@@ -383,9 +385,14 @@ it("routes Codex edit approvals and denials to the worker in the correct parent 
   manual.requestApproval("1");
   automatic.requestApproval("1");
   expect(manual.respond).not.toHaveBeenCalled();
+  expect(automatic.respond).not.toHaveBeenCalled();
+  const [requested] = await approvals(b.chatId);
+  expect(requested).toMatchObject({ worker: automatic.identity, approvalId: expect.any(String) });
+  await api("POST", `/api/agent-approvals/${requested.approvalId}`, { decision: "allow" });
+  expect(manual.respond).not.toHaveBeenCalled();
   expect(automatic.respond).toHaveBeenCalledExactlyOnceWith("1", "allow");
   expect(await approvals(b.chatId)).toMatchObject([
-    { worker: automatic.identity, resolved: true, automatic: true, decision: "allow" },
+    { worker: automatic.identity, resolved: true, decision: "allow" },
   ]);
   const pending = await approvals(a.chatId);
   expect(pending).toMatchObject([{ worker: manual.identity, approvalId: expect.any(String) }]);

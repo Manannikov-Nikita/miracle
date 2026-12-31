@@ -1,5 +1,6 @@
-/** Deterministic Claude wire peer exercising Miracle's actual HTTP MCP tools. */
+/** Deterministic Claude wire peer exercising Miracle's stdio MCP bridge. */
 import { writeFileSync, existsSync, renameSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -15,8 +16,8 @@ if (args.includes("--help")) {
   process.exit(0);
 }
 const config = JSON.parse(args[args.indexOf("--mcp-config") + 1]);
-const endpoint = config.mcpServers.miracle.url;
-const token = process.env.MIRACLE_AGENT_MCP_TOKEN;
+const server = config.mcpServers.miracle;
+let relay, replies;
 const control = process.env.FIXTURE_CONTROL;
 // The parent polls for these files from another process. Publish only complete
 // contents: writeFileSync creates the destination before writing its payload.
@@ -30,17 +31,21 @@ let seq = 0;
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function rpc(method, params) {
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ jsonrpc: "2.0", id: ++seq, method, params }),
-  });
-  if (!response.ok)
-    throw new Error(`MCP HTTP ${response.status}: ${await response.text()}`);
-  return (await response.json()).result;
+  if (!relay) {
+    if (server.type !== "stdio" || server.url || process.env.MIRACLE_AGENT_MCP_TOKEN)
+      throw new Error("Expected stdio MCP with no provider credentials");
+    relay = spawn(server.command, server.args, { stdio: ["pipe", "pipe", "inherit"] });
+    replies = createInterface({ input: relay.stdout })[Symbol.asyncIterator]();
+  }
+  // The fixture sends one request at a time, just like its workflow below.
+  const id = ++seq;
+  relay.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  const line = await replies.next();
+  if (line.done) throw new Error("MCP relay closed");
+  const response = JSON.parse(line.value);
+  if (response.id !== id || response.error)
+    throw new Error(`MCP ${method} failed: ${JSON.stringify(response.error)}`);
+  return response.result;
 }
 async function call(name, input = {}, allowError = false) {
   const response = await rpc("tools/call", { name, arguments: input });
@@ -208,8 +213,7 @@ createInterface({ input: process.stdin }).once("line", async (line) => {
     publish(
       "capability.json",
       JSON.stringify({
-        endpoint,
-        token,
+        transport: server.type,
         initialized,
         toolNames: tools.tools.map((t) => t.name),
       }),
@@ -232,5 +236,7 @@ createInterface({ input: process.stdin }).once("line", async (line) => {
       is_error: true,
       errors: [String(error?.message || error)],
     });
+  } finally {
+    relay?.stdin.end();
   }
 });

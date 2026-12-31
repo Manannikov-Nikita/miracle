@@ -1,5 +1,5 @@
 import { renderWidget, widgetInput } from "./widgets.js";
-import { notebookTaskInput, reviewInput } from "./board-workers.js";
+import { boardTaskInput, notebookTaskInput, reviewInput } from "./board-workers.js";
 import { readAgentFile, writeAgentFile, listAgentFiles } from "./project-tools.js";
 import { agentSqlFields } from "./sql-format.js";
 import { sqlFormatEngines } from "../../shared/sql-format/preferences.js";
@@ -7,23 +7,26 @@ import { prepareAgentPullRequest } from "../agent-pr.js";
 import { searchTools } from "./tool-search.js";
 import { searchWorkspace } from "../workspace-search.js";
 import { SEARCH_GROUPS } from "../../shared/workspace-search.js";
-import { agentFocusTargetSchema, agentPanelSchema, inspectBoardInput } from "../../shared/agent-windows.js";
+import { agentArrangementSchema, agentFocusTargetSchema, agentPanelSchema, inspectBoardInput } from "../../shared/agent-windows.js";
 import { agentCanvasLinkInputSchema, agentObjectLinkInputSchema, formatAgentObjectLink } from "../../shared/agent-object-link.js";
 import { jupyterTools, isJupyterTool, callJupyterTool } from "./jupyter-tools.js";
 import { z } from "zod";
 import { toolAnnotations, toolInputSchema, type ToolAccess } from "./tool-schema.js";
 import { walkthroughInput } from "./walkthrough.js";
-import { readResultPage, resultReadInput } from "./result-preview.js";
+import { maxPreviewRows, readResultPage, resultReadInput } from "./result-preview.js";
+import type { QueryRun } from "../../shared/types.js";
 import { queryReceipt, readDiagnostic, workDetails } from "./tool-diagnostics.js";
 import { randomUUID } from "node:crypto";
-import { listPage, listProperties } from "./list-page.js";
+import { listInput, listPage, listProperties } from "./list-page.js";
 import { getColorPalette } from "./color-palette.js";
 import { getTextStyles, textStylesInput } from "./text-styles.js";
 import { applyPresentationTemplate, templateInput } from "./presentation-templates.js";
 import { formatBoardTable, tableFormatInputSchema } from "../board-table-patch.js";
 import { createGuideReader } from "./guide-pages.js";
 import { presentationGuide } from "../presentation-guide.js";
-import { boardPatchInputSchema } from "../board-patch-schema.js";
+import { boardPatchInputSchema, boardPatchResponse } from "../board-patch-schema.js";
+import { claimBoardItems, patchBoardItems } from "./board-receipt.js";
+import { createChartsSchema, createLinkedCharts, inspectBoardCharts, inspectChartsSchema } from "./board-charts.js";
 import { customChartGuide } from "../custom-chart-guide.js";
 import { chartGuide } from "../chart-guide.js";
 import { boardKindSchema, sourceSchema } from "../validation.js";
@@ -54,6 +57,12 @@ const tables = createGuideReader(tableGuide);
 const standardCharts = createGuideReader(chartGuide);
 const customCharts = createGuideReader(customChartGuide);
 const sourceProperties = toolInputSchema(sourceSchema).properties!;
+const maxQueryWaitMs = 10_000;
+const queryOptions = z.object({
+  waitMs: z.int().min(0).max(maxQueryWaitMs).optional(),
+  previewRows: z.int().min(1).max(maxPreviewRows).optional(),
+});
+const queryOptionProperties = toolInputSchema(queryOptions).properties!;
 const string = { type: "string" };
 const integer = { type: "integer", minimum: 0 };
 const object = { type: "object" };
@@ -61,6 +70,11 @@ const id = { type: "string", format: "uuid" };
 const kind = { type: "string", enum: ["board", "presentation"] };
 const mutation = { baseRevision: integer, mutationId: id };
 const entityWorkProperties = toolInputSchema(entityWorkInput).properties!;
+const beginWorkInput = entityWorkInput.extend({
+  response: z.enum(["compact", "locks", "items"]).optional().describe(
+    "Counts by default for boards. Use items for objects on one board to claim and read them with their editable revision. Use locks for reservation details.",
+  ),
+});
 const inspectInput = entityWorkInput.pick({ entities: true }).extend({
   offset: z.number().int().nonnegative().optional(),
   limit: z.number().int().min(1).max(100).optional(),
@@ -196,6 +210,10 @@ const tool = (
   },
   annotations: toolAnnotations(access, false),
 });
+const windowListInput = listInput.extend({
+  column: z.int().min(1).max(4).optional(),
+  messageId: z.uuid().optional(),
+}).strict();
 const focusInput = agentFocusTargetSchema.extend({
   messageId: z.uuid().optional(),
 });
@@ -205,6 +223,9 @@ const navigateInput = z.strictObject({
 });
 const panelInput = z.strictObject({
   panel: agentPanelSchema,
+  messageId: z.uuid().optional(),
+});
+const arrangementInput = agentArrangementSchema.safeExtend({
   messageId: z.uuid().optional(),
 });
 const projectSearch = z.strictObject({
@@ -271,7 +292,7 @@ export const miracleTools = [
   {
     ...tool(
       "inspect_board_view",
-      "Read rendered layout for 1–4 exact nodes on a board or slide visible in the initiating browser, without changing focus. Returns CSS pixel bounds, overflow and sampled table or axis diagnostics when observable, never row values. Compare columnCount to preview_board_table. Only rendered headers can be checked. Missing observations or a hidden tab do not establish success. Do not open a document without user direction.",
+      "Read rendered layout for 1–4 exact nodes on a board or slide visible in the initiating browser, without changing focus. Returns CSS pixel bounds, overflow and sampled table, axis and chart label diagnostics (overlap and truncation) when observable, never row values. Compare columnCount to preview_board_table. Only rendered headers can be checked. Missing observations or a hidden tab do not establish success. Do not open a document without user direction.",
     ),
     inputSchema: toolInputSchema(inspectBoardInput),
   },
@@ -302,20 +323,32 @@ export const miracleTools = [
     ),
     inputSchema: toolInputSchema(panelInput),
   },
-  tool(
-    "list_open_windows",
-    "List tabs on the initiating page. Optional column is the 1-based pane position, top to bottom then left to right in a grid. visible means displayed, focused means active. Use windowId for focus_window or start_walkthrough. Pass offset:0 for {items,nextOffset,...}, otherwise small lists are arrays. For a steer pass its messageId.",
-    { ...listProperties, messageId: id },
-  ),
+  {
+    ...tool(
+      "list_open_windows",
+      "List tabs on the initiating page. Optionally filter by column, a 1-based pane index (top to bottom, then left to right); gridColumn and row locate the cell. visible means displayed, focused means active. Use windowId for focus_window, arrange_windows or start_walkthrough. selectedLine confirms a whole line currently selected in SQL. Pass offset:0 for {items,nextOffset,...}, otherwise small lists are arrays. For a steer pass its messageId.",
+    ),
+    inputSchema: toolInputSchema(windowListInput),
+  },
   {
     ...tool(
       "focus_window",
-      "Show an already open tab to the user. For a canvas block or a notebook cell provide its exact ID. For a narrated sequence use start_walkthrough.",
+      "Show an open tab. Optionally select an editor line (1-based), canvas object or notebook cell by exact ID. Check focused and the returned window. Use start_walkthrough for a narrated sequence.",
       {},
       [],
       "write",
     ),
     inputSchema: toolInputSchema(focusInput),
+  },
+  {
+    ...tool(
+      "arrange_windows",
+      "Change the initiating page layout only on request. Choose one operation: (1) set windows in up to two columns with up to two rows each, starting at 1 (row defaults to 1). Use windowId with optional line or object IDs, or a target as in open_object. Focus the last item unless one has focus:true. Set leftPercent, topLeftPercent or topRightPercent with windows or alone to resize. (2) Move moveWindowId to toWindowId's group or split on edge. (3) Close one exact tab with closeWindowId. (4) Use restore:true to restore layout. The result includes visible windows, confirmed targets and canRestore. selectedLine is the current full-line SQL selection. No extra reads needed to verify it. Never close drafts, active tasks or terminal sessions. For a steer pass messageId.",
+      {},
+      [],
+      "write",
+    ),
+    inputSchema: toolInputSchema(arrangementInput),
   },
   {
     ...tool(
@@ -328,7 +361,7 @@ export const miracleTools = [
   tool(
     "begin_entity_work",
     "Before reading an entity for editing, claim the exact entities you will work on. Use board-node/board-edge with boardId for blocks and links; board-slide with boardId and the slide id for slide metadata; board for the name and slide list/order. Slide deletion also touches its blocks and links. For a Jupyter cell use kind notebook-cell with connectionId, path, and cellId as id. For notebook structure use kind notebook, connectionId, and path as id. File id is a project-relative path; use write_project_file. Read fresh content after claiming. Board objects and cells are reserved individually. Only claim a whole document for document-wide work.",
-    entityWorkProperties,
+    toolInputSchema(beginWorkInput).properties!,
     ["entities"],
     "write",
   ),
@@ -408,18 +441,15 @@ export const miracleTools = [
   ),
   tool(
     "run_query",
-    "Run one SQL statement on a connectionId from list_connections. The database role determines permissions. Commands can modify data or schema. For a dateRange batch use {{date}} or the configured alias in SQL. Poll running or cancelling with query_status({id,waitMs:10000}) using the run id. Use resultSetId for read_result, charts or materialize_result. Reuse mutationId only on identical retries.",
-    { ...sourceProperties, mutationId: id },
+    "Run one SQL statement with database role privileges (may change data/schema). Get connectionId via list_connections. For dateRange use {{date}} or its configured alias. Reuse mutationId only for identical retries. previewRows adds a bounded preview on completion. waitMs defaults to 10000 with previewRows, otherwise 0. Poll running/cancelling via query_status with run id. Use resultSetId for snapshots.",
+    { ...sourceProperties, mutationId: id, ...queryOptionProperties },
     ["sql", "connectionId", "mutationId"],
     "destructive",
   ),
   tool(
     "query_status",
-    "Read a run receipt by run id. waitMs waits for completion or timeout (up to 10 seconds). Use resultSetId for snapshot tools.",
-    {
-      id,
-      waitMs: { type: "integer", minimum: 0, maximum: 10000 },
-    },
+    "Get a receipt by run id. previewRows adds a bounded read_result preview on completion. waitMs defaults to 10000 with previewRows, otherwise 0.",
+    { id, ...queryOptionProperties },
     ["id"],
   ),
   tool(
@@ -499,6 +529,21 @@ export const miracleTools = [
   },
   {
     ...tool(
+      "inspect_board_charts",
+      "Prepare linked charts from sourceId (optional for a single table). Returns geometry, column IDs and sample rows. With chartIds check saved native chart bindings, data and overlaps instead. No SQL or rendering.",
+    ),
+    inputSchema: inspectChartsSchema,
+  },
+  {
+    ...tool(
+      "create_linked_charts",
+      "Add 1–8 native charts linked to one board table. Validates data before atomic save and returns saved specifications, data checks and overlaps. Does not edit the source or run SQL.",
+      {}, [], "write",
+    ),
+    inputSchema: createChartsSchema,
+  },
+  {
+    ...tool(
       "board_spatial",
       "Move, place, resize, align, distribute, snap_to_grid, group, scale or change layers on one canvas. Read the current scene first. See presentation_guide positioning for bounds, anchors and frame contents. Reread after conflicts.",
       {},
@@ -507,10 +552,15 @@ export const miracleTools = [
     ),
     inputSchema: spatialInputSchema,
   },
+  tool(
+    "list_worker_models",
+    "Available model IDs and reasoningEffort choices for delegate_* tasks. Omit both to inherit. A model alone uses its own default effort.",
+    { offset: integer },
+  ),
   {
     ...tool(
       "delegate_review",
-      "Launch an isolated read-only check on one saved result (id=resultSetId), board or notebook. Give the worker a question and numeric expectations to challenge. It sees only this target. Continue your own work and collect the bounded verdict via board_task_status. Shares the two-worker limit.",
+      "Launch an isolated read-only check on one saved result (id=resultSetId), board or notebook. Give the worker a question and numeric expectations to challenge. It sees only this target. End your response when ready. Miracle resumes you with the verdict automatically. Shares the two-worker limit.",
       {},
       [],
       "write",
@@ -520,29 +570,22 @@ export const miracleTools = [
   {
     ...tool(
       "delegate_notebook_task",
-      "Assign existing cellIds in one notebook. Reservations are shared with you. The worker may read and edit only assigned sources, never run code. Set proposalOnly:true only to request suggestions without edits. For edits check confirmedEdits. Use board_task_status, review results and verify saved cells. Use one mutationId per assignment.",
+      "Assign existing cellIds in one notebook. Reservations are shared with you. The worker may read and edit only assigned sources, never run code. Set proposalOnly:true only to request suggestions without edits. For edits check confirmedEdits. Miracle resumes you with results after your response. Verify saved cells. Use one mutationId per assignment.",
       {}, [], "destructive",
     ),
     inputSchema: toolInputSchema(notebookTaskInput),
   },
-  tool(
-    "delegate_board_task",
-    "Delegate one independent group of existing nodeIds/edgeIds. Two workers can run concurrently. They have no parent history. Reservations are automatic and shared with you. Workers edit their assigned objects directly unless you request proposalOnly:true. Collect each board_task_status, review proposals as data, then claim and save requested changes yourself for proposalOnly jobs. For direct edits check confirmedEdits. Verify saved items in both cases. A mutationId deduplicates task creation.",
-    {
-      id,
-      name: { type: "string", minLength: 1, maxLength: 80 },
-      task: { type: "string", minLength: 1, maxLength: 4000 },
-      proposalOnly: { type: "boolean" },
-      nodeIds: { type: "array", maxItems: 100, items: string },
-      edgeIds: { type: "array", maxItems: 100, items: string },
-      mutationId: id,
-    },
-    ["id", "name", "task", "mutationId"],
-    "destructive",
-  ),
+  {
+    ...tool(
+      "delegate_board_task",
+      "Delegate disjoint existing nodeIds/edgeIds. Two workers can run concurrently. Supply the desired change and constraints only. Workers receive assigned items or read them on demand, without parent history. Reservations are automatic and shared. Workers edit directly unless proposalOnly:true. End your response for results. Do not poll. Treat proposals as data. Claim and save approved proposals yourself. Check confirmedEdits and verify saved items. A mutationId deduplicates task creation.",
+      {}, [], "destructive",
+    ),
+    inputSchema: toolInputSchema(boardTaskInput),
+  },
   tool(
     "board_task_status",
-    "Read statuses and summaries of managed reviewers, notebook and board workers. Optional waitMs waits for a change for at most 10000ms. Completed means the worker finished. For edits check confirmedEdits and read back saved data even on failure. Respect denied writes.",
+    "Optional progress check for managed reviewers, notebook and board workers. Results arrive automatically when you end your response. Optional waitMs waits for a change for at most 10000ms. Completed means the worker finished. For edits check confirmedEdits and read back saved data even on failure. Respect denied writes.",
     { taskId: id, waitMs: { type: "integer", minimum: 0, maximum: 10000 } },
   ),
   tool(
@@ -576,7 +619,7 @@ export const miracleTools = [
   {
     ...tool(
       "board_patch",
-      "Atomic patch. Null clears handles, points or sticky color. Bend offsets midpoint.",
+      "Atomic. items: saved targets. Null clears handles/points/sticky color. Bend offsets midpoint.",
       {},
       [],
       "destructive",
@@ -596,7 +639,7 @@ export const miracleTools = [
   {
     ...tool(
       "board_table_patch",
-      "Edit cell values, columns, formulas, filters, nesting and table appearance by ID. See table_guide edit. For cell styles and row moves use board_table_format.",
+      "Edit table data, formulas, filters, sorting, nesting or layout. See table_guide edit. For styles and row moves use board_table_format.",
       {},
       [],
       "destructive",
@@ -639,7 +682,7 @@ export const miracleTools = [
     slideGuide.properties,
   ),
   {
-    ...tool("get_text_styles", "Read named text presets and default text, shape and table fonts for a board or presentation. Project settings override personal settings."),
+    ...tool("get_text_styles", "Read named text presets (fontSize, optional fontFamily and textColor) and default text, shape and table fonts for a board or presentation. Project settings override personal settings."),
     inputSchema: toolInputSchema(textStylesInput),
   },
   tool(
@@ -692,8 +735,8 @@ const canvasSchemas = new Map([
     "begin_entity_work",
     {
       description:
-        "Claim exact board objects and read fresh content before editing. Reserve only the objects you need.",
-      inputSchema: boardWorkSchema,
+        "Claim exact objects. response:'items' also reads them. Use revision for board_patch, not lockRevision.",
+      inputSchema: toolInputSchema(boardWorkInput.extend({ response: beginWorkInput.shape.response })),
     },
   ],
   [
@@ -746,9 +789,16 @@ export async function callMiracleTool(
   name: string,
   input: unknown,
   activityId = randomUUID(),
+  nativeReader = false,
+  nativeReaderId?: string,
 ) {
   return manager.withToolCall(active, () =>
     manager.store.work.runAs(manager.workActor(active), async () => {
+      // resolveMcpCall also accepts direct names for legacy sessions. Always
+      // check the resolved action here, including permission callbacks.
+      if (nativeReader && name !== "search_tools" &&
+          !manager.availableTools(active, true).some(tool => tool.name === name))
+        throw problem(403, "Саб-агенту доступно только чтение", "AGENT_WORK_SCOPE");
       manager.authorizeTool(active, name, input);
       // Permission callbacks already own an approval/question lifecycle.
       if (name === "permission_prompt")
@@ -763,6 +813,8 @@ export async function callMiracleTool(
         id: activityId,
         source: "miracle",
         tool,
+        ...(nativeReader && { nativeReader: true }),
+        ...(nativeReader && nativeReaderId && { nativeReaderId }),
         ...(active.worker
           ? {
               worker: {
@@ -791,7 +843,7 @@ export async function callMiracleTool(
       write({ phase: "started", status: "running" });
       const finishReceipt = active.background?.begin(name);
       try {
-        const result = await executeMiracleTool(manager, active, name, input);
+        const result = await executeMiracleTool(manager, active, name, input, nativeReader);
         if (stillOwned()) {
           if (
             active.worker &&
@@ -803,7 +855,7 @@ export async function callMiracleTool(
             phase: "completed",
             status: "completed",
             durationMs: Math.max(0, Math.round(performance.now() - started)),
-            ...miracleToolSummary(name, result),
+            ...miracleToolSummary(name, result, input),
           });
         }
         return result;
@@ -830,6 +882,7 @@ async function executeMiracleTool(
   active: ActiveAgent,
   name: string,
   input: unknown,
+  nativeReader = false,
 ) {
   manager.store.work.assertActor();
   if (!manager.isActive(active))
@@ -840,14 +893,22 @@ async function executeMiracleTool(
     ops = manager.operations,
     services = manager.services;
   let result: unknown;
-  const response = documentMutations.has(name)
-    ? z
-        .object({
-          response: z.enum(["compact", "document"]).default("compact"),
-        })
-        .parse(args).response
+  const response = name === "board_patch"
+    ? boardPatchResponse.default("compact").parse(args.response)
+    : documentMutations.has(name)
+    ? z.enum(["compact", "document"]).default("compact").parse(args.response)
     : undefined;
   switch (name) {
+    case "list_worker_models": {
+      const { offset } = z.strictObject({ offset: z.int().nonnegative().default(0) }).parse(args);
+      const catalog = await manager.workerModels(active);
+      const models = catalog.models.slice(offset, offset + 20).map(item => ({
+        model: item.id, reasoningEfforts: item.reasoningEfforts.map(effort => effort.id),
+      }));
+      const next = offset + models.length;
+      result = { models, ...(next < catalog.models.length && { nextOffset: next }) };
+      break;
+    }
     case "list_project_files":
       result = await listAgentFiles(store, args);
       break;
@@ -868,7 +929,7 @@ async function executeMiracleTool(
       result = await prepareAgentPullRequest(store, active.turn.chatId);
       break;
     case "search_tools": {
-      const available = manager.availableTools(active);
+      const available = manager.availableTools(active, nativeReader);
       const {
         boardId,
         editorDocumentId,
@@ -887,7 +948,8 @@ async function executeMiracleTool(
       result = searchTools(
         boardFocus && !all ? boardToolDetails(available) : available,
         args,
-        !!active.worker,
+        !!active.worker || nativeReader,
+        active.turn.context,
       );
       break;
     }
@@ -965,7 +1027,13 @@ async function executeMiracleTool(
     }
     case "begin_entity_work":
     case "end_entity_work": {
-      const { entities, response } = entityWorkInput.parse(args);
+      const { entities, response } = name === "begin_entity_work"
+        ? beginWorkInput.parse(args)
+        : entityWorkInput.parse(args);
+      if (response === "items") {
+        result = claimBoardItems(ops, entities);
+        break;
+      }
       const boardClaim = entities.some(
         (target) => target.kind === "board" || "boardId" in target,
       );
@@ -1015,16 +1083,22 @@ async function executeMiracleTool(
       };
       break;
     }
-    case "list_open_windows":
-      result = listPage(await manager.windows.list(manager.browserViewForMessage(active, args.messageId), () => manager.isActive(active)), args);
+    case "list_open_windows": {
+      const { column, messageId, ...page } = windowListInput.parse(args);
+      const windows = await manager.windows.list(manager.browserViewForMessage(active, messageId), () => manager.isActive(active));
+      result = listPage(column ? windows.filter(item => item.column === column) : windows, page);
       break;
+    }
+    case "arrange_windows":
     case "open_object":
     case "show_panel": {
-      const parsed =
-        name === "open_object"
-          ? navigateInput.parse(args)
-          : panelInput.parse(args);
-      const viewId = manager.browserViewForMessage(active, parsed.messageId);
+      const { messageId, ...params } =
+        name === "arrange_windows"
+          ? arrangementInput.parse(args)
+          : name === "open_object"
+            ? navigateInput.parse(args)
+            : panelInput.parse(args);
+      const viewId = manager.browserViewForMessage(active, messageId);
       const allowed = () =>
         manager.isActive(active) &&
         !manager.hasActiveWalkthrough(viewId, active.turn.chatId);
@@ -1036,9 +1110,11 @@ async function executeMiracleTool(
         );
       result = await manager.windows.navigate(
         viewId,
-        "panel" in parsed
-          ? { kind: "panel", target: parsed.panel, turnId: active.turn.id }
-          : { kind: "open", target: parsed.target, turnId: active.turn.id },
+        "panel" in params
+          ? { kind: "panel", target: params.panel, turnId: active.turn.id }
+          : "target" in params
+            ? { kind: "open", target: params.target, turnId: active.turn.id }
+            : { kind: "arrange", target: params, turnId: active.turn.id },
         allowed,
       );
       break;
@@ -1117,24 +1193,52 @@ async function executeMiracleTool(
         args.id === undefined ? undefined : key(),
       );
       break;
-    case "run_query": {
-      const run = await services.run(
-        sourceSchema.parse(args),
-        z.uuid().parse(args.mutationId),
-      );
-      if (run.ownedByTurn !== false) active.runIds.add(run.id);
-      result = queryReceipt(active, run);
+    case "run_query":
+    case "query_status": {
+      const { previewRows, waitMs = previewRows ? maxQueryWaitMs : 0 } =
+        queryOptions.parse(args);
+      let run: QueryRun;
+      if (name === "run_query") {
+        const started = await services.run(
+          sourceSchema.parse(args),
+          z.uuid().parse(args.mutationId),
+        );
+        // Register ownership before waiting so cancellation can reach the live query.
+        if (started.ownedByTurn !== false) active.runIds.add(started.id);
+        run = started;
+        if (waitMs && (run.status === "running" || run.status === "cancelling")) {
+          store.work.assertActor();
+          try {
+            run = await services.status(run.id, waitMs);
+          } catch {
+            // The SQL may already have committed. Keep the original run id for recovery.
+            result = {
+              ...queryReceipt(active, started),
+              waitError: "Check query_status with this id. Do not rerun SQL.",
+            };
+            break;
+          }
+        }
+      } else {
+        run = await services.status(key(), waitMs);
+      }
+      const receipt = queryReceipt(active, run);
+      result = receipt;
+      if (previewRows && run.status === "completed" && run.resultSetId) {
+        store.work.assertActor();
+        const page = { id: run.resultSetId, limit: previewRows };
+        manager.authorizeTool(active, "read_result", page);
+        try {
+          result = { ...receipt, preview: await readResultPage(services, page) };
+        } catch {
+          result = {
+            ...receipt,
+            previewError: "Preview unavailable. Use read_result with resultSetId.",
+          };
+        }
+      }
       break;
     }
-    case "query_status":
-      result = queryReceipt(
-        active,
-        await services.status(
-          key(),
-          z.number().int().min(0).max(10000).default(0).parse(args.waitMs),
-        ),
-      );
-      break;
     case "materialize_result":
     case "export_query_file": {
       const controller = new AbortController();
@@ -1250,6 +1354,10 @@ async function executeMiracleTool(
       result = ops.createBoard(args);
       break;
     case "board_patch": {
+      if (response === "items") {
+        result = patchBoardItems(ops, key(), args);
+        break;
+      }
       const board = ops.patchBoard(key(), args);
       result = active.worker
         ? {
@@ -1278,6 +1386,12 @@ async function executeMiracleTool(
       break;
     case "preview_board_table":
       result = await previewBoardTable(ops, services, args);
+      break;
+    case "inspect_board_charts":
+      result = await inspectBoardCharts(ops, services, args);
+      break;
+    case "create_linked_charts":
+      result = await createLinkedCharts(ops, services, args);
       break;
     case "presentation_guide":
       result = slideGuide.read(args);

@@ -4,8 +4,8 @@ import type {
   BoardDocument,
   TableSpec,
 } from "./types.js";
-import { visualTableResultColumns } from "./board-table-layout.js";
-import { isDateColumn } from "./column-types.js";
+import { visualTableResultColumns, visualTableSort } from "./board-table-layout.js";
+import { packSort, sortKeys } from "./table-sort.js";
 import {
   rebindVisualTableColumns,
   type LinkedGridLayout,
@@ -76,9 +76,6 @@ function resolveGrid(
   // An SQL owner can acquire its first editable sheet after a link was
   // filtered. The sheet evaluator reads its own filters and input sort.
   if (!local) {
-    const sort = !table.pivot && !table.reshape && table.sort;
-    const column = sort && visualTableResultColumns(grid).find(({ id }) => id === sort.column);
-    const chronological = column && isDateColumn(column, table.columns?.[column.id]?.dataType);
     return {
       ...grid,
       filters: table.filters?.map(({ column, ...filter }) => ({
@@ -86,13 +83,7 @@ function resolveGrid(
         columnId: column,
         ...(filter.op === "neq" && { includeNull: true as const }),
       })),
-      sort: sort
-        ? {
-            columnId: sort.column,
-            direction: sort.direction,
-            ...(chronological && { semanticType: "date" as const }),
-          }
-        : undefined,
+      sort: table.sort && visualTableSort(table, visualTableResultColumns(grid)),
     };
   }
   let columns = grid.columns;
@@ -116,7 +107,15 @@ function resolveGrid(
       columns = grid.columns;
     }
   }
-  return { ...grid, columns, sort: local.sort, filters: local.filters };
+  // The source can lose a sorted column while the view keeps its own order.
+  let sort = local.sort;
+  if (sort) {
+    const ids = new Set(columns.map(column => column.id));
+    const keys = sortKeys(sort);
+    if (keys.some(key => !ids.has(key.columnId)))
+      sort = packSort(keys.filter(key => ids.has(key.columnId)));
+  }
+  return { ...grid, columns, sort, filters: local.filters };
 }
 
 const derived = new WeakMap<

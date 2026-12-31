@@ -18,6 +18,7 @@ import {
 import type { ProjectTreeEntry } from "../../shared/project-files";
 import type { AgentEntityWork } from "../../shared/agent-work";
 import { AgentFileLock, workTitle } from "../agents/AgentWorkIndicator";
+import { formatShortcut, isMacPlatform } from "../shortcuts";
 
 export type ProjectFileAction = "rename" | "move" | "delete";
 export type ProjectMenuAction =
@@ -67,8 +68,6 @@ export default function ProjectFileContextMenu({
   const locked = !!work;
   const multiple = count > 1;
   const folder = !entry || entry.kind === "directory";
-  const mac = /Mac/.test(navigator.platform);
-  const mod = mac ? "⌘" : "Ctrl+";
   function item(
     action: ProjectMenuAction,
     Icon: typeof Copy,
@@ -84,7 +83,7 @@ export default function ProjectFileContextMenu({
       >
         <Icon size={16} />
         {text}
-        {key && <span className="project-menu-shortcut">{key}</span>}
+        {key && <span className="project-menu-shortcut">{formatShortcut(key)}</span>}
       </ContextMenu.Item>
     );
   }
@@ -109,7 +108,7 @@ export default function ProjectFileContextMenu({
                 "open-tab",
                 Tabs,
                 "Открыть в новой вкладке",
-                mac ? "⌥↵" : "Alt+↵",
+                "Alt+Enter",
               )}
               {canOpenBeside &&
                 item("open-beside", Columns, "Открыть в соседней колонке")}
@@ -128,22 +127,22 @@ export default function ProjectFileContextMenu({
           )}
           {entry &&
             canMove &&
-            item("cut", Scissors, "Вырезать", mod + "X", locked)}
+            item("cut", Scissors, "Вырезать", "Mod+X", locked)}
           {entry &&
             canCopy &&
-            item("copy", Copy, "Копировать", mod + "C", locked)}
+            item("copy", Copy, "Копировать", "Mod+C", locked)}
           {!multiple &&
             canPaste !== undefined &&
-            item("paste", ClipboardText, "Вставить", mod + "V", !canPaste)}
+            item("paste", ClipboardText, "Вставить", "Mod+V", !canPaste)}
           {entry && (
             <>
               {canCopy &&
-                item("duplicate", CopySimple, "Дублировать", mod + "D", locked)}
+                item("duplicate", CopySimple, "Дублировать", "Mod+D", locked)}
               {item(
                 "copy-path",
                 Path,
                 multiple ? "Копировать пути" : "Копировать путь",
-                mod + (mac ? "⇧C" : "Shift+C"),
+                "Mod+Shift+C",
               )}
               {canMove && (
                 <>
@@ -160,7 +159,7 @@ export default function ProjectFileContextMenu({
                     "delete",
                     Trash,
                     "Удалить…",
-                    mac ? "⌘⌫" : "Del",
+                    isMacPlatform() ? "Mod+Backspace" : "Delete",
                     locked,
                   )}
                 </>

@@ -25,6 +25,9 @@ describe("personal local workspace", () => {
   let expired: boolean;
   let writes: number;
   let handshakeCount: number;
+  let onboardingPending: boolean;
+  let agentProfile: { id: string; name: string; provider: string; command: string; trusted: boolean } | undefined;
+  let authStatus: string;
   // Cold CI transforms can exceed the normal hook budget. Keep this allowance
   // limited to module loading; fixture setup and test assertions retain theirs.
   beforeEach(async function loadWorkspaceModules() {
@@ -61,6 +64,9 @@ describe("personal local workspace", () => {
     expired = false;
     writes = 0;
     handshakeCount = 0;
+    onboardingPending = false;
+    agentProfile = undefined;
+    authStatus = "signed-in";
     fetcher = vi.fn(async (path: string, options: RequestInit = {}) => {
       calls.push(path);
       if (path === "/api/session") {
@@ -68,6 +74,7 @@ describe("personal local workspace", () => {
         handshakeCount++;
         return response({
           workspaceId: "personal-workspace",
+          onboardingPending,
           csrfToken: `csrf-${handshakeCount}`,
         });
       }
@@ -83,8 +90,25 @@ describe("personal local workspace", () => {
         )
           return response({ error: "Wrong CSRF" }, 403);
         writes++;
+        if (path === "/api/onboarding/finish") {
+          onboardingPending = false;
+          return response({ board: { id: "starter", name: "Новая доска" } });
+        }
+        if (path === "/api/agent-profiles") {
+          agentProfile = { ...JSON.parse(options.body as string), id: "p", trusted: true };
+          return response(agentProfile);
+        }
+        if (path === "/api/agent-profiles/p/validate")
+          return response({version:"codex 1", executable:"codex", authStatus});
         return response({ id: "new-connection" });
       }
+      if (path === "/api/agent-launchers") return response([]);
+      if (path === "/api/agent-providers")
+        return response([{ provider: "codex", command: "codex", status: "signed-in" }]);
+      if (path === "/api/agent-profiles")
+        return response(agentProfile ? [agentProfile] : []);
+      if (path.startsWith("/api/boards") || path === "/api/jupyter/profiles")
+        return response([]);
       if (path === "/api/connections" || path === "/api/queries")
         return response([]);
       throw new Error(`Unexpected endpoint ${path}`);
@@ -112,6 +136,62 @@ describe("personal local workspace", () => {
       (document.querySelector(selector) as HTMLButtonElement).click(),
     );
   }
+
+  it("offers the existing connection and profile editors, then skips directly to the board", async () => {
+    onboardingPending = true;
+    await open();
+    expect(document.querySelector(".project-onboarding")?.textContent).toContain("Настройте проект");
+    await click(".onboarding-sql-option");
+    expect(document.querySelector('.engine-option[aria-pressed="true"]')?.textContent).toBe("ClickHouse");
+    await click(".connection-form-actions button");
+    await click(".onboarding-jupyter-option");
+    expect(document.querySelector('.engine-option[aria-pressed="true"]')?.textContent).toBe("Jupyter");
+    await click(".connection-form-actions button");
+    await click(".onboarding-agent-option");
+    expect(document.querySelector(".agent-profiles")?.textContent).toContain("Вход выполнен");
+    await click(".agent-provider-custom");
+    expect(document.querySelector(".agent-profiles")?.textContent).toContain("Команда запуска");
+    await click('[aria-label="Закрыть настройки"]');
+    expect(writes).toBe(0);
+    await click(".project-onboarding .primary");
+    expect(writes).toBe(1);
+    expect(onboardingPending).toBe(false);
+    expect(document.querySelector(".project-onboarding")).toBeNull();
+    expect(container.querySelector('.query-tab')?.textContent).toContain("Новая доска");
+    await act(async () => root!.render(null));
+    await open();
+    expect(document.querySelector(".project-onboarding")).toBeNull();
+    expect(writes).toBe(1);
+  });
+
+  it("reflects authorization separately from a saved agent during onboarding", async () => {
+    onboardingPending = true;
+    authStatus = "signed-out";
+    await open();
+    await click(".onboarding-agent-option");
+    await click(".agent-profile-actions .primary");
+    await click('[aria-label="Закрыть настройки"]');
+    const status = () => document.querySelector(".onboarding-agent-option .onboarding-action")?.textContent;
+    expect(status()).toContain("Требуется вход");
+    authStatus = "signed-in";
+    await click(".onboarding-agent-option");
+    await click('[aria-label="Изменить профиль · Codex"]');
+    await click(".agent-profile-actions .primary");
+    await click('[aria-label="Закрыть настройки"]');
+    expect(status()).toContain("Проверено");
+  });
+
+  it("keeps an unfinished setup out of the standalone chat window", async () => {
+    onboardingPending = true;
+    location.hash = "#agent-chat";
+    try {
+      await open();
+      expect(document.querySelector(".project-onboarding")).toBeNull();
+      expect(writes).toBe(0);
+    } finally {
+      location.hash = "";
+    }
+  });
 
   it("opens the empty workspace directly with personal editing controls and no account UI", async () => {
     await open();

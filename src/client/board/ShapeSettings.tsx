@@ -197,7 +197,6 @@ export function SurfacePaddingField({
   max = 64,
   label = "Отступ подложки",
   ariaLabel = "Отступ, пикс.",
-  resolveSides = paddingSides,
   onChange,
 }: {
   value: BoardPadding;
@@ -206,12 +205,11 @@ export function SurfacePaddingField({
   max?: number;
   label?: string;
   ariaLabel?: string;
-  resolveSides?: typeof paddingSides;
   onChange: (padding: BoardPadding) => void;
 }) {
   const [expanded, setExpanded] = useState<boolean>();
   const separate = expanded ?? typeof value !== "number";
-  const sides = separate ? resolveSides(value) : paddingSides(value);
+  const sides = paddingSides(value);
   const mixed = Object.values(sides).some(size => size !== sides.left);
   // Collapsing unequal sides does not overwrite them. Only an explicit edit
   // of the shared field replaces all four values.

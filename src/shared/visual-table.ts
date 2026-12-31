@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Column, ResultSet } from "./types.js";
 import { tableColumnWidths } from "./tableTypes.js";
 import { isNumericColumn } from "./column-types.js";
+import { sortKeys, uniqueSortColumns, type GridSortKey, type SortOrder } from "./table-sort.js";
 import { tableFormatLimit, tableFormatRuleSchema, type TableFormatRule } from "./visual-table-format.js";
 import {
   rebindVisualFormulaReferences,
@@ -13,6 +14,8 @@ export type VisualTableScalar = string | number | boolean | null;
 export interface VisualTableColumn {
   id: string;
   name: string;
+  /** An internal formula reference until the author supplies a caption. */
+  autoName?: boolean;
   type: "text" | "number" | "boolean";
   sourceColumnId?: string;
   formula?: string;
@@ -42,6 +45,10 @@ export interface VisualTableSpec {
   rowOrder?: Array<number | string>;
   edits: VisualTableEdit[];
   formatting?: TableFormatRule[];
+  /** SQL results and older tables default to headings. New manual tables opt out. */
+  headerRow?: boolean;
+  /** A missing preference follows the size of the SQL result. */
+  scrollable?: boolean;
   filters?: Array<{
     columnId: string;
     includeNull?: true;
@@ -57,14 +64,14 @@ export interface VisualTableSpec {
       | "notNull";
     value?: string;
   }>;
-  sort?: { columnId: string; direction: "asc" | "desc"; semanticType?: "date" };
+  sort?: SortOrder<GridSortKey>;
 }
 /** Skip layout-only fields while preserving row values with the same names. */
 export function visualTableCalculationKey(table: VisualTableSpec) {
-  const { formatting, ...data } = table;
+  const { formatting, headerRow, scrollable, ...data } = table;
   return JSON.stringify({
     ...data,
-    columns: table.columns.map(({ width, ...column }) => column),
+    columns: table.columns.map(({ width, autoName, ...column }) => column),
   });
 }
 export interface VisualTableResult {
@@ -216,6 +223,11 @@ export function canEditVisualTableCell(
       Boolean(table.rows?.some((row) => row.id === rowId)))
   );
 }
+const gridSortKey = z.strictObject({
+  columnId: id,
+  direction: z.enum(["asc", "desc"]),
+  semanticType: z.literal("date").optional(),
+});
 const visualTableFields = z
   .object({
     version: z.literal(1),
@@ -227,6 +239,7 @@ const visualTableFields = z
           .object({
             id,
             name: z.string().trim().min(1).max(200),
+            autoName: z.boolean().optional(),
             type: z.enum(["text", "number", "boolean"]),
             sourceColumnId: id.optional(),
             formula: z
@@ -270,6 +283,8 @@ const visualTableFields = z
       .array(z.object({ rowId: id, columnId: id, value: scalar }).strict())
       .max(VISUAL_TABLE_LIMITS.edits),
     formatting: z.array(tableFormatRuleSchema).max(tableFormatLimit).optional(),
+    headerRow: z.boolean().optional(),
+    scrollable: z.boolean().optional(),
     filters: z
       .array(
         z
@@ -293,13 +308,9 @@ const visualTableFields = z
       )
       .max(VISUAL_TABLE_LIMITS.filters)
       .optional(),
-    sort: z
-      .object({
-        columnId: id,
-        direction: z.enum(["asc", "desc"]),
-        semanticType: z.literal("date").optional(),
-      })
-      .strict()
+    sort: gridSortKey
+      .extend({ thenBy: z.array(gridSortKey).min(1).max(VISUAL_TABLE_LIMITS.columns - 1).optional() })
+      .refine(uniqueSortColumns, "Столбцы сортировки не должны повторяться.")
       .optional(),
   })
   .strict();
@@ -392,7 +403,7 @@ export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = visualTableFiel
           filter.value === undefined)
       )
         fail("Неверный фильтр таблицы.");
-    if (table.sort && !columns.has(table.sort.columnId))
+    if (sortKeys(table.sort).some(key => !columns.has(key.columnId)))
       fail("Столбец сортировки не найден.");
     for (const column of table.columns)
       if (
@@ -462,18 +473,31 @@ export function visualTableErrorMessage(error: unknown): string {
 export function visualTableSourceSchema(columns: Column[]): string {
   return JSON.stringify(columns.map((c) => [c.id, c.name, c.type]));
 }
+export function visualTableCaption(table: VisualTableSpec, column: VisualTableColumn) {
+  return table.headerRow === false && !table.sourceResultSetId && column.autoName
+    ? ""
+    : column.name;
+}
+
+export function nextColumnName(table: VisualTableSpec, index = table.columns.length + 1) {
+  const names = new Set(table.columns.map(column => column.name.toLocaleLowerCase()));
+  while (names.has(`столбец ${index}`)) index++;
+  return `Столбец ${index}`;
+}
+
 export function createEmptyVisualTable(): VisualTableSpec {
-  const columns: VisualTableColumn[] = ["text", "number", "number"].map(
-    (type, i) => ({
-      id: crypto.randomUUID(),
-      name: `Столбец ${i + 1}`,
-      type: type as VisualTableColumn["type"],
-    }),
-  );
+  const columns: VisualTableColumn[] = Array.from({ length: 3 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    name: `Столбец ${i + 1}`,
+    autoName: true,
+    type: "text",
+  }));
   return {
     version: 1,
+    headerRow: false,
     columns,
-    rows: Array.from({ length: 5 }, () => ({
+    // The editable caption row and two data rows form a blank 3 × 3 grid.
+    rows: Array.from({ length: 2 }, () => ({
       id: crypto.randomUUID(),
       values: {},
     })),
@@ -652,10 +676,15 @@ export function rebindVisualTableColumns(
   )
     return after;
   return after.map((column) => {
+    const original = previous.get(column.id);
+    if (original?.autoName && column.autoName && original.name !== column.name) {
+      column = { ...column };
+      delete column.autoName;
+    }
     if (
       !column.formula ||
       (column.id !== draftId &&
-        previous.get(column.id)?.formula !== column.formula)
+        original?.formula !== column.formula)
     )
       return column;
     const formula = rebindVisualFormulaReferences(
@@ -671,14 +700,19 @@ export function renameVisualTableColumn(
   id: string,
   name: string,
 ): VisualTableSpec {
-  if (!table.columns.some((c) => c.id === id))
-    throw new Error("Столбец не найден.");
+  const index = table.columns.findIndex(c => c.id === id);
+  if (index < 0) throw new Error("Столбец не найден.");
+  const columns = [...table.columns];
+  const column = { ...columns[index], name: name.trim() };
+  if (!column.name && table.headerRow === false && !table.sourceResultSetId) {
+    if (column.autoName) return table;
+    column.name = nextColumnName(table, index + 1);
+    column.autoName = true;
+  } else delete column.autoName;
+  columns[index] = column;
   return visualTableSpecSchema.parse({
     ...table,
-    columns: rebindVisualTableColumns(
-      table.columns,
-      table.columns.map((c) => (c.id === id ? { ...c, name: name.trim() } : c)),
-    ),
+    columns: rebindVisualTableColumns(table.columns, columns),
   });
 }
 export function setVisualTableCell(

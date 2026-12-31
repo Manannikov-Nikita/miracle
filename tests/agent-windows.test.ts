@@ -3,7 +3,12 @@ import {
   AgentWindows,
   requireAgentWindowTarget,
 } from "../src/server/agents/windows";
-import { agentWindowSchema, type AgentWindow } from "../src/shared/agent-windows";
+import {
+  agentArrangementSchema,
+  agentFocusTargetSchema,
+  agentWindowSchema,
+  type AgentWindow,
+} from "../src/shared/agent-windows";
 
 const board: AgentWindow = {
   windowId: "canvas:ab",
@@ -22,6 +27,166 @@ it("accepts every fourth-pane window type and rejects a fifth position", () => {
     expect(agentWindowSchema.parse(item)).toEqual(item);
     expect(agentWindowSchema.safeParse({ ...item, column: 5 }).success).toBe(false);
   }
+});
+
+it("allows mixed closed and open documents in two independently sized columns", () => {
+  const arrange = {
+    windows: [
+      { column: 1, windowId: board.windowId, nodeId: "revenue" },
+      { column: 1, row: 2, windowId: "terminal:1" },
+      { column: 2, target: { kind: "file", path: "sales.sql", line: 3 }, focus: true },
+      { column: 2, row: 2, windowId: "editor:2", line: 4 },
+    ],
+    leftPercent: 55,
+    topLeftPercent: 65,
+    topRightPercent: 40,
+  };
+  for (const action of [
+    arrange,
+    { windows: [arrange.windows[0], arrange.windows[2]] },
+    { topRightPercent: 90, leftPercent: 10 },
+    { moveWindowId: "a", toWindowId: "b" },
+    { moveWindowId: "a", toWindowId: "b", edge: "bottom" },
+    { closeWindowId: "a" },
+    { restore: true },
+  ])
+    expect(agentArrangementSchema.parse(action)).toEqual(action);
+});
+
+it("rejects ambiguous operations, sparse layouts and duplicate document targets", () => {
+  const a = { column: 1, windowId: "a" };
+  const b = { column: 2, windowId: "b" };
+  const file = { kind: "file", path: "sales.sql" };
+  for (const action of [
+    {},
+    { restore: false },
+    { windows: [] },
+    { leftPercent: 91 },
+    { closeWindowId: "a", leftPercent: 50 },
+    { restore: true, windows: [a] },
+    { moveWindowId: "a" },
+    { edge: "top" },
+    { moveWindowId: "a", toWindowId: "a" },
+    { windows: [a], topLeftPercent: 50 },
+    { windows: [b] },
+    { windows: [a, { ...b, row: 2 }] },
+    { windows: [a, { ...b, column: 1 }] },
+    { windows: [a, { ...b, windowId: "a" }] },
+    {
+      windows: [
+        { ...a, focus: true },
+        { ...b, focus: true },
+      ],
+    },
+    { windows: [{ column: 1 }] },
+    { windows: [{ ...a, target: file }] },
+    { windows: [{ ...a, nodeId: "a", line: 2 }] },
+    { windows: [{ column: 1, target: file, line: 4 }] },
+    { windows: [{ column: 1, target: { ...file, path: "../sales.sql" } }] },
+    {
+      windows: [
+        { column: 1, target: file },
+        { column: 2, target: { ...file, line: 3 } },
+      ],
+    },
+  ])
+    expect(agentArrangementSchema.safeParse(action).success, JSON.stringify(action)).toBe(false);
+});
+
+it("allows only positive editor lines and verifies the returned focus", async () => {
+  const publish = vi.fn<(viewId: string, requestId: string) => void>();
+  const broker = new AgentWindows(publish);
+  const editor: AgentWindow = {
+    ...board,
+    windowId: "editor:x",
+    kind: "sql",
+    pane: "sql",
+    gridColumn: 2,
+    row: 1,
+    widthPercent: 55.8,
+    heightPercent: 100,
+  };
+  const target = { windowId: editor.windowId, line: 3 };
+  expect(() => requireAgentWindowTarget([editor], target)).not.toThrow();
+  expect(() => requireAgentWindowTarget([board], { ...target, windowId: board.windowId })).toThrow();
+  for (const line of [0, -1, 0.1])
+    expect(agentFocusTargetSchema.safeParse({ ...target, line }).success).toBe(false);
+  const receipt = { focused: false, window: editor, target };
+  const result = broker.focus("source", target, "turn", () => true);
+  const [view, id] = publish.mock.calls[0];
+  expect(() => broker.reply(view, id, { ...receipt, focused: true })).toThrow();
+  expect(() => broker.reply(view, id, { ...receipt, window: board })).toThrow();
+  expect(() => broker.reply(view, id, { ...receipt, target: { ...target, line: 4 } })).toThrow();
+  broker.reply(view, id, receipt);
+  await expect(result).resolves.toEqual(receipt);
+});
+
+it("returns visible geometry and checks document identities, locations and cell positions", async () => {
+  const publish = vi.fn<(viewId: string, requestId: string) => void>();
+  const broker = new AgentWindows(publish);
+  const windows = [
+    { column: 1, windowId: board.windowId },
+    { column: 2, target: { kind: "file", path: "sales.sql", line: 3 } },
+  ] as const;
+  const result = broker.navigate(
+    "source",
+    {
+      kind: "arrange",
+      target: { windows: [...windows] },
+      turnId: "turn",
+    },
+    () => true,
+  );
+  const [view, id] = publish.mock.calls[0];
+  const left = { ...board, column: 1, gridColumn: 1, row: 1, widthPercent: 55 };
+  const right = {
+    ...board,
+    windowId: "editor:x",
+    kind: "sql",
+    pane: "sql",
+    gridColumn: 2,
+    row: 1,
+    documentId: "x",
+    name: "sales.sql",
+    path: "sales.sql",
+    widthPercent: 45,
+    focused: true,
+  };
+  const targets = [{ windowId: left.windowId }, { windowId: right.windowId, line: 3 }];
+  const receipt = { arranged: true, canRestore: true, windows: [right, left], targets };
+  for (const change of [{ gridColumn: 1 }, { path: "other.sql" }, { row: 2 }]) {
+    expect(() => broker.reply(view, id, { ...receipt, windows: [left, { ...right, ...change }] })).toThrow();
+  }
+  expect(() => broker.reply(view, id, { ...receipt, targets: targets.slice().reverse() })).toThrow();
+  broker.reply(view, id, receipt);
+  await expect(result).resolves.toEqual(receipt);
+});
+
+it("distinguishes confirmed arrangements from a tab list, another close or stale response", async () => {
+  const publish = vi.fn<(viewId: string, requestId: string) => void>();
+  const broker = new AgentWindows(publish);
+  const action = { kind: "arrange", target: { closeWindowId: "editor:1" }, turnId: "turn" } as const;
+  const result = broker.navigate("source", action, () => true);
+  const [view, id] = publish.mock.calls[0];
+  const closed = {
+    arranged: true,
+    canRestore: false,
+    windows: [board],
+    closedWindowId: action.target.closeWindowId,
+  };
+  expect(broker.action(view, id)).toMatchObject(action);
+  for (const wrong of [
+    { windows: [board] },
+    { focused: true },
+    { ...closed, restored: true },
+    { ...closed, closedWindowId: board.windowId },
+    { ...closed, windows: [board, board] },
+    { ...closed, windows: [{ ...board, visible: false }] },
+  ])
+    expect(() => broker.reply(view, id, wrong)).toThrow();
+  expect(() => broker.reply("other", id, closed)).toThrow();
+  broker.reply(view, id, closed);
+  await expect(result).resolves.toEqual(closed);
 });
 
 it("obtains a live inventory only from the originating browser and discards duplicate replies", async () => {

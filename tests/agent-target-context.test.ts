@@ -91,7 +91,7 @@ const payload = (context: unknown) => ({
   context,
 });
 
-it("applies auto approval changes to active Claude permission callbacks and keeps other chats isolated", async () => {
+it.each(["manual", "auto", "full"] as const)("preserves explicit Claude permission callbacks in %s mode and isolates other chats", async permissionMode => {
   let finish!: () => void;
   vi.mocked(startAgentTurn).mockImplementationOnce(() => ({
     completion: new Promise<void>((resolve) => {
@@ -100,19 +100,21 @@ it("applies auto approval changes to active Claude permission callbacks and keep
     cancel: async () => finish(),
     respond: () => {},
   }));
-  manager.updateChat(chatId, { autoApprove: true });
+  const profile = store.saveProfile({ name: "Claude", provider: "claude", command: "claude" });
+  chatId = store.createChat({ profileId: profile.id, permissionMode }).id;
   manager.start(chatId, payload({}));
   await Promise.resolve();
   const active = manager.active!;
-  const input = { file_path: "report.md" };
-  await expect(
-    manager.requestPermission(active, { tool_name: "Read", input }),
-  ).resolves.toEqual({
-    behavior: "allow",
-    updatedInput: input,
-  });
+  expect(vi.mocked(startAgentTurn).mock.calls[0][0].permissionMode).toBe(permissionMode);
+  const bash = { command: "wc -l report.md", description: "Count lines" };
+  const command = manager.requestPermission(active, { tool_name: "Bash", input: bash });
+  expect(store.turn(active.turn.id).status).toBe("waiting");
+  const approval = store.conversation(chatId).messages.at(-1)!;
+  expect(approval).toMatchObject({ role: "approval", details: { tool: "Bash", input: bash } });
+  manager.respond(approval.details!.approvalId as string, "allow");
+  await expect(command).resolves.toEqual({ behavior: "allow", updatedInput: bash });
   expect(store.turn(active.turn.id).status).toBe("running");
-  manager.updateChat(chatId, { autoApprove: false });
+  const input = { file_path: "report.md" };
   const pending = manager.requestPermission(active, {
     tool_name: "Read",
     input,
@@ -120,7 +122,10 @@ it("applies auto approval changes to active Claude permission callbacks and keep
   const pendingId = [...active.approvals.keys()][0];
   expect(store.turn(active.turn.id).status).toBe("waiting");
   const other = store.createChat({ profileId: store.chat(chatId).profileId });
-  manager.updateChat(other.id, { autoApprove: true });
+  const next = permissionMode === "manual" ? "auto" : "manual";
+  manager.updateChat(other.id, { permissionMode: next });
+  expect(store.chat(other.id).permissionMode).toBe(next);
+  expect(store.chat(chatId).permissionMode).toBe(permissionMode);
   expect(active.approvals.has(pendingId)).toBe(true);
   manager.respond(pendingId, "deny");
   await expect(pending).resolves.toMatchObject({ behavior: "deny" });
@@ -130,12 +135,19 @@ it("applies auto approval changes to active Claude permission callbacks and keep
     input: { pattern: "*.md" },
   });
   expect(active.approvals.size).toBe(2);
-  manager.updateChat(chatId, { autoApprove: true });
-  await expect(first).resolves.toMatchObject({ behavior: "allow" });
+  expect(() => manager.updateChat(chatId, { permissionMode: next })).toThrow(
+    expect.objectContaining({ statusCode: 409, code: "AGENT_BUSY" }),
+  );
+  expect(active.approvals.size).toBe(2);
+  const [firstId, secondId] = active.approvals.keys();
+  manager.respond(secondId, "allow");
   await expect(second).resolves.toMatchObject({
     behavior: "allow",
     updatedInput: { pattern: "*.md" },
   });
+  expect(store.turn(active.turn.id).status).toBe("waiting");
+  manager.respond(firstId, "allow");
+  await expect(first).resolves.toEqual({ behavior: "allow", updatedInput: input });
   expect(active.approvals.size).toBe(0);
   expect(store.turn(active.turn.id).status).toBe("running");
   const approvals = store
@@ -147,13 +159,15 @@ it("applies auto approval changes to active Claude permission callbacks and keep
       automatic: message.details?.automatic,
     })),
   ).toEqual([
-    { decision: "allow", automatic: true },
+    { decision: "allow", automatic: undefined },
     { decision: "deny", automatic: undefined },
-    { decision: "allow", automatic: true },
-    { decision: "allow", automatic: true },
+    { decision: "allow", automatic: undefined },
+    { decision: "allow", automatic: undefined },
   ]);
   finish();
   await active.completion;
+  manager.updateChat(chatId, { permissionMode: next });
+  expect(store.chat(chatId).permissionMode).toBe(next);
 });
 
 it("persists references and canonical selected-node titles and sends them to the CLI without reading file contents", async () => {

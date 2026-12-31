@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { boardDocumentSchema } from "../src/server/validation";
+import { createEmptyVisualTable, visualTableSpecSchema } from "../src/shared/visual-table";
 
 const document = (table: unknown) => ({
   schemaVersion: 1,
@@ -34,6 +35,29 @@ const valid = {
   wrap: true,
 };
 describe("saved table settings contract", () => {
+  it("keeps sort priority across board saves and rejects duplicate keys", () => {
+    const first = { column: "0", direction: "desc" };
+    const second = { column: "1", direction: "asc" };
+    for (const sort of [first, { ...first, thenBy: [second] }]) {
+      const saved = boardDocumentSchema.parse(document({ ...valid, sort }));
+      expect(saved.nodes[0].data.table?.sort).toEqual(sort);
+    }
+    const sort = { ...first, thenBy: [second, first] };
+    expect(boardDocumentSchema.safeParse(document({ ...valid, sort })).success).toBe(false);
+  });
+
+  it("checks all sort keys of editable tables against their columns", () => {
+    const table = createEmptyVisualTable();
+    const [a, b] = table.columns;
+    const parse = (columnId: string) => visualTableSpecSchema.safeParse({
+      ...table,
+      sort: { columnId: a.id, direction: "asc", thenBy: [{ columnId, direction: "desc" }] },
+    });
+    expect(parse(b.id).success).toBe(true);
+    expect(parse(a.id).success).toBe(false);
+    expect(parse("gone").success).toBe(false);
+  });
+
   it("retains built-in and local fonts on independent table surfaces", () => {
     const appearance = { headerFontFamily: "helveticaNeue", rowFontFamily: "local:Книга 2.0" };
     const styled = { ...valid, appearance };

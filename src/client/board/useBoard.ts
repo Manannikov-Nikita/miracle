@@ -724,10 +724,12 @@ export function useBoard(
       unknownRestoredBase.current = false;
       blockSave(null);
       saved.current = savedBoardDocument(value.document);
-      const document = {
-        ...(merged?.document ?? value.document),
+      // An acknowledgement without canvas changes must not invalidate
+      // gestures that still refer to the current document.
+      const document = merged ? {
+        ...merged.document,
         viewport: local.document.viewport,
-      };
+      } : local.document;
       assign({ ...value, document });
       const hasChanges = !alreadySaved && !sameCanvas(document, value.document);
       persistDraft(

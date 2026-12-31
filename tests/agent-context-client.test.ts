@@ -174,7 +174,7 @@ it("retains newly streamed turns, chat metadata and messages while the reconnect
 it("keeps a snapshot ahead of replayed turn, chat and message events on either side of the HTTP response", async () => {
   await mount();
   const old = saved();
-  const freshChat = { ...old.chat, title: "Authoritative title", autoApprove: true };
+  const freshChat = { ...old.chat, title: "Authoritative title", permissionMode: "auto" as const };
   const turn = { id: "turn", chatId: "chat", status: "completed" as const, context: {}, createdAt: "now" };
   const answer = { id: "assistant", chatId: "chat", turnId: turn.id, role: "assistant" as const,
     content: "Complete answer", createdAt: "now" };

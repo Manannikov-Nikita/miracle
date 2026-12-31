@@ -1,4 +1,5 @@
 import { copyFrameNode } from "../../shared/board-frames";
+import type { CoordinateExtent, Viewport } from "@xyflow/react";
 import { copyGroupEdge } from "./board-groups";
 import type { BoardDocument, PresentationSlide } from "../../shared/types";
 import {
@@ -9,6 +10,7 @@ import {
   PRESENTATION_WIDTH,
 } from "../../shared/presentation";
 import { boardDocumentSchema } from "../../shared/board-schema";
+import { BOARD_EDGE_LIMIT, BOARD_NODE_LIMIT } from "../../shared/board-limits";
 import { CUSTOM_CHART_LIMITS } from "../../shared/custom-charts";
 
 export function presentationSlideContent(
@@ -21,11 +23,15 @@ export function presentationSlideContent(
   };
 }
 
+export function validateCanvasCapacity(document: BoardDocument, additionalNodes = 0) {
+  if (document.nodes.length + additionalNodes > BOARD_NODE_LIMIT)
+    throw new Error(`В документе может быть не больше ${BOARD_NODE_LIMIT} блоков.`);
+  if (document.edges.length > BOARD_EDGE_LIMIT)
+    throw new Error(`В документе может быть не больше ${BOARD_EDGE_LIMIT} связей.`);
+}
+
 export function validateCanvasInsertion(document: BoardDocument) {
-  if (document.nodes.length > 200)
-    throw new Error("В документе может быть не больше 200 блоков.");
-  if (document.edges.length > 500)
-    throw new Error("В документе может быть не больше 500 связей.");
+  validateCanvasCapacity(document);
   if (!boardDocumentSchema.safeParse(document).success)
     throw new Error("Не удалось разместить блоки в этой области.");
   const bytes = new TextEncoder().encode(JSON.stringify(document)).byteLength;
@@ -162,16 +168,38 @@ export function removePresentationSlide(
   };
 }
 
-export function fitPresentationSlide(
-  width: number,
-  height: number,
-  gutter = 24,
-) {
+export const slideSideGutter = 24;
+const slideToolbarGutter = 78;
+// React Flow constrains wheel, drag and pinch gestures in slide coordinates.
+export const slidePanExtent: CoordinateExtent = [
+  [-slideSideGutter, -slideToolbarGutter],
+  [PRESENTATION_WIDTH + slideSideGutter, PRESENTATION_HEIGHT + slideToolbarGutter],
+];
+
+// Programmatic viewport restoration and container resizes bypass translateExtent.
+export function constrainSlideViewport(view: Viewport, width: number, height: number): Viewport {
+  function constrainAxis(axis: 0 | 1, position: number, size: number) {
+    const min = size - slidePanExtent[1][axis] * view.zoom;
+    const max = -slidePanExtent[0][axis] * view.zoom;
+    return min > max ? (min + max) / 2 : Math.max(min, Math.min(max, position));
+  }
+  return {
+    x: constrainAxis(0, view.x, width),
+    y: constrainAxis(1, view.y, height),
+    zoom: view.zoom,
+  };
+}
+
+export function fitPresentationSlide(width: number, height: number, gutter = slideSideGutter) {
+  const verticalGutter = gutter ? Math.min(slideToolbarGutter, height / 4) : 0;
   const zoom = Math.max(
     0.01,
     Math.min(
       (width - gutter * 2) / PRESENTATION_WIDTH,
-      (height - gutter * 2) / PRESENTATION_HEIGHT,
+      (height - verticalGutter * 2) / PRESENTATION_HEIGHT,
+      // Above 100% the pan margins scale too. Keep a fitted slide stationary.
+      width / (PRESENTATION_WIDTH + gutter * 2),
+      height / (PRESENTATION_HEIGHT + verticalGutter * 2),
     ),
   );
   return {

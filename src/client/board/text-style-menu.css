@@ -59,6 +59,12 @@
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.text-style-swatch {
+  flex: 0 0 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 24%, transparent);
+}
 .menu-surface.text-style-menu {
   z-index: 1551;
   width: min(226px, var(--radix-dropdown-menu-content-available-width));

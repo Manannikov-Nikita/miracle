@@ -6,7 +6,8 @@ import {
 } from "react";
 import { resolveShape, type ShapeSpec } from "../../shared/shapes";
 import { getLineGeometry, type Point } from "./shape-geometry";
-import { normalizeRotation, rotatePoint, snapRotation } from "./shape-rotation";
+import { rotatePoint } from "./shape-rotation";
+import { lineFrameFromTips } from "./draw-shape";
 import type { ResizeRectangle } from "./resize-aspect";
 import type { ShapeTransformPatch } from "./ShapeTransformControls";
 import "./LineTransformControls.css";
@@ -53,63 +54,18 @@ export function lineEndpointPatch(
       rotation: spec.rotation,
       lineDirection: spec.lineDirection,
     };
-  const fixed = original[endpoint === "start" ? "end" : "start"];
-  const sign = endpoint === "end" ? 1 : -1;
-  const dx = (requested.x - fixed.x) * sign;
-  const dy = (requested.y - fixed.y) * sign;
-  const requestedLength = Math.hypot(dx, dy);
-  const rotation = snapRotation(
-    requestedLength > 1e-9
-      ? (Math.atan2(dy, dx) * 180) / Math.PI
-      : (Math.atan2(
-          original.end.y - original.start.y,
-          original.end.x - original.start.x,
-        ) *
-          180) /
-          Math.PI,
+  return lineFrameFromTips(
+    shape,
+    endpoint === "start" ? requested : original.start,
+    endpoint === "end" ? requested : original.end,
     snap,
-  );
-  // Retain the original arrowhead size cap after canonicalizing a vertical or
-  // diagonal line. The persisted frame remains a compatibility detail.
-  const height = Math.min(
-    10000,
-    Math.max(40, Math.min(rectangle.width, rectangle.height)),
-  );
-  const horizontal: ShapeSpec = { ...shape, lineDirection: "horizontal" };
-  const lengthAt = (width: number) => {
-    const line = getLineGeometry(horizontal, width, height);
-    return line.end.x - line.start.x;
-  };
-  let low = 40;
-  let high = 10000;
-  if (requestedLength <= lengthAt(low)) high = low;
-  else if (requestedLength >= lengthAt(high)) low = high;
-  else {
-    // Padding depends on head size for very short lines. Solve the same
-    // geometry used by painting instead of approximating its endpoint inset.
-    for (let iteration = 0; iteration < 48; iteration++) {
-      const middle = (low + high) / 2;
-      if (lengthAt(middle) < requestedLength) low = middle;
-      else high = middle;
-    }
-  }
-  const width = (low + high) / 2;
-  const radians = (rotation * Math.PI) / 180;
-  const halfLength = (lengthAt(width) * sign) / 2;
-  const center = {
-    x: fixed.x + Math.cos(radians) * halfLength,
-    y: fixed.y + Math.sin(radians) * halfLength,
-  };
-  return {
-    lineDirection: "horizontal",
-    rotation: normalizeRotation(rotation),
-    rectangle: {
-      x: center.x - width / 2,
-      y: center.y - height / 2,
-      width,
-      height,
+    {
+      fixedEnd: endpoint === "start",
+      original,
+      // Canonicalizing a vertical or diagonal line preserves its arrowhead cap.
+      height: Math.min(10000, Math.max(40, Math.min(rectangle.width, rectangle.height))),
     },
-  };
+  );
 }
 
 export default function LineTransformControls({
@@ -257,6 +213,7 @@ export default function LineTransformControls({
               : "Переместить конец линии"
           }
           aria-description="Перетащите конец линии. Shift — угол с шагом 15°. Стрелки — сдвиг на 1, Shift со стрелкой — на 10."
+          data-shortcut="← ↑ ↓ →"
           style={{ left: geometry[endpoint].x, top: geometry[endpoint].y }}
           onPointerDown={(event) => begin(event, endpoint)}
           onKeyDown={(event) => moveByKeyboard(event, endpoint)}

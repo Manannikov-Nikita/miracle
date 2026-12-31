@@ -131,9 +131,13 @@ describe("shared settings files", () => {
 
   it("round-trips separate board and presentation text styles in the fonts section", () => {
     const board = defaultTextStyles.map((style, index) =>
-      index === 1 ? { name: "Подпись", fontSize: 18, fontFamily: "local:PT Sans" as const } : style,
+      index === 1
+        ? { name: "Подпись", fontSize: 18, fontFamily: "local:PT Sans" as const, textColor: "#Ab12cD" }
+        : style,
     );
-    const presentation = defaultTextStyles.map(style => ({ ...style, fontSize: style.fontSize + 4 }));
+    const presentation = defaultTextStyles.map((style, index) =>
+      index === 1 ? { ...style, textColor: "role:accent" } : style,
+    );
     for (const textStyles of [{ board }, { presentation }, { board, presentation }]) {
       const settings: SharedSettings = { version: 1, fonts: { ...defaultFonts, textStyles } };
       expect(parseSharedSettings(stringifySharedSettings(settings))).toStrictEqual(settings);
@@ -155,6 +159,9 @@ describe("shared settings files", () => {
       replaceBody({ fontSize: 7 }),
       replaceBody({ fontSize: 145 }),
       replaceBody({ fontFamily: "unknown" }),
+      replaceBody({ textColor: "role:unknown" }),
+      replaceBody({ textColor: "transparent" }),
+      replaceBody({ textColor: "#123" }),
       replaceBody({ unrelated: true }),
     ]) {
       expectInvalid({ version: 1, palettes, fonts: { textStyles: { board } } }, /fonts/);

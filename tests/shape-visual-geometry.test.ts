@@ -228,6 +228,19 @@ describe("painted shape bounds", () => {
     expect(bounds.bottom).toBeCloseTo(250 + Math.sqrt(5000));
   });
 
+  it("fits a rotated cylinder to its curved ends, including extrema inside a cubic", () => {
+    const bounds = getNodeVisualBounds(
+      shapeNode({ type: "horizontal-cylinder", strokeWidth: 0, rotation: 45 }, 200, 100),
+    );
+    // The projected radius of the 14 × 50 ellipse is measured from the
+    // center of the face. Cubic quarter-ellipse approximation error < .02.
+    const radius = (86 + Math.hypot(14, 50)) / Math.SQRT2;
+    expect(bounds.x).toBeCloseTo(200 - radius, 1);
+    expect(bounds.right).toBeCloseTo(200 + radius, 1);
+    expect(bounds.y).toBeCloseTo(250 - radius, 1);
+    expect(bounds.bottom).toBeCloseTo(250 + radius, 1);
+  });
+
   it("keeps ordinary card bounds unchanged", () => {
     const card = shapeNode({ type: "rectangle" }, 100, 60);
     card.data = { kind: "note", title: "Note" };
@@ -282,6 +295,7 @@ describe("painted shape bounds", () => {
   it.each([
     ["rectangle", 100, 40, 150, 220, 15 * Math.sqrt(3) + 20, 35],
     ["rounded-rectangle", 40, 100, 120, 250, 35, 15 * Math.sqrt(3) + 20],
+    ["pill", 100, 40, 150, 220, 15 * Math.sqrt(3) + 20, 35],
   ] as const)(
     "keeps the rotated %s capsule silhouette at maximum corner radius",
     (type, width, height, centerX, centerY, extentX, extentY) => {

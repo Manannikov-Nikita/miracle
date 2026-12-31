@@ -82,6 +82,29 @@ describe("independent board changes", () => {
     expect(result.document.nodes[2].data.text).toBe("agent");
   });
 
+  it("places runs of additions before the next surviving neighbor in the chosen order", () => {
+    const make = (...ids: string[]) => doc(ids.map((id) => node(id)));
+    const result = mergeBoardDocuments(
+      make("a", "b", "c", "d"),
+      make("a", "one", "b", "two", "c", "three", "d", "four", "five"),
+      make("d", "remote", "c", "a"),
+    );
+    expect(result.conflicts).toEqual([]);
+    // The remote side removed b and moved d. The additions on either
+    // side of b must stay together, immediately before c.
+    expect(result.document.nodes.map((n) => n.id)).toEqual([
+      "three", "d", "remote", "one", "two", "c", "a", "four", "five",
+    ]);
+  });
+
+  it.each([0, 200])("retains paste order when expanding %i nodes to 1,000", (count) => {
+    const pasted = doc(Array.from({ length: 1_000 }, (_, i) => node(String(i))));
+    const base = doc(pasted.nodes.slice(0, count));
+    const result = mergeBoardDocuments(base, pasted, base);
+    expect(result.conflicts).toEqual([]);
+    expect(result.document.nodes).toEqual(pasted.nodes);
+  });
+
   it("reports competing draw orders and retains remote order", () => {
     const result = mergeBoardDocuments(
       doc([node("a"), node("b"), node("c")]),

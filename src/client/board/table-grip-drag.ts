@@ -74,7 +74,7 @@ export function startTableGripDrag(start: PointerEvent, {
     const bounds = layer.getBoundingClientRect();
     const header = grid.querySelector(".ag-header")?.getBoundingClientRect();
     const totals = grid.querySelector(".ag-grid-pinned-bottom-rows")?.getBoundingClientRect();
-    const top = column ? area.top : header?.bottom ?? area.top;
+    const top = column ? area.top : Math.max(area.top, header?.bottom ?? area.top);
     const bottom = totals?.height ? totals.top : area.bottom;
     const cursor = column ? x : y;
     const min = column ? area.left : top;
@@ -94,7 +94,7 @@ export function startTableGripDrag(start: PointerEvent, {
 
     // Keep virtualized destinations within reach, including while the pointer
     // is held still against a scrollable edge.
-    if (inside && viewport && pointer.type === "pointermove") {
+    if (inside && viewport && pointer.type === "pointermove" && grid.dataset.tableScrollable !== "false") {
       const offset = column ? "scrollLeft" : "scrollTop";
       const before = viewport[offset];
       const margin = Math.min(24, (max - min) / 4);

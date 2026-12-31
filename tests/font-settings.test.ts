@@ -4,6 +4,7 @@ import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createToolNode } from "../src/client/board/canvas-tools";
+import CanvasToolPreview from "../src/client/board/CanvasToolPreview";
 import { resetBlockText } from "../src/client/board/text-format";
 import TextBlockContent from "../src/client/board/TextBlockContent";
 import ShapeContent from "../src/client/board/ShapeContent";
@@ -143,6 +144,61 @@ it("starts boards and slides with the same five sizes and applies Body to new la
     for (const shape of ["line", "connector"] as const) {
       expect(createToolNode({ kind: "shape", shape }, center, options).data.shape?.fontSize).toBeUndefined();
     }
+  }
+});
+
+it("saves a color-only style change, keeps slide colors separate and restores Auto", async () => {
+  await openSettings();
+  const color = () => button("Цвет текста стиля «Body»");
+  const click = async (item: HTMLElement) => act(async () => item.click());
+  const swatch = (label: string) => document.querySelector<HTMLButtonElement>(
+    `.miracle-color-picker [aria-label="${label}"]`,
+  )!;
+  expect(document.querySelectorAll(".font-styles .font-style-color")).toHaveLength(5);
+  expect(color().textContent).toBe("Авто");
+  await click(color());
+  await click(swatch("Базовый цвет #FFFFFF"));
+  await click(swatch("Закрыть выбор цвета"));
+  expect(color().textContent).toBe("#FFFFFF");
+  expect(button("Сбросить стили доски").disabled).toBe(false);
+  await click(button("Презентация"));
+  expect(color().textContent).toBe("Авто");
+  await click(color());
+  await click(swatch("Базовый цвет #000000"));
+  await click(swatch("Закрыть выбор цвета"));
+  stopFonts();
+  await act(async () => { stopFonts = initializeFonts(); });
+  expect(textStylesFor(readFonts())[1].textColor).toBe("#ffffff");
+  expect(textStylesFor(readFonts(), true)[1].textColor).toBe("#000000");
+  await click(color());
+  await click(swatch("Авто"));
+  await click(swatch("Закрыть выбор цвета"));
+  expect(readFonts().textStyles?.presentation).toBeUndefined();
+  await click(button("Доска"));
+  expect(color().textContent).toBe("#FFFFFF");
+  await click(button("Сбросить стили доски"));
+  expect(color().textContent).toBe("Авто");
+  expect(localStorage.getItem(FONTS_STORAGE_KEY)).toBeNull();
+});
+
+it("uses the Body color for new text, previews, shape labels and reset before falling back to slide ink", async () => {
+  const point = { x: 10, y: 20 };
+  for (const [scope, textColor] of [["board", "#112233"], ["presentation", "#445566"]] as const) {
+    const options = { id: "new", slideId: scope === "presentation" ? "slide" : undefined, textColor: "#20252b" };
+    const original = createToolNode({ kind: "text" }, point, options);
+    const styles = defaultTextStyles.map((style, i) => i === 1 ? { ...style, textColor } : style);
+    await act(async () => { saveFonts(withTextStyles(readFonts(), scope, styles)); });
+    expect(original.data.textStyle?.textColor).toBe(options.slideId ? options.textColor : undefined);
+    const node = createToolNode({ kind: "text" }, point, options);
+    expect(node.data.textStyle?.textColor).toBe(textColor);
+    expect(createToolNode({ kind: "shape", shape: "rectangle" }, point, options).data.shape?.textColor).toBe(textColor);
+    expect(resetBlockText(original.data, bodyTextStyle(readFonts(), "text", !!options.slideId)))
+      .toMatchObject({ textStyle: { textColor } });
+    await act(async () => root.render(createElement(CanvasToolPreview, {
+      node, point, presentation: !!options.slideId, zoom: 1,
+    })));
+    expect(document.querySelector<HTMLElement>(".canvas-tool-preview .board-text-content")?.style.color)
+      .toBe(options.slideId ? "rgb(68, 85, 102)" : "rgb(17, 34, 51)");
   }
 });
 

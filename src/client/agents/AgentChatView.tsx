@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUpRight, ChatCircle } from "@phosphor-icons/react";
 import type { AgentMessage } from "../../shared/agents";
 import { Spinner } from "../components/UI";
 import AgentMessages from "./AgentMessages";
+import AgentPlan from "./AgentPlan";
 import AgentComposer, { type ComposerProps } from "./AgentComposer";
 
 const emptyMessages: readonly AgentMessage[] = [];
@@ -188,7 +189,7 @@ export default function AgentChatView(props: ComposerProps & { suspended?: boole
             </div>
           )}
           <div className="agent-log-content" ref={content}>
-            <AgentMessages state={state} />
+            <AgentMessages state={state} onQuote={props.onQuote} />
           </div>
         </div>
         {below && (
@@ -205,6 +206,9 @@ export default function AgentChatView(props: ComposerProps & { suspended?: boole
           </button>
         )}
       </div>}
+      {!props.suspended && activeChat === state.selected && (
+        <AgentPlan messages={messages} turn={state.active} />
+      )}
       <AgentComposer {...props} />
     </>
   );

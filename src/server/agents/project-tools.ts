@@ -54,11 +54,11 @@ export async function listAgentFiles(store: ProjectStore, input: unknown) {
   };
 }
 
-export function readAgentFile(store: ProjectStore, input: unknown) {
+export function readAgentFile(store: ProjectStore, input: unknown, singleLink = false) {
   const { path } = z.object({ path: filePath }).parse(input);
   const canonical = projectFileWorkPath(store.context, path);
   try {
-    return readProjectFile(store.context, canonical);
+    return readProjectFile(store.context, canonical, undefined, singleLink);
   } catch (error) {
     if ((error as { code?: string }).code !== "FILE_NOT_FOUND") throw error;
     return { path: canonical, revision: null, content: null };

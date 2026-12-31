@@ -143,10 +143,11 @@ export function claudeMcpOverrides(
   url: string,
   settings?: AgentMcpSettings,
   scopedWorker = false,
+  bridge?: { command: string; args: string[] },
 ) {
   const exclusive = scopedWorker || settings?.exclusive;
   const mcpServers: Record<string, unknown> = {
-    miracle: {
+    miracle: bridge ? { type: "stdio", command: bridge.command, args: bridge.args } : {
       type: "http",
       url,
       headers: { Authorization: "Bearer ${MIRACLE_AGENT_MCP_TOKEN}" },

@@ -14,10 +14,36 @@ import {
   writeBoardClipboard,
 } from "../src/client/board/clipboard";
 import {
+  constrainSlideViewport,
   duplicatePresentationSlide,
+  fitPresentationSlide,
   presentationSlideContent,
   removePresentationSlide,
 } from "../src/client/board/presentation-model";
+
+describe("slide panning", () => {
+  it.each([[1282, 919], [900, 600], [2400, 1440]])("keeps a fitted slide centered in a %i × %i canvas", (width, height) => {
+    const fit = fitPresentationSlide(width, height);
+    const moved = constrainSlideViewport({ x: -5000, y: 5000, zoom: fit.zoom }, width, height);
+    expect(moved.x).toBeCloseTo(fit.x);
+    expect(moved.y).toBeCloseTo(fit.y);
+  });
+
+  it("allows panning on the overflowing axis only", () => {
+    expect(constrainSlideViewport({ x: 4000, y: -4000, zoom: 1 }, 1800, 800))
+      .toEqual({ x: 100, y: -178, zoom: 1 });
+    expect(constrainSlideViewport({ x: -4000, y: 4000, zoom: 1 }, 1200, 1100))
+      .toEqual({ x: -424, y: 100, zoom: 1 });
+  });
+
+  it("keeps all four edges reachable at high zoom and leaves the show borderless", () => {
+    expect(constrainSlideViewport({ x: 4000, y: 4000, zoom: 2 }, 1200, 800))
+      .toEqual({ x: 48, y: 156, zoom: 2 });
+    expect(constrainSlideViewport({ x: -4000, y: -4000, zoom: 2 }, 1200, 800))
+      .toEqual({ x: -2048, y: -1156, zoom: 2 });
+    expect(fitPresentationSlide(1920, 1080, 0)).toEqual({ x: 0, y: 0, zoom: 1.2 });
+  });
+});
 
 const note = (id: string, x: number, slideId?: string): BoardNode => ({
   id,

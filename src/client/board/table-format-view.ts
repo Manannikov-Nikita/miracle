@@ -27,6 +27,7 @@ export function tableSelectionAlignment(
   rows: VisualTableRow[],
   layout: TableSpec | undefined,
   format: ReturnType<typeof createTableFormatLookup>,
+  headerRow = true,
 ): TableFormatStyle["textAlign"] {
   const columnIds = selection.kind === "range" ? new Set(selection.columnIds) : undefined;
   const rowIds = selection.kind === "range" ? new Set(selection.rowIds) : undefined;
@@ -38,12 +39,14 @@ export function tableSelectionAlignment(
     const options = layout?.columns?.[columnId] ?? {};
     if (options.hidden || (columnIds && !columnIds.has(columnId)) ||
         ("columnId" in selection && selection.columnId !== columnId)) continue;
-    if (selection.kind === "header" || selection.kind === "headerCell") {
+    if (selection.kind === "header" || selection.kind === "headerCell" ||
+        (selection.kind === "range" && selection.includeHeader)) {
       const align = format({ kind: "headerCell", columnId }).textAlign ??
-        layout?.appearance?.headerAlign ?? options.align ?? "left";
+        (headerRow ? layout?.appearance?.headerAlign ?? options.align
+          : options.align ?? layout?.appearance?.rowAlign) ?? "left";
       if (common && common !== align) return;
       common = align;
-      continue;
+      if (selection.kind !== "range") continue;
     }
     const bodyAlign = options.align ?? layout?.appearance?.rowAlign;
     if (!selectedRows.length && selection.kind === "column")
@@ -62,14 +65,16 @@ export function tableSelectionAlignment(
 
 /** AG Grid reuses cells. Explicitly clear any properties removed by undo or reset. */
 export function formatGridCell(base: ReturnType<typeof tableGridCellStyle>, style: TableFormatStyle) {
+  // AG Grid normally centers a single line by making it as tall as the row.
+  const verticalAlign = style.verticalAlign ?? (style.lineHeight ? "middle" : undefined);
+  const lineHeight = style.lineHeight ?? 1.4;
   return {
     ...base,
     textAlign: style.textAlign ?? base.textAlign,
-    alignContent: tableVerticalAlign(style.verticalAlign),
-    // AG Grid normally centers a single line by making it as tall as the row.
-    lineHeight: style.verticalAlign ? "1.4" : "",
+    alignContent: tableVerticalAlign(verticalAlign),
+    lineHeight: verticalAlign ? String(lineHeight) : "",
     paddingBlock: style.verticalAlign ? "4px" : "",
-    "--table-control-height": style.verticalAlign ? "1.4em" : "",
+    "--table-control-height": style.verticalAlign ? `${lineHeight}em` : "",
     "--table-check-align": style.textAlign ?? "",
     color: formatInk(style) ?? base.color,
     backgroundColor: style.background ?? base.backgroundColor,

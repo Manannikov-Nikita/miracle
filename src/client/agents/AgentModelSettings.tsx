@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { CaretDown, Check, ArrowClockwise } from "@phosphor-icons/react";
 import type {
@@ -41,6 +41,8 @@ export default function AgentModelSettings({
 }) {
   const portalContainer = useAgentPortalContainer();
   const [open, setOpen] = useState(false);
+  const models = useRef<HTMLDivElement>(null);
+  const reasoning = useRef<HTMLDivElement>(null);
   const [catalog, setCatalog] = useState<AgentModelCatalog | null>(null);
   const [loading, setLoading] = useState(false);
   const [catalogError, setCatalogError] = useState("");
@@ -50,7 +52,9 @@ export default function AgentModelSettings({
   const unavailable = disabled || !trusted || !profileId;
   const pending = saving || changing;
   useImperativeHandle(openRef, () => () => {
-    if (!unavailable && !pending) setOpen(true);
+    if (!unavailable && !pending) {
+      setOpen(true);
+    }
   });
   useEffect(() => {
     if (unavailable) setOpen(false);
@@ -84,9 +88,20 @@ export default function AgentModelSettings({
       });
     return () => controller.abort();
   }, [open, profileId, unavailable, attempt]);
-  const model = catalog?.models.find(
-    (item) => item.id === (settings?.model || catalog.defaultModel),
-  );
+  const modelId = settings?.model ?? catalog?.defaultModel;
+  const model = catalog?.models.find((item) => item.id === modelId);
+  const efforts = model?.reasoningEfforts ?? [];
+  const unknownEffort = !!settings?.reasoningEffort &&
+    !efforts.some(item => item.id === settings.reasoningEffort);
+  useLayoutEffect(() => {
+    const list = models.current;
+    const selected = list?.querySelector<HTMLElement>('[aria-checked="true"]');
+    if (!list || !selected) return;
+    const row = selected.getBoundingClientRect();
+    const bounds = list.getBoundingClientRect();
+    if (row.top < bounds.top) list.scrollTop += row.top - bounds.top;
+    else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom;
+  }, [open, catalog, settings?.model]);
   const chosenName = settings?.model
     ? catalog?.models.find((item) => item.id === settings.model)?.name ||
       settings.model
@@ -108,6 +123,32 @@ export default function AgentModelSettings({
       setChanging(false);
     }
   };
+  const economical = settings?.economical ? { economical: true } : {};
+  const list = (label: string, value: string | undefined, choices: { id: string; name: string }[],
+    select: (next: string) => void, isModel = false) => (
+    <div className="agent-model-column">
+      <Menu.Label className="agent-menu-label">{label}</Menu.Label>
+      <Menu.RadioGroup ref={isModel ? models : reasoning} aria-label={label}
+        value={value ?? ""} onValueChange={select}
+        onKeyDown={event => {
+          if (event.key !== (isModel ? "ArrowRight" : "ArrowLeft")) return;
+          const other = (isModel ? reasoning : models).current;
+          const target = other?.querySelector<HTMLElement>('[aria-checked="true"]') ??
+            other?.querySelector<HTMLElement>('[role="menuitemradio"]');
+          if (!target || pending) return;
+          event.preventDefault();
+          target.focus();
+        }}>
+        {choices.map(item => (
+          <Menu.RadioItem key={item.id} value={item.id} disabled={pending || unavailable}
+            onSelect={event => event.preventDefault()}>
+            <span className="agent-model-name">{item.name}</span>
+            <Menu.ItemIndicator><Check size={14} /></Menu.ItemIndicator>
+          </Menu.RadioItem>
+        ))}
+      </Menu.RadioGroup>
+    </div>
+  );
   return (
     <Menu.Root modal={false} open={open} onOpenChange={setOpen}>
       <Menu.Trigger asChild>
@@ -131,53 +172,21 @@ export default function AgentModelSettings({
           align="end"
           sideOffset={12}
         >
-          <Menu.CheckboxItem
-            checked={settings?.economical === true}
-            disabled={pending || unavailable}
-            onSelect={(event) => event.preventDefault()}
-            onCheckedChange={(checked) => void change({
-              ...settings, economical: checked ? true : undefined,
-            })}
-          >
-            <span>Экономно</span>
-            <Menu.ItemIndicator><Check size={16} /></Menu.ItemIndicator>
-          </Menu.CheckboxItem>
-          <p className="agent-menu-hint">
-            Один агент без помощников. Модель и уровень рассуждений сохраняются.
-          </p>
-          <Menu.Separator />
-          <Menu.Label className="agent-menu-label">Модель</Menu.Label>
-          <Menu.RadioGroup
-            aria-label="Модель"
-            value={settings?.model || ""}
-            onValueChange={(value) =>
-              void change({ ...(settings?.economical && { economical: true }), ...(value && { model: value }) })
-            }
-          >
-            <Menu.RadioItem
-              value=""
-              disabled={pending || unavailable}
-              onSelect={(event) => event.preventDefault()}
-            >
-              <span>Из профиля</span>
-              <Menu.ItemIndicator>
-                <Check size={16} />
-              </Menu.ItemIndicator>
-            </Menu.RadioItem>
-            {catalog?.models.map((item) => (
-              <Menu.RadioItem
-                key={item.id}
-                value={item.id}
-                disabled={pending || unavailable}
-                onSelect={(event) => event.preventDefault()}
-              >
-                <span className="agent-model-name">{item.name}</span>
-                <Menu.ItemIndicator>
-                  <Check size={16} />
-                </Menu.ItemIndicator>
-              </Menu.RadioItem>
-            ))}
-          </Menu.RadioGroup>
+          <div className="agent-model-columns">
+            {list("Модель", settings?.model, [
+              { id: "", name: "Из профиля" },
+              ...(catalog?.models ?? []),
+            ], value => void change({ ...economical, ...(value && { model: value }) }), true)}
+            {catalog && (efforts.length > 0 || unknownEffort) &&
+              list("Уровень рассуждений", settings?.reasoningEffort, [
+                { id: "", name: "Автоматически" },
+                ...efforts.map(item => ({ id: item.id, name: effortNames[item.id] || item.name || item.id })),
+              ], value => void change({
+                ...economical,
+                ...(settings?.model && { model: settings.model }),
+                ...(value && { reasoningEffort: value }),
+              }))}
+          </div>
           {loading && (
             <p className="agent-menu-hint" role="status">
               Загружаем модели…
@@ -204,58 +213,15 @@ export default function AgentModelSettings({
               Агент не сообщил список моделей. Доступны настройки профиля.
             </p>
           )}
-          {catalog &&
-            settings?.model &&
-            !catalog.models.some((item) => item.id === settings.model) && (
-              <p className="agent-menu-hint">
-                Сохранённая модель отсутствует в текущем списке:{" "}
-                {settings.model}.
-              </p>
-            )}
-          {model && model.reasoningEfforts.length > 0 && (
-            <>
-              <Menu.Separator />
-              <Menu.Label className="agent-menu-label">
-                Уровень рассуждений
-              </Menu.Label>
-              <Menu.RadioGroup
-                aria-label="Уровень рассуждений"
-                value={settings?.reasoningEffort || ""}
-                onValueChange={(value) =>
-                  void change({
-                    ...(settings?.economical && { economical: true }),
-                    ...(settings?.model ? { model: settings.model } : {}),
-                    ...(value ? { reasoningEffort: value } : {}),
-                  })
-                }
-              >
-                <Menu.RadioItem
-                  value=""
-                  disabled={pending || unavailable}
-                  onSelect={(event) => event.preventDefault()}
-                >
-                  <span>Автоматически</span>
-                  <Menu.ItemIndicator>
-                    <Check size={16} />
-                  </Menu.ItemIndicator>
-                </Menu.RadioItem>
-                {model.reasoningEfforts.map((effort) => (
-                  <Menu.RadioItem
-                    key={effort.id}
-                    value={effort.id}
-                    disabled={pending || unavailable}
-                    onSelect={(event) => event.preventDefault()}
-                  >
-                    <span>
-                      {effortNames[effort.id] || effort.name || effort.id}
-                    </span>
-                    <Menu.ItemIndicator>
-                      <Check size={16} />
-                    </Menu.ItemIndicator>
-                  </Menu.RadioItem>
-                ))}
-              </Menu.RadioGroup>
-            </>
+          {catalog && modelId && !model && (
+            <p className="agent-menu-hint" role="alert">
+              Модель «{modelId}» недоступна. Выберите другую.
+            </p>
+          )}
+          {model && unknownEffort && (
+            <p className="agent-menu-hint" role="alert">
+              Сохранённый уровень рассуждений недоступен. Выберите другой уровень.
+            </p>
           )}
           {pending && (
             <p className="agent-menu-hint" role="status">
@@ -268,9 +234,20 @@ export default function AgentModelSettings({
             </p>
           )}
           <Menu.Separator />
-          <p className="agent-menu-hint agent-model-scope">
-            Только для этого чата. Применяется к следующему сообщению.
-          </p>
+          <Menu.CheckboxItem
+            checked={settings?.economical === true}
+            disabled={pending || unavailable}
+            aria-label="Экономно"
+            data-tooltip="Только для этого чата. Модель и уровень рассуждений сохраняются."
+            onSelect={(event) => event.preventDefault()}
+            onCheckedChange={(checked) => void change({
+              ...settings, economical: checked ? true : undefined,
+            })}
+          >
+            <span>Экономно</span>
+            <span className="agent-model-note">Без помощников</span>
+            <Menu.ItemIndicator><Check size={14} /></Menu.ItemIndicator>
+          </Menu.CheckboxItem>
         </Menu.Content>
       </Menu.Portal>
     </Menu.Root>
