@@ -113,9 +113,16 @@ describe.skipIf(process.platform === "win32")(
       root.send("root");
       await root.read();
       const stale = open();
-      const disconnected = once(stale.client, "close");
       stale.send("hold");
       await vi.waitFor(() => expect(held).toBeDefined());
+      // Linux may reset a socket that still has unread frame bytes on revoke.
+      // Wait for the actual close in both cases and reject any other error.
+      const disconnected = new Promise<void>((resolve, reject) => {
+        stale.client.on("error", (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ECONNRESET") reject(error);
+        });
+        stale.client.once("close", () => resolve());
+      });
       stale.client.write('{"jsonrpc":"2.0","id":2,"method":"old');
       const late = connect(path);
       const rejected = new Promise((resolve) =>
@@ -126,6 +133,8 @@ describe.skipIf(process.platform === "win32")(
       expect(existsSync(path)).toBe(false);
       bridge.bind({ url, token: "second-secret" });
       await Promise.all([disconnected, rejected]);
+      expect(stale.client.bytesRead).toBe(0);
+      expect(late.bytesRead).toBe(0);
       await vi.waitFor(() => expect(held?.destroyed).toBe(true));
       const reader = open();
       reader.send("next");
