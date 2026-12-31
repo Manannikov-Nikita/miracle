@@ -1,3 +1,4 @@
+import { CommentProvider, draftAddress } from "./comments/Comments";
 import {
   memo,
   type ReactElement,
@@ -9,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { DeleteShelf } from "./components/DeleteUndo";
 import { WorkspaceGrid, resetGridSizes, type WorkspaceGridHandle } from "./components/WorkspaceGrid";
 import type {
   Board,
@@ -36,6 +38,7 @@ import { createMetadataStore } from "./metadata-store";
 import { workspaceStorageId } from "./workspace-storage";
 import { closedDocuments, type ClosedDocument } from "./closed-documents";
 import { Brand, ErrorBox, Spinner, Toasts, type ToastItem } from "./components/UI";
+import { NotifyContext } from "./notifications";
 import { deferredDocument } from "./components/DeferredContent";
 import { prepareSqlEditor } from "./components/DeferredEditor";
 import Connections from "./components/Connections";
@@ -2008,6 +2011,7 @@ export default function App() {
             name={agents.title(item)} dirty={false}
             active={pane === tab && agents.selected[tab] === item.key}
             onSelect={() => agents.open({ key: item.key })}
+            pendingClose={agents.pendingClose(item.key)}
             onClose={() => agents.remove(item)}
             onDragStart={event => {
               event.dataTransfer.setData(editorTabDragType, JSON.stringify({
@@ -2199,12 +2203,16 @@ export default function App() {
         />
       </div>
     );
-  return (
+  return <NotifyContext.Provider value={notify}>
     <ProjectSyncProvider
       workspaceId={workspaceId}
       initialEventCursor={initialEventCursor}
       reloadRequired={!!workspaceError}
     >
+      <CommentProvider key={workspaceId} workspaceId={workspaceId} activeDraft={() => {
+        const tab = agents.current ?? agents.launcher;
+        return tab && (agents.handles.current.get(tab.key)?.commentDraft ?? draftAddress(tab.key, tab.chatId));
+      }}>
       <AgentWindowBridge controls={windowControls} panel={showAgentPanel} list={listWorkspaceWindows} reveal={revealAgentWindow} open={openAgentDocument} jupyterConnection={jupyter.connection} />
       {notebooks.controllers}
       {terminals.map(({ id, column }) => {
@@ -2804,6 +2812,7 @@ export default function App() {
             }}
           />
         )}
+        <DeleteShelf />
         <Toasts
           items={toasts}
           onDismiss={(id) => setToasts((s) => s.filter((t) => t.id !== id))}
@@ -2848,8 +2857,9 @@ export default function App() {
           );
         })}
       </div>
+      </CommentProvider>
     </ProjectSyncProvider>
-  );
+  </NotifyContext.Provider>;
 }
 
 function QueryEvents({ onChanged, onDuckDBChanged }: { onChanged: () => void; onDuckDBChanged: () => void }) {

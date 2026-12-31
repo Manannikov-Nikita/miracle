@@ -23,6 +23,7 @@ export function slideTableLayout(
   range: SlideTableSpec = {},
   start = range.offset ?? 0,
   tableTop = 0,
+  slideHeight = PRESENTATION_HEIGHT,
 ) {
   const offset = range.offset ?? 0;
   const end = Math.min(total, offset + (range.limit ?? total));
@@ -31,11 +32,9 @@ export function slideTableLayout(
   const fixed = metrics.header + metrics.summary;
   const { top, bottom } = paddingSides(slideTablePadding(range.surface));
   const insets = top + bottom;
-  // An auto-sized table can extend below the slide. Measure split pages
-  // against the available space without shrinking the table itself.
-  const available = metrics.scrollable === false
-    ? Math.min(height, PRESENTATION_HEIGHT - tableTop)
-    : height;
+  // A shorter slide or a growing table can leave rows below the slide edge.
+  // Measure pagination against the visible space without resizing the table.
+  const available = Math.min(height, slideHeight - tableTop);
   const innerHeight = Math.max(0, available - insets);
   function fit(from: number, room: number) {
     let used = 0;

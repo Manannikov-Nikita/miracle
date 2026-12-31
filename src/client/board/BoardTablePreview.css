@@ -63,3 +63,7 @@
   color: inherit;
   font: inherit;
 }
+.board-table-preview-placeholder {
+  color: color-mix(in srgb, currentColor 50%, #888);
+  opacity: 0.72;
+}

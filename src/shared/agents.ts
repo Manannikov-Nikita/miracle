@@ -125,6 +125,7 @@ export interface AgentNotebookCell {
 export const sameAgentNotebook = (a: AgentNotebookReference, b: AgentNotebookReference) =>
   a.connectionId === b.connectionId && a.path === b.path;
 export interface AgentTargetContext {
+  comments?: import("./agent-comments.js").AgentComment[];
   browserViewId?: string;
   jupyterNotebook?: AgentNotebookReference & { cell?: AgentNotebookCell };
   jupyterNotebooks?: AgentNotebookReference[];

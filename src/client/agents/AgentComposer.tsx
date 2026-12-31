@@ -1,3 +1,5 @@
+import CommentChips from "../comments/CommentChips";
+import type { AgentComment } from "../../shared/agent-comments";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
@@ -43,6 +45,8 @@ export interface ComposerProps {
   selectedProfile: string;
   onProfileChange: (id: string) => void;
   draft: string;
+  comments?: AgentComment[];
+  commentDraft?: string;
   quote?: AgentQuote;
   onQuote?: (quote?: AgentQuote) => void;
   onDraftChange: (value: string) => void;
@@ -110,6 +114,8 @@ function ComposerControls({
   onDismissBoardNode,
   boardEdges,
   onDismissBoardEdge,
+  comments = [],
+  commentDraft,
   images = [],
   imagesLoading = false,
   onImagesAdd,
@@ -139,7 +145,7 @@ function ComposerControls({
   useEffect(() => {
     state.setModelProfile?.(profileId);
   }, [profileId, state.setModelProfile]);
-  const hasContent = Boolean(draft.trim() || images.length);
+  const hasContent = Boolean(draft.trim() || images.length || comments.length);
   const [stoppingChat, setStoppingChat] = useState<string>();
   const stopping = !!stoppingChat && stoppingChat === state.selected;
   const stop = () => {
@@ -334,6 +340,7 @@ function ComposerControls({
             )}
           </div>
         )}
+        {!!comments.length && <CommentChips notes={comments} draft={commentDraft} />}
         <AgentContextChips
           notebookPath={jupyterNotebook && !jupyterNotebooks.some((ref) => sameAgentNotebook(ref, jupyterNotebook)) ? jupyterNotebook.path : undefined}
           notebookCell={jupyterNotebook?.cell}

@@ -1,21 +1,32 @@
 .board-artifact.board-artifact-image,
 .board-artifact.board-artifact-image:hover,
 .board-artifact.board-artifact-image:focus-within {
+  --block-radius: 0px;
   border: 0;
-  border-radius: var(--block-radius);
+  border-radius: 0;
   background: transparent;
   box-shadow: none;
 }
-.board-artifact-image:not(.presentation-artifact) > .board-node-body {
-  border-radius: inherit;
-}
-.board-artifact-image > .board-node-body {
+.board-artifact.board-artifact-image > .board-node-body {
   padding: 0;
+  border-radius: 0;
 }
 .board-image-content {
+  position: relative;
   width: 100%;
   height: 100%;
   cursor: grab;
+}
+.board-image-window {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+}
+.board-image-window > span {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
 }
 .board-image-content img {
   display: block;

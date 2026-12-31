@@ -6,7 +6,7 @@ import { projectRoles } from "../../shared/color-roles";
 import { ColorEditContext, colorHistoryShortcut } from "../colors/color-edit";
 import { boardSurface, chartSurfaceColors } from "./chart-surface";
 import { unavailableBoardFonts } from "../local-fonts";
-import { Modal } from "../components/UI";
+import { useTimedDelete } from "../components/DeleteUndo";
 import { chartNodes, chartPosition, compactChart, dependents, detachChart, hiddenSource, isChartSource, resolveChart } from "../../shared/linked-charts";
 import { boardValuesEqual } from "../../shared/board-merge";
 import { moveBoardLayers, moveEdgeLayer, type LayerMove } from "./board-layers";
@@ -22,16 +22,22 @@ import {
 import { requestCanvasTextEdit } from "./canvas-text-edit";
 import { fitShapeText, fitTextBlock, resizeTextBlock, textBlockMinimum } from "./text-block-layout";
 import {
-  startFrameDrag, frameGestureIds, resizeFrameContents, wrapInFrame, updateFrameNode,
+  startFrameDrag, frameGestureIds, wrapInFrame, updateFrameNode,
 } from "./frame-tools";
 import CanvasDragOverlay from "./CanvasDragOverlay";
 import BoardGuide from "./BoardGuide";
+import DrawingTools from "./DrawingTools";
+import CanvasComments from "../comments/CanvasComments";
+import FrameTools from "./FrameTools";
+import SlideTools from "./SlideTools";
+import ImageTools, { type ImagePreview } from "./ImageTools";
 import type { TableSettingsTarget } from "./TableSettings";
 import { withBoardResultView } from "./board-result-view";
 import CanvasToolPreview from "./CanvasToolPreview";
 import CardPlacement, { linkedChartSize } from "./CardPlacement";
 import type { StartCardPlacement } from "./board-actions";
 import {
+  canDrawTool,
   createToolNode,
   type CanvasTool,
   type CanvasPoint,
@@ -39,6 +45,7 @@ import {
   type ShapeTool,
 } from "./canvas-tools";
 import { drawShape } from "./draw-shape";
+import { canvasToolShortcut, isToolShortcutTarget, toolShortcutAttributes } from "./tool-shortcuts";
 import { useToolDrag, type ToolDragPoint } from "./useToolDrag";
 import {
   clipboardImageFiles,
@@ -83,10 +90,14 @@ import {
   FileMd,
   FrameCorners,
   Note,
+  PencilSimpleLine,
+  ChatCircleText,
   Plus,
   SlidersHorizontal,
   TextT,
   Table,
+  Toolbox,
+  WaveSine,
 } from "@phosphor-icons/react";
 import "@xyflow/react/dist/style.css";
 import type {
@@ -128,8 +139,7 @@ import {
 } from "../canvas-workspace";
 import {
   PRESENTATION_MAX_SLIDES,
-  PRESENTATION_HEIGHT,
-  PRESENTATION_WIDTH,
+  presentationSize,
   presentationBackground,
 } from "../../shared/presentation";
 import { useProjectSync } from "../agents/ProjectSync";
@@ -182,7 +192,7 @@ import {
   withTableSize,
   type TableMeasurements,
 } from "./flow-nodes";
-import { getNodeVisualBounds } from "./shape-geometry";
+import { getNodeVisualBounds, supportsDataRotation } from "./shape-geometry";
 import { boardHandleSide } from "./connection-sides";
 import {
   alignBoardNodes,
@@ -191,7 +201,7 @@ import {
   type AlignmentGuide,
 } from "./alignment";
 import { AlignmentGuides } from "./AlignmentGuides";
-import { AlignmentToolbar } from "./AlignmentToolbar";
+import GroupToolbar from "./GroupToolbar";
 import { GroupResize, MarqueeOutlines } from "./GroupResize";
 import { startGroupMove, type GroupMove } from "./group-move";
 import {
@@ -233,18 +243,12 @@ import {
   insertTemplateSlide,
   presentationSlideContent,
   removePresentationSlide,
-  slidePanExtent,
+  presentationPanExtent,
   slideSideGutter,
   validateCanvasCapacity,
   validateCanvasInsertion,
 } from "./presentation-model";
 import "./board.css";
-const slideSnapFrame = {
-  x: 0,
-  y: 0,
-  right: PRESENTATION_WIDTH,
-  bottom: PRESENTATION_HEIGHT,
-};
 export { createResultNode } from "./model";
 export interface BoardWorkspaceProps {
   workspaceId: string;
@@ -282,7 +286,7 @@ function canvasFocusTarget(target: EventTarget | null): target is Element {
   return (
     target instanceof Element &&
     !target.closest(
-      "a[href],button,input,select,textarea,[contenteditable=true],[role=textbox],.cm-editor,.monaco-editor,.board-sql-table,.board-text-format",
+      "a[href],button,input,select,textarea,[contenteditable=true],[role=textbox],.cm-editor,.monaco-editor,.board-sql-table,.canvas-format-bar,.image-tools-layer,.board-practice",
     )
   );
 }
@@ -293,13 +297,14 @@ function createTextDraft(point: CanvasPoint, slide?: PresentationSlide): BoardNo
     textColor: slide && presentationColors(slide.background).text,
   });
   node.data.text = "";
-  const draft = fitTextBlock(node, { center: point });
+  const slideSize = presentationSize(slide);
+  const draft = fitTextBlock(node, { center: point, slideSize });
   // Place the caret at the click, allowing for the first line at slide edges.
   const lineHeight = (node.data.textStyle?.fontSize ?? 32) * 1.25;
   const position = { x: point.x, y: point.y - lineHeight / 2 };
   if (slide) {
-    position.x = Math.min(position.x, PRESENTATION_WIDTH - (draft.width ?? node.width));
-    position.y = Math.max(0, Math.min(position.y, PRESENTATION_HEIGHT - (draft.height ?? node.height)));
+    position.x = Math.min(position.x, slideSize.width - (draft.width ?? node.width));
+    position.y = Math.max(0, Math.min(position.y, slideSize.height - (draft.height ?? node.height)));
   }
   return { ...draft, position };
 }
@@ -332,6 +337,7 @@ function Workspace({
   );
   const workspaceRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const groupAnchor = useRef<HTMLDivElement>(null);
   const registry = useCanvasWorkspace();
   const store = useBoard(workspaceId, notify, kind, false, documentId);
   const tabCallbacks = useRef({
@@ -420,6 +426,13 @@ function Workspace({
       (slide) => slide.id === slideSelections[board.id],
     ) ?? board?.document.slides?.[0];
   const slideId = slide?.id;
+  const slideSize = useMemo(() => presentationSize(slide), [slide?.width, slide?.height]);
+  const slideSnapFrame = useMemo(() => ({
+    x: 0, y: 0, right: slideSize.width, bottom: slideSize.height,
+  }), [slideSize]);
+  const slidePanExtent = useMemo(() => presentationPanExtent(slideSize), [slideSize]);
+  const [selectedSlideBody, setSelectedSlideBody] = useState<string>();
+  const [canvasMode, setCanvasMode] = useState<"drawing" | "comment">();
   const slideMetadataEditable = !!(
     board && slide && editable && !store.conflict &&
     !slideWork(agentLocks, board.id, slide.id)
@@ -431,6 +444,7 @@ function Workspace({
   const selectSlide = (id: string) => {
     const current = store.current.current;
     if (!current) return;
+    setSelectedSlideBody(undefined);
     slideRef.current = id;
     setSlideSelections((values) => ({ ...values, [current.id]: id }));
   };
@@ -445,11 +459,20 @@ function Workspace({
     return board?.document.viewport ?? (emptyBoard ? { x: 0, y: 0, zoom: 1 } : undefined);
   }, [workspaceId, cameraId]);
   const [resizePreview, setResizePreview] = useState<BoardDocument | null>(null);
+  const [imagePreview, setImagePreview] = useState<ImagePreview | null>(null);
+  const [cropRequest, setCropRequest] = useState<string>();
+  // A double-click can select the image and mount its tools in the same render.
+  useEffect(() => {
+    if (cropRequest) setCropRequest(undefined);
+  }, [cropRequest]);
   const [tableMeasurements, setTableMeasurements] = useState<TableMeasurements>();
   const tables = tableMeasurements?.scope === cameraId ? tableMeasurements : undefined;
-  const tablesRef = useRef(tables);
-  tablesRef.current = tables;
-  const displayedDocument = resizePreview ?? board?.document;
+  const displayedDocument = useMemo(() => {
+    const doc = resizePreview ?? board?.document;
+    if (!doc || !imagePreview) return doc;
+    const { source, next } = imagePreview;
+    return { ...doc, nodes: doc.nodes.map(node => node === source ? next : node) };
+  }, [board?.document, resizePreview, imagePreview]);
   const visibleContent = useMemo(
     () =>
       displayedDocument
@@ -472,6 +495,7 @@ function Workspace({
   const [previewNodes, setPreviewNodes] = useState<BoardNode[] | null>(null);
   const imageUploadPending = useRef(false);
   const [shapePickerOpen, setShapePickerOpen] = useState(false);
+  const [selectedShapeTool, setSelectedShapeTool] = useState<ShapeTool>("rounded-rectangle");
   const [show, setShow] = useState<{
     boardId: string;
     slideId: string;
@@ -712,7 +736,8 @@ function Workspace({
     selectionRef.current = selection;
     setSelectedIds(selection);
     if (selection.size > 1 || nodes.some(node =>
-        (node.data.kind === "text" || node.data.kind === "shape" || node.data.kind === "note") && selection.has(node.id))) {
+        (node.data.kind === "text" || node.data.kind === "shape" || node.data.kind === "note" ||
+          node.data.kind === "image" || node.data.kind === "drawing" || node.data.kind === "frame") && selection.has(node.id))) {
       setInspecting(false);
     }
   };
@@ -824,14 +849,10 @@ function Workspace({
     raw: ResizeParams;
     moved: boolean;
     ellipse: boolean;
-    noteCorner: boolean;
+    proportionalCorner: boolean;
+    lockedAspect: boolean;
     canPreserveAspect: boolean;
     minimum?: { width: number; height: number };
-    frame?: {
-      members: Set<string>;
-      edges: Set<string>;
-      tables?: TableMeasurements;
-    };
     table?: {
       manual: boolean;
       edge?: ReturnType<typeof tableEdgeResize>;
@@ -901,14 +922,7 @@ function Workspace({
       if (!editableRef.current || !current || !store.canEditNode(id)) return;
       const node = current.document.nodes.find((item) => item.id === id);
       const ellipse = node?.data.kind === "shape" && node.data.shape?.type === "ellipse";
-      const tables = tablesRef.current;
-      const members = node?.data.kind === "frame"
-        ? frameGestureIds(current.document.nodes, new Set([id]), tables?.heights, tables?.widths)
-        : undefined;
-      const frame = members && members.size > 1 ? {
-        members, tables,
-        edges: new Set(selectionEdges(current.document.nodes, current.document.edges, members).map(edge => edge.id)),
-      } : undefined;
+      const frame = node?.data.kind === "frame" ? node.data.frame : undefined;
       const corner =
         Boolean(sides.left) !== Boolean(sides.right) &&
         Boolean(sides.top) !== Boolean(sides.bottom);
@@ -932,17 +946,18 @@ function Workspace({
         raw,
         moved: false,
         ellipse,
-        noteCorner: corner && node?.data.kind === "note",
-        frame,
+        proportionalCorner: corner && (node?.data.kind === "note" || node?.data.kind === "image" || node?.data.kind === "drawing"),
+        lockedAspect: !!frame?.lockAspectRatio,
         canPreserveAspect: ellipse ||
           corner &&
           (node?.data.kind === "frame" ||
+            node?.data.kind === "function-plot" ||
             node?.data.kind === "shape" ||
-            node?.data.kind === "image" ||
             (!!node &&
               (isBoardChartCard(node.data) || node.data.view === "custom"))),
-        minimum:
+        minimum: node?.data.kind === "drawing" ? { width: 1, height: 1 } :
           node?.data.kind === "shape" || node?.data.kind === "image" || node?.data.kind === "note" ||
+          node?.data.kind === "function-plot" || frame ||
           (node && !node.slideId && isBoardChartCard(node.data))
             ? { width: 40, height: 40 }
             : undefined,
@@ -966,10 +981,10 @@ function Workspace({
         proportional: false,
       };
       // Keep the format bar mounted and tracking the card while hidden.
-      if (node?.data.kind === "note" || resizing.current.table) setNodeDrag("resize");
+      if (node?.data.kind === "note" || node?.data.kind === "image" || frame || resizing.current.table) setNodeDrag("resize");
       gesture.current = current.document;
-      gestureNodes.current = new Set(frame?.members ?? [id]);
-      gestureEdges.current = new Set(frame?.edges);
+      gestureNodes.current = new Set([id]);
+      gestureEdges.current.clear();
       movingIds.current = null;
       snapCancelled.current = false;
       setGuides([]);
@@ -995,24 +1010,24 @@ function Workspace({
       // Latch the modifier for each actual movement, not mouseup: releasing
       // Shift just before the pointer must not undo the displayed proportion.
       if (moved)
-        active.proportional = active.noteCorner
+        active.proportional = active.lockedAspect || (active.proportionalCorner
           ? !shiftPressed.current
-          : active.canPreserveAspect && shiftPressed.current;
+          : active.canPreserveAspect && shiftPressed.current);
       // onResizeEnd precedes XYFlow's final dimensions change. Keep the raw
       // rectangle until onNodesChange consumes it, so release cannot revert it.
     },
     [store.current],
   );
-  const fitTableHeight = useCallback(
-    (id: string, measuredHeight: number) => {
+  const fitTableSize = useCallback(
+    (id: string, axis: "width" | "height", measured: number) => {
       const current = store.current.current;
       if (
         !editableRef.current ||
         conflictRef.current ||
         !current ||
         !store.canEditNode(id) ||
-        !Number.isFinite(measuredHeight) ||
-        measuredHeight <= 0
+        !Number.isFinite(measured) ||
+        measured <= 0
       )
         return;
       const node = current.document.nodes.find((item) => item.id === id);
@@ -1022,16 +1037,22 @@ function Workspace({
         !isBoardTableCard(node.data)
       )
         return;
-      const height = Math.min(measuredHeight, TABLE_RESIZE_MAXIMUM,
-        node.slideId ? Math.max(1, PRESENTATION_HEIGHT - node.position.y) : Infinity);
-      if (height === node.height && !node.data.tableFillHeight) return;
-      const data = { ...node.data };
-      delete data.tableFillHeight;
+      const sizeLimit = presentationSize(current.document.slides?.find(s => s.id === node.slideId));
+      const limit = axis === "width"
+        ? sizeLimit.width - node.position.x
+        : sizeLimit.height - node.position.y;
+      const size = Math.min(measured, TABLE_RESIZE_MAXIMUM, node.slideId ? Math.max(1, limit) : Infinity);
+      const fitted = { ...node, [axis]: size };
+      if (axis === "width") {
+        if (size <= (node.width ?? 0)) return;
+      } else {
+        if (size === node.height && !node.data.tableFillHeight) return;
+        fitted.data = { ...node.data };
+        delete fitted.data.tableFillHeight;
+      }
       change({
         ...current.document,
-        nodes: current.document.nodes.map((item) =>
-          item === node ? { ...item, height, data } : item,
-        ),
+        nodes: current.document.nodes.map((item) => item === node ? fitted : item),
       });
       workspaceRef.current?.focus({ preventScroll: true });
     },
@@ -1060,7 +1081,8 @@ function Workspace({
       const node = current.document.nodes.find((item) => item.id === id);
       if (
         !node ||
-        !(node.data.kind === "text" || (node.data.kind === "shape" && node.data.shape)) ||
+        !(supportsDataRotation(node.data.kind) ||
+          (node.data.kind === "shape" && node.data.shape)) ||
         node.slideId !== slideRef.current
       )
         return false;
@@ -1103,12 +1125,12 @@ function Workspace({
       if (patch.rotation !== undefined && Number.isFinite(patch.rotation)) {
         active.rotation = true;
         const rotation = normalizeRotation(patch.rotation);
-        next.data = text
-          ? { ...node.data, rotation }
-          : { ...node.data, shape: { ...node.data.shape!, rotation } };
+        next.data = node.data.kind === "shape"
+          ? { ...node.data, shape: { ...node.data.shape!, rotation } }
+          : { ...node.data, rotation };
       }
       if (
-        !text && node.data.shape?.type === "line" &&
+        node.data.kind === "shape" && node.data.shape?.type === "line" &&
         patch.lineDirection !== undefined
       ) {
         active.direction = true;
@@ -1181,7 +1203,7 @@ function Workspace({
             next.width = active.node.width;
             next.height = active.node.height;
           }
-          if (node.data.kind === "text" && active.rotation) {
+          if (supportsDataRotation(node.data.kind) && active.rotation) {
             next.data = { ...node.data };
             if (active.node.data.rotation === undefined) delete next.data.rotation;
             else next.data.rotation = active.node.data.rotation;
@@ -1205,10 +1227,10 @@ function Workspace({
       if (cancelled) change(restored, false);
       else {
         const resized = active.rectangle && current.document.nodes.find(node => node.id === id);
-        if (resized) {
+        if (resized && resized.data.kind !== "image") {
           const fitted = resized.data.kind === "text"
-            ? resizeTextBlock(resized, active.sides)
-            : fitShapeText(resized, active.sides);
+            ? resizeTextBlock(resized, active.sides, slideSize)
+            : fitShapeText(resized, active.sides, slideSize);
           if (fitted !== resized) change({
             ...current.document,
             nodes: current.document.nodes.map(node => node === resized ? fitted : node),
@@ -1219,7 +1241,7 @@ function Workspace({
       flushDraft();
       setGuides([]);
     },
-    [change, flushDraft, store.current, store.canEditNode, store.recordHistory],
+    [change, flushDraft, store.current, store.canEditNode, store.recordHistory, slideSize],
   );
   const cancelDuplicateDrag = useCallback(() => {
     const active = duplicateDrag.current;
@@ -1348,10 +1370,11 @@ function Workspace({
   const fitSlide = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas || !canvas.clientWidth || !canvas.clientHeight) return;
-    const fitted = fitPresentationSlide(canvas.clientWidth, canvas.clientHeight);
+    const fitted = fitPresentationSlide(canvas.clientWidth, canvas.clientHeight, slideSideGutter, slideSize);
     lastFittedSlide.current = fitted;
     return flow.setViewport(fitted);
-  }, [flow]);
+  }, [flow, slideSize]);
+  const lastSlideLayout = useRef<{ id: string; width: number; height: number } | null>(null);
   const previousCamera = useRef<string | null>(null);
   const rememberedSelections = useRef(
     new Map<
@@ -1415,6 +1438,10 @@ function Workspace({
   useEffect(() => {
     if (!presentation || !slideId) return;
     lastFittedSlide.current = null;
+    const previousLayout = lastSlideLayout.current;
+    const resized = previousLayout && previousLayout.id === cameraId &&
+      (slideSize.width !== previousLayout.width || slideSize.height !== previousLayout.height);
+    lastSlideLayout.current = cameraId ? { id: cameraId, ...slideSize } : null;
     let firstMeasurement = true;
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -1425,12 +1452,12 @@ function Workspace({
       let fit = false;
       if (firstMeasurement) {
         firstMeasurement = false;
-        if (!initialViewport) fit = true;
+        if (resized || !initialViewport) fit = true;
         else {
           // A wider thumbnail strip can clip a saved width fit. Only refit
           // views that still match the side gutter and vertical centering.
           const { x, y, zoom } = initialViewport;
-          const centeredY = (canvas.clientHeight - PRESENTATION_HEIGHT * zoom) / 2;
+          const centeredY = (canvas.clientHeight - slideSize.height * zoom) / 2;
           fit = Math.abs(x - slideSideGutter) <= 0.01 && Math.abs(y - centeredY) <= 2;
         }
       } else if (previous) {
@@ -1441,7 +1468,7 @@ function Workspace({
       if (fit) {
         fitSlide();
       } else {
-        const next = constrainSlideViewport(current, canvas.clientWidth, canvas.clientHeight);
+        const next = constrainSlideViewport(current, canvas.clientWidth, canvas.clientHeight, slideSize);
         if (Math.abs(next.x - current.x) > 0.5 || Math.abs(next.y - current.y) > 0.5)
           void flow.setViewport(next);
       }
@@ -1748,6 +1775,9 @@ function Workspace({
         | "title"
         | "background"
         | "backgroundGradient"
+        | "width"
+        | "height"
+        | "lockAspectRatio"
         | "grid"
         | "speakerNotes"
         | "skipped"
@@ -1791,7 +1821,7 @@ function Workspace({
       if (!mounted.current || store.current.current?.id !== target ||
           store.selectionSequence() !== sequence || conflictRef.current) return;
       slideMutation(document => {
-        const result = addPresentationSlide(document, grid);
+        const result = addPresentationSlide(document, grid, slideRef.current);
         return { document: result.document, selection: result.slide.id };
       });
     } catch (error) {
@@ -1802,7 +1832,11 @@ function Workspace({
     slideMutation((document) => {
       const index =
         document.slides?.findIndex((slide) => slide.id === id) ?? -1;
-      if (index < 0) return { document };
+      if (index < 0 || !document.slides || document.slides.length <= 1) return { document };
+      const current = store.current.current;
+      if (!current || slideDeletionWork(agentLocks, current.id, id, document)) {
+        throw new Error("Слайд сейчас недоступен для удаления.");
+      }
       const result = removePresentationSlide(document, id);
       const slides = result.slides!;
       return {
@@ -1910,24 +1944,23 @@ function Workspace({
       destination?.boardId ?? null,
       (target) => {
         const id = insertionSlide(target.document, destination);
+        const targetSlide = target.document.slides?.find(s => s.id === id);
+        const targetSize = presentationSize(targetSlide);
         const centerPoint = id
           ? {
-              x: (PRESENTATION_WIDTH - DEFAULT_RESULT_SIZE.width) / 2,
-              y: (PRESENTATION_HEIGHT - DEFAULT_RESULT_SIZE.height) / 2,
+              x: (targetSize.width - DEFAULT_RESULT_SIZE.width) / 2,
+              y: (targetSize.height - DEFAULT_RESULT_SIZE.height) / 2,
             }
           : destination
             ? center
             : { x: 80, y: 80 };
         const node = createResultNode(result, position ?? centerPoint);
         node.slideId = id;
-        const grid = target.document.slides?.find(
-          (slide) => slide.id === id,
-        )?.grid;
         const document = {
           ...target.document,
           nodes: [
             ...target.document.nodes,
-            ...placePresentationNodes([node], grid),
+            ...placePresentationNodes([node], targetSlide?.grid, targetSize),
           ],
         };
         validateCanvasInsertion(document);
@@ -1949,7 +1982,7 @@ function Workspace({
     if (fragment.workspaceId !== workspaceId)
       throw new Error("Нельзя вставить блоки из другого проекта.");
     const center = presentation
-      ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 }
+      ? { x: slideSize.width / 2, y: slideSize.height / 2 }
       : canvasCenter();
     const originalSlide = slideRef.current;
     const selectionSequence = store.selectionSequence();
@@ -2151,7 +2184,7 @@ function Workspace({
         !target ||
         (!!canvasRef.current?.contains(target) &&
           !target.closest(
-            ".board-tools-dock,.board-inspector,.board-alignment-toolbar,.react-flow__controls,.react-flow__minimap,[role=dialog],[role=menu]",
+            ".board-tools-dock,.board-inspector,.canvas-format-bar,.react-flow__controls,.react-flow__minimap,[role=dialog],[role=menu]",
           ))
       );
     },
@@ -2184,6 +2217,8 @@ function Workspace({
     },
     containsPoint: ({ x, y }) => {
       const bounds = visibleCanvasBounds();
+      const strip = document.elementFromPoint?.(x, y)?.closest(".presentation-slide-switcher[data-compact]");
+      if (strip && workspaceRef.current?.contains(strip)) return false;
       return (
         !!bounds &&
         x >= bounds.left &&
@@ -2295,12 +2330,12 @@ function Workspace({
           ...current.document,
           nodes: current.document.nodes.map((n) =>
             n.id === id
-              ? compactChart(fitTextBlock({ ...n, data: { ...n.data, ...patch } }))
+              ? compactChart(fitTextBlock({ ...n, data: { ...n.data, ...patch } }, { slideSize }))
               : n,
           ),
         }, true, { editedTextId: "text" in patch || "textRuns" in patch || "textStyle" in patch || "shape" in patch ? id : undefined });
     },
-    [change],
+    [change, slideSize],
   );
   const convertNotebookTable = useCallback(
     (id: string) => {
@@ -2364,31 +2399,31 @@ function Workspace({
     },
     [store.current, store.canEditNode, workspaceId, change, notify],
   );
-  const [familyRemoval, setFamilyRemoval] = useState<{
-    boardId: string;
-    ids: Set<string>;
-    charts: string[];
-  }>();
+  type FamilyRemoval = { boardId: string; ids: Set<string>; charts: string[] };
+  const { start: scheduleFamily, find: pendingFamily } =
+    useTimedDelete<FamilyRemoval>(board?.id, removeFamily);
   const askFamilyRemoval = useCallback(
     (current: NonNullable<typeof store.current.current>, ids: Set<string>) => {
       if (!ids.size) return false;
-      const charts = dependents(current.document.nodes, ids).map((n) => n.id);
+      const charts = dependents(current.document.nodes, ids).map(n => n.id);
       if (!charts.length) return false;
-      setFamilyRemoval({ boardId: current.id, ids, charts });
+      const target = current.document.nodes.find(node => ids.has(node.id));
+      const key = ids.size === 1 ? target!.id : JSON.stringify([...ids].sort());
+      const label = ids.size === 1 ? target?.data.title || "Исходная таблица" : "Блоков · " + ids.size;
+      scheduleFamily(key, label, { boardId: current.id, ids, charts },
+        "Удалить и связанные графики (" + charts.length + ")");
       return true;
     },
-    [],
+    [scheduleFamily],
   );
-  function removeFamily(keep: boolean) {
+  function removeFamily({ boardId, ids, charts }: FamilyRemoval, includeCharts: boolean) {
     const current = store.current.current;
-    if (!current || !familyRemoval || current.id !== familyRemoval.boardId)
-      return;
-    const { ids, charts } = familyRemoval;
-    setFamilyRemoval(undefined);
+    if (!current || current.id !== boardId) return;
+    const keep = !includeCharts;
     const links = dependents(current.document.nodes, ids);
     const removed = new Set(keep ? ids : [...ids, ...charts]);
     if (
-      !editableRef.current ||
+      !editableRef.current || conflictRef.current ||
       links.length !== charts.length ||
       links.some((n) => !charts.includes(n.id)) ||
       [...removed].some((id) => !store.canRemoveNode(id))
@@ -2409,21 +2444,22 @@ function Workspace({
         nodes: [...document.nodes, ...sources.map(hiddenSource)],
       };
     change(document);
-    selectNodes(new Set());
-    setSelected(null);
+    if ([...selectionRef.current].some(id => removed.has(id)))
+      selectNodes(new Set([...selectionRef.current].filter(id => !removed.has(id))));
+    setSelected(id => id && removed.has(id) ? null : id);
   }
   const remove = useCallback(
-    (id: string) => {
+    (id: string): "pending" | void => {
       const current = store.current.current;
-      if (!current || !store.canRemoveNode(id)) return;
-      if (askFamilyRemoval(current, new Set([id]))) return;
+      if (!current || !editableRef.current || conflictRef.current || !store.canRemoveNode(id)) return;
+      if (askFamilyRemoval(current, new Set([id]))) return "pending";
       change(removeNode(current.document, id));
       setSelected(current => current === id ? null : current);
       selectNodes(
         new Set([...selectionRef.current].filter((value) => value !== id)),
       );
     },
-    [change],
+    [change, askFamilyRemoval],
   );
   const convertShape = (id: string) => {
     const current = store.current.current;
@@ -2464,7 +2500,7 @@ function Workspace({
         slideId,
         textColor: slide && presentationColors(slide.background).text,
       });
-      template = toolTemplate.current = { tool, node: fitTextBlock(node, { center: origin }) };
+      template = toolTemplate.current = { tool, node: fitTextBlock(node, { center: origin, slideSize }) };
     }
     const targets = () => snapCandidates(visibleContent?.nodes ?? []);
     const grid = slide?.grid;
@@ -2497,7 +2533,7 @@ function Workspace({
     };
     // Fit a slide's content area before using the same snap radius and
     // competing object, spacing and grid guides as a regular move.
-    const [sized] = placePresentationNodes([node], grid && { ...grid, snap: false });
+    const [sized] = placePresentationNodes([node], grid && { ...grid, visible: false }, slideSize);
     if (!snap) return { node: sized, guides: [] };
     const result = snapBoardNodes(
       [...targets(), sized],
@@ -2543,10 +2579,10 @@ function Workspace({
     const placed = placedNode ?? placePresentationNodes([
       createToolNode(
         { kind: "shape", shape: type },
-        slideId ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 } : canvasCenter(),
+        slideId ? { x: slideSize.width / 2, y: slideSize.height / 2 } : canvasCenter(),
         { id: crypto.randomUUID(), slideId },
       ),
-    ], slide?.grid)[0];
+    ], slide?.grid, slideSize)[0];
     try {
       const document = type === "connector"
         ? {
@@ -2590,7 +2626,7 @@ function Workspace({
       const center =
         point ??
         (capturedSlide
-          ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 }
+          ? { x: slideSize.width / 2, y: slideSize.height / 2 }
           : bounds
             ? flow.screenToFlowPosition({
                 x: bounds.left + bounds.width / 2,
@@ -2628,7 +2664,7 @@ function Workspace({
       const grid = current.document.slides?.find(
         (slide) => slide.id === capturedSlide,
       )?.grid;
-      const nodes = placePresentationNodes(images, grid);
+      const nodes = placePresentationNodes(images, grid, slideSize);
       const document = {
         ...current.document,
         nodes: [...current.document.nodes, ...nodes],
@@ -2647,7 +2683,7 @@ function Workspace({
     }
   };
   const addText = (
-    kind: "note" | "markdown" | "text" | "table" | "frame",
+    kind: "note" | "markdown" | "text" | "table" | "frame" | "function-plot",
     placedNode?: BoardNode,
     editNote = kind === "note" && !placedNode,
   ) => {
@@ -2665,7 +2701,7 @@ function Workspace({
     const anchor =
       placedNode?.position ??
       (slideId
-        ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 }
+        ? { x: slideSize.width / 2, y: slideSize.height / 2 }
         : placeFromCorner
           ? flow.screenToFlowPosition({
               x: window.innerWidth * 0.65,
@@ -2678,7 +2714,7 @@ function Workspace({
         slideId,
         textColor: slide && presentationColors(slide.background).text,
       }),
-      { center: anchor },
+      { center: anchor, slideSize },
     );
     if (placeFromCorner) node.position = anchor;
     const nodes =
@@ -2686,7 +2722,7 @@ function Workspace({
         ? wrapInFrame(current.document.nodes, node, selectionRef.current, tables?.heights, tables?.widths)
         : [
             ...current.document.nodes,
-            ...(placedNode ? [placedNode] : placePresentationNodes([node], slide?.grid)),
+            ...(placedNode ? [placedNode] : placePresentationNodes([node], slide?.grid, slideSize)),
           ];
     const document = { ...current.document, nodes };
     try {
@@ -2699,9 +2735,12 @@ function Workspace({
     if (editNote) pendingTextEdit.current = node.id;
     setSelected(node.id);
     selectNodes(new Set([node.id]));
-    if (plainText || kind === "frame") {
+    if (kind === "function-plot") {
       setSelectedEdge(null);
-      if (!presentation) setInspecting(kind === "frame");
+      setInspecting(true);
+    } else if (plainText || kind === "frame") {
+      setSelectedEdge(null);
+      setInspecting(false);
       if (kind === "frame" && !placedNode)
         workspaceRef.current?.focus({ preventScroll: true });
     }
@@ -2764,11 +2803,14 @@ function Workspace({
   const toolDrag = useToolDrag<CanvasTool>({
     disabled: !editable || !visible || !!store.conflict || !!dialog || !!show,
     resetKey: `${board?.id}:${slideId}`,
-    onStart: () => setShapePickerOpen(false),
+    onStart: () => {
+      setCanvasMode(undefined);
+      setShapePickerOpen(false);
+    },
     onCancelPick: () => setShapePickerOpen(false),
     canPlace: (point) => !!toolTarget(point),
     startDrawing: (tool, press) => {
-      if (tool.kind !== "shape") return false;
+      if (!canDrawTool(tool)) return false;
       const target = toolTarget(press);
       const destination = target?.destination();
       if (!target || !destination) return false;
@@ -2781,11 +2823,10 @@ function Workspace({
         (previewTarget.current ?? registryHandle.current)?.previewTool?.(null);
       previewTarget.current = target;
       if (!target && picked) return;
+      const aim = picked && tool.kind === "shape" && (tool.shape === "line" || tool.shape === "connector");
       (target ?? registryHandle.current)?.previewTool?.({
         tool, point, snap: !!target && !point.altKey,
-        drawing: picked && tool.kind === "shape"
-          ? drawingAt(point) ?? (tool.shape === "line" || tool.shape === "connector" ? "aim" : undefined)
-          : undefined,
+        drawing: drawingAt(point) ?? (aim ? "aim" : undefined),
       });
     },
     onEnd: () => {
@@ -2811,15 +2852,45 @@ function Workspace({
       }
     },
   });
-  const chooseTool = (tool: CanvasTool, pointer: boolean) => {
-    // Wrapping a selection already has an anchor. Keyboard activation also
-    // keeps its previous insertion point without requiring a mouse.
-    if (pointer && !(tool.kind === "frame" && selectionRef.current.size)) {
-      toolDrag.pick(tool.kind === "note" ? { kind: "note", editOnPlace: true } : tool);
+  const chooseTool = (tool: CanvasTool, placeOnCanvas: boolean, initialPoint?: ToolDragPoint) => {
+    setCanvasMode(undefined);
+    // Enter on a focused button still inserts directly. Letter shortcuts and
+    // clicks pick a tool unless a selection already defines the frame.
+    if (placeOnCanvas && !(tool.kind === "frame" && selectionRef.current.size)) {
+      toolDrag.pick(tool.kind === "note" ? { kind: "note", editOnPlace: true } : tool, initialPoint);
     } else if (tool.kind === "shape") addShape(tool.shape);
     else addText(tool.kind);
   };
+  useEffect(() => {
+    if (!active) toolDrag.cancelPick();
+  }, [active, toolDrag.cancelPick]);
+  useEffect(() => {
+    setCanvasMode(undefined);
+  }, [cameraId, active, visible, editable, show, dialog, store.conflict]);
+  const pickToolByKey = useEffectEvent((event: KeyboardEvent) => {
+    const tool = canvasToolShortcut(event);
+    const comment = !event.defaultPrevented && !event.repeat && !event.isComposing && event.keyCode !== 229 &&
+      !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+      (event.code && event.code !== "Unidentified" ? event.code === "KeyC" : /^[cс]$/iu.test(event.key));
+    const workspace = workspaceRef.current;
+    if ((!tool && !comment) || !workspace || !active || !visible || (!editable && !comment) || !board || !store.ready ||
+        store.conflict || show || dialog || shapePickerOpen) return;
+    if (editingEdge || textDraft || imagePreview || resizePreview || nodeDrag || gesture.current ||
+        transferDrag.current || marqueeStart.current || flowStore.getState().connection.inProgress ||
+        !isToolShortcutTarget(workspace, event.target)) return;
+    if (!toolDrag.cancelPick()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (comment || !tool) {
+      toggleCanvasMode("comment");
+      return;
+    }
+    if (tool.kind === "shape") setSelectedShapeTool(tool.shape);
+    workspace.focus({ preventScroll: true });
+    chooseTool(tool, true, pointer.current);
+  });
   const toolButton = (kind: Exclude<CanvasTool["kind"], "shape">) => ({
+    ...toolShortcutAttributes(kind),
     "aria-pressed": toolDrag.picked?.kind === kind,
     onPointerDown: (event: React.PointerEvent) => toolDrag.begin(event, { kind }),
     onClick: (event: React.MouseEvent) => {
@@ -3088,7 +3159,6 @@ function Workspace({
     }
     clearGroupMove();
     let next = applyBoardNodeChanges(meaningful, workingDocument.nodes);
-    let resizedEdges: BoardEdge[] | undefined;
     const activeResize = resizing.current;
     const resizeChanges =
       activeResize?.boardId === current.id &&
@@ -3128,7 +3198,7 @@ function Workspace({
             activeResize.start,
             activeResize.sides,
             activeResize.minimum,
-            activeResize.noteCorner ? "movement" : "extent",
+            activeResize.lockedAspect ? "locked" : activeResize.proportionalCorner ? "movement" : "extent",
           )
         : (tableResize?.rectangle ?? activeResize.raw);
       // Raw callbacks contain the full rectangle; individual XYFlow changes
@@ -3144,13 +3214,12 @@ function Workspace({
           : node,
       );
       if (
-        (!activeResize.proportional || activeResize.noteCorner) &&
+        (!activeResize.proportional || activeResize.proportionalCorner || activeResize.lockedAspect) &&
         !altPressed.current &&
         !snapCancelled.current
       ) {
         const snapped = snapResizedNode(
-          snapCandidates(next, new Set([activeResize.id])).filter((node) => node.slideId === slideId &&
-            (node.id === activeResize.id || !activeResize.frame?.members.has(node.id)))
+          snapCandidates(next, new Set([activeResize.id])).filter(node => node.slideId === slideId)
             .map(node => node.id === activeResize.id ? node : withTableSize(node, tables)),
           activeResize.id,
           activeResize.proportional
@@ -3168,31 +3237,11 @@ function Workspace({
         if (resized) next = next.map(node => node.id === resized.id ? resized : node);
         setGuides(completed ? [] : snapped.guides);
       } else setGuides([]);
-      const frame = activeResize.frame;
-      if (frame && gesture.current) {
-        const blocked = [...frame.members].some(id =>
-          !store.canEditNode(id) || pinnedGroups.has(nodeIds.get(id) ?? "")) ||
-          [...frame.edges].some(id => !store.canEditEdge(id));
-        if (blocked) {
-          next = workingDocument.nodes;
-        } else {
-          const target = next.find(node => node.id === activeResize.id)!;
-          const scaled = resizeFrameContents(gesture.current, target, frame.members, frame.tables?.heights, frame.tables?.widths);
-          const members = new Map(scaled.nodes.map(node => [node.id, node]));
-          next = next.map(node => {
-            const member = frame.members.has(node.id) && members.get(node.id);
-            if (!member) return node;
-            return completed && member.data.kind === "text" ? fitTextBlock(member) : member;
-          });
-          const edges = new Map(scaled.edges.map(edge => [edge.id, edge]));
-          resizedEdges = workingDocument.edges.map(edge => frame.edges.has(edge.id) ? edges.get(edge.id) ?? edge : edge);
-        }
-      }
       if (completed) {
         next = next.map((node) => {
           if (node.id !== activeResize.id) return node;
-          if (node.data.kind === "shape") return fitShapeText(node, activeResize.sides);
-          return resizeTextBlock(node, activeResize.sides);
+          if (node.data.kind === "shape") return fitShapeText(node, activeResize.sides, slideSize);
+          return resizeTextBlock(node, activeResize.sides, slideSize);
         });
       }
       if (table) {
@@ -3246,7 +3295,7 @@ function Workspace({
     );
     if (removed.size && askFamilyRemoval(current, removed)) return;
     const nodes = reconcileFrameNodes(workingDocument.nodes, next);
-    const edges = resizedEdges ?? moveGroupEdges(workingDocument.nodes, nodes, workingDocument.edges, gestureEdges.current, slideId);
+    const edges = moveGroupEdges(workingDocument.nodes, nodes, workingDocument.edges, gestureEdges.current, slideId);
     const document = {
       ...workingDocument,
       nodes,
@@ -3372,7 +3421,7 @@ function Workspace({
   };
   const alignSelection = (action: AlignmentAction) => {
     const current = store.current.current;
-    if (!current || !editable || selectionRef.current.size < 2) return;
+    if (!current || !editable || selectionLocked || selectionRef.current.size < 2) return;
     const nodes = alignBoardNodes(
       current.document.nodes,
       new Set([...selectionRef.current].filter((id) => store.canEditNode(id))),
@@ -3428,7 +3477,37 @@ function Workspace({
     : rawSelection;
   const canInspectSelected = multipleSelection
     ? selection.length > 1 && selection.some(hasSelectionStyle)
-    : !!selectedNode && (presentation || selectedNode.data.kind !== "note");
+    : !!selectedNode && selectedNode.data.kind !== "image" && selectedNode.data.kind !== "frame" &&
+      selectedNode.data.kind !== "drawing" &&
+      (presentation || selectedNode.data.kind !== "note");
+  const toolNode = (selectedNode?.data.kind === "image" || selectedNode?.data.kind === "frame") && selectedIds.size === 1 &&
+    selectedIds.has(selectedNode.id) && !selectedEdge && active && visible && editable &&
+    !store.conflict && !store.loading && !show && !dialog && store.canEditNode(selectedNode.id)
+    ? board?.document.nodes.find(node => node.id === selectedNode.id)
+    : undefined;
+  const selectedImage = toolNode?.data.kind === "image" ? toolNode : undefined;
+  const selectedFrame = toolNode?.data.kind === "frame" ? toolNode : undefined;
+  const commitToolEdit = ({ source, next }: { source: BoardNode; next: BoardNode }) => {
+    const current = store.current.current;
+    if (!current || current.id !== board?.id || slideRef.current !== source.slideId ||
+        !editableRef.current || conflictRef.current || gesture.current || transferDrag.current ||
+        !store.canEditNode(source.id) || selectionRef.current.size !== 1 ||
+        !selectionRef.current.has(source.id)) return;
+    const doc = current.document;
+    const original = doc.nodes.find(node => node.id === source.id);
+    if (!original || !boardValuesEqual(original, source)) return;
+    if (source.data.kind === "frame") {
+      change({ ...doc, nodes: updateFrameNode(doc.nodes, next, tables?.heights, tables?.widths) });
+      return;
+    }
+    const updated = { ...doc, nodes: doc.nodes.map(node => node === original ? next : node) };
+    try {
+      validateCanvasInsertion(updated);
+      change(updated);
+    } catch (error) {
+      notify((error as Error).message, "error");
+    }
+  };
   const layerMove = useCallback((kind: "node" | "edge", id: string, direction: LayerMove) => {
     const ids = selectionRef.current.has(id) ? selectionRef.current : new Set([id]);
     // The target may be right-clicked without a preceding selection. Recheck
@@ -3583,7 +3662,8 @@ function Workspace({
       const node = store.current.current?.document.nodes.find(
         (n) => n.id === id,
       );
-      if (!node || (!presentation && node.data.kind === "note")) return;
+      if (!node || node.data.kind === "drawing" || node.data.kind === "image" || node.data.kind === "frame" ||
+          (!presentation && node.data.kind === "note")) return;
       setTableTarget(undefined);
       setSelected(id);
       selectNodes(new Set([id]));
@@ -3757,6 +3837,8 @@ function Workspace({
         node,
         view,
         metadata[node.data.resultSetId ?? ""],
+        presentation,
+        slideSize,
       );
       if (next === node) return;
       change({
@@ -3767,7 +3849,7 @@ function Workspace({
       });
       if (!presentation) inspectNode(id);
     },
-    [store.current, change, inspectNode, metadata, presentation],
+    [store.current, change, inspectNode, metadata, presentation, slideSize],
   );
   const recordMetadata = useCallback(
     (result: ResultSet) =>
@@ -3807,7 +3889,7 @@ function Workspace({
     const editedTextIds = new Set<string>();
     const nodes = current.document.nodes.map(node => {
       if (!selectedIds.has(node.id) || node.slideId !== slideId || node.data.sourceOnly) return node;
-      const next = applySelectionStyle(node, edit, selectionInk(node));
+      const next = applySelectionStyle(node, edit, selectionInk(node), slideSize);
       if (next !== node && (node.data.kind === "text" || node.data.kind === "shape") &&
           edit.kind === "text" && (edit.patch.fontFamily || edit.patch.fontSize))
         editedTextIds.add(node.id);
@@ -3815,6 +3897,18 @@ function Workspace({
     });
     change({ ...current.document, nodes }, true, { editedTextIds });
   };
+  const revealTableBottom = useCallback((bounds: DOMRect) => {
+    const canvas = canvasRef.current;
+    if (!canvas || !bounds.height) return;
+    const area = canvas.getBoundingClientRect();
+    const tools = canvas.querySelector(".board-tools")?.getBoundingClientRect();
+    const bottom = tools && tools.width && tools.right > bounds.left && tools.left < bounds.right
+      ? tools.top : area.bottom;
+    const overflow = bounds.bottom + 12 - bottom;
+    if (overflow <= 0 || !area.height) return;
+    const view = flow.getViewport();
+    void flow.setViewport({ ...view, y: view.y - overflow });
+  }, [flow]);
   const actionContext = useMemo(
     () => ({
       visible,
@@ -3822,10 +3916,12 @@ function Workspace({
       editable,
       pendingTextEdit,
       clearTableSelection,
+      revealTableBottom: presentation ? undefined : revealTableBottom,
       presentation,
       canvasBackground,
       canvasInk,
       roleColors,
+      slideSize: presentation ? slideSize : undefined,
       slideBackground: slide?.background,
       slideGradientEnd: slide?.backgroundGradient?.endColor,
       frameSurfaces,
@@ -3836,7 +3932,8 @@ function Workspace({
       resizeStart,
       resize,
       startTableDivider,
-      fitTableHeight,
+      fitTableWidth: (id: string, width: number) => fitTableSize(id, "width", width),
+      fitTableHeight: (id: string, height: number) => fitTableSize(id, "height", height),
       splitTable,
       shapeTransformStart,
       shapeTransform,
@@ -3845,7 +3942,7 @@ function Workspace({
       textDraft: textDraft && {
         id: textDraft.id,
         onChange: (patch: Pick<BoardArtifactEdit, "text" | "textRuns" | "textStyle">) => {
-          const node = fitTextBlock({ ...textDraft, data: { ...textDraft.data, ...patch } });
+          const node = fitTextBlock({ ...textDraft, data: { ...textDraft.data, ...patch } }, { slideSize });
           if (!node.data.text?.trim()) {
             setTextDraft(node);
             return;
@@ -3858,6 +3955,7 @@ function Workspace({
       textHistory: (redo: boolean) => (redo ? textHistory.current.redo() : textHistory.current.undo()),
       convertNotebookTable,
       remove,
+      pendingRemoval: pendingFamily,
       duplicate,
       discuss:
         onDiscussSelection &&
@@ -3886,17 +3984,19 @@ function Workspace({
       layerMove,
       visible,
       editable,
+      revealTableBottom,
       presentation,
       canvasBackground,
       canvasInk,
       roleColors,
+      slideSize,
       slide?.background,
       slide?.backgroundGradient?.endColor,
       frameSurfaces,
       resizeStart,
       resize,
       startTableDivider,
-      fitTableHeight,
+      fitTableSize,
       splitTable,
       shapeTransformStart,
       shapeTransform,
@@ -3905,6 +4005,7 @@ function Workspace({
       textDraft,
       convertNotebookTable,
       remove,
+      pendingFamily,
       duplicate,
       onDiscussSelection,
       openNodeSource,
@@ -3981,7 +4082,7 @@ function Workspace({
       ?.getBoundingClientRect();
     if (!canvas) return;
     const center = slideId
-      ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 }
+      ? { x: slideSize.width / 2, y: slideSize.height / 2 }
       : flow.screenToFlowPosition({
           x: canvas.left + canvas.width / 2,
           y: canvas.top + canvas.height / 2,
@@ -4019,9 +4120,11 @@ function Workspace({
     if (!owner) return;
     owner.addEventListener("copy", canvasClipboard);
     owner.addEventListener("paste", canvasClipboard);
+    owner.addEventListener("keydown", pickToolByKey);
     return () => {
       owner.removeEventListener("copy", canvasClipboard);
       owner.removeEventListener("paste", canvasClipboard);
+      owner.removeEventListener("keydown", pickToolByKey);
     };
   }, [active]);
   const followSource = (event: React.SyntheticEvent) => {
@@ -4049,12 +4152,56 @@ function Workspace({
     } else reveal();
     return true;
   };
+  const canShowSlideTools = !!(active && visible && slideMetadataEditable && store.ready &&
+    !canvasMode && !hasSelection && !textDraft && !show && !dialog && !toolDrag.picked && !toolDrag.dragging &&
+    !toolPreview && !resizePreview && !nodeDrag);
+  useEffect(() => {
+    if (!canShowSlideTools || selectedSlideBody !== cameraId) setSelectedSlideBody(undefined);
+  }, [cameraId, canShowSlideTools, selectedSlideBody]);
   const clearCanvasSelection = () => {
+    setSelectedSlideBody(undefined);
     workspaceRef.current?.focus({ preventScroll: true });
     setSelected(null);
     selectNodes(new Set());
     setSelectedEdge(null);
     setInspecting(false);
+  };
+  const toggleCanvasMode = (mode: "drawing" | "comment") => {
+    if (!toolDrag.cancelPick()) return;
+    if (mode === "drawing") clearCanvasSelection();
+    else {
+      workspaceRef.current?.focus({ preventScroll: true });
+      setSelectedSlideBody(undefined);
+      setInspecting(false);
+    }
+    setShapePickerOpen(false);
+    setCanvasMode(current => current === mode ? undefined : mode);
+  };
+  const applyDrawing = (stroke?: BoardNode, erased?: Set<string>) => {
+    const current = store.current.current;
+    if (!current || current.id !== board?.id || !editable || store.conflict || slideId !== slideRef.current) return;
+    const { nodes, edges } = current.document;
+    try {
+      if (stroke) {
+        const document = { ...current.document, nodes: [...nodes, stroke] };
+        validateCanvasInsertion(document);
+        change(document);
+      } else if (erased?.size) {
+        const removable = new Set(nodes.filter(node =>
+          node.slideId === slideId && node.data.kind === "drawing" &&
+          erased.has(node.id) && store.canRemoveNode(node.id),
+        ).map(node => node.id));
+        if (!removable.size) return;
+        change({
+          ...current.document,
+          nodes: reconcileFrameNodes(nodes, nodes.filter(node => !removable.has(node.id))),
+          edges: edges.filter(edge =>
+            (!edge.source || !removable.has(edge.source)) && (!edge.target || !removable.has(edge.target))),
+        });
+      }
+    } catch (reason) {
+      notify((reason as Error).message, "error");
+    }
   };
   return (
     <section
@@ -4153,6 +4300,23 @@ function Workspace({
           workspaceRef.current?.focus({ preventScroll: true });
       }}
       onKeyDownCapture={(event) => {
+        if (event.target instanceof Element && event.target.closest(".board-practice")) return;
+        if (canvasMode && event.key === "Escape" && !event.nativeEvent.isComposing &&
+            event.target instanceof Element && !event.target.closest("[role=dialog],[role=menu],.comment-editor")) {
+          event.preventDefault();
+          event.stopPropagation();
+          setCanvasMode(undefined);
+          workspaceRef.current?.focus({ preventScroll: true });
+          return;
+        }
+        if (event.key === "Escape" && selectedSlideBody && (event.target === workspaceRef.current ||
+            (event.target instanceof Element && event.target.closest(".slide-tools-layer") &&
+              !event.target.closest("input,textarea,[role=dialog],[role=menu]")))) {
+          event.preventDefault();
+          event.stopPropagation();
+          clearCanvasSelection();
+          return;
+        }
         // The grid, its floating toolbar and the canvas can all own focus.
         // Handle Escape before XYFlow can deselect the node on the same key.
         const target = event.target;
@@ -4174,7 +4338,7 @@ function Workspace({
         const history = colorHistoryShortcut(event);
         if (
           history && active && !show && !dialog &&
-          event.target instanceof Element && !event.target.closest('[role="dialog"]')
+          event.target instanceof Element && !event.target.closest('[role="dialog"],.image-tools-layer,.image-appearance-controls')
         ) {
           event.preventDefault();
           event.stopPropagation();
@@ -4311,7 +4475,8 @@ function Workspace({
               e.preventDefault();
               if (!e.repeat) {
                 const grid = slideGridSettings(slide.grid);
-                updateSlide(slide.id, { grid: { ...grid, visible: !grid.visible } });
+                const visible = !grid.visible;
+                updateSlide(slide.id, { grid: { ...grid, visible, snap: visible } });
               }
               return;
             }
@@ -4569,8 +4734,11 @@ function Workspace({
         <div
           ref={canvasRef}
           className="board-canvas"
+          data-canvas-mode={canvasMode}
+          data-board-revision={store.hasChanges || store.conflict || resizePreview || nodeDrag
+            ? undefined : board?.revision}
           data-dragging-nodes={!!nodeDrag || toolDrag.dragging || !!toolDrag.picked || !!toolPreview || undefined}
-          data-placing-tool={!!toolPreview || toolDrag.picked?.kind === "shape" || undefined}
+          data-placing-tool={!!toolPreview || canDrawTool(toolDrag.picked) || undefined}
           data-custom-background={canvasColors ? roleColors.background : undefined}
           style={canvasColors ? {
             "--xy-background-color": canvasBackground,
@@ -4800,7 +4968,8 @@ function Workspace({
                   if (node.type !== "artifact") return;
                   if (selectionRef.current.has(node.id)) setSelected(node.id);
                   setSelectedEdge(null);
-                  if (!presentation && (node.data.kind === "text" || node.data.kind === "shape")) {
+                  if (!presentation && (node.data.kind === "image" || node.data.kind === "drawing" ||
+                      node.data.kind === "text" || node.data.kind === "shape")) {
                     if (canvasFocusTarget(event.target)) {
                       setInspecting(false);
                       workspaceRef.current?.focus({ preventScroll: true });
@@ -4809,7 +4978,6 @@ function Workspace({
                   }
                   if (
                     presentation ||
-                    node.data.kind === "image" ||
                     node.data.kind === "frame"
                   ) {
                     if (
@@ -4839,12 +5007,36 @@ function Workspace({
                       setInspecting(false);
                       return;
                     }
-                    if (presentation) {
-                      setTableTarget(undefined);
-                      setSelected(node.id);
-                      selectNodes(new Set([node.id]));
-                    } else inspectNode(node.id);
+                    setTableTarget(undefined);
+                    setSelected(node.id);
+                    selectNodes(new Set([node.id]));
                   }
+                }}
+                onNodeDoubleClick={(event, node) => {
+                  if (node.type !== "artifact" ||
+                      (node.data.kind !== "image" && node.data.kind !== "function-plot") ||
+                      !editable || !store.ready || store.conflict || !store.canEditNode(node.id) ||
+                      show || dialog || gesture.current || transferDrag.current ||
+                      event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+                      !(event.target instanceof Element)) return;
+                  if (node.data.kind === "function-plot") {
+                    if (event.target.closest(".react-flow__resize-control, .react-flow__handle")) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    inspectNode(node.id);
+                    return;
+                  }
+                  // On slides the content ignores pointer events, so the article
+                  // receives the double-click. Exclude resize and rotation handles.
+                  const card = event.target.closest(".board-artifact-image");
+                  if (!card?.querySelector(".board-image-window") ||
+                      (event.target !== card && !event.target.closest(".board-node-body"))) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  selectNodes(new Set([node.id]));
+                  setSelected(node.id);
+                  setSelectedEdge(null);
+                  setCropRequest(node.id);
                 }}
                 onNodeDragStart={(event, node) => {
                   startNodeDrag();
@@ -4908,7 +5100,15 @@ function Workspace({
                   setSelected(member.id);
                   selectNodes(new Set([member.id]));
                 }}
-                onPaneClick={clearCanvasSelection}
+                onPaneClick={event => {
+                  clearCanvasSelection();
+                  if (!slide || !slideMetadataEditable || event.button !== 0 || event.detail > 1 ||
+                      event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || toolDrag.picked ||
+                      toolDrag.dragging || flowStore.getState().connection.inProgress) return;
+                  const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+                  if (point.x >= 0 && point.x < slideSize.width && point.y >= 0 && point.y < slideSize.height)
+                    setSelectedSlideBody(cameraId);
+                }}
                 onDoubleClick={(event) => {
                   if (
                     !editable || !store.ready || store.conflict || dialog ||
@@ -4919,8 +5119,8 @@ function Workspace({
                   ) return;
                   const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
                   if (presentation && (
-                    !slide || point.x < 0 || point.x >= PRESENTATION_WIDTH ||
-                    point.y < 0 || point.y >= PRESENTATION_HEIGHT
+                    !slide || point.x < 0 || point.x >= slideSize.width ||
+                    point.y < 0 || point.y >= slideSize.height
                   )) return;
                   event.preventDefault();
                   if (flowStore.getState().connectionClickStartHandle)
@@ -4967,15 +5167,14 @@ function Workspace({
                       className="presentation-slide-background"
                       aria-hidden="true"
                       style={{
-                        width: PRESENTATION_WIDTH,
-                        height: PRESENTATION_HEIGHT,
+                        width: slideSize.width,
+                        height: slideSize.height,
                         background: presentationBackground(slide),
                       }}
-                    >
-                      {slide.grid?.visible && (
-                        <PresentationGridOverlay grid={slide.grid} />
-                      )}
-                    </div>
+                    />
+                    {slide.grid?.visible && (
+                      <PresentationGridOverlay grid={slide.grid} size={slideSize} />
+                    )}
                   </ViewportPortal>
                 )}
                 {guides.length > 0 && <AlignmentGuides guides={guides} />}
@@ -5000,6 +5199,7 @@ function Workspace({
                 {active && (canResize || (!presentation && resizeMembers.length > 1)) && !previewNodes && (
                   <GroupResize
                     key={JSON.stringify([...selectedIds])}
+                    ref={groupAnchor}
                     readOnly={!canResize}
                     source={board.document}
                     members={resizeMembers}
@@ -5012,7 +5212,7 @@ function Workspace({
                       try {
                         const fitted = {
                           ...next,
-                          nodes: next.nodes.map(node => resizeIds.has(node.id) ? fitTextBlock(node) : node),
+                          nodes: next.nodes.map(node => resizeIds.has(node.id) ? fitTextBlock(node, { slideSize }) : node),
                         };
                         validateCanvasInsertion(fitted);
                         change(fitted);
@@ -5043,7 +5243,53 @@ function Workspace({
                   />
                 )}
               </BoardFlow>
-              {!presentation && visible && editable && board.revision === 1 && emptyBoard && (
+              {active && visible && editable && !show && !dialog && !previewNodes && !resizePreview &&
+                selection.length > 1 && (
+                <GroupToolbar
+                  key={JSON.stringify([cameraId, canResize, ...selectedIds])}
+                  anchor={groupAnchor}
+                  nodes={selection}
+                  ink={selectionInk}
+                  change={changeSelectionStyle}
+                  onInspect={canInspectSelected ? () => setInspecting(value => !value) : undefined}
+                  inspecting={canInspectSelected && inspecting}
+                  onAlign={alignSelection}
+                  onGroup={setGrouped}
+                  onTransfer={!presentation && registry ? () => {
+                    const current = store.current.current;
+                    if (!current || current.id !== board.id) return;
+                    const fragment = createBoardFragment(current, workspaceId, selectionRef.current);
+                    if (fragment) registry.transfer(fragment);
+                  } : undefined}
+                  canGroup={canGroup}
+                  canUngroup={canUngroup}
+                  locked={selectionLocked}
+                />
+              )}
+              {slide && canShowSlideTools && selectedSlideBody === cameraId && (
+                <SlideTools key={slide.id} slide={slide} onChange={patch => updateSlide(slide.id, patch)} />
+              )}
+              {selectedFrame && visibleContent && (
+                <FrameTools
+                  key={JSON.stringify([cameraId, selectedFrame.id])}
+                  node={selectedFrame}
+                  nodes={visibleContent.nodes}
+                  canEdit={store.canEditNode}
+                  change={next => commitToolEdit({ source: selectedFrame, next })}
+                />
+              )}
+              {selectedImage?.data.image && (
+                <ImageTools
+                  key={JSON.stringify([cameraId, selectedImage.id, selectedImage.data.image.id])}
+                  node={selectedImage}
+                  image={selectedImage.data.image}
+                  cropRequested={cropRequest === selectedImage.id}
+                  preview={setImagePreview}
+                  onError={message => notify(message, "error")}
+                  commit={commitToolEdit}
+                />
+              )}
+              {!presentation && visible && editable && !canvasMode && board.revision === 1 && emptyBoard && (
                 <BoardGuide key={board.id} workspace={workspaceRef} />
               )}
             </BoardActions.Provider>
@@ -5117,6 +5363,35 @@ function Workspace({
           {board && (
             <span className="board-screen-reader-status" role="status">{saveState}</span>
           )}
+          {board && active && visible && visibleContent && !show && !dialog && canvasMode !== "drawing" && (
+            <CanvasComments
+              key={cameraId}
+              canvas={canvasRef}
+              board={board}
+              slide={slide}
+              slideSize={slideSize}
+              nodes={visibleContent.nodes}
+              edges={visibleContent.edges}
+              selection={selectedIds}
+              edgeId={selectedEdge}
+              enabled={canvasMode === "comment"}
+              finish={() => setCanvasMode(undefined)}
+              restore={() => workspaceRef.current?.focus({ preventScroll: true })}
+            />
+          )}
+          {board && canvasMode === "drawing" && visibleContent && (
+            <DrawingTools
+              key={cameraId}
+              ink={slide ? presentationColors(slide.background).text : canvasInk}
+              nodes={visibleContent.nodes}
+              slideId={slideId}
+              bounds={slide && slideSize}
+              canErase={store.canRemoveNode}
+              onDraw={node => applyDrawing(node)}
+              onErase={ids => applyDrawing(undefined, ids)}
+              onExit={() => toggleCanvasMode("drawing")}
+            />
+          )}
           {board && (
             <div className="board-tools-dock nodrag nopan nowheel nokey">
               <div
@@ -5148,6 +5423,8 @@ function Workspace({
                 </button>
                 <ShapePicker
                   disabled={!editable}
+                  selectedType={selectedShapeTool}
+                  onSelectedTypeChange={setSelectedShapeTool}
                   open={shapePickerOpen}
                   onOpenChange={setShapePickerOpen}
                   dragging={toolDrag.dragging}
@@ -5175,6 +5452,30 @@ function Workspace({
                   <Note size={18} aria-hidden="true" />
                 </button>
                 <button
+                  type="button"
+                  disabled={!editable || !!store.conflict}
+                  title="Рисовать"
+                  aria-label="Рисовать"
+                  aria-pressed={canvasMode === "drawing"}
+                  className="board-tools-icon"
+                  onClick={() => toggleCanvasMode("drawing")}
+                >
+                  <PencilSimpleLine size={18} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  title="Комментарий"
+                  aria-label="Комментарий"
+                  aria-keyshortcuts="C"
+                  data-shortcut="C"
+                  data-comment-toggle=""
+                  aria-pressed={canvasMode === "comment"}
+                  className="board-tools-icon"
+                  onClick={() => toggleCanvasMode("comment")}
+                >
+                  <ChatCircleText size={18} aria-hidden="true" />
+                </button>
+                <button
                   disabled={!editable}
                   {...toolButton("markdown")}
                   title="Добавить Markdown"
@@ -5192,6 +5493,35 @@ function Workspace({
                 >
                   <Table size={18} aria-hidden="true" />
                 </button>
+                <DropdownMenu.Root modal={false}>
+                  <DropdownMenu.Trigger
+                    disabled={!editable}
+                    className="board-tools-icon"
+                    aria-label="Ящик с инструментами"
+                    title="Ящик с инструментами"
+                    aria-pressed={toolDrag.picked?.kind === "function-plot"}
+                  >
+                    <Toolbox size={18} aria-hidden="true" />
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content
+                      className="dropdown-menu board-toolbox nokey"
+                      aria-label="Ящик с инструментами"
+                      side="top"
+                      sideOffset={10}
+                      collisionPadding={8}
+                      onCloseAutoFocus={event => event.preventDefault()}
+                    >
+                      <DropdownMenu.Item
+                        disabled={!editable}
+                        onSelect={() => chooseTool({ kind: "function-plot" }, true)}
+                      >
+                        <WaveSine size={18} aria-hidden="true" />
+                        График функций
+                      </DropdownMenu.Item>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
                 {slide && (
                   <button
                     className="board-tools-icon"
@@ -5214,24 +5544,6 @@ function Workspace({
                 </button>
               </div>
             </div>
-          )}
-          {editable && selectedIds.size >= 2 && (
-            <AlignmentToolbar
-              count={selectedIds.size}
-              onInspect={canInspectSelected ? () => setInspecting(value => !value) : undefined}
-              inspecting={inspecting}
-              onAlign={alignSelection}
-              onGroup={setGrouped}
-              onTransfer={!presentation && registry ? () => {
-                const current = store.current.current;
-                if (!current || current.id !== board?.id) return;
-                const fragment = createBoardFragment(current, workspaceId, selectionRef.current);
-                if (fragment) registry.transfer(fragment);
-              } : undefined}
-              canGroup={canGroup}
-              canUngroup={canUngroup}
-              locked={selectionLocked}
-            />
           )}
           {multipleSelection && canInspectSelected && inspecting && board && (
             <SelectionInspector
@@ -5261,8 +5573,6 @@ function Workspace({
               convertShape={convertShape}
               sourceNodes={displayedDocument?.nodes}
               goToCard={goToCard}
-              frameNodes={visibleContent?.nodes}
-              canEditFrameMember={store.canEditNode}
               supportsGrid={
                 gridCapabilities[selectedNode.data.resultSetId ?? ""] ??
                 "checking"
@@ -5270,7 +5580,6 @@ function Workspace({
               presentation={presentation}
               autoFocus={
                 !presentation &&
-                selectedNode.data.kind !== "frame" &&
                 selectedNode.data.kind !== "shape" &&
                 tableTarget?.nodeId !== selectedNode.id
               }
@@ -5316,7 +5625,7 @@ function Workspace({
                   return;
                 change({
                   ...current.document,
-                  nodes: updateFrameNode(current.document.nodes, compactChart(fitTextBlock(node)), tables?.heights, tables?.widths),
+                  nodes: current.document.nodes.map(item => item.id === node.id ? compactChart(fitTextBlock(node, { slideSize })) : item),
                 }, true, { editedTextId: node.data.kind === "text" || node.data.kind === "shape" ? node.id : undefined });
               }}
               openSource={() => actionContext.openSource(selectedNode.id)}
@@ -5324,16 +5633,6 @@ function Workspace({
           )}
         </div>
       </div>
-      {familyRemoval && familyRemoval.boardId === board?.id && (
-        <Modal open onOpenChange={open => {if (!open) setFamilyRemoval(undefined)}} title="Удалить исходную таблицу?">
-          <p>Связанных графиков вне выделения — {familyRemoval.charts.length}. Сохранённый источник можно вернуть на доску из свойств графика.</p>
-          <div className="modal-actions" style={{flexWrap:"wrap"}}>
-            <button className="button" onClick={() => setFamilyRemoval(undefined)}>Отмена</button>
-            <button className="button" onClick={() => removeFamily(false)}>Удалить вместе с графиками</button>
-            <button className="button primary" onClick={() => removeFamily(true)}>Убрать таблицу, сохранить источник</button>
-          </div>
-        </Modal>
-      )}
       {show && store.persisted?.id === show.boardId && (
         <PresentationShow
           board={store.persisted}
@@ -5354,8 +5653,7 @@ function Workspace({
           trigger={dialogTrigger.current}
           onClose={() => setDialog(null)}
           onSubmit={async (name, mutationId, document) => {
-            if (dialog === "delete") await store.remove();
-            else if (dialog === "template") {
+            if (dialog === "template") {
               if (!document?.isTemplate) throw new Error("Презентация больше недоступна.");
               await createCanvasDocument("presentation", name, document, mutationId);
               notify(`Шаблон «${name}» сохранён`, "success");

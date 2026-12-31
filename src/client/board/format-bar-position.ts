@@ -1,5 +1,18 @@
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
 
+export function rotationHandleBounds(layer: HTMLElement, card: Element | null, minimap?: Element | null) {
+  const handles = card ? Array.from(
+    card.querySelectorAll(".shape-transform-controls [data-corner]"),
+    handle => handle.getBoundingClientRect(),
+  ) : [];
+  const map = minimap?.getBoundingClientRect();
+  layer.toggleAttribute("data-corner-over-minimap", !!map && handles.some(rect =>
+    rect.left < map.right && rect.right > map.left &&
+    rect.top < map.bottom && rect.bottom > map.top,
+  ));
+  return handles;
+}
+
 export function placeFormatBar(
   bar: HTMLElement,
   bounds: DOMRect,

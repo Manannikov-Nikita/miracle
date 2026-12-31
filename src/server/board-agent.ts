@@ -21,17 +21,16 @@ import {
 } from "../shared/board-layout.js";
 import {
   boardKind,
-  PRESENTATION_HEIGHT,
-  PRESENTATION_WIDTH,
   DEFAULT_PRESENTATION_GRID,
   presentationInsertionOffset,
+  presentationSize,
 } from "../shared/presentation.js";
 import {
   copyFrameNode,
   reconcileFrameNodes,
   getBoardFrame,
 } from "../shared/board-frames.js";
-import { resolveShape } from "../shared/shapes.js";
+import { resolveShape, shapeSpecSchema } from "../shared/shapes.js";
 import {
   assignGroup,
   groupSelectionIds,
@@ -164,6 +163,7 @@ const boardImageInput = z.strictObject({
   title: z.string().max(500).optional(),
   alt: z.string().max(2000).optional(),
   fit: z.enum(["contain", "cover"]).default("contain"),
+  rotation: shapeSpecSchema.shape.rotation.describe("Clockwise degrees around the image block center."),
 });
 const copyBoardInput = z.strictObject({
   id: page.id.describe("Destination board or presentation."),
@@ -431,6 +431,7 @@ export function addBoardImage(ops: WorkspaceOperations, input: unknown) {
       data: {
         kind: "image",
         title: args.title ?? image.name,
+        rotation: args.rotation,
         image: { ...image, fit: args.fit, alt: args.alt },
       },
     };
@@ -762,6 +763,7 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
   const focusEdges = selectedItems(boardEdges, args.edgeIds);
   const slideId = args.slideId ?? focus[0]?.slideId ?? focusEdges[0]?.slideId;
   const slide = document.slides?.find((slide) => slide.id === slideId);
+  const size = presentationSize(slide ?? document.slides?.[0]);
   if (
     (slideId !== undefined && !slide) ||
     [...focus, ...focusEdges].some((item) => item.slideId !== slideId)
@@ -829,7 +831,7 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
       shape: shape?.type,
       bounds: box,
       outsideSlide: (slide && (box.x < -1e-9 || box.y < -1e-9 ||
-        box.right > PRESENTATION_WIDTH + 1e-9 || box.bottom > PRESENTATION_HEIGHT + 1e-9)) || undefined,
+        box.right > size.width + 1e-9 || box.bottom > size.height + 1e-9)) || undefined,
       rotation: getNodeRotation(node),
       // Patterned strokes may end before the nominal path endpoint.
       line: getNodeLineEndpoints(node),
@@ -844,6 +846,8 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
     type: "slide" as const,
     id: item.id,
     title: truncated(item.title, 100),
+    ...presentationSize(item),
+    lockAspectRatio: item.lockAspectRatio ?? false,
   });
   type SceneItem = ReturnType<
     typeof compactNode | typeof compactEdge | typeof toSlide
@@ -912,16 +916,21 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
     slideId,
     ...(slide && {
       design: {
+        ...size,
+        lockAspectRatio: slide.lockAspectRatio ?? false,
         skipped: slide.skipped ?? false,
         hasSpeakerNotes: Boolean(slide.speakerNotes),
         background: slide.background,
         backgroundGradient: slide.backgroundGradient,
-        grid: slide.grid ?? { ...DEFAULT_PRESENTATION_GRID, snap: false },
+        grid: slide.grid ?? DEFAULT_PRESENTATION_GRID,
       },
     }),
     frame:
-      kind === "presentation"
-        ? { x: 0, y: 0, right: PRESENTATION_WIDTH, bottom: PRESENTATION_HEIGHT }
+      kind === "presentation" && (slide || document.slides?.every(item => {
+        const other = presentationSize(item);
+        return other.width === size.width && other.height === size.height;
+      }))
+        ? { x: 0, y: 0, right: size.width, bottom: size.height }
         : undefined,
     offset: args.offset,
     totalItems,
@@ -1096,10 +1105,13 @@ function spatialStep(
     case "snap_to_grid": {
       const slide = document.slides?.find((item) => item.id === selected[0].slideId);
       if (!slide) throw problem(400, "Для привязки к сетке выберите блоки слайда");
-      const delta = presentationInsertionOffset(unionBounds(selected.map(getNodeVisualBounds)), {
-        ...(slide.grid ?? DEFAULT_PRESENTATION_GRID),
-        snap: true,
-      });
+      // An explicit snap_to_grid operation also works on a hidden grid.
+      const delta = presentationInsertionOffset(
+        unionBounds(selected.map(getNodeVisualBounds)),
+        slide.grid ?? DEFAULT_PRESENTATION_GRID,
+        true,
+        slide,
+      );
       transformed = selected.map((node) => translateBoardNode(node, delta.x, delta.y));
       break;
     }

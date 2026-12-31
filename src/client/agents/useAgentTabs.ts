@@ -1,3 +1,4 @@
+import { useTimedDelete } from "../components/DeleteUndo";
 import {
   useCallback,
   useLayoutEffect,
@@ -45,6 +46,9 @@ export type AgentHandle = {
   open: (resetSelection?: boolean) => void;
   collapse: () => void;
   hasDraft: () => boolean;
+  draftToken?: object;
+  commentDraft?: string;
+  discardComments?: () => void;
   isOpen: () => boolean;
   refresh: () => void;
 };
@@ -312,24 +316,25 @@ export function useAgentTabs(
     setFocus({ key: item.key, resetSelection });
   }
 
-  function remove(tab: AgentTab, popOut = false) {
+  const closing = useTimedDelete<{ tab: AgentTab; token?: object }>("chat-tabs", ({ tab, token }) => {
+    const currentTab = tabs.find(item => item.key === tab.key);
+    if (!currentTab?.slot || currentTab.chatId !== tab.chatId ||
+        handles.current.get(tab.key)?.draftToken !== token) return;
+    remove(currentTab, false, true);
+  });
+  function remove(tab: AgentTab, popOut = false, expired = false) {
     const slot = tab.slot;
     if (!slot) return;
     const panel = handles.current.get(tab.key);
     // The launcher owns the last tab. Keep its live subscription, pending
     // requests and draft in memory, even when the user closes the column.
     const collapse = !popOut && tabs.length === 1;
-    if (
-      !popOut &&
-      !collapse &&
-      panel?.hasDraft() &&
-      !window.confirm(
-        "Закрыть вкладку «" +
-          title(tab) +
-          "» и удалить неотправленный черновик?",
-      )
-    )
+    if (!expired && !popOut && !collapse && panel?.hasDraft()) {
+      closing.start(tab.key, "Черновик · " + title(tab), { tab, token: panel.draftToken });
       return;
+    }
+    closing.find(tab.key)?.cancel();
+    if (expired && !collapse) panel?.discardComments?.();
     if (collapse) panel?.collapse();
     const next = assignAgentTab(
       layout,
@@ -387,6 +392,7 @@ export function useAgentTabs(
     docked,
     open,
     remove,
+    pendingClose: closing.find,
     visible,
     current,
     currentPane,

@@ -265,10 +265,10 @@ it("refuses an unverified runtime before producing or replacing a release archiv
 });
 // A release test must never operate on a running stand in the developer checkout.
 function desktopArchives(folder: string, version: string) {
-  const digest = createHash("sha256").update("archive").digest("hex");
   for (const target of ["macos-arm64", "windows-x64"]) {
     const zip = `Miracle-${version}-${target}.zip`;
-    writeFileSync(join(folder, zip), "archive");
+    const digest = createHash("sha256").update(target).digest("hex");
+    writeFileSync(join(folder, zip), target);
     writeFileSync(join(folder, zip + ".sha256"), `${digest}  ${zip}\n`);
   }
 }
@@ -277,10 +277,16 @@ function copyPublisher(folder: string) {
   const scripts = join(folder, "scripts");
   mkdirSync(scripts);
   mkdirSync(join(folder, "release"));
-  copyFileSync(
-    resolve(import.meta.dirname, "../release/install-macos.sh.in"),
-    join(folder, "release/install-macos.sh.in"),
-  );
+  for (const name of [
+    "install-macos.sh.in",
+    "miracle.rb.in",
+    "miracle.json.in",
+  ]) {
+    copyFileSync(
+      resolve(import.meta.dirname, "../release", name),
+      join(folder, "release", name),
+    );
+  }
   const script = join(scripts, "publish-release.mjs");
   copyFileSync(
     resolve(import.meta.dirname, "../scripts/publish-release.mjs"),
@@ -313,6 +319,10 @@ it("publishes the numbered beta with both desktop archives and never marks it la
     expect(result.status, result.stderr).toBe(0);
     const args = result.stdout.split("\n");
     expect(args).toEqual(expect.arrayContaining(["create", tag, "--prerelease", "--latest=false", "--verify-tag"]));
+    for (const manifest of ["miracle.rb", "miracle.json"]) {
+      expect(args).not.toContain(join(folder, manifest));
+      expect(existsSync(join(folder, manifest))).toBe(false);
+    }
     for (const asset of assets) expect(args).toContain(join(folder, asset));
     const installer = join(folder, "install-macos-beta.sh");
     expect(args).toContain(installer);
@@ -323,8 +333,15 @@ it("publishes the numbered beta with both desktop archives and never marks it la
     expect(readFileSync(installer + ".sha256", "utf8")).toBe(
       createHash("sha256").update(body).digest("hex") + "  install-macos-beta.sh\n",
     );
-    writeFileSync(join(folder, assets[3]), "changed");
-    expect(run().stderr).toContain("macOS ZIP checksum mismatch");
+    for (const [platform, os] of [
+      ["windows-x64", "Windows"],
+      ["macos-arm64", "macOS"],
+    ]) {
+      const archive = join(folder, `Miracle-${tag.slice(1)}-${platform}.zip`);
+      writeFileSync(archive, "changed");
+      expect(run().stderr).toContain(`${os} ZIP checksum mismatch`);
+      writeFileSync(archive, "archive");
+    }
     rmSync(join(folder, assets[3] + ".sha256"));
     expect(run().status).not.toBe(0);
   } finally {
@@ -363,6 +380,42 @@ it("refuses to replace assets of an existing GitHub release", () => {
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+function expectDesktopPackages(folder: string, uploaded: string[]) {
+  const cask = join(folder, "miracle.rb");
+  const scoop = join(folder, "miracle.json");
+  expect(uploaded).toEqual(expect.arrayContaining([cask, scoop]));
+  const ruby = readFileSync(cask, "utf8");
+  const json = readFileSync(scoop, "utf8");
+  const base =
+    "https://github.com/Manannikov-Nikita/miracle/releases/download/v0.8.0";
+  const mac = createHash("sha256").update("macos-arm64").digest("hex");
+  const windows = createHash("sha256").update("windows-x64").digest("hex");
+  expect(ruby + json).not.toMatch(/__[A-Z0-9]+__|\/latest\//);
+  expect(ruby).toContain('cask "miracle" do');
+  expect(ruby).toContain('version "0.8.0"');
+  expect(ruby).toContain(`sha256 "${mac}"`);
+  expect(ruby.replaceAll("#{version}", "0.8.0")).toContain(
+    `url "${base}/Miracle-0.8.0-macos-arm64.zip"`,
+  );
+  expect(ruby).toContain("depends_on arch: :arm64");
+  expect(ruby).toContain('app "Miracle.app"');
+  expect(JSON.parse(json)).toMatchObject({
+    version: "0.8.0",
+    architecture: {
+      "64bit": {
+        url: `${base}/Miracle-0.8.0-windows-x64.zip`,
+        hash: windows,
+      },
+    },
+    bin: [["Miracle.exe", "miracle-desktop"]],
+    shortcuts: [["Miracle.exe", "Miracle"]],
+    notes: expect.arrayContaining([
+      expect.stringContaining("miracle update --to 0.8.0"),
+    ]),
+  });
+}
+
 it.each([undefined, "darwin-arm64", "linux-arm64", "linux-x64"])(
   "publishes only when all three supported artifacts exist (missing: %s)",
   (missing) => {
@@ -416,6 +469,7 @@ it.each([undefined, "darwin-arm64", "linux-arm64", "linux-x64"])(
         expect(body).not.toMatch(/__[A-Z]+__|Miracle Beta/);
         expect(uploaded).toContain(join(folder, "install.sh"));
         expect(uploaded.join("\n")).not.toContain("darwin-x64");
+        expectDesktopPackages(folder, uploaded);
       }
     } finally {
       rmSync(folder, { recursive: true, force: true });

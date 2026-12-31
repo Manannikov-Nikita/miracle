@@ -1,9 +1,10 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { ArrowLeft, ArrowRight, CaretDown, PaintBucket } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowRight, CaretDown, PaintBucket, Shapes } from "@phosphor-icons/react";
 import { useRef, type RefObject } from "react";
 import { resolveRoleColor, themeRoleColors } from "../../shared/color-roles";
 import { contrastRatio } from "../../shared/surface-colors";
 import { isRectangularShape, resolveShape, TEXT_SHAPE_OPTIONS, type ShapeSpec } from "../../shared/shapes";
+import type { BoardNode } from "../../shared/types";
 import { useAppearance } from "../appearance";
 import ColorPicker from "../colors/ColorPicker";
 import { useRoleColors } from "../colors/role-colors";
@@ -12,7 +13,7 @@ import ShapeCornerMenu from "./ShapeCornerMenu";
 import ShapeFieldMenu from "./ShapeFieldMenu";
 import { ShapeGlyph } from "./ShapeGlyph";
 import TextFormatMenu from "./TextFormatMenu";
-import { shapeWithFill } from "./selection-style";
+import { commonValues, shapeWithCorner, shapeWithFill, type SelectionStyle } from "./selection-style";
 import "./shape-picker.css";
 
 const strokes = [
@@ -41,23 +42,23 @@ const arrows = [
 ] as const;
 
 function ShapeTypeMenu({
-  shape, onChange, onReturnToEditor,
+  value, onChange, onReturnToEditor,
 }: {
-  shape: ShapeSpec;
-  onChange: (value: ShapeSpec) => void;
+  value: ShapeSpec["type"] | undefined;
+  onChange: (type: ShapeSpec["type"]) => void;
   onReturnToEditor?: () => void;
 }) {
   const restore = useRef(false);
-  const current = TEXT_SHAPE_OPTIONS.find(option => option.type === shape.type)!;
+  const description = TEXT_SHAPE_OPTIONS.find(option => option.type === value)?.label ?? "Разные типы";
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger
         className="shape-format-type"
         aria-label="Тип фигуры"
-        aria-description={current.label}
-        title={`Тип фигуры · ${current.label}`}
+        aria-description={description}
+        title={`Тип фигуры · ${description}`}
       >
-        <ShapeGlyph type={shape.type} size={16} />
+        {value ? <ShapeGlyph type={value} size={16} /> : <Shapes size={16} aria-hidden="true" />}
         <CaretDown size={10} weight="bold" aria-hidden="true" />
       </Menu.Trigger>
       <TextFormatMenu
@@ -71,7 +72,7 @@ function ShapeTypeMenu({
           restore.current = false;
         }}
       >
-        <Menu.RadioGroup className="shape-picker-options" value={shape.type}>
+        <Menu.RadioGroup className="shape-picker-options" value={value ?? ""}>
           {TEXT_SHAPE_OPTIONS.map(({ type, label }) => (
             <Menu.RadioItem
               key={type}
@@ -82,11 +83,7 @@ function ShapeTypeMenu({
               textValue={label}
               onSelect={() => {
                 restore.current = true;
-                if (type === shape.type) return;
-                const next = { ...shape, type };
-                // Switching between the two rectangle presets explicitly changes the corners.
-                if (isRectangularShape(shape.type) && isRectangularShape(type)) delete next.cornerRadius;
-                onChange(next);
+                if (type !== value) onChange(type);
               }}
             >
               <ShapeGlyph type={type} size={18} />
@@ -100,7 +97,7 @@ function ShapeTypeMenu({
 
 export default function ShapeFormatControls({
   shape,
-  shortSide,
+  shortSide = 0,
   ink,
   toolbar,
   onChange,
@@ -113,24 +110,84 @@ export default function ShapeFormatControls({
   onChange: (value: ShapeSpec) => void;
   onReturnToEditor?: () => void;
 }) {
-  const value = resolveShape(shape, ink);
-  const stroke = strokes.find(item => item.value === value.strokeStyle)!;
-  const color = resolveRoleColor(value.stroke, useRoleColors());
+  return (
+    <ShapeControls
+      items={[{ shape, shortSide, ink }]}
+      toolbar={toolbar}
+      onReturnToEditor={onReturnToEditor}
+      change={edit => {
+        if (edit.kind === "radius")
+          return onChange(shapeWithCorner(shape, shortSide, edit.pixels, edit.corner));
+        const { patch } = edit;
+        if (patch.fill !== undefined) return onChange(shapeWithFill(shape, patch.fill, ink));
+        const next = { ...shape, ...patch };
+        // Switching between the two rectangle presets explicitly changes the corners.
+        if (patch.type && isRectangularShape(shape.type) && isRectangularShape(patch.type)) delete next.cornerRadius;
+        onChange(next);
+      }}
+    />
+  );
+}
+
+export function GroupShapeControls({ nodes, ink, toolbar, change }: {
+  nodes: BoardNode[];
+  ink: (node: BoardNode) => string;
+  toolbar: RefObject<HTMLDivElement | null>;
+  change: (edit: SelectionStyle) => void;
+}) {
+  if (!nodes.length || !nodes.every(node => node.data.kind === "shape")) return null;
+  return (
+    <ShapeControls
+      items={nodes.map(node => ({
+        shape: node.data.shape ?? { type: "rectangle" as const },
+        shortSide: Math.min(node.width ?? 480, node.height ?? 300),
+        ink: ink(node),
+      }))}
+      toolbar={toolbar}
+      change={change}
+    />
+  );
+}
+
+type ShapeEdit = Extract<SelectionStyle, { kind: "shape" | "radius" }>;
+
+function ShapeControls({ items, toolbar, change, onReturnToEditor }: {
+  items: { shape: ShapeSpec; shortSide: number; ink?: string }[];
+  toolbar: RefObject<HTMLDivElement | null>;
+  change: (edit: ShapeEdit) => void;
+  onReturnToEditor?: () => void;
+}) {
+  const values = items.map(({ shape, ink }) => resolveShape(shape, ink));
+  const value = commonValues(values);
+  const filled = values.every(shape => shape.type !== "line");
+  const rectangles = items.every(({ shape, shortSide }) => isRectangularShape(shape.type) && shortSide > 0);
+  const stroke = strokes.find(item => item.value === value.strokeStyle);
+  const roles = useRoleColors();
+  const color = value.stroke && resolveRoleColor(value.stroke, roles);
   const surface = themeRoleColors[useAppearance()].card;
-  const colorLabel = color === "transparent" ? "Без обводки" : color.toUpperCase();
-  const line = value.type === "line";
-  const update = (patch: Partial<ShapeSpec>) => onChange({ ...shape, ...patch });
+  const colorLabel = !color ? "Разные цвета" : color === "transparent" ? "Без обводки" : color.toUpperCase();
+  const widthLabel = value.strokeWidth === undefined ? "Разная толщина" : `${value.strokeWidth} px`;
+  const autoInk = items.every(({ shape }) => shape.type === "line" || shape.fill === "transparent")
+    ? commonValues(items).ink : undefined;
+  const update = (patch: Extract<SelectionStyle, { kind: "shape" }>["patch"]) => change({ kind: "shape", patch });
 
   return (
     <>
-      {!line && <ShapeTypeMenu shape={shape} onChange={onChange} onReturnToEditor={onReturnToEditor} />}
+      {filled && <ShapeTypeMenu value={value.type} onChange={type => update({ type })} onReturnToEditor={onReturnToEditor} />}
       <ShapeFieldMenu
         triggerClassName="shape-format-stroke"
         label="Стиль обводки"
-        description={`${stroke.label} · ${value.strokeWidth} px · ${colorLabel}`}
+        description={`${stroke?.label ?? "Разные стили"} · ${widthLabel} · ${colorLabel}`}
         trigger={<>
-          <StrokeSample dash={stroke.dash} color={color}
-            outline={color !== "transparent" && contrastRatio(color, surface) < 2} />
+          {stroke && color && value.strokeWidth !== undefined ? (
+            <StrokeSample dash={stroke.dash} color={color}
+              outline={color !== "transparent" && contrastRatio(color, surface) < 2} />
+          ) : (
+            <svg width="24" height="14" aria-hidden="true" stroke="currentColor" strokeLinecap="round">
+              <path d="M2 4H22" strokeWidth="1.5" />
+              <path d="M2 10H22" strokeWidth="2.5" strokeDasharray="5 4" />
+            </svg>
+          )}
           <CaretDown size={10} weight="bold" aria-hidden="true" />
         </>}
         onReturnToEditor={onReturnToEditor}
@@ -138,13 +195,16 @@ export default function ShapeFormatControls({
         <ColorPicker
           beside={toolbar}
           label="Обводка"
-          value={value.stroke}
+          value={value.stroke ?? "#808080"}
+          opacity={{ value: value.strokeOpacity, onChange: strokeOpacity => update({ strokeOpacity }) }}
+          mixed={value.stroke === undefined}
+          className={value.stroke === undefined ? "shape-color-mixed" : undefined}
           allowTransparent
           transparentLabel="Без обводки"
-          defaultOption={ink && (line || shape.fill === "transparent") ? {
-            color: ink,
+          defaultOption={autoInk ? {
+            color: autoInk,
             label: "Авто",
-            selected: shape.stroke === undefined,
+            selected: items.every(({ shape }) => shape.stroke === undefined),
             onSelect: () => update({ stroke: undefined }),
           } : undefined}
           onChange={(stroke) => update({ stroke })}
@@ -172,34 +232,36 @@ export default function ShapeFormatControls({
           </button>
         ))}
       </ShapeFieldMenu>
-      {!line && (
+      {filled && (
         <span className="table-format-color">
           <ColorPicker
             beside={toolbar}
             label="Заливка"
-            value={value.fill}
+            value={value.fill ?? "#808080"}
+            opacity={{ value: value.fillOpacity, onChange: fillOpacity => update({ fillOpacity }) }}
+            mixed={value.fill === undefined}
+            className={value.fill === undefined ? "shape-color-mixed" : undefined}
             allowTransparent
-            onChange={(fill) => onChange(shapeWithFill(shape, fill, ink))}
+            onChange={(fill) => update({ fill })}
           />
           <PaintBucket size={16} aria-hidden="true" />
         </span>
       )}
-      {isRectangularShape(value.type) && shortSide !== undefined && shortSide > 0 && (
+      {rectangles && (
         <ShapeCornerMenu
-          value={value.cornerRadius}
-          shortSide={shortSide}
+          items={values.map(({ cornerRadius }, i) => ({ value: cornerRadius, shortSide: items[i].shortSide }))}
           onReturnToEditor={onReturnToEditor}
-          onChange={(cornerRadius) => update({ cornerRadius })}
+          onChange={(pixels, corner) => change({ kind: "radius", pixels, ...(corner && { corner }) })}
         />
       )}
-      {line && arrows.map(({ field, label, Icon }) => (
+      {value.type === "line" && arrows.map(({ field, label, Icon }) => (
         <button
           key={field}
           type="button"
           className="board-text-format-action"
-          title={label}
+          title={value[field] === undefined ? `${label} · Разные значения` : label}
           aria-label={label}
-          aria-pressed={value[field] === "arrow"}
+          aria-pressed={value[field] === undefined ? "mixed" : value[field] === "arrow"}
           onClick={() => update({ [field]: value[field] === "arrow" ? "none" : "arrow" })}
         >
           <Icon size={16} aria-hidden="true" />

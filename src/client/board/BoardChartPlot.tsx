@@ -26,6 +26,7 @@ import {
   BoardChartOverviewContext,
 } from "./board-chart-overview";
 import ChartThumbnail from "./chart-kit/ChartThumbnail";
+import { bindLegendScroll } from "./chart-kit/legend-scroll";
 import { visibleStackData } from "./chart-kit/cartesian-stacks";
 import ScatterPlot from "./chart-kit/ScatterPlot";
 import { useAppearance } from "../appearance";
@@ -41,13 +42,14 @@ import {
 import CartesianPlot from "./chart-kit/CartesianPlot";
 import MatrixPlot from "./chart-kit/MatrixPlot";
 import HistogramPlot from "./chart-kit/HistogramPlot";
+import GanttPlot from "./chart-kit/GanttPlot";
 import TrendPlot from "./chart-kit/TrendPlot";
 import { useChartPaint } from "./chart-kit/mark-paint";
 import type { ChartPlotProps } from "./chart-kit/plot-types";
 import type { ChartKind, ChartMarkStyle } from "../../shared/types";
 import "./chart-kit/charts.css";
 
-type Props = Omit<ChartPlotProps, "colors">;
+type Props = Omit<ChartPlotProps, "colors"> & { presentation?: boolean };
 
 function StyledKey({
   style,
@@ -94,6 +96,7 @@ const plots = {
   composed: CartesianPlot,
   heatmap: MatrixPlot,
   histogram: HistogramPlot,
+  gantt: GanttPlot,
   sparkline: TrendPlot,
   scatter: ScatterPlot,
 } satisfies Record<ChartKind, (props: ChartPlotProps) => ReactNode>;
@@ -166,11 +169,12 @@ function fitsScaledLegend(
   );
 }
 
-function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
+function ChartKitPlot({ overview, presentation, ...props }: Props & { overview: boolean }) {
   const { series } = props;
   const roles = useRoleColors();
   const spec = useMemo(() => resolveChartColors(props.spec, roles), [props.spec, roles]);
-  const { canvasBackground } = useContext(BoardActions);
+  const { canvasBackground, presentation: onSlide } = useContext(BoardActions);
+  const animate = spec.animate ?? !(presentation ?? onSlide);
   const presentationBackground = props.presentationBackground ?? canvasBackground;
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
   const entries = useMemo(
@@ -190,7 +194,7 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
   );
   const showLegend =
     spec.legend &&
-    (spec.kind !== "histogram" || Boolean(spec.series)) &&
+    ((spec.kind !== "histogram" && spec.kind !== "gantt") || Boolean(spec.series)) &&
     entries.some(({ caption }) => caption);
   useEffect(() => {
     if (props.loading) return;
@@ -251,6 +255,12 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
   const ink = surface ? chartSurfaceColors(surface) : undefined;
   const position = spec.legendPosition ?? "top";
   const expandLegend = showLegend && spec.legendPriority !== false;
+  const legend = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!legend.current) return;
+    const horizontal = !expandLegend && (position === "top" || position === "bottom");
+    return bindLegendScroll(legend.current, horizontal);
+  }, [showLegend, overview, expandLegend, position, entries]);
   const expandCategories =
     spec.kind === "bar" &&
     spec.orientation === "horizontal" &&
@@ -279,6 +289,7 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
     <div
       className="board-chart bk-chart"
       data-kind={spec.kind}
+      data-animate={animate}
       data-detail={overview ? "thumbnail" : undefined}
       data-zoom-restored={
         (!overview &&
@@ -303,7 +314,8 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
     >
       {showLegend && !overview && (
         <div
-          className="bk-legend nowheel nodrag"
+          ref={legend}
+          className="bk-legend nowheel nodrag nopan nokey"
           role="group"
           aria-label="Легенда"
           data-align={spec.legendAlign ?? "center"}
@@ -364,9 +376,11 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
           />
         ) : (
           <div className="bk-no-series" role="status">
-            {overview
-              ? "Все ряды скрыты"
-              : "Все ряды скрыты. Выберите ряд в легенде."}
+            {spec.kind === "gantt" && !entries.length
+              ? "Нет задач с датами начала и окончания."
+              : overview
+                ? "Все ряды скрыты"
+                : "Все ряды скрыты. Выберите ряд в легенде."}
           </div>
         )}
       </div>

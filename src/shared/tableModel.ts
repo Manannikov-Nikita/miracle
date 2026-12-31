@@ -2,14 +2,16 @@ import { Decimal } from "decimal.js";
 import type { Cell, Column } from "./types.js";
 import type {
   TableAggregate,
-  TableColor,
   TableColumnOptions,
+  TableComparison,
   TableFilter,
   TableReshape,
   TableSpec,
+  TableThreshold,
   TableViewColumn,
   TableViewData,
 } from "./tableTypes.js";
+import { resolveTableColor, tableComparisonOps, tableHexColorPattern, tablePalette } from "./tableTypes.js";
 import { isDateColumn, isNumericColumn } from "./column-types.js";
 import { compareDateValues } from "./date-values.js";
 import { packSort, sortKeys } from "./table-sort.js";
@@ -30,7 +32,7 @@ const rangeBound = (value: Decimal) =>
   value.e === 1000 ? value.toExponential() : value.toString();
 const decimalPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 const aggregates = ["sum", "avg", "min", "max", "count"];
-const colors = ["green", "yellow", "red", "blue", "purple"];
+const colors = Object.keys(tablePalette);
 const formats = [
   "auto",
   "number",
@@ -147,6 +149,8 @@ export function snapshotTableSpec(
   return {
     ...saved,
     sourceSchema,
+    formatting: saved.formatting?.filter(({ target }) =>
+      !("columnId" in target) || present(target.columnId)),
     columns:
       saved.columns &&
       Object.fromEntries(
@@ -249,7 +253,7 @@ function validOptions(options: TableColumnOptions): void {
     options.colorScale !== undefined &&
     (!options.colorScale ||
       ![options.colorScale.min, options.colorScale.max].every(
-        (color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color),
+        (color) => typeof color === "string" && tableHexColorPattern.test(color),
       ))
   )
     fail("укажите два цвета шкалы в формате #RRGGBB.");
@@ -263,10 +267,11 @@ function validOptions(options: TableColumnOptions): void {
     options.thresholds !== undefined &&
     (!Array.isArray(options.thresholds) ||
       options.thresholds.some(
-        (t) => !t || !decimal(t.value) || !colors.includes(t.color),
+        (t) => !t || !decimal(t.value) || !resolveTableColor(t.color) ||
+          (t.op !== undefined && !tableComparisonOps.includes(t.op)),
       ))
   )
-    fail("порог должен содержать число и цвет.");
+    fail("проверьте условие, число и цвет порога.");
   if (
     options.mappings !== undefined &&
     (!Array.isArray(options.mappings) ||
@@ -336,17 +341,7 @@ function validateSpec(columns: Column[], spec: TableSpec): void {
   for (const filter of spec.filters ?? []) {
     if (
       !filter ||
-      ![
-        "contains",
-        "eq",
-        "neq",
-        "gt",
-        "gte",
-        "lt",
-        "lte",
-        "isNull",
-        "notNull",
-      ].includes(filter.op)
+      !["contains", ...tableComparisonOps, "isNull", "notNull"].includes(filter.op)
     )
       fail("неизвестный фильтр.");
     const column = sourceColumn(columns, filter.column);
@@ -484,7 +479,11 @@ function matches(value: Cell, column: Column, filter: TableFilter): boolean {
       right = filter.value!;
     comparison = left === right ? 0 : left < right ? -1 : 1;
   }
-  switch (filter.op) {
+  return matchesComparison(comparison, filter.op);
+}
+
+function matchesComparison(comparison: number, op: TableComparison): boolean {
+  switch (op) {
     case "eq":
       return comparison === 0;
     case "neq":
@@ -611,11 +610,14 @@ export function pivotSortCaption(id: string, prefix: string): string | undefined
   }
 }
 
+type ProjectedTable = Pick<TableViewData, "columns" | "rows" | "rowIds">;
+
 function pivotTable(
   columns: Column[],
   rows: Cell[][],
   spec: TableSpec,
-): { columns: TableViewColumn[]; rows: Cell[][] } {
+  includeRowIds: boolean,
+): ProjectedTable {
   const p = spec.pivot!;
   const rowIndex = columns.findIndex((c) => c.id === p.row),
     keyIndex = columns.findIndex((c) => c.id === p.column),
@@ -673,6 +675,7 @@ function pivotTable(
   }
   return {
     columns: outputColumns,
+    ...(includeRowIds && { rowIds: Array.from(groups.keys()) }),
     rows: Array.from(groups.values(), (group) => [
       group.label,
       ...Array.from(pivotKeys.keys(), (key) => {
@@ -686,7 +689,8 @@ function reshapeTable(
   columns: Column[],
   rows: Cell[][],
   spec: TableSpec,
-): { columns: TableViewColumn[]; rows: Cell[][] } {
+  sourceRowId?: (index: number) => string,
+): ProjectedTable {
   const reshape = spec.reshape!;
   const ids = tableReshapeIds(columns);
   const sourceView = (column: Column): TableViewColumn => ({
@@ -714,7 +718,9 @@ function reshapeTable(
           ? "Nullable(Decimal)"
           : "Decimal"
         : "Mixed";
+    const rowIds: string[] | undefined = sourceRowId ? [] : undefined;
     return {
+      ...(rowIds && { rowIds }),
       columns: [
         ...identifiers.map(({ column }) => sourceView(column)),
         {
@@ -732,13 +738,14 @@ function reshapeTable(
           options: spec.columns?.[ids.value] ?? {},
         },
       ],
-      rows: rows.flatMap((row) => {
+      rows: rows.flatMap((row, rowIndex) => {
         const keys = identifiers.map(({ index }) => row[index] ?? null);
-        return values.map(({ column, index }) => [
-          ...keys,
-          column.name,
-          row[index] ?? null,
-        ]);
+        const id = sourceRowId?.(rowIndex);
+        return values.map(({ column, index }) => {
+          // A single input row can produce several independently formatted cells.
+          rowIds?.push(JSON.stringify(["melt", id, column.id]));
+          return [...keys, column.name, row[index] ?? null];
+        });
       }),
     };
   }
@@ -793,6 +800,7 @@ function reshapeTable(
         };
       }),
     ],
+    ...(sourceRowId && { rowIds: Array.from(groups.keys()) }),
     rows: Array.from(groups.values(), (group) => [
       ...group.labels,
       ...Array.from(pivotKeys.keys(), (key) => group.values.get(key) ?? null),
@@ -875,12 +883,17 @@ function rowGroups(columns: Column[], rows: Cell[][], nesting: NonNullable<Table
   return [...groups.values()].filter(group => group.root >= 0 && group.children.length);
 }
 
+/** Opt in to stable output IDs. Input IDs refer to the supplied rows before
+ * filtering. For pages without IDs, offset is the original first row index. */
+type OutputRows = { rowIds?: readonly string[]; offset?: number };
+
 export function buildTable(
   columns: Column[],
   rows: Cell[][],
   spec: TableSpec,
   statistics = true,
   trackSourceRows = false,
+  outputRows?: OutputRows,
 ): TableViewData {
   validateSpec(columns, spec);
   if (rows.length * columns.length > 1_000_000)
@@ -889,8 +902,9 @@ export function buildTable(
     filter,
     index: columns.findIndex((c) => c.id === filter.column),
   }));
-  let sourceRowIndexes: number[] | undefined =
-    trackSourceRows && !spec.pivot && !spec.reshape ? [] : undefined;
+  const returnIndexes = trackSourceRows && !spec.pivot && !spec.reshape;
+  const needFilteredIndexes = outputRows && filterIndexes.length && !spec.pivot && spec.reshape?.kind !== "pivot";
+  let sourceRowIndexes: number[] | undefined = returnIndexes || needFilteredIndexes ? [] : undefined;
   const filtered = !filterIndexes.length && !sourceRowIndexes
     ? rows
     : rows.filter((row, rowIndex) => {
@@ -900,11 +914,16 @@ export function buildTable(
         if (keep) sourceRowIndexes?.push(rowIndex);
         return keep;
       });
-  const transformed = spec.pivot
-    ? pivotTable(columns, filtered, spec)
+  const sourceRowId = outputRows && ((i: number) => {
+    const index = sourceRowIndexes?.[i] ?? i;
+    return outputRows.rowIds?.[index] ?? String((outputRows.offset ?? 0) + index);
+  });
+  const transformed: ProjectedTable = spec.pivot
+    ? pivotTable(columns, filtered, spec, !!outputRows)
     : spec.reshape
-      ? reshapeTable(columns, filtered, spec)
+      ? reshapeTable(columns, filtered, spec, sourceRowId)
       : {
+          ...(sourceRowId && { rowIds: filtered.map((_, i) => sourceRowId(i)) }),
           columns: columns.map((c) => ({
             ...c,
             sourceId: c.id,
@@ -969,10 +988,12 @@ export function buildTable(
         }
         return a - b;
       });
-      if (sourceRowIndexes) {
+      if (returnIndexes && sourceRowIndexes) {
         const originalIndexes = sourceRowIndexes;
         sourceRowIndexes = sorted.map((original) => originalIndexes[original]);
       }
+      const ids = transformed.rowIds;
+      if (ids) transformed.rowIds = sorted.map((original) => ids[original]);
       transformed.rows = sorted.map((original) => transformed.rows[original]);
     }
   }
@@ -1014,7 +1035,8 @@ export function buildTable(
     }
   return {
     columns: selected.map(({ column }) => column),
-    ...(sourceRowIndexes && { sourceRowIndexes }),
+    ...(returnIndexes && { sourceRowIndexes }),
+    ...(transformed.rowIds && { rowIds: transformed.rowIds }),
     ...(spec.nesting && !spec.pivot && !spec.reshape && {
       rowGroups: rowGroups(transformed.columns, transformed.rows, spec.nesting),
     }),
@@ -1078,11 +1100,37 @@ function numericFormat(number: Decimal, options: TableColumnOptions): string {
       return number.toString();
   }
 }
+function thresholdColor(value: Decimal, thresholds: TableThreshold[]) {
+  let lower: Decimal | undefined;
+  let upper: Decimal | undefined;
+  let exact: string | undefined;
+  let bounded: string | undefined;
+  let fallback: string | undefined;
+  for (const { value: raw, op = "gte", color } of thresholds) {
+    const bound = decimal(raw);
+    if (!bound || !matchesComparison(value.cmp(bound), op)) continue;
+    // Keep the tightest bound in each direction. The later rule wins
+    // between those two bounds or when two rules have the same limit.
+    if (op === "eq") exact = color;
+    else if (op === "neq") fallback = color;
+    else if (op === "gt" || op === "gte") {
+      if (lower && bound.lt(lower)) continue;
+      lower = bound;
+      bounded = color;
+    } else {
+      if (upper && bound.gt(upper)) continue;
+      upper = bound;
+      bounded = color;
+    }
+  }
+  return exact ?? bounded ?? fallback;
+}
+
 export function formatTableCell(
   value: Cell,
   column: Column,
   options: TableColumnOptions,
-): { text: string; color?: TableColor } {
+): { text: string; color?: string } {
   const raw = rawText(value),
     mapping = options.mappings?.find((m) =>
       value === null ? m.value === null : m.value !== null && m.value === raw,
@@ -1094,18 +1142,13 @@ export function formatTableCell(
     };
   if (value === null) return { text: options.nullText ?? "—" };
   let text = raw;
-  let color: TableColor | undefined;
+  let color: string | undefined;
   try {
     const number = decimal(value);
     const format =
       options.format ?? (isNumericColumn(column) ? "compact" : "auto");
     if (number) {
-      const thresholds = (options.thresholds ?? [])
-        .map((t) => ({ ...t, number: decimal(t.value) }))
-        .filter((t) => t.number !== null)
-        .sort((a, b) => a.number!.cmp(b.number!));
-      for (const threshold of thresholds)
-        if (number.gte(threshold.number!)) color = threshold.color;
+      if (options.thresholds?.length) color = thresholdColor(number, options.thresholds);
       if (!["auto", "text", "date", "datetime"].includes(format))
         text = numericFormat(number, { ...options, format });
     }
@@ -1178,6 +1221,7 @@ export function prepareTableData(
   visibleColumns?: string[],
   statistics = true,
   trackSourceRows = false,
+  outputRows?: OutputRows,
 ): TableViewData {
   const data = buildTable(
     columns,
@@ -1187,6 +1231,7 @@ export function prepareTableData(
       : createTableSpec(columns, visibleColumns),
     statistics,
     trackSourceRows,
+    outputRows,
   );
   return {
     ...data,

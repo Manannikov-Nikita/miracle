@@ -46,6 +46,10 @@
   position: absolute;
   right: 6px;
   top: 2px;
+  max-width: calc(100% - 12px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }

@@ -37,10 +37,16 @@ export function editTableColumnName(
   name: string,
   rename: (name: string) => boolean,
   manualCaption?: string,
+  emptyName?: string,
 ) {
-  const initial = manualCaption ?? name;
   const editor = button.querySelector("span");
   if (!editor || editor.hasAttribute("contenteditable")) return;
+  const caption = manualCaption ?? name;
+  // An automatic name is only a hint. Typing that exact name still counts
+  // as an explicit rename, while leaving the editor empty changes nothing.
+  const initial = editor.hasAttribute("data-placeholder") ? "" : caption;
+  if (emptyName) editor.dataset.emptyName = emptyName;
+  if (initial !== caption) editor.textContent = initial;
   const listeners = new AbortController();
   const { signal } = listeners;
   editor.classList.add("table-column-rename", "nodrag", "nopan", "nokey");
@@ -52,7 +58,8 @@ export function editTableColumnName(
 
   const finish = (commit: boolean, returnFocus: boolean) => {
     const next = singleLine(editor.textContent ?? "").trim();
-    const changed = commit && next !== initial && (next.length > 0 || manualCaption !== undefined);
+    const changed = commit && next !== initial &&
+      (next.length > 0 || manualCaption !== undefined || emptyName !== undefined);
     const saved = changed && rename(next);
     if (changed && !saved && returnFocus) {
       editor.setAttribute("aria-invalid", "true");
@@ -65,11 +72,12 @@ export function editTableColumnName(
       "aria-label",
       "aria-invalid",
       "contenteditable",
+      "data-empty-name",
       "spellcheck",
       "tabindex",
     ])
       editor.removeAttribute(attr);
-    editor.textContent = saved ? next : initial;
+    editor.textContent = saved ? next || emptyName || "" : caption;
     editor.scrollTop = editor.scrollLeft = 0;
     if (returnFocus) button.focus({ preventScroll: true });
   };
@@ -81,7 +89,8 @@ export function editTableColumnName(
       editor.removeAttribute("aria-invalid");
       if (event instanceof InputEvent && event.isComposing) return;
       const value = singleLine(editor.textContent ?? "");
-      if (value !== editor.textContent) {
+      // Some browsers leave a solitary <br> after the last deletion.
+      if (value !== editor.textContent || (emptyName && !value && editor.firstChild)) {
         const cursor = readTextSelection(editor);
         editor.textContent = value;
         if (cursor) restoreTextSelection(editor, cursor);

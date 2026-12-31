@@ -166,14 +166,13 @@ it.each([false, true])(
     expect((await rightClick(frame)).defaultPrevented).toBe(true);
     const frameMenu = document.querySelector('[role="menu"]')!;
     expect(frameMenu.getAttribute("aria-label")).toBe("Действия с фреймом");
-    const [properties, removeFrame] = frameMenu.querySelectorAll<HTMLElement>(
-      '[role="menuitem"]',
-    );
-    expect(properties.textContent).toBe("Свойства фрейма");
-    expect(removeFrame.textContent).toBe("Удалить фрейм");
+    const items = [...frameMenu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(items.map(item => item.textContent)).toEqual(["Удалить фрейм"]);
+    const [removeFrame] = items;
     expect(removeFrame.querySelector("svg")).toBeNull();
-    await act(async () => properties.click());
-    expect(inspect).toHaveBeenLastCalledWith("frame");
+    await act(async () => removeFrame.click());
+    expect(remove).toHaveBeenCalledExactlyOnceWith("frame");
+    expect(inspect).not.toHaveBeenCalled();
 
     const table = host.querySelector(".board-artifact-table")!;
     await rightClick(table);
@@ -260,15 +259,8 @@ it.each(tableShortcuts)(
   },
 );
 
-it("keeps frame properties available on a read-only board", async () => {
-  await renderFrameCanvas({ editable: false });
-  await rightClick(host.querySelector(".board-artifact-frame")!);
-  const items = [...document.querySelectorAll('[role="menuitem"]')];
-  expect(items.map((item) => item.textContent)).toEqual(["Свойства фрейма"]);
-});
-
-it("keeps frame editing actions out of presentation playback", async () => {
-  await renderFrameCanvas({ editable: false, presentation: true });
+it.each([false, true])("hides the frame menu in read-only mode (presentation=%s)", async presentation => {
+  await renderFrameCanvas({ editable: false, presentation });
   await rightClick(host.querySelector(".board-artifact-frame")!);
   expect(document.querySelector('[role="menu"]')).toBeNull();
 });
@@ -524,11 +516,11 @@ it.each(["text", "shape", "frame", "image", "note", "markdown"] as const)(
       data: { kind, title: "" } as BoardNodeData,
     });
     expect(items.map((item) => item.textContent)).toEqual([
-      kind === "frame" ? "Свойства фрейма" : "Свойства блока",
+      ...(kind === "image" || kind === "frame" ? [] : ["Свойства блока"]),
       "Дублировать",
       kind === "frame" ? "Удалить фрейм" : "Удалить блок",
     ]);
-    await act(async () => items[1].click());
+    await act(async () => items.find(item => item.textContent === "Дублировать")!.click());
     expect(duplicate).toHaveBeenCalledExactlyOnceWith(id);
   },
 );

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../src/client/api";
 import { setMemoryPressure } from "../src/client/memory-pressure";
 import { NotebookPane } from "../src/client/jupyter/NotebookPane";
+import { CommentProvider } from "../src/client/comments/Comments";
 import { useNotebookTabs } from "../src/client/jupyter/useNotebookTabs";
 import {
   useJupyterNotebook,
@@ -51,7 +52,7 @@ function Pane({
   agentRuns?: NotebookWorkspace["agentRuns"];
 }) {
   workspace = useJupyterNotebook("shortcuts");
-  return createElement(NotebookPane, {
+  const children = createElement(NotebookPane, {
     workspace: agentRuns ? { ...workspace, agentRuns } : workspace,
     active: true,
     visible,
@@ -60,6 +61,7 @@ function Pane({
     onOpenWiki,
     children: null,
   });
+  return createElement(CommentProvider, { workspaceId: "shortcuts", activeDraft: () => "tab:one", children });
 }
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -1220,9 +1222,27 @@ it("completes files in Markdown and dismisses suggestions before leaving the cel
   expect(executions).toEqual([]);
 });
 
+it("offers a comment on the selected cell with C only in command mode", async () => {
+  await focusEditor(1);
+  expect((await press("c", { code: "KeyC" })).defaultPrevented).toBe(false);
+  expect(host.querySelector(".comment-editor")).toBeNull();
+  await press("Escape");
+  expect((await press("с", { code: "KeyC" })).defaultPrevented).toBe(true);
+  const editor = host.querySelector(".comment-editor")!;
+  expect(editor.getAttribute("aria-label")).toContain("Ячейка 2");
+  expect(editor.querySelector("textarea")?.rows).toBe(1);
+  expect(editor.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+  expect(editor.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true);
+  expect(document.activeElement).toBe(editor.querySelector("textarea"));
+  await press("Escape");
+  expect(host.querySelector(".comment-editor")).toBeNull();
+  expect(document.activeElement).toBe(cells()[1]);
+  expect(saves).toHaveLength(0);
+});
+
 it("copies, cuts and pastes whole cells on either side of the selected cell", async () => {
   await commandMode();
-  await press("c");
+  await press("c", { metaKey: true });
   await press("j");
   await press("v");
   expect(sources()).toEqual(["alpha", "beta", "alpha"]);
@@ -1542,7 +1562,7 @@ it("cuts whole cells with native events and pastes into an empty notebook", asyn
 it("lets CodeMirror copy, cut and paste a text selection without replacing the cell clipboard", async () => {
   const data = clipboard();
   await commandMode(1);
-  await press("c");
+  await press("c", { ctrlKey: true });
   await focusEditor(0);
   const view = editor(0);
   await act(async () => view.dispatch({ selection: { anchor: 1, head: 4 } }));

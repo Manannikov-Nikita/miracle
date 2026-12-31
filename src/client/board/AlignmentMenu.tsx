@@ -1,12 +1,12 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { Minus } from "@phosphor-icons/react";
+import { TextAlignJustify } from "@phosphor-icons/react";
 import { useRef, type KeyboardEvent } from "react";
 import type { TextStyleSpec } from "../../shared/text-style";
 import { textAlignments } from "./text-alignment";
 import TextFormatMenu from "./TextFormatMenu";
 
 type Alignment = Pick<TextStyleSpec, "textAlign" | "verticalAlign">;
-const mixed = { label: "Разные", Icon: Minus };
+const mixed = { label: "Разные", Icon: TextAlignJustify };
 const label = "Выравнивание текста";
 
 // Intercept the arrows before Radix's one-dimensional roving focus handles them.
@@ -32,10 +32,11 @@ function navigate(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 export default function AlignmentMenu({
-  value, onChange, onReturnToEditor, autoAlign,
+  value, onChange, onReturnToEditor, autoAlign, horizontalOnly,
 }: {
   value: Alignment;
   autoAlign?: Alignment["textAlign"] | "mixed";
+  horizontalOnly?: boolean;
   onChange: (patch: Alignment) => void;
   onReturnToEditor?: () => void;
 }) {
@@ -44,7 +45,8 @@ export default function AlignmentMenu({
   const direction = value.textAlign ?? autoAlign;
   const horizontal = textAlignments[0].options.find(item => item.value === direction) ?? mixed;
   const vertical = textAlignments[1].options.find(item => item.value === value.verticalAlign) ?? mixed;
-  const description = `${automatic ? "Авто · " : ""}${horizontal.label} · ${vertical.label}`;
+  const description = [automatic && "Авто", horizontal.label, !horizontalOnly && vertical.label]
+    .filter(Boolean).join(" · ");
   const restore = useRef(false);
 
   return (
@@ -53,7 +55,7 @@ export default function AlignmentMenu({
         className="board-text-format-action"
         aria-label={label}
         aria-description={description}
-        title={label}
+        title={automatic ? `${label} · Авто` : label}
       >
         <horizontal.Icon size={16} aria-hidden="true" />
       </Menu.Trigger>
@@ -70,6 +72,7 @@ export default function AlignmentMenu({
         }}
       >
         {textAlignments.map(({ field, label, options }) => {
+          if (horizontalOnly && field === "verticalAlign") return null;
           const selected = field === "textAlign" && automatic ? "auto" : value[field];
           return (
             <Menu.RadioGroup key={field} aria-label={label} value={selected ?? "mixed"}>

@@ -1,4 +1,5 @@
-import type { ReactElement } from "react";
+import { DeleteUndo, type PendingDelete } from "./DeleteUndo";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import {
   FilePlus,
@@ -42,6 +43,7 @@ export default function ProjectFileContextMenu({
   work,
   canMove,
   canDelete,
+  pendingDelete,
   canCreate,
   canOpenBeside,
   canCopy,
@@ -57,6 +59,7 @@ export default function ProjectFileContextMenu({
   work?: AgentEntityWork;
   canMove: boolean;
   canDelete: boolean;
+  pendingDelete?: PendingDelete;
   canCreate: boolean;
   canOpenBeside: boolean;
   canCopy: boolean;
@@ -65,6 +68,12 @@ export default function ProjectFileContextMenu({
   onAction: (action: ProjectMenuAction) => void;
   onCloseAutoFocus: (event: Event) => void;
 }) {
+  const [open, setOpen] = useState(false);
+  const deleting = useRef(false);
+  useEffect(() => {
+    if (deleting.current && !pendingDelete) setOpen(false);
+    deleting.current = !!pendingDelete && open;
+  }, [open, pendingDelete]);
   const locked = !!work;
   const multiple = count > 1;
   const folder = !entry || entry.kind === "directory";
@@ -78,17 +87,25 @@ export default function ProjectFileContextMenu({
     return (
       <ContextMenu.Item
         className={action === "delete" ? "project-menu-delete" : undefined}
-        disabled={disabled || busy}
-        onSelect={() => onAction(action)}
+        disabled={action === "delete" && pendingDelete ? false : disabled || busy}
+        onSelect={event => {
+          if (action === "delete") {
+            event.preventDefault();
+            if (pendingDelete) return pendingDelete.cancel();
+          }
+          onAction(action);
+        }}
       >
-        <Icon size={16} />
-        {text}
-        {key && <span className="project-menu-shortcut">{formatShortcut(key)}</span>}
+        {action === "delete" && pendingDelete ? <DeleteUndo task={pendingDelete} /> : <>
+          <Icon size={16} />
+          {text}
+          {key && <span className="project-menu-shortcut">{formatShortcut(key)}</span>}
+        </>}
       </ContextMenu.Item>
     );
   }
   return (
-    <ContextMenu.Root>
+    <ContextMenu.Root open={open} onOpenChange={setOpen} modal={false}>
       <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content
@@ -158,7 +175,7 @@ export default function ProjectFileContextMenu({
                   {item(
                     "delete",
                     Trash,
-                    "Удалить…",
+                    "Удалить",
                     isMacPlatform() ? "Mod+Backspace" : "Delete",
                     locked,
                   )}

@@ -322,11 +322,11 @@ const aliases: [RegExp, keyof typeof groups | "all" | "guides" | "jupyter" | "re
   [/стикер|шрифт|типограф|надпис|(?:^|[^а-яё])текст|заголов|фигур|прямоугольник|скругл|обводк|стрелк|начертани|курсив|жирн|подч[её]рк|зач[её]рк/u, "text"],
   [/present|slide|презент|слайд/u, "presentation"],
   [
-    /sparkline|histogram|heatmap|stacked|stackmode|percent100|axissettings|seriesstyles|seriescolors|markrules|\b(?:kpi|axis|axes|legend|surface)\b/u,
+    /sparkline|histogram|heatmap|gantt|stacked|stackmode|percent100|axissettings|seriesstyles|seriescolors|markrules|\b(?:kpi|axis|axes|legend|surface)\b/u,
     "chart",
   ],
   [
-    /спарклайн|гистограмм|легенд|накоплени|подложк|(?:^|\s)ос(?:ь|и|ей|ям|ях|ями)(?=\s|$)/u,
+    /спарклайн|гистограмм|(?:^|[^а-яё])гант|легенд|накоплени|подложк|(?:^|\s)ос(?:ь|и|ей|ям|ях|ями)(?=\s|$)/u,
     "chart",
   ],
   [/formula|checkbox|boolean|column|чекбокс|столб(?:ец|ц)|колонк/u, "table"],
@@ -452,7 +452,7 @@ export function searchTools(
             guides: "Omit section for each guide's index. Request a section by name. When json is returned, concatenate pages using nextOffset as offset until null, then parse the result.",
             markdown: markdownInstructions,
             chart:
-              "On boards use inspect_board_charts({id,sourceId?}) then create_linked_charts for one checked batch. Verify saved native charts with inspect_board_charts({id,chartIds}). Use get_color_palette for named colors. Read chart_guide controls for axes, formatting and series. See research for composed, percent stack and sparkline KPI examples. Check custom render status separately.",
+              "Use inspect_board_charts({id,sourceId?}) then create_linked_charts. Verify saved charts with inspect_board_charts({id,chartIds}). Check rendering.nodes[].chart status, plotScroll and legendScroll. Missing means unknown. Use get_color_palette for named colors. Read chart_guide controls for axes and labels, research for examples. Check custom status separately.",
             palette:
               paletteGuidance + " Series use chart palette HEX values.",
             table:

@@ -78,12 +78,15 @@ export function rectangleCornerRadii(
 }
 
 const paint = z.union([roleColorSchema, z.literal("transparent")]);
+const paintOpacity = z.number().finite().min(0).max(1).optional();
 export const shapeSpecSchema = z
   .object({
     type: z.enum(SHAPE_OPTIONS.map(({ type }) => type)),
     rotation: z.number().finite().min(0).max(360).optional(),
     fill: paint.optional(),
+    fillOpacity: paintOpacity,
     stroke: paint.optional(),
+    strokeOpacity: paintOpacity,
     strokeWidth: z.number().finite().min(0).max(12).optional(),
     strokeStyle: z.enum(["solid", "dashed", "dotted"]).optional(),
     lineDirection: z
@@ -91,7 +94,8 @@ export const shapeSpecSchema = z
       .optional(),
     lineStart: z.enum(["none", "arrow"]).optional(),
     lineEnd: z.enum(["none", "arrow"]).optional(),
-    opacity: z.number().finite().min(0).max(1).optional(),
+    // Older documents store one fallback for both paints.
+    opacity: paintOpacity,
     cornerRadius: z.union([cornerPercent, cornerRadiiSchema]).optional(),
     textColor: roleColorSchema.optional(),
     fontSize: z.number().finite().min(8).max(144).optional(),
@@ -107,7 +111,7 @@ export const shapeSpecSchema = z
 
 export type ShapeSpec = z.infer<typeof shapeSpecSchema>;
 
-export type ResolvedShape = Required<Omit<ShapeSpec, "lineHeight">> & Pick<ShapeSpec, "lineHeight">;
+export type ResolvedShape = Required<Omit<ShapeSpec, "lineHeight" | "opacity">> & Pick<ShapeSpec, "lineHeight">;
 
 export function resolveShape(spec?: ShapeSpec, canvasInk?: string): ResolvedShape {
   const type = spec?.type ?? "rectangle";
@@ -116,13 +120,14 @@ export function resolveShape(spec?: ShapeSpec, canvasInk?: string): ResolvedShap
     type,
     rotation: spec?.rotation ?? 0,
     fill: spec?.fill ?? (type === "line" ? "transparent" : "#dbeafe"),
+    fillOpacity: spec?.fillOpacity ?? spec?.opacity ?? 1,
     stroke: spec?.stroke ?? ink ?? "#3b82f6",
+    strokeOpacity: spec?.strokeOpacity ?? spec?.opacity ?? 1,
     strokeWidth: spec?.strokeWidth ?? 2,
     strokeStyle: spec?.strokeStyle ?? "solid",
     lineDirection: spec?.lineDirection ?? "horizontal",
     lineStart: spec?.lineStart ?? "none",
     lineEnd: spec?.lineEnd ?? "none",
-    opacity: spec?.opacity ?? 1,
     cornerRadius: type === "pill" ? 50 : spec?.cornerRadius ?? (type === "rounded-rectangle" ? 16 : 0),
     textColor: spec?.textColor ?? ink ?? "#172033",
     fontSize: spec?.fontSize ?? 24,

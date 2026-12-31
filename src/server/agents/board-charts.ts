@@ -8,8 +8,7 @@ import {
 import { isChartSource, resolveChart } from "../../shared/linked-charts.js";
 import {
   boardKind,
-  PRESENTATION_HEIGHT,
-  PRESENTATION_WIDTH,
+  presentationSize,
 } from "../../shared/presentation.js";
 import type { Board, BoardNode } from "../../shared/types.js";
 import { checkChartData, previewTableData } from "../board-table-preview.js";
@@ -54,6 +53,10 @@ const chartFields = chartSpecSchema
     series: true,
     legend: true,
     showLabels: true,
+    labelColumn: true,
+    ganttProgress: true,
+    legendPriority: true,
+    animate: true,
     stacked: true,
     stackMode: true,
     orientation: true,
@@ -61,7 +64,7 @@ const chartFields = chartSpecSchema
   })
   .loose()
   .describe(
-    "Native ChartSpec. Use column IDs. Additional fields in chart_guide schema.",
+    "Native ChartSpec. Use column IDs. For per-metric analysis.metricAggregates and analysis.formulas see chart_guide linked. Full schema in chart_guide.",
   );
 export const inspectChartsSchema = toolInputSchema(inspectInput);
 export const createChartsSchema = toolInputSchema(
@@ -99,6 +102,7 @@ function requireSource(board: Board, id: string) {
 
 function layout(board: Board, target: BoardNode) {
   const bounds = getNodeVisualBounds(target);
+  const size = presentationSize(board.document.slides?.find(slide => slide.id === target.slideId));
   const overlaps: string[] = [];
   for (const other of board.document.nodes) {
     if (
@@ -124,8 +128,8 @@ function layout(board: Board, target: BoardNode) {
       outsideSlide:
         bounds.x < 0 ||
         bounds.y < 0 ||
-        bounds.right > PRESENTATION_WIDTH ||
-        bounds.bottom > PRESENTATION_HEIGHT,
+        bounds.right > size.width ||
+        bounds.bottom > size.height,
     }),
   };
 }

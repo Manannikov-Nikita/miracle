@@ -1,0 +1,68 @@
+.chart-formula-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 7px;
+  background: var(--board-bg);
+  color: var(--board-text);
+  font-size: 13px;
+}
+.chart-formula-insert {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 6px;
+}
+.chart-formula-editor .chart-formula-insert .select-trigger {
+  font-size: 12px;
+  border-radius: 4px;
+  background: var(--board-control);
+  border-color: var(--board-border);
+}
+.chart-formula-editor textarea {
+  min-width: 0;
+  min-height: 52px;
+  resize: vertical;
+  padding: 6px 7px;
+  border: 1px solid var(--board-border);
+  border-radius: 4px;
+  background: var(--board-control);
+  color: var(--board-text);
+  font: 13px/1.5 var(--font-mono, monospace);
+}
+.chart-formula-editor textarea[aria-invalid="true"] {
+  border-color: var(--board-danger);
+}
+.chart-formula-editor [role="status"] {
+  overflow-wrap: anywhere;
+  color: var(--board-danger);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.chart-formula-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.chart-formula-editor .chart-formula-actions button:last-child {
+  color: var(--board-accent);
+  background: var(--board-raised);
+}
+.menu-surface.chart-formula-columns {
+  min-width: var(--radix-dropdown-menu-trigger-width);
+  max-width: min(320px, var(--radix-dropdown-menu-content-available-width));
+  max-height: min(280px, var(--radix-dropdown-menu-content-available-height));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.chart-formula-columns .menu-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chart-formula-columns code {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}

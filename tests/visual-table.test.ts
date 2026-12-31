@@ -5,8 +5,10 @@ import {
   canEditVisualTableCell,
   isVisualTableSourceCell,
   renameVisualTableColumn,
+  resetVisualTableColumnNames,
   setVisualTableCell,
   visualTableCaption,
+  visualTableColumnPlaceholder,
   visualTableSpecSchema,
   VISUAL_TABLE_VALUE_UNSUPPORTED,
 } from "../src/shared/visual-table";
@@ -103,6 +105,25 @@ describe("visual table document", () => {
     expect(captions({ ...sheet, headerRow: true })).toEqual(sheet.columns.map(c => c.name));
     const sql = createResultVisualTable({ ...result, columns: [{ id: "amount", name: "Столбец 1", type: "Int64" }] });
     expect(captions({ ...sql, headerRow: false })).toEqual(["Столбец 1"]);
+  });
+  it("resets explicit names to unique positional hints and keeps references bound to the same columns", () => {
+    const sheet = createEmptyVisualTable();
+    sheet.headerRow = true;
+    sheet.columns = [
+      { id: "a", type: "number", name: "Столбец 2" },
+      { id: "b", type: "number", name: "Столбец 1" },
+      { id: "c", type: "number", name: "Итог", formula: '"Столбец 2" - "Столбец 1"' },
+    ];
+    expect(visualTableColumnPlaceholder(sheet, sheet.columns[0])).toBe("Столбец 3");
+    const one = renameVisualTableColumn(sheet, "a", "  ");
+    expect(one.columns[0]).toMatchObject({ name: "Столбец 3", autoName: true });
+    expect(one.columns[2].formula).toBe('"Столбец 3" - "Столбец 1"');
+    const both = resetVisualTableColumnNames(sheet, new Set(["a", "b"]));
+    expect(both.map(column => column.name)).toEqual(["Столбец 1", "Столбец 2", "Итог"]);
+    expect(both[2].formula).toBe('"Столбец 1" - "Столбец 2"');
+    expect(sheet.columns[0].name).toBe("Столбец 2");
+    const explicit = renameVisualTableColumn({ ...sheet, columns: both }, "a", "Столбец 1");
+    expect(renameVisualTableColumn(explicit, "a", "").columns).toEqual(both);
   });
   it("anchors SQL columns and edits to the immutable snapshot", () => {
     const table = createResultVisualTable(result);

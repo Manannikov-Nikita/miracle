@@ -6,7 +6,7 @@ import { ErrorBox } from "../components/UI";
 import PresentationTemplatePicker from "./PresentationTemplatePicker";
 import "./board-base.css";
 
-export type BoardDialogAction = "new" | "delete" | "copy" | "template";
+export type BoardDialogAction = "new" | "copy" | "template";
 
 export function BoardDocumentDialog({
   kind,
@@ -52,7 +52,7 @@ export function BoardDocumentDialog({
     setDialogBusy(true);
     setDialogError(null);
     try {
-      if (dialog !== "delete" && !name.trim())
+      if (!name.trim())
         throw new Error("Введите название.");
       request.current = prepareCanvasCreation(
         request.current, name.trim(), source ?? template, savingTemplate,
@@ -86,7 +86,6 @@ export function BoardDocumentDialog({
         >
           <Dialog.Title>
             {savingTemplate ? "Сохранить как шаблон"
-              : dialog === "delete" ? (presentation ? "Удалить презентацию?" : "Удалить доску?")
               : dialog === "copy" ? "Копия вашего черновика"
               : defaultName}
           </Dialog.Title>
@@ -94,7 +93,6 @@ export function BoardDocumentDialog({
             {savingTemplate
               ? "Все слайды, заметки и данные сохранятся отдельным файлом в папке templates этого проекта."
               : source ? `Будет создана копия шаблона «${source.name}».`
-              : dialog === "delete" ? `${canvasName} «${boardName}» будет удалена.`
               : dialog === "copy" ? "Копия сохранит ваши блоки и закреплённые снимки."
               : `${canvasName} сохранится в вашей рабочей области.`}
           </Dialog.Description>
@@ -124,18 +122,16 @@ export function BoardDocumentDialog({
                 ))}
               </div>
             )}
-            {dialog !== "delete" && (
-              <label>
-                {savingTemplate ? "Название шаблона" : "Название"}
-                <input
-                  autoFocus
-                  disabled={dialogBusy}
-                  value={name}
-                  maxLength={200}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </label>
-            )}
+            <label>
+              {savingTemplate ? "Название шаблона" : "Название"}
+              <input
+                autoFocus
+                disabled={dialogBusy}
+                value={name}
+                maxLength={200}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
             {fromTemplate && (
               <PresentationTemplatePicker
                 value={template}
@@ -147,10 +143,8 @@ export function BoardDocumentDialog({
               <ErrorBox
                 error={dialogError}
                 title={
-                  savingTemplate ? "Не удалось сохранить шаблон." : dialog === "delete"
-                    ? presentation
-                      ? "Не удалось удалить презентацию."
-                      : "Не удалось удалить доску."
+                  savingTemplate
+                    ? "Не удалось сохранить шаблон."
                     : dialog === "copy"
                       ? "Не удалось сохранить копию."
                       : presentation
@@ -160,9 +154,7 @@ export function BoardDocumentDialog({
                 hint={
                   dialogError.message === "Введите название."
                     ? "Введите название и сохраните документ."
-                    : dialog === "delete"
-                      ? "Повторите удаление. Если доска изменилась, закройте диалог и загрузите актуальную версию."
-                      : "Проверьте название и повторите сохранение."
+                    : "Проверьте название и повторите сохранение."
                 }
               />
             )}
@@ -173,17 +165,13 @@ export function BoardDocumentDialog({
               <button
                 type="submit"
                 disabled={dialogBusy || waitingForTemplate}
-                className={
-                  dialog === "delete" ? "board-danger" : "board-primary"
-                }
+                className="board-primary"
               >
                 {dialogBusy
                   ? "Сохранение…"
-                  : dialog === "delete"
-                    ? "Удалить"
-                    : savingTemplate
-                      ? "Сохранить шаблон"
-                      : fromTemplate || source ? "Создать" : "Сохранить"}
+                  : savingTemplate
+                    ? "Сохранить шаблон"
+                    : fromTemplate || source ? "Создать" : "Сохранить"}
               </button>
             </div>
           </form>

@@ -289,6 +289,21 @@ describe("charts built from table data", () => {
     expect(metricText(series[0], 1, next.numberFormat)).toBe("2.5000");
   });
 
+  it("carries named and custom threshold colors into chart points without changing values", () => {
+    const table = chartTableData(columns, [["A", "1", "one", 4], ["B", "2", "one", 5]], {
+      ...createTableSpec(columns),
+      columns: {
+        amount: {
+          display: "color-text",
+          thresholds: [{ value: "1", color: "red" }, { value: "2", color: "#12aBcF" }],
+        },
+      },
+    });
+    const [series] = tableChartSeries(table, spec);
+    expect(series.data).toEqual([["A", 1], ["B", 2]]);
+    expect(series.displayData?.map(point => point.color)).toEqual(["#ef9c9c", "#12aBcF"]);
+  });
+
   it("formats scatter coordinates and per-cell colors without changing positions", async () => {
     const table = chartTableData(columns, [["A", "1.25", "one", 4]], {
       ...createTableSpec(columns),

@@ -1,7 +1,8 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { useRef, useState, type PointerEvent } from "react";
+import { useRef, type PointerEvent } from "react";
 import { ArrowElbowUpRight, CaretDown, Hash, Table } from "@phosphor-icons/react";
 import type { CanvasTool, ShapeTool } from "./canvas-tools";
+import { toolShortcutAttributes } from "./tool-shortcuts";
 import { ShapeGlyph } from "./ShapeGlyph";
 import { SHAPE_OPTIONS } from "../../shared/shapes";
 import "./shape-picker.css";
@@ -27,6 +28,8 @@ function glyph(type: Tool["type"], size: number) {
 
 export default function ShapePicker({
   disabled,
+  selectedType,
+  onSelectedTypeChange,
   onSelect,
   open,
   onOpenChange,
@@ -36,6 +39,8 @@ export default function ShapePicker({
   suppressClick,
 }: {
   disabled: boolean;
+  selectedType: ShapeTool;
+  onSelectedTypeChange: (type: ShapeTool) => void;
   onSelect: (tool: CanvasTool, pointer: boolean) => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -49,19 +54,20 @@ export default function ShapePicker({
   }) => boolean;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
-  const [selected, setSelected] = useState<Tool>(tools[0]);
+  const selected = tools.find(tool => tool.type === selectedType)!;
   const closeFocus = useRef<"trigger" | "canvas" | "preserve">("trigger");
 
   function option(tool: Tool) {
     const { type, label } = tool;
     const remember = () => {
-      if (type !== "frame" && type !== "table") setSelected(tool);
+      if (type !== "frame" && type !== "table") onSelectedTypeChange(type);
     };
     return (
       <DropdownMenu.Item
         key={type}
         className="shape-picker-option"
         data-tool={type}
+        {...toolShortcutAttributes(type)}
         aria-label={label}
         aria-current={selected.type === type || undefined}
         title={label}
@@ -100,6 +106,7 @@ export default function ShapePicker({
           aria-description={selected.label}
           aria-pressed={picked}
           data-tool={selected.type}
+          {...toolShortcutAttributes(selected.type)}
           onPointerDown={(event) => onPointerDown?.(event, canvasTool(selected.type))}
           onClick={(event) => {
             if (!suppressClick?.(event)) onSelect(canvasTool(selected.type), event.detail > 0);

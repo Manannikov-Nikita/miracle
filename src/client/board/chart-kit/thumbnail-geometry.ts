@@ -6,6 +6,7 @@ import {
 import type { ChartMarkStyle, ChartMetricStyle } from "../../../shared/types";
 import type { ChartSeriesItem } from "../model";
 import { calendarPage, heatmapColumns, heatmapRows } from "./heatmap-calendar";
+import { ganttTimeline } from "./gantt-geometry";
 import type { ChartPlotProps } from "./plot-types";
 import {
   hasPointPaint,
@@ -75,6 +76,35 @@ function pathBatch(seriesColors: string[]) {
   return { add, paths };
 }
 type Batch = ReturnType<typeof pathBatch>;
+
+function gantt({ series, colors }: Input, batch: Batch) {
+  const { rows, start, end } = ganttTimeline(series);
+  const count = Math.min(30, rows.length);
+  const pitch = height / Math.max(1, count);
+  const h = Math.min(14, pitch * 0.63);
+  const scale = width / (end - start);
+  for (let i = 0; i < count; i++) {
+    const sample = Math.round(i * (rows.length - 1) / Math.max(1, count - 1));
+    const { point, item, group, index } = rows[sample];
+    const base = colors[group];
+    const { style, color } = pointAppearance(item, index, base);
+    const opacity = style?.opacity ?? 1;
+    const x = left + (point.start - start) * scale;
+    const y = top + (i + 0.5) * pitch;
+    if (point.start === point.end) {
+      const r = Math.min(4, pitch / 2);
+      batch.add("bar", color, opacity,
+        `M${xy(x, y - r)}L${xy(x + r, y)}L${xy(x, y + r)}L${xy(x - r, y)}Z`, base);
+      continue;
+    }
+    const w = Math.max(1, (point.end - point.start) * scale);
+    const fraction = (point.progress ?? 100) / 100;
+    batch.add("bar", color, opacity * (fraction < 1 ? 0.3 : 1),
+      rect(x, y - h / 2, w, h), base, borderColor(style, color));
+    if (fraction > 0 && fraction < 1)
+      batch.add("bar", color, opacity, rect(x, y - h / 2, w * fraction, h), base);
+  }
+}
 
 function categoryIndex(series: ChartSeriesItem[]) {
   const order = new Map<string, number>();
@@ -766,6 +796,9 @@ export function thumbnailGeometry(input: Input) {
   const batch = pathBatch(input.colors);
   let zero: number | undefined;
   switch (input.spec.kind) {
+    case "gantt":
+      gantt(input, batch);
+      break;
     case "scatter":
       scatter(input, batch);
       break;
@@ -790,7 +823,8 @@ export function thumbnailGeometry(input: Input) {
     (a, b) => order[a.mark] - order[b.mark],
   );
   const horizontal =
-    input.spec.kind === "bar" && input.spec.orientation === "horizontal";
+    input.spec.kind === "gantt" ||
+    (input.spec.kind === "bar" && input.spec.orientation === "horizontal");
   const axes = input.spec.kind !== "heatmap" && input.spec.kind !== "sparkline";
   const guides =
     input.spec.showGrid !== false && axes
@@ -808,7 +842,7 @@ export function thumbnailGeometry(input: Input) {
           ? `M${xy(horizontal ? (zero ?? left) : left, top)}V${bottom}`
           : "",
         input.spec.showXAxis !== false
-          ? `M${xy(left, horizontal ? bottom : (zero ?? bottom))}H${right}`
+          ? `M${xy(left, input.spec.kind === "gantt" ? top : horizontal ? bottom : (zero ?? bottom))}H${right}`
           : "",
       ].join("")
     : "";

@@ -161,6 +161,9 @@ describe("editable table board contract", () => {
     });
     const after = {
       ...before,
+      order: [output, "day"],
+      scrollable: false,
+      formatting: [{ target: { kind: "column" as const, columnId: output }, style: { bold: true } }],
       sort: {
         column: output, direction: "desc" as const,
         thenBy: [{ column: "day", direction: "asc" as const }],
@@ -168,7 +171,13 @@ describe("editable table board contract", () => {
     };
     const changed = applyVisualTableLayout(grid, before, after);
     expect(changed.sort).toEqual(grid.sort);
+    expect(changed.columns).toEqual(grid.columns);
+    expect(changed.formatting).toBeUndefined();
     const stored = storedVisualTableLayout(changed, after);
+    const restored = visualTableLayout(changed, tableSpecSchema.parse(stored));
+    expect(restored.order).toEqual(after.order);
+    expect(restored.scrollable).toBe(false);
+    expect(restored.formatting).toEqual(after.formatting);
     expect(visualTableLayout(changed, stored).sort).toEqual(after.sort);
     expect(applyVisualTableLayout(changed, after, { ...after, sort: undefined }).sort).toEqual(grid.sort);
     const resetDate = applyVisualTableLayout(changed, after, {

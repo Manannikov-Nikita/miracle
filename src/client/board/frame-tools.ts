@@ -6,7 +6,7 @@ import type { BoardNode } from "../../shared/types";
 import type { ArtifactFlowNode } from "./ArtifactNode";
 import { frameGestureIds, visibleTableSize } from "../../shared/frame-gestures";
 
-export { frameGestureIds, resizeFrameContents } from "../../shared/frame-gestures";
+export { frameGestureIds } from "../../shared/frame-gestures";
 
 /** XYFlow sends only directly dragged positions. Use the same initial world
  * coordinates for all other members, including the final mouseup event. */
@@ -112,7 +112,6 @@ export function wrapInFrame(
   ];
 }
 
-/** Adding through the inspector brings an outside block into the free frame. */
 export function updateFrameNode(
   nodes: BoardNode[], next: BoardNode, tableHeights?: Map<string, number>, tableWidths?: Map<string, number>,
 ) {
@@ -131,39 +130,18 @@ export function updateFrameNode(
       const { position, width, height } = boundsWithPadding(members, frame.padding, tableHeights, tableWidths);
       const dx = next.position.x - position.x;
       const dy = next.position.y - position.y;
+      // With the aspect locked, the requested padding is a minimum on both axes.
+      const ratio = (next.width ?? 480) / (next.height ?? 300);
+      const size = frame.lockAspectRatio
+        ? { width: Math.max(width, height * ratio), height: Math.max(height, width / ratio) }
+        : { width, height };
       return nodes.map((node) => {
-        if (node.id === next.id) return { ...next, width, height };
+        if (node.id === next.id) return { ...next, ...size };
         if (!ids.has(node.id)) return node;
         const { x, y } = node.position;
         return { ...node, position: { x: x + dx, y: y + dy } };
       });
     }
   }
-  return nodes.map((node) => {
-    if (node.id === next.id) return next;
-    if (
-      !frame ||
-      frame.layout !== "free" ||
-      !frame.childIds.includes(node.id) ||
-      old?.childIds.includes(node.id)
-    )
-      return node;
-    const size = visibleTableSize(node, tableHeights, tableWidths);
-    const bounds = getNodeVisualBounds(size ? { ...node, ...size } : node);
-    const parent = getNodeVisualBounds(next);
-    if (
-      bounds.x >= parent.x &&
-      bounds.y >= parent.y &&
-      bounds.right <= parent.right &&
-      bounds.bottom <= parent.bottom
-    )
-      return node;
-    return {
-      ...node,
-      position: {
-        x: parent.x + padding.left + (node.position.x - bounds.x),
-        y: parent.y + padding.top + (node.position.y - bounds.y),
-      },
-    };
-  });
+  return nodes.map(node => node.id === next.id ? next : node);
 }

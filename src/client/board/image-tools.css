@@ -1,0 +1,65 @@
+.image-tools-layer {
+  --image-crop-accent: #2183e8;
+}
+.image-tools-layer[data-cropping] .image-tools button[aria-pressed="true"] {
+  --accent: color-mix(in srgb, var(--image-crop-accent) 72%, var(--board-text));
+}
+.board-canvas:has(> .image-tools-layer[data-cropping]) .board-artifact-image.board-artifact-selected {
+  opacity: 0;
+  pointer-events: none;
+}
+.board-canvas:has(> .image-tools-layer[data-cropping]) .board-artifact-image.board-artifact-selected * {
+  pointer-events: none;
+}
+.board-canvas:has(> .image-tools-layer[data-cropping]) .react-flow__minimap {
+  visibility: hidden;
+}
+.board-artifact-image[data-show-resizer]::before {
+  border-radius: 0;
+}
+.image-tools:focus {
+  outline: none;
+}
+.image-tools-thumbnail img {
+  display: block;
+  width: 18px;
+  height: 18px;
+  object-fit: cover;
+  border-radius: 3px;
+  border: 1px solid var(--board-border);
+  pointer-events: none;
+}
+.image-appearance-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.image-appearance-controls .board-number-with-unit {
+  width: 72px;
+}
+.image-appearance-controls label:not(.board-number-with-unit) input[type="number"] {
+  width: 64px;
+  padding: 0 5px;
+  text-align: center;
+}
+.image-appearance-controls input[type="number"]::-webkit-inner-spin-button {
+  appearance: none;
+}
+.image-radius-units {
+  display: flex;
+  gap: 2px;
+}
+.image-appearance-controls input[type="range"] {
+  width: 96px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  appearance: auto;
+  accent-color: var(--accent);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+}
+.image-tools[aria-busy="true"] button:disabled {
+  cursor: progress;
+}

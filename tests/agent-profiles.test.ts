@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { expireDeletes, startDeleteClock } from "./delete-clock";
 import * as Dialog from "@radix-ui/react-dialog";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -211,7 +212,7 @@ it("reports readiness only after validation succeeds and withdraws it while rech
   ).toBeNull();
   // Other dialog actions clear the error; they must not restore stale readiness.
   await click("Удалить профиль");
-  await click("Отмена");
+  await click("Отменить");
   expect(ready()).toBe(false);
 });
 
@@ -780,22 +781,20 @@ it("creates and validates a separate profile without overwriting or selecting it
   expect(button("Изменить профиль · Research")).toBeTruthy();
 });
 
-it("requires deletion confirmation and restores the trigger after cancelling", async () => {
+it("offers inline undo before deleting a profile and allows a second attempt", async () => {
   const { onChanged } = await render("codex");
   await edit("Analysis Claude");
-  const trigger = button("Удалить профиль");
-  await act(async () => trigger.click());
-  expect(host.querySelector('[role="dialog"]')?.textContent).toContain(
-    "Analysis Claude",
-  );
-  expect(api).not.toHaveBeenCalled();
-  await click("Отмена");
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
-  expect(document.activeElement).toBe(trigger);
+  startDeleteClock();
+  await click("Удалить профиль");
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  expect(button("Отменить").getAttribute("aria-label")).toContain("Analysis Claude");
+  await click("Отменить");
+  await expireDeletes();
   expect(api).not.toHaveBeenCalled();
   vi.mocked(api).mockResolvedValue({} as never);
-  await act(async () => trigger.click());
-  await click("Удалить");
+  await click("Удалить профиль");
+  expect(api).not.toHaveBeenCalled();
+  await expireDeletes();
   expect(api).toHaveBeenCalledWith("/api/agent-profiles/claude", {
     method: "DELETE",
   });
@@ -803,6 +802,21 @@ it("requires deletion confirmation and restores the trigger after cancelling", a
   expect(host.querySelector("input, textarea")).toBeNull();
   expect(button("Изменить профиль · Local Codex")).toBeTruthy();
   expect(current()?.textContent).toContain("Local Codex");
+});
+
+it("keeps a pending deletion when leaving the editor without interrupting the next profile", async () => {
+  const { onChanged } = await render("codex");
+  await edit("Analysis Claude");
+  startDeleteClock();
+  await click("Удалить профиль");
+  await click("К списку профилей");
+  expect(button("Отменить")).toBeTruthy();
+  await edit("Local Codex");
+  vi.mocked(api).mockResolvedValueOnce({} as never);
+  await expireDeletes();
+  expect(api).toHaveBeenCalledWith("/api/agent-profiles/claude", { method: "DELETE" });
+  expect(onChanged).toHaveBeenCalledOnce();
+  expect(nameInput().value).toBe("Local Codex");
 });
 
 it("locks profile navigation and editing through both PATCH and validation", async () => {

@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { chooseSelectOption } from "./helpers/select";
+import { api } from "../src/client/api";
 import Inspector from "../src/client/board/Inspector";
+import { chartMetricColumns } from "../src/shared/chart-aggregates";
+import { prepareTableData } from "../src/shared/tableModel";
 import { createResultNode } from "../src/client/board/model";
 import { compactChart, resolveChart } from "../src/shared/linked-charts";
 import { createToolNode } from "../src/client/board/canvas-tools";
@@ -19,17 +22,7 @@ import {
   createResultVisualTable,
 } from "../src/shared/visual-table";
 
-// Chart settings read the full saved table to discover columns produced by pivot.
-vi.mock("../src/client/api", () => ({
-  api: vi.fn(async () => ({
-    result,
-    rows: [
-      ["2026-09-01", 10],
-      ["2026-10-01", 20],
-    ],
-  })),
-  getResultRows: vi.fn(),
-}));
+vi.mock("../src/client/api", () => ({ api: vi.fn(), getResultRows: vi.fn() }));
 
 const result: ResultSet = {
   id: "result-inspector",
@@ -106,14 +99,22 @@ describe("board inspector settings integration", () => {
       presentation?: boolean;
     } = {},
   ) {
+    const source = options.result ?? result;
+    vi.mocked(api).mockImplementation(async (path, request) => {
+      // Grouped charts read the prepared projection, raw charts the saved rows.
+      if (path === "/api/chart-data") {
+        const { query } = JSON.parse(String(request?.body));
+        const data = prepareTableData(source.columns, []);
+        return { ...data, columns: chartMetricColumns(query, data.columns) };
+      }
+      return { result: source, rows: [["2026-09-01", 10], ["2026-10-01", 20]] };
+    });
     function Board() {
       const [value, setValue] = useState(node);
       current = value;
       return createElement(Inspector, {
         node: value,
-        result: options.missingMetadata
-          ? undefined
-          : (options.result ?? result),
+        result: options.missingMetadata ? undefined : source,
         editable: options.editable ?? true,
         supportsGrid: options.supportsGrid,
         presentation: options.presentation,
@@ -353,21 +354,33 @@ describe("board inspector settings integration", () => {
         'summary[aria-label="Отбор и группировка"]',
       )!,
     );
-    const aggregation = "Агрегация по оси X и серии";
+    await openAxis("Ось Y");
+    const aggregation = "Агрегация · Выручка";
     expect(select(aggregation).textContent).toBe("Без агрегации");
     await choose(aggregation, "Медиана");
     await choose("Фильтр графика", "Месяц");
     expect(current.data.chart?.analysis).toMatchObject({
-      aggregate: "median",
+      metricAggregates: { revenue: "median" },
       filter: { column: "month", value: "" },
     });
     await choose(aggregation, "Без агрегации");
+    expect(current.data.chart?.analysis?.metricAggregates).toBeUndefined();
     expect(current.data.chart?.analysis?.aggregate).toBeUndefined();
+    expect(select(aggregation).textContent).toBe("Без агрегации");
     expect(select("Фильтр графика").textContent).toBe("Месяц");
     await choose("Фильтр графика", "Все строки таблицы");
     expect(current.data.chart?.analysis?.filter).toBeUndefined();
   });
-  it("changes image fit with the shared menu and respects read-only mode", async () => {
+  it.each([false, true])("keeps frame controls off the side inspector (presentation=%s)", async presentation => {
+    const node = createToolNode({ kind: "frame" }, { x: 400, y: 200 }, { id: "frame" });
+    await render(node, { presentation });
+    expect(container.querySelector(".board-inspector")).toBeNull();
+    await render(node, { presentation, editable: false });
+    expect(container.querySelector(".board-inspector")).toBeNull();
+    expect(changes).toHaveLength(0);
+    expect(uncaught).toHaveLength(0);
+  });
+  it("keeps image controls off the side inspector, including in read-only mode", async () => {
     const image = {
       id: "a".repeat(64),
       name: "forest.png",
@@ -379,12 +392,9 @@ describe("board inspector settings integration", () => {
       data: { kind: "image", title: "Лес", image },
     };
     await render(node);
-    const placement = "Размещение изображения";
-    expect(select(placement).textContent).toBe("Вписать целиком");
-    await choose(placement, "Заполнить блок");
-    expect(current.data.image?.fit).toBe("cover");
-    await render(current, { editable: false });
-    expect(select(placement).disabled).toBe(true);
+    expect(container.querySelector(".board-inspector")).toBeNull();
+    await render(node, { editable: false });
+    expect(container.querySelector(".board-inspector")).toBeNull();
   });
   const reshapeResult: ResultSet = {
     ...result,
@@ -1073,7 +1083,6 @@ describe("board inspector settings integration", () => {
       axis("Ось Y").querySelector<HTMLButtonElement>(
         `button[aria-label="${label}"]`,
       );
-    expect(metricButton("Добавить метрику")).toBeNull();
     await click(metricButton("Удалить метрику · Выручка")!);
     expect(current.data.chart).toEqual({
       ...node.data.chart,
@@ -1083,14 +1092,18 @@ describe("board inspector settings integration", () => {
     expect(current.data.table).toBe(table);
     expect(metricButton("Удалить метрику · Выручка")).toBeNull();
     await click(metricButton("Добавить метрику")!);
-    await press(metricButton("Добавить · Выручка")!, "Escape");
     expect(metricButton("Добавить · Выручка")).toBeNull();
+    await press(metricButton("Добавить · Месяц")!, "Escape");
+    expect(metricButton("Добавить · Месяц")).toBeNull();
     expect(current.data.chart?.y).toEqual([]);
+    await choose("Ось X", "Месяц");
     await click(metricButton("Добавить метрику")!);
     await click(metricButton("Добавить · Выручка")!);
     expect(metricButton("Добавить метрику")).toBeNull();
     expect(metricButton("Добавить · Выручка")).toBeNull();
     expect(metricButton("Удалить метрику · Выручка")).not.toBeNull();
+    expect(select("Агрегация · Выручка").textContent).toBe("Сумма");
+    await choose("Ось X", "Выручка");
     await choose("Разбивка", "Месяц");
     await click(button("Оформление"));
     await click(checkbox("Легенда"));
@@ -1098,6 +1111,7 @@ describe("board inspector settings integration", () => {
       ...node.data.chart,
       x: "revenue",
       series: "month",
+      analysis: { metricAggregates: { revenue: "sum" } },
       legend: false,
     });
     expect(current.data.table).toBe(table);
@@ -1640,6 +1654,82 @@ describe("board inspector settings integration", () => {
     expect(uncaught).toEqual([]);
   });
 
+  it.each([false, true])(
+    "starts with the contextual chart animation default and saves explicit overrides (presentation %s)",
+    async (presentation) => {
+      const node = fixture();
+      await render(node, { presentation });
+      await click(button("Оформление"));
+      const animation = () => checkbox("Анимация появления");
+      expect(animation().checked).toBe(!presentation);
+      expect(changes).toEqual([]);
+      for (const animate of [presentation, !presentation]) {
+        await click(animation());
+        expect(animation().checked).toBe(animate);
+        expect(current.data.chart).toEqual({ ...node.data.chart, animate });
+      }
+    },
+  );
+
+  it("previews a slide chart without animation and applies its explicit override from the expanded editor", async () => {
+    const node = fixture();
+    node.data.visibleColumns = ["month", "revenue"];
+    await render(node, { presentation: true });
+    await click(container.querySelector<HTMLButtonElement>(".chart-expand")!);
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const action = (name: string) =>
+      [...dialog.querySelectorAll("button")].find((item) => item.textContent?.trim() === name)!;
+    await click(action("Оформление"));
+    const animation = [...dialog.querySelectorAll("label")]
+      .find((item) => item.textContent?.trim() === "Анимация появления")!
+      .querySelector("input")!;
+    const preview = () => dialog.querySelector<HTMLElement>(".bk-chart")?.dataset.animate;
+    expect(animation.checked).toBe(false);
+    expect(preview()).toBe("false");
+    await click(animation);
+    expect(preview()).toBe("true");
+    expect(changes).toEqual([]);
+    await click(action("Применить"));
+    expect(current.data.chart).toEqual({ ...node.data.chart, animate: true });
+  });
+
+  it("chooses a data label column independently of the metric and restores the default", async () => {
+    const node = fixture();
+    node.data.visibleColumns = ["month", "revenue"];
+    node.data.chart = { ...node.data.chart!, kind: "bar", labelPosition: "inside" };
+    const field = "Столбец для подписей данных";
+    await render(node);
+    await click(button("Оформление"));
+    expect(container.querySelector(`[aria-label="${field}"]`)).toBeNull();
+    await click(checkbox("Значения"));
+    expect(select(field).textContent).toBe("Значение метрики");
+    await choose(field, "Месяц");
+    expect(current.data.chart).toEqual({ ...node.data.chart, showLabels: true, labelColumn: "month" });
+    await click(checkbox("Значения"));
+    expect(container.querySelector(`[aria-label="${field}"]`)).toBeNull();
+    await click(checkbox("Значения"));
+    expect(select(field).textContent).toBe("Месяц");
+    await choose(field, "Выручка");
+    expect(current.data.chart?.labelColumn).toBe("revenue");
+    await choose(field, "Значение метрики");
+    expect(current.data.chart).toEqual({ ...node.data.chart, showLabels: true });
+    expect(current.data.table).toBe(table);
+    expect(uncaught).toEqual([]);
+  });
+
+  it("can clear an unavailable data label column even with labels turned off", async () => {
+    const node = fixture();
+    node.data.chart = { ...node.data.chart!, labelColumn: "removed", showLabels: false };
+    await render(node);
+    await click(button("Оформление"));
+    const field = "Столбец для подписей данных";
+    expect(select(field).textContent).toBe("Столбец недоступен");
+    await choose(field, "Значение метрики");
+    expect(current.data.chart?.labelColumn).toBeUndefined();
+    expect(current.data.chart?.showLabels).toBe(false);
+    expect(container.querySelector(`[aria-label="${field}"]`)).toBeNull();
+  });
+
   it("can prioritize legends and horizontal category labels independently", async () => {
     const node = fixture();
     node.data.chart = {
@@ -1650,9 +1740,9 @@ describe("board inspector settings integration", () => {
     };
     await render(node);
     await click(button("Оформление"));
-    const legend = "Сначала раскрывать легенду";
+    const legend = "Прокручивать легенду";
     const categories = "Сначала раскрывать подписи категорий";
-    expect(checkbox(legend).checked).toBe(true);
+    expect(checkbox(legend).checked).toBe(false);
     expect(checkbox(categories).checked).toBe(true);
     expect(changes).toEqual([]);
     await click(checkbox(legend));
@@ -1661,7 +1751,7 @@ describe("board inspector settings integration", () => {
     expect(container.textContent).not.toContain(legend);
     await click(checkbox(categories));
     await click(checkbox("Легенда"));
-    expect(checkbox(legend).checked).toBe(false);
+    expect(checkbox(legend).checked).toBe(true);
     expect(current.data.chart).toEqual({
       ...node.data.chart,
       legendPriority: false,
@@ -1855,6 +1945,7 @@ describe("board inspector settings integration", () => {
       kind: "scatter",
       x: "revenue",
       y: ["orders"],
+      analysis: { metricAggregates: { orders: "sum" } },
       binCount: 100,
       legend: true,
     });

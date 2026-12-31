@@ -11,6 +11,7 @@ import {
   hasTableFormatting,
   patchTableFormatting,
   tableFormatLimit,
+  type TableAxisRange,
   type TableCellRange,
 } from "../src/shared/visual-table-format";
 
@@ -26,6 +27,77 @@ describe("visual table formatting", () => {
     rowIds: [sheet.rows![1].id, row.rowId],
     columnIds: [sheet.columns[2].id, column.columnId],
   };
+  const rows: TableAxisRange = { kind: "rows", rowIds: range.rowIds };
+  const columns: TableAxisRange = { kind: "columns", columnIds: range.columnIds };
+
+  it("writes one rule per selected row, including the plain first row, and keeps cell overrides", () => {
+    const first = { kind: "header" } as const;
+    const selection = { ...rows, includeHeader: true, rowIds: [...rows.rowIds, row.rowId] };
+    const initial = patchTableFormatting({ ...sheet, headerRow: false }, headerCell, { bold: false });
+    expect(hasTableFormatting(initial.formatting, selection)).toBe(false);
+    const grid = patchTableFormatting(initial, selection, { bold: true });
+    const saved = visualTableSpecSchema.parse(JSON.parse(JSON.stringify(grid)));
+    expect(saved.formatting?.map(rule => rule.target)).toEqual([
+      headerCell, first, ...rows.rowIds.map(rowId => ({ kind: "row", rowId })),
+    ]);
+    expect(hasTableFormatting(saved.formatting, selection)).toBe(true);
+    expect(hasTableFormatting(saved.formatting, columns)).toBe(false);
+    const lookup = createTableFormatLookup(saved.formatting);
+    expect(commonRangeStyle(selection, lookup)).toEqual({ bold: true });
+    expect(lookup(headerCell)).toEqual({ bold: false });
+    expect(lookup({ ...cell, columnId: "future" })).toEqual({ bold: true });
+    expect(lookup({ ...cell, rowId: "outside" })).toEqual({});
+    const reset = patchTableFormatting(saved, rows, null);
+    expect(hasTableFormatting(reset.formatting, rows)).toBe(false);
+    expect(hasTableFormatting(reset.formatting, selection)).toBe(true);
+    expect(patchTableFormatting(reset, selection, null).formatting).toEqual(initial.formatting);
+  });
+
+  it("applies column styles to future rows and respects per-property order at row crossings", () => {
+    let grid = patchTableFormatting(sheet, cell, { bold: false });
+    grid = patchTableFormatting(grid, rows, { fontSize: 18, italic: true });
+    grid = patchTableFormatting(grid, columns, { fontSize: 14, bold: true });
+    expect(grid.formatting?.slice(-2).map(rule => rule.target)).toEqual(
+      columns.columnIds.map(columnId => ({ kind: "column", columnId })),
+    );
+    grid = patchTableFormatting(grid, rows, { italic: undefined, underline: true });
+    const saved = visualTableSpecSchema.parse(JSON.parse(JSON.stringify(grid)));
+    const lookup = createTableFormatLookup(saved.formatting);
+    expect(commonRangeStyle(columns, lookup)).toEqual({ fontSize: 14, bold: true });
+    expect(lookup(cell)).toEqual({ fontSize: 14, underline: true, bold: false });
+    expect(lookup({ ...cell, rowId: "future" })).toEqual({ fontSize: 14, bold: true });
+    expect(lookup({ ...cell, columnId: sheet.columns[1].id })).toEqual({ fontSize: 18, underline: true });
+    const reset = patchTableFormatting(saved, columns, { fontSize: undefined });
+    expect(createTableFormatLookup(reset.formatting)(cell)).toEqual({ fontSize: 18, underline: true, bold: false });
+    expect(hasTableFormatting(reset.formatting, columns)).toBe(true);
+    expect(hasTableFormatting(patchTableFormatting(reset, columns, null).formatting, columns)).toBe(false);
+  });
+
+  it("compares mixed axis styles with live table and toolbar defaults", () => {
+    const table = { kind: "table" } as const;
+    const defaults = { fontSize: 12, italic: false };
+    let grid = patchTableFormatting(sheet, table, { bold: true });
+    grid = patchTableFormatting(grid, column, { fontSize: 12, bold: false });
+    grid = patchTableFormatting(grid, row, { italic: true });
+    const lookup = createTableFormatLookup(grid.formatting);
+    expect(commonRangeStyle(columns, lookup, defaults)).toEqual(defaults);
+    expect(commonRangeStyle(rows, lookup, defaults)).toEqual({ fontSize: 12, bold: true });
+    grid = patchTableFormatting(grid, columns, { underline: true });
+    grid = patchTableFormatting(grid, table, { fontSize: 20 });
+    expect(commonRangeStyle(columns, createTableFormatLookup(grid.formatting))).toEqual({ underline: true });
+  });
+
+  it("counts unique axes against the rule limit and permits sparse resets beyond it", () => {
+    const many: TableAxisRange = {
+      kind: "rows", rowIds: [row.rowId, ...Array.from({ length: tableFormatLimit - 1 }, (_, i) => `row-${i}`)],
+    };
+    const over = { ...many, includeHeader: true };
+    const grid = patchTableFormatting(sheet, row, { italic: true });
+    expect(patchTableFormatting(grid, many, { italic: false }).formatting).toHaveLength(tableFormatLimit);
+    expect(() => patchTableFormatting(grid, over, { italic: false })).toThrow(/Слишком много правил/);
+    expect(patchTableFormatting(grid, over, { italic: undefined })).toEqual(sheet);
+    expect(patchTableFormatting(grid, over, null)).toEqual(sheet);
+  });
 
   it("inherits table formatting on every page and preserves more specific overrides on reset", () => {
     const table = { kind: "table" } as const;

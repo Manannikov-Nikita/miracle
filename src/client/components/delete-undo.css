@@ -1,0 +1,68 @@
+:is(button, [role="menuitem"]):has(> .delete-undo) {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  color: var(--text);
+  opacity: 1;
+  visibility: visible;
+}
+.delete-undo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+  color: var(--text);
+}
+.delete-undo-fill {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+  transform-origin: left;
+  animation: delete-undo-progress 5s linear both;
+}
+@keyframes delete-undo-progress {
+  from { transform: scaleX(0) }
+  to { transform: scaleX(1) }
+}
+@media (prefers-reduced-motion: reduce) {
+  .delete-undo-fill { animation-timing-function: steps(5, end) }
+}
+.delete-shelf {
+  position: fixed;
+  z-index: 12000;
+  right: 18px;
+  bottom: 76px;
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  max-width: min(390px, calc(100vw - 36px));
+  max-height: 55vh;
+  overflow: auto;
+  padding: 6px;
+  pointer-events: none;
+}
+.delete-shelf-row {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 6px 6px 6px 12px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 2px 6px #0003;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.delete-shelf-row > div { min-width: 0; }
+.delete-shelf-row > div > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.delete-shelf-row label { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+.delete-shelf-row button { flex-shrink: 0; }
+
+.button.delete-button { flex: 0 0 auto; width: auto; min-height: 26px; padding: 3px 7px; font-size: 12px; }

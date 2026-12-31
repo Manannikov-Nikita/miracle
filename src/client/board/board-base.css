@@ -154,9 +154,11 @@
   line-height: 1.55;
   color: var(--board-muted);
 }
-.template-preview .presentation-thumbnail-frame {
+.template-preview .presentation-thumbnail-viewport {
   position: relative;
   inset: auto;
+}
+.template-preview .presentation-thumbnail-frame {
   border-radius: 4px;
   outline: 1px solid var(--board-border-subtle);
 }

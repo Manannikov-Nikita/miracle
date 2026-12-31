@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { expireDeletes, startDeleteClock } from "./delete-clock";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -234,7 +235,8 @@ it("restores one launcher and at most five distinct recently closed chats", () =
 
 it("keeps the other tab selected and protects a draft when closing would discard it", async () => {
   await restore(pair, { tabs: [left, right] });
-  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  startDeleteClock();
+  const confirm = vi.fn();
   vi.stubGlobal("confirm", confirm);
   agents.handles.current.set(right.key, {
     hasDraft: () => true,
@@ -246,12 +248,16 @@ it("keeps the other tab selected and protects a draft when closing would discard
   await act(async () => agents.remove(agents.current));
   expect(agents.tabs).toHaveLength(2);
   expect(agents.layout.recentlyClosed).toEqual([]);
+  await act(async () => agents.pendingClose(right.key)!.cancel());
+  await expireDeletes();
+  expect(agents.tabs).toHaveLength(2);
   await act(async () => agents.remove(agents.current));
+  await expireDeletes();
   expect(agents.current).toMatchObject(left);
   expect(agents.layout.recentlyClosed).toEqual(["traffic"]);
   await act(async () => agents.remove(agents.current));
   expect(agents.layout.recentlyClosed).toEqual(["sales", "traffic"]);
-  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(confirm).not.toHaveBeenCalled();
 });
 
 it("uses the focused column for a new conversation and keeps draft labels stable across a split", async () => {

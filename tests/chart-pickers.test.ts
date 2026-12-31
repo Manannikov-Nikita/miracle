@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ChartTypePicker from "../src/client/board/ChartTypePicker";
 import { ChartYColumnPicker } from "../src/client/board/ChartYColumnPicker";
 import { defaultChart } from "../src/client/board/model";
+import { withMetricSelection } from "../src/client/board/chart-metrics";
 import type { ChartSpec, Column } from "../src/shared/types";
 
 const city = { id: "city", name: "Город", type: "String" };
@@ -122,6 +123,30 @@ it("explains disabled chart types without requiring a hover", async () => {
   expect(scatter.textContent).toContain("Нужны два числовых поля");
   await act(async () => scatter.click());
   expect(onChange).not.toHaveBeenCalled();
+});
+
+it("binds task endpoints without grouping them and restores numerical metrics on exit", async () => {
+  const source = [
+    { id: "finish", name: "Окончание", type: "Date" },
+    { id: "task", name: "Задача", type: "String" },
+    { id: "pct", name: "Прогресс, %", type: "UInt8" },
+    { id: "start", name: "Дата начала", type: "String" },
+    city,
+  ];
+  const filter = { column: city.id, value: "Пермь" };
+  const chart: ChartSpec = { ...base, x: "task", y: ["pct"], series: city.id,
+    analysis: { month: true, aggregate: "sum", filter } };
+  const menu = await openTypes(chart, source);
+  await key(document.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="Гант"]')!, "Enter");
+  const gantt = withMetricSelection(chart, menu.onChange.mock.calls[0][0], source);
+  expect(gantt).toMatchObject({
+    kind: "gantt", x: "task", y: ["start", "finish"], ganttProgress: "pct", series: city.id,
+  });
+  expect(gantt.analysis).toEqual({ filter });
+  const next = await openTypes(gantt, source);
+  await key(document.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="Столбцы"]')!, "Enter");
+  expect(next.onChange.mock.calls[0][0]).toMatchObject({ kind: "bar", y: ["pct"] });
+  expect(next.onChange.mock.calls[0][0].ganttProgress).toBeUndefined();
 });
 
 it("keeps the metric list mounted through a WebKit button press", async () => {

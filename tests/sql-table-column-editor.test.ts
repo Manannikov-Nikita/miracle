@@ -587,6 +587,37 @@ it("keeps source expressions and types read-only while allowing their display na
   );
 });
 
+it.each([false, true])("distinguishes an untouched automatic name from the same name typed by hand (typed=%s)", async typed => {
+  const spec = table();
+  const name = "Столбец 1";
+  spec.columns[0] = { ...spec.columns[0], autoName: true, name };
+  const save = vi.fn();
+  await act(async () => root.render(createElement(SqlTableColumnEditor, {
+    spec, columnId: spec.columns[0].id, onSave: save, onClose: vi.fn(),
+  })));
+  expect(field("Название столбца").value).toBe("");
+  expect(field("Название столбца").placeholder).toBe(name);
+  if (typed) await fill("Название столбца", name);
+  await act(async () => button("Сохранить").click());
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0][0].name).toBe(name);
+  expect(save.mock.calls[0][0].autoName).toBe(typed ? undefined : true);
+});
+
+it("restores the numbered placeholder when the column name is cleared in settings", async () => {
+  const spec = table();
+  const save = vi.fn();
+  await act(async () => root.render(createElement(SqlTableColumnEditor, {
+    spec, columnId: "quantity", onSave: save, onClose: vi.fn(),
+  })));
+  await fill("Название столбца", "");
+  expect(field("Название столбца").placeholder).toBe("Столбец 1");
+  await act(async () => button("Сохранить").click());
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    id: "quantity", name: "Столбец 1", autoName: true,
+  }));
+});
+
 it("renames references in the validation candidate and preserves an empty manual expression", async () => {
   const spec = table();
   spec.columns.push({

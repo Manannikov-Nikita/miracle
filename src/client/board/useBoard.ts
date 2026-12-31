@@ -1,6 +1,6 @@
 import { removeUnusedSources } from "../../shared/linked-charts";
 import { reconcileFrameNodes } from "../../shared/board-frames";
-import { boardKind, emptyPresentationDocument } from "../../shared/presentation";
+import { boardKind, emptyPresentationDocument, presentationSize } from "../../shared/presentation";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type {
   Board,
@@ -618,7 +618,9 @@ export function useBoard(
               !sameCanvas(active.document, document)
             ) return;
             const nodes = active.document.nodes.map(node =>
-              textIds.has(node.id) && canEditNode(node.id) ? fitTextBlock(node) : node,
+              textIds.has(node.id) && canEditNode(node.id)
+                ? fitTextBlock(node, { slideSize: presentationSize(active.document.slides?.find(s => s.id === node.slideId)) })
+                : node,
             );
             if (nodes.every((node, index) => node === active.document.nodes[index])) return;
             change({ ...active.document, nodes }, false);
@@ -788,6 +790,11 @@ export function useBoard(
         body: JSON.stringify({
           baseRevision: snapshot.revision,
           mutationId: mutation.id,
+          // Two edge resizes can restore the old size at a different origin.
+          // The snapshot already contains each child's final world position.
+          framePositionsResolved: snapshot.document.nodes.some(node =>
+            node.data.kind === "frame" && node.data.frame.layout === "free" && node.data.frame.childIds.length
+          ) || undefined,
           document: snapshot.document,
         }),
       });

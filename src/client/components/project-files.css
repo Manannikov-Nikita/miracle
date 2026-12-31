@@ -463,22 +463,6 @@
   flex-shrink: 0;
   color: var(--text-quiet);
 }
-.project-delete-explanation {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  font-size: 13px;
-  line-height: 1.6;
-}
-.project-delete-explanation > svg {
-  flex-shrink: 0;
-  color: var(--danger);
-  margin-top: 2px;
-}
-.project-delete-explanation p {
-  margin: 0 0 8px;
-}
-
 .project-sort {
   display: flex;
   flex: none;

@@ -164,41 +164,23 @@
 .board-alignment-guides .board-spacing-guide line {
   stroke-dasharray: none;
 }
-.board-alignment-toolbar {
-  position: absolute;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 6;
+.board-group-tools-layer {
   display: flex;
-  align-items: center;
-  gap: 2px;
-  max-width: calc(100% - 24px);
-  padding: 4px;
-  overflow-x: auto;
-  background: var(--board-surface);
-  border: 1px solid var(--board-border);
-  border-radius: 6px;
-  box-shadow: 0 3px 12px #0002;
+  justify-content: center;
 }
-.board-selection-count {
+.board-alignment-toolbar {
+  top: 12px;
+}
+.board-selection-status {
   padding: 0 6px;
   color: var(--board-muted);
   font-size: 12px;
   white-space: nowrap;
 }
-.board-workspace .board-alignment-toolbar button {
+.board-alignment-toolbar.table-format-controls button.board-alignment-trigger {
   display: inline-flex;
   justify-content: center;
-  align-items: center;
-  width: 30px;
-  min-width: 30px;
-  height: 30px;
-  padding: 4px;
-}
-.board-workspace .board-alignment-toolbar .board-alignment-trigger {
-  width: 44px;
-  min-width: 44px;
+  width: 38px;
   gap: 3px;
 }
 .dropdown-menu.board-alignment-menu {
@@ -218,11 +200,6 @@
   width: 1px;
   height: 20px;
   margin: 0 3px;
-}
-.board-workspace .board-alignment-toolbar button[data-state="open"],
-.board-workspace .board-alignment-toolbar button[aria-pressed="true"] {
-  background: var(--board-border);
-  color: var(--board-accent);
 }
 .board-canvas-empty {
   position: absolute;
@@ -580,6 +557,20 @@
   height: 30px;
   padding: 0;
   cursor: pointer;
+}
+.board-toolbox [role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.function-plot-fields {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.board-artifact-function-plot > .board-node-body {
+  border-radius: inherit;
 }
 .board-node-body {
   flex: 1;
@@ -1087,7 +1078,7 @@
 .board-chart-type-menu {
   width: 248px;
   max-width: calc(100vw - 16px);
-  max-height: min(360px, var(--radix-dropdown-menu-content-available-height));
+  max-height: min(400px, var(--radix-dropdown-menu-content-available-height));
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -1720,12 +1711,25 @@
 .board-artifact[data-chart-fill][data-show-resizer]::before {
   border-radius: inherit;
 }
+/* The grid draws its own square selection. Keep the card border in the
+   layout without painting a second accent outline through corner cells. */
+.board-artifact[data-canvas-table]:has(.board-sql-table[data-format-selection]) {
+  border-color: var(--board-border);
+  border-radius: 0;
+}
+.board-artifact[data-canvas-table]:has(.board-sql-table[data-format-selection]) > .board-node-body {
+  border-radius: 0;
+}
+.board-artifact[data-canvas-table]:has(.board-sql-table[data-format-selection])::before {
+  content: none;
+}
 .board-artifact:is(.board-artifact-text, .board-artifact-note, .board-artifact-shape)[data-show-resizer]::before,
 .board-artifact.board-artifact-text[data-text-draft]::before,
 :is(.board-artifact-text, .board-artifact-shape) .shape-transform-frame {
   border-radius: 0;
 }
-.react-flow__node.board-flow-rotated-text > .board-artifact-text {
+.react-flow__node.board-flow-rotated-text > .board-artifact-text,
+.react-flow__node.board-flow-rotated-image > .board-artifact-image {
   pointer-events: auto;
 }
 .board-workspace .board-resize-line.left,
@@ -1900,10 +1904,11 @@
 }
 .presentation-workspace .react-flow__viewport-portal {
   pointer-events: none;
-  /* Keep the slide behind nested frame backgrounds as well as regular blocks. */
-  z-index: -2147483647;
 }
 .presentation-slide-background {
+  position: relative;
+  /* Keep the slide behind nested frame backgrounds as well as regular blocks. */
+  z-index: -2147483647;
   background: #fff;
   outline: 1px solid var(--board-border);
   box-shadow: 0 0 0 1px #0002;
@@ -2033,9 +2038,48 @@
   color: var(--board-muted);
   font-size: 13px;
 }
-.board-frame-members {
+.board-frame-caption[data-editable],
+input.board-frame-caption {
+  /* The resize hit area extends above the selected frame. */
+  z-index: 6;
+  cursor: text;
+}
+input.board-frame-caption {
+  field-sizing: content;
+  min-width: min(100%, 10ch);
   margin: 0;
   padding: 0;
+  border: 0;
+  border-radius: 2px;
+  color: var(--board-text);
+  background: var(--board-surface);
+  user-select: text;
+  text-overflow: clip;
+}
+input.board-frame-caption:focus {
+  box-shadow: 0 0 0 2px var(--board-surface), 0 0 0 3px var(--board-accent);
+}
+.board-frame-members-menu {
+  display: flex;
+  flex-direction: column;
+  width: min(288px, calc(100vw - 32px));
+  max-height: min(360px, calc(var(--radix-dropdown-menu-content-available-height, 60vh) - 16px));
+}
+.board-frame-gap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 8px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.board-frame-gap > .board-number-with-unit {
+  width: 72px;
+}
+.board-frame-members {
+  margin: 0;
+  padding: 0 0 0 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   list-style: none;
 }
 .board-frame-members li {
@@ -2051,9 +2095,7 @@
   white-space: nowrap;
 }
 .board-frame-members li > button {
-  display: grid;
-  place-items: center;
-  padding: 4px;
+  flex: none;
 }
 
 /* Keep the preview draggable until the editor takes over text gestures. */

@@ -10,6 +10,16 @@ const corners: ResizeSides[] = [
   { right: true, bottom: true },
 ];
 describe("proportional corner resize", () => {
+  it("uses only the dragged axis of a locked frame, including when shrinking", () => {
+    const min = { width: 40, height: 40 };
+    const raw = { ...start, width: 300, height: 500 };
+    expect(preserveResizeAspect(raw, start, { left: true }, min, "locked"))
+      .toEqual({ x: 400, y: 200, width: 300, height: 200 });
+    expect(preserveResizeAspect(raw, start, { top: true }, min, "locked"))
+      .toEqual({ x: 100, y: 100, width: 750, height: 500 });
+    expect(preserveResizeAspect({ ...start, width: 300 }, start, corners[0], min, "locked"))
+      .toEqual({ x: 400, y: 400, width: 300, height: 200 });
+  });
   it("balances opposing pointer movement without jumping between shrink and growth", () => {
     const scale = (height: number) => preserveResizeAspect(
       { ...start, width: 750, height },

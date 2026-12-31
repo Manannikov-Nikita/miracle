@@ -1,4 +1,5 @@
 import type { BoardNode } from "../../shared/types";
+import { createFunctionPlot } from "../../shared/function-plot";
 import { SHAPE_OPTIONS, type ShapeKind } from "../../shared/shapes";
 import { createEmptyVisualTable } from "../../shared/visual-table";
 import { BOARD_CARD_HEADING_SIZES } from "../../shared/board-card-heading";
@@ -14,9 +15,13 @@ export type ShapeTool = ShapeKind | "connector";
 export type CanvasTool =
   | { kind: "shape"; shape: ShapeTool }
   | { kind: "note"; editOnPlace?: boolean }
-  | { kind: "text" | "markdown" | "table" | "frame" };
+  | { kind: "text" | "markdown" | "table" | "frame" | "function-plot" };
 export type CanvasPoint = { x: number; y: number };
 export type ShapeDrawing = { start: CanvasPoint; shift: boolean };
+
+export function canDrawTool(tool: CanvasTool | null) {
+  return tool?.kind === "shape" || tool?.kind === "frame";
+}
 
 const textBlockSizes = {
   text: { width: 360, height: 120 },
@@ -80,6 +85,15 @@ export function createToolNode(
     textColor?: string;
   },
 ): BoardNode & { width: number; height: number } {
+  if (tool.kind === "function-plot") {
+    const width = 440, height = 280;
+    return {
+      id: options.id, type: "artifact", slideId: options.slideId,
+      position: { x: center.x - width / 2, y: center.y - height / 2 },
+      width, height,
+      data: { kind: "function-plot", title: "График функций", functionPlot: createFunctionPlot() },
+    };
+  }
   if (tool.kind === "frame")
     return {
       id: options.id,

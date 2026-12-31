@@ -46,7 +46,7 @@ export function createPresentationLayout(
   layout: PresentationLayout,
   slide: PresentationSlide,
 ): BoardNode[] {
-  const grid = presentationGridLines(slide.grid ?? DEFAULT_PRESENTATION_GRID);
+  const grid = presentationGridLines(slide.grid ?? DEFAULT_PRESENTATION_GRID, slide);
   const { frame } = grid;
   const width = frame.right - frame.x;
   const height = frame.bottom - frame.y;

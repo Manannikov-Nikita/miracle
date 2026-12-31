@@ -2294,6 +2294,43 @@ it("discovers and edits a typed sheet through the MCP gateways using the publish
   s.release();
 });
 
+it("imports a rotated slide image through MCP and updates its angle independently of its pixels", async () => {
+  const s = await open();
+  writeFileSync(join(s.project, "logo.png"), Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6mQAAAAASUVORK5CYII=",
+    "base64",
+  ));
+  const agent = await s.start();
+  const read = (name: string, args: object) =>
+    agent.mcp("read_tool", { name, arguments: args });
+  const write = (name: string, args: object) =>
+    agent.mcp("call_tool", { name, arguments: { ...args, mutationId: randomUUID() } });
+  const tool = await agent.mcp("search_tools", { query: "add_board_image", schema: true });
+  expect(tool.inputSchema.properties.rotation).toMatchObject({ minimum: 0, maximum: 360 });
+  const { id, revision } = await write("create_board", { name: "Brand", kind: "presentation" });
+  const slideId = (await read("read_board_scene", { id })).items[0].id;
+  const added = await write("add_board_image", {
+    id, slideId, baseRevision: revision, nodeId: "logo", path: "logo.png",
+    x: 10, y: 20, width: 200, height: 60, rotation: 90, fit: "cover",
+  });
+  const scene = await read("read_board_scene", { id, slideId, revision: added.revision });
+  expect(scene.items[0]).toMatchObject({
+    id: "logo", rotation: 90, outsideSlide: true,
+    bounds: { x: 80, y: -50, right: 140, bottom: 150 },
+  });
+  const edited = await write("board_patch", {
+    id, baseRevision: added.revision,
+    operations: [{ type: "update_node", id: "logo", patch: { data: { rotation: 22.5 } } }],
+  });
+  const saved = await read("read_board_items", {
+    id, revision: edited.revision, nodeIds: ["logo"], dataFields: ["rotation", "image"],
+  });
+  expect(JSON.parse(saved.jsonChunk).nodes[0].data).toMatchObject({
+    rotation: 22.5, image: { id: added.imageId, fit: "cover" },
+  });
+  s.release();
+});
+
 it("applies scoped typography and reuses a complete slide through HTTP MCP without resending content", async () => {
   const s = await open();
   const agent = await s.start(false, "miracle-mcp-agent.mjs", {

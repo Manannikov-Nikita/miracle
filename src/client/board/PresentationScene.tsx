@@ -4,6 +4,7 @@ import { frameChildSurfaces } from "../../shared/board-frames";
 import { memo, useId, useMemo } from "react";
 import { ConnectionMode, ReactFlow, ReactFlowProvider } from "@xyflow/react";
 import type { BoardDocument, PresentationSlide } from "../../shared/types";
+import { presentationSize } from "../../shared/presentation";
 import ArtifactNode from "./ArtifactNode";
 import { BoardActions } from "./board-actions";
 import BoardEdgeView, { type BoardFlowEdge } from "./BoardEdgeView";
@@ -31,6 +32,7 @@ function PresentationScene({
   const scheme = colorScheme(useAppearance());
   const roleColors = useRoleColors();
   const flowId = useId();
+  const { width, height } = presentationSize(slide);
   const viewport = useMemo(() => ({ x: 0, y: 0, zoom: scale }), [scale]);
   const frameSurfaces = useMemo(
     () => frameChildSurfaces(document.nodes, roleColors),
@@ -41,6 +43,7 @@ function PresentationScene({
       boardId,
       editable: false,
       presentation: true,
+      slideSize: { width, height },
       roleColors,
       inspectPresentationCharts: inspectCharts,
       slideBackground: slide.background,
@@ -55,7 +58,7 @@ function PresentationScene({
       resizeStart: noop,
       resize: noop,
     }),
-    [boardId, slide.background, slide.backgroundGradient?.endColor, inspectCharts, frameSurfaces, roleColors],
+    [boardId, width, height, slide.background, slide.backgroundGradient?.endColor, inspectCharts, frameSurfaces, roleColors],
   );
   const scene = useMemo(() => {
     const elements = presentationSlideContent(document, slide.id);
@@ -90,7 +93,8 @@ function PresentationScene({
           className="presentation-readonly-flow"
           colorMode={scheme}
           viewport={viewport}
-          minZoom={0.005}
+          minZoom={Math.min(scale, 0.005)}
+          maxZoom={Math.max(scale, 2)}
           nodes={scene.nodes}
           edges={scene.edges}
           nodeTypes={staticNodeTypes}

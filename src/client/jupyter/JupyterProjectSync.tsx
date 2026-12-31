@@ -119,8 +119,9 @@ export function JupyterProjectSync({
       },
       flush: async (context) => {
         const active = context?.jupyterNotebook;
+        const comments = context?.comments?.flatMap(({ target }) => target.kind === "notebook" ? [target] : []) ?? [];
         const notebooks = new Map(
-          [...(context?.jupyterNotebooks ?? []), ...(active ? [active] : [])]
+          [...comments, ...(context?.jupyterNotebooks ?? []), ...(active ? [active] : [])]
             .map(target => [JSON.stringify([target.connectionId, target.path]), target]),
         );
         let updated: AgentTargetContext["jupyterNotebook"];
@@ -142,8 +143,23 @@ export function JupyterProjectSync({
           const cellKey = requested && current.cellKeys[requested.index];
           if (requested && (!cellKey || current.getCellReference(cellKey)?.id !== requested.id))
             throw new Error("Выбранная ячейка изменилась. Выберите её ещё раз.");
+          const commentCells = comments.filter(note => note.path === target.path &&
+            note.connectionId === target.connectionId).flatMap(note => note.cells.map(cell => {
+              const key = current.cellKeys[cell.index];
+              if (!key || current.getCellReference(key)?.id !== cell.id ||
+                  current.document?.content.cells.some((other, index) => index !== cell.index && other.id === cell.id))
+                throw new Error("Ячейка комментария изменилась. Проверьте вложения в чате.");
+              return { cell, key };
+            }));
           if (current.dirty && !(await current.save()))
             throw new Error("Не удалось сохранить ноутбук " + target.path + " перед отправкой агенту. Проверьте черновик.");
+          // A legacy cell ID includes last_modified. Refresh the captured references,
+          // without sampling a different selection after an asynchronous save.
+          for (const { cell, key } of commentCells) {
+            const saved = current.getCellReference(key);
+            if (!saved) throw new Error("Ячейка комментария удалена.");
+            Object.assign(cell, saved);
+          }
           if (cellKey && active) {
             const saved = current.getCellReference(cellKey);
             if (!saved) throw new Error("Выбранная ячейка удалена.");

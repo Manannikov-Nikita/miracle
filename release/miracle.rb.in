@@ -1,0 +1,20 @@
+cask "miracle" do
+  version "__VERSION__"
+  sha256 "__SHA256__"
+
+  url "https://github.com/Manannikov-Nikita/miracle/releases/download/v#{version}/Miracle-#{version}-macos-arm64.zip"
+  name "Miracle"
+  desc "Local workspace for SQL, notebooks, boards and presentations"
+  homepage "https://github.com/Manannikov-Nikita/miracle"
+
+  depends_on arch: :arm64
+  depends_on macos: :ventura
+
+  app "Miracle.app"
+
+  caveats <<~EOS
+    Miracle requires macOS 13.5 or later. The app is ad-hoc signed and has
+    not been notarized by Apple. See the first-launch instructions at
+    https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md
+  EOS
+end

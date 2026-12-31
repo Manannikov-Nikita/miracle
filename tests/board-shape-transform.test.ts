@@ -313,6 +313,131 @@ describe("shape transform gestures in the board workspace", () => {
     },
   );
 
+  describe("shared formatting in the selection toolbar", () => {
+    async function select(...ids: string[]) {
+      await open();
+      await act(async () => flow.props.onNodesChange?.(
+        ids.map(id => ({ type: "select", id, selected: true })),
+      ));
+    }
+
+    function toolbar() {
+      expect(host.querySelector('aside[aria-label="Общие свойства"]')).toBeNull();
+      const bars = host.querySelectorAll<HTMLElement>('[role="toolbar"].board-alignment-toolbar');
+      expect(bars).toHaveLength(1);
+      return bars[0];
+    }
+
+    const control = (label: string) =>
+      toolbar().querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+
+    it.each([false, true])(
+      "formats both shapes directly and restores both with one Ctrl+Z (saved group: %s)",
+      async grouped => {
+        const [box, note] = boards[0].document.nodes;
+        box.data.text = "Alpha";
+        const oval: BoardNode = {
+          id: "oval", type: "artifact", position: { x: 260, y: 20 }, width: 120, height: 100,
+          data: {
+            kind: "shape", title: "Oval", text: "Beta", shape: { type: "ellipse", fill: "#ffaa00" },
+            textRuns: [{ start: 0, end: 2, bold: true, underline: true }],
+          },
+        };
+        if (grouped) box.groupId = oval.groupId = "pair";
+        boards[0].document.nodes = [box, oval, note];
+        const original = structuredClone(boards[0].document.nodes);
+        await select(...(grouped ? ["shape"] : ["shape", "oval"]));
+        expect(control(grouped ? "Разгруппировать" : "Сгруппировать")).toBeTruthy();
+        expect(control("Тип фигуры")?.getAttribute("aria-description")).toBe("Разные типы");
+        expect(control("Стиль обводки")).toBeTruthy();
+        expect(control("Заливка")?.getAttribute("aria-description")).toBe("Разные цвета");
+        expect(control("Жирный")?.getAttribute("aria-pressed")).toBe("mixed");
+
+        await act(async () => control("Жирный")!.click());
+        expect(control("Жирный")?.getAttribute("aria-pressed")).toBe("true");
+        await act(async () => project.prepare());
+        const edited = structuredClone(original);
+        for (const item of edited.slice(0, 2)) item.data.shape!.bold = true;
+        edited[1].data.textRuns = [{ start: 0, end: 2, underline: true }];
+        expect(boards[0].document.nodes).toEqual(edited);
+
+        await act(async () => {
+          const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+          canvas.focus();
+          canvas.dispatchEvent(new KeyboardEvent("keydown", {
+            key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true,
+          }));
+        });
+        await act(async () => project.prepare());
+        expect(boards[0].document.nodes).toEqual(original);
+      },
+    );
+
+    it("shows only common controls for a mixed group and hides them while one member is locked", async () => {
+      const [shape, note] = boards[0].document.nodes;
+      shape.groupId = note.groupId = "pair";
+      await select("shape");
+      expect(control("Разгруппировать")).toBeTruthy();
+      expect(control("Курсив")).toBeTruthy();
+      expect(control("Размер текста")).toBeTruthy();
+      expect(control("Стиль обводки")).toBeNull();
+      expect(control("Выравнивание текста")).toBeNull();
+
+      await lock("note");
+      expect(control("Разгруппировать")?.disabled).toBe(true);
+      expect(control("Курсив")).toBeNull();
+      expect(control("Размер текста")).toBeNull();
+      expect(control("Цвет текста")).toBeNull();
+      await act(async () => project.emit({ id: 11, type: "agent.work", data: { locks: [] } }));
+      expect(control("Курсив")).toBeTruthy();
+      await expectNoHistory();
+    });
+
+    it("keeps selection actions without partial formatting for a shape and a chart", async () => {
+      await select("shape", "chart");
+      expect(control("Сгруппировать")).toBeTruthy();
+      expect(control("Стиль обводки")).toBeNull();
+      expect(control("Заливка")).toBeNull();
+      expect(control("Жирный")).toBeNull();
+      expect(control("Цвет текста")).toBeNull();
+    });
+
+    it.each(["shape", "image"])("shares border and radius but no crop for an image and a %s", async kind => {
+      vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+      const photo: BoardNode = {
+        id: "photo", type: "artifact", position: { x: 400, y: 120 }, width: 180, height: 100,
+        data: { kind: "image", title: "Лес", image: {
+          id: "a".repeat(64), name: "forest.png", mimeType: "image/png", size: 125, cornerRadius: 4,
+        } },
+      };
+      const peer = kind === "image" ? {
+        ...photo, id: "peer", position: { x: 100, y: 120 },
+        data: { ...photo.data, image: { ...photo.data.image!, cornerRadius: { percent: 30 } } },
+      } : boards[0].document.nodes[0];
+      boards[0].document.nodes = [photo, peer];
+      await select(photo.id, peer.id);
+      expect(control("Граница")).toBeTruthy();
+      expect(control("Обрезать изображение")).toBeNull();
+      expect(control("Заменить изображение")).toBeNull();
+      expect(control("Цвет текста")).toBeNull();
+      const radius = control("Скругление углов")!;
+      expect(radius.getAttribute("aria-description")).toBe("Разные радиусы");
+      await act(async () => {
+        radius.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+      });
+      const menu = document.getElementById(radius.getAttribute("aria-controls")!)!;
+      const input = menu.querySelector<HTMLInputElement>('input[type="number"]')!;
+      expect(input.value).toBe("");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "20");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(node(photo.id).data.image?.cornerRadius).toBe(20);
+      if (kind === "image") expect(node(peer.id).data.image?.cornerRadius).toBe(20);
+      else expect(node(peer.id).data.shape?.cornerRadius).toBe(20);
+    });
+  });
+
   it.each(["rectangle", "line"] as const)(
     "batches several %s rotation previews into one saved undo and redo step",
     async (type) => {
@@ -338,6 +463,38 @@ describe("shape transform gestures in the board workspace", () => {
       await expectNoHistory(true);
     },
   );
+
+  it("rotates a cropped image as one edit while keeping the local frame, crop and border", async () => {
+    const image = {
+      id: "c".repeat(64), name: "view.png", size: 125, mimeType: "image/png" as const,
+      crop: { x: 0.1, y: 0.2, width: 0.4, height: 0.4 }, cornerRadius: 16, borderWidth: 3,
+    };
+    const source = boards[0].document.nodes[0];
+    source.data = { kind: "image", image, title: "Снимок" };
+    await open();
+    expect(await start()).toBe(true);
+    for (const rotation of [15, 60, 90])
+      await act(async () => flow.actions!.shapeTransform!("shape", { rotation }));
+    await end();
+    expect(node()).toMatchObject({
+      position: { x: 60, y: -30 }, width: 100, height: 200,
+      data: { image, rotation: 90, shapeFrame: { x: -50, y: 50, width: 200, height: 100 } },
+    });
+    await act(async () => project.prepare());
+    expect(boards[0].document.nodes[0]).toEqual({
+      ...source, data: { ...source.data, rotation: 90 },
+    });
+    await history();
+    expect(node().data).toEqual(source.data);
+    await expectNoHistory();
+    await history(true);
+    expect(node().data.rotation).toBe(90);
+    expect(await start()).toBe(true);
+    await act(async () => flow.actions!.shapeTransform!("shape", { rotation: 135 }));
+    await end(true);
+    expect(node().data.rotation).toBe(90);
+    expect(node().data.image).toEqual(image);
+  });
 
   it("records a text rotation as one edit and preserves the local size and text through undo", async () => {
     const text = boards[0].document.nodes[0];

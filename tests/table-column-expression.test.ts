@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import TableSettings from "../src/client/board/TableSettings";
+import { ColorPaletteContext } from "../src/client/colors/ColorSwatches";
 import {
   visualTableLayout,
   visualTableResultColumns,
@@ -82,6 +83,41 @@ it("hides the editor for SQL source columns or when editing is unavailable", asy
   expect(await render("total")).toBeNull();
 });
 
+it("edits threshold swatches in the shared palette and gives new rules unused colors", async () => {
+  const palette = { id: "local", name: "Отчёт", colors: ["#123abc", "#654321"] };
+  const thresholds = [{ value: "-10", color: "red" }, { value: "30", color: "#123ABC" }];
+  const onChange = vi.fn();
+  await act(async () => root.render(createElement(ColorPaletteContext.Provider, { value: palette },
+    createElement(TableSettings, {
+      grid,
+      result: { columns: visualTableResultColumns(grid) },
+      spec: {
+        ...visualTableLayout(grid),
+        columns: { price: { display: "color-background", thresholds } },
+      },
+      target: { section: "columns", columnId: "price" },
+      onChange,
+    }),
+  )));
+  const row = host.querySelector<HTMLElement>(".table-threshold")!;
+  expect(row.querySelector('[role="combobox"] .table-threshold-symbol')?.textContent).toBe("≥");
+  expect(row.querySelectorAll('[role="combobox"]')).toHaveLength(1);
+  const color = row.querySelector<HTMLButtonElement>('[aria-label="Цвет порога 1"]')!;
+  expect(color.title).toBe("Цвет порога 1");
+  expect(color.querySelector<HTMLElement>(".miracle-color-chip")!.style.backgroundColor).toBe("rgb(239, 156, 156)");
+  await act(async () => host.querySelector<HTMLButtonElement>(".table-threshold-add")!.click());
+  const added = tableSpecSchema.parse(onChange.mock.calls[0][0]);
+  expect(added.columns?.price.thresholds).toEqual([...thresholds, { value: "0", color: "#654321" }]);
+  await act(async () => color.click());
+  const picker = document.querySelector('[role="dialog"]')!;
+  expect(picker.textContent).toContain("#EF9C9C");
+  await act(async () => picker.querySelector<HTMLButtonElement>('[aria-label="Отчёт · #654321"]')!.click());
+  const edited = tableSpecSchema.parse(onChange.mock.calls[1][0]);
+  expect(edited.columns?.price.thresholds).toEqual([{ value: "-10", color: "#654321" }, thresholds[1]]);
+  expect(edited.columns?.price.display).toBe("color-background");
+  expect(picker.isConnected).toBe(true);
+});
+
 it("offers both custom scale colors instead of thresholds for numeric cells", async () => {
   const colorScale = { min: "#00aabb", max: "#abba00" };
   const layout = visualTableLayout(grid);
@@ -109,15 +145,17 @@ it("offers both custom scale colors instead of thresholds for numeric cells", as
   const section = host.querySelector(
     'summary[aria-label="Условное оформление"]',
   )!.parentElement!;
-  expect(section.textContent).toContain("Цветовая шкала");
-  expect(section.textContent).toContain("#00AABB");
-  expect(section.textContent).toContain("#ABBA00");
-  expect(section.querySelector('[aria-label="Цвет порога 1"]')).toBeNull();
-  await act(async () =>
-    section
-      .querySelector<HTMLButtonElement>('[aria-label="Цвет минимума"]')!
-      .click(),
+  const group = section.querySelector('[role="group"][aria-label="Оформление ячейки"]')!;
+  expect(group.querySelector('[aria-pressed="true"]')?.getAttribute("aria-label")).toBe("Цветовая шкала");
+  const scale = section.querySelectorAll<HTMLElement>(
+    'button[aria-label="Цвет минимума"], .table-scale-preview, button[aria-label="Цвет максимума"]',
   );
+  expect(Array.from(scale, item => item.getAttribute("aria-label") ?? "preview"))
+    .toEqual(["Цвет минимума", "preview", "Цвет максимума"]);
+  expect([scale[0].title, scale[2].title]).toEqual(["Цвет минимума", "Цвет максимума"]);
+  expect(section.textContent).not.toMatch(/#[a-f0-9]{6}|Чем ближе значение/i);
+  expect(section.querySelector('[aria-label="Цвет порога 1"]')).toBeNull();
+  await act(async () => scale[0].click());
   const picker = document.querySelector('[role="dialog"]')!;
   const swatch = picker.querySelector<HTMLButtonElement>(
     ".miracle-color-swatch",

@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import { chartRendering } from "../src/server/agents/chart-rendering";
+import type { ActiveAgent, AgentManager } from "../src/server/agents/manager";
 import {
   AgentWindows,
   requireAgentWindowTarget,
@@ -252,6 +254,71 @@ it("only accepts bounded observations of the requested nodes from the initiating
   expect(() => broker.reply(view, id, { focused: true })).toThrow();
   broker.reply(view, id, { nodes });
   await expect(delivery).resolves.toEqual({ nodes });
+});
+
+it("accepts chart scroll measurements only for the requested revision and strict wire shape", async () => {
+  const publish = vi.fn<(view: string, id: string, turn?: string) => void>();
+  const broker = new AgentWindows(publish);
+  const inspect = () => broker.inspect("view", "ab", ["plot"], "turn", () => true, 17);
+  const delivery = inspect();
+  const [view, id] = publish.mock.calls[0];
+  expect(broker.action(view, id)).toMatchObject({
+    kind: "inspect", id: "ab", nodeIds: ["plot"], revision: 17,
+  });
+  const chart = {
+    status: "rendered",
+    axisNames: ["День"],
+    plotScroll: { horizontal: false, vertical: true },
+    legendScroll: { horizontal: true, vertical: false },
+  };
+  const plot = {
+    nodeId: "plot", observed: true, width: 340, height: 190, partlyOutside: false, chart,
+  };
+  const receipt = { revision: 17, nodes: [plot] };
+  for (const revision of [undefined, 16, 18, "17", 17.5])
+    expect(() => broker.reply(view, id, { ...receipt, revision })).toThrow();
+  for (const change of [
+    { status: "unknown" },
+    { plotScroll: null },
+    { plotScroll: { horizontal: true } },
+    { legendScroll: { horizontal: 1, vertical: false } },
+    { legendScroll: { ...chart.legendScroll, text: "private" } },
+    { plotScroll: { ...chart.plotScroll, offset: 1 } },
+    { axisNames: ["x".repeat(81)] },
+  ]) {
+    const nodes = [{ ...plot, chart: { ...chart, ...change } }];
+    expect(() => broker.reply(view, id, { ...receipt, nodes })).toThrow();
+  }
+  broker.reply(view, id, receipt);
+  await expect(delivery).resolves.toEqual(receipt);
+
+  const unavailable = inspect();
+  const [, next] = publish.mock.calls[1];
+  const nodes = [{ nodeId: "plot", observed: false }];
+  expect(() => broker.reply(view, next, { nodes, revision: 16 })).toThrow();
+  broker.reply(view, next, { nodes });
+  await expect(unavailable).resolves.toEqual({ nodes });
+});
+
+it("observes a batch at one revision and isolates a missing browser reply to its own page", async () => {
+  const publish = vi.fn<(view: string, id: string, turn?: string) => void>();
+  const windows = new AgentWindows(publish);
+  const manager = { windows, isActive: () => true } as unknown as AgentManager;
+  const active = { turn: { id: "turn", context: { browserViewId: "view" } } } as ActiveAgent;
+  const rendering = chartRendering(manager, active, board.documentId!, 17, ["a", "b", "c", "a", "d", "e"]);
+  const unavailable = ["a", "b", "c", "d"].map(nodeId => ({ nodeId, observed: false }));
+  const custom = {
+    nodeId: "e", observed: true, width: 250, height: 130, partlyOutside: false,
+    chart: { status: "initialized", axisNames: [], plotScroll: { horizontal: false, vertical: true } },
+  };
+  expect(publish).toHaveBeenCalledTimes(2);
+  const [[view, first], [, last]] = publish.mock.calls;
+  expect(view).toBe("view");
+  expect(windows.action(view, first)).toMatchObject({ nodeIds: ["a", "b", "c", "d"], revision: 17 });
+  expect(windows.action(view, last)).toMatchObject({ nodeIds: ["e"], revision: 17 });
+  windows.reply(view, last, { nodes: [custom], revision: 17 });
+  windows.reply(view, first, { error: "Окно закрыто" });
+  await expect(rendering).resolves.toEqual({ revision: 17, nodes: [...unavailable, custom] });
 });
 
 it("reports focus only after the browser locates the requested object", async () => {

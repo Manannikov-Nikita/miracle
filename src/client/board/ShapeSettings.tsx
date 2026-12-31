@@ -4,7 +4,8 @@ import { textAlignments } from "./text-alignment";
 import { commonCornerRadius, resolveShape, type ShapeSpec } from "../../shared/shapes";
 import { paddingSides, type BoardPadding } from "../../shared/board-padding";
 import { Select } from "../components/Select";
-import ColorPicker from "../colors/ColorPicker";
+import ColorPicker, { type ColorPickerProps } from "../colors/ColorPicker";
+import { NumberField } from "../components/NumberField";
 import { useRoleColors } from "../colors/role-colors";
 import { resolveRoleColor } from "../../shared/color-roles";
 import type { DefaultColor } from "../colors/ColorSwatches";
@@ -12,6 +13,8 @@ import FontSelect from "../components/FontSelect";
 import { useBoardFont } from "../font-preferences";
 import { shapeWithFill, type TextValues } from "./selection-style";
 import "./shape-settings.css";
+
+export { NumberField };
 
 const validColor = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
 
@@ -22,6 +25,7 @@ export function ColorField({
   allowTransparent = false,
   transparentLabel,
   defaultOption,
+  opacity,
   showHex = true,
   onChange,
 }: {
@@ -31,6 +35,7 @@ export function ColorField({
   allowTransparent?: boolean;
   transparentLabel?: string;
   defaultOption?: DefaultColor;
+  opacity?: ColorPickerProps["opacity"];
   showHex?: boolean;
   onChange: (value: string) => void;
 }) {
@@ -49,6 +54,7 @@ export function ColorField({
       allowTransparent={allowTransparent}
       transparentLabel={transparentLabel}
       defaultOption={defaultOption}
+      opacity={opacity}
       compactLabel={showHex ? undefined : label}
       onChange={onChange}
     />
@@ -111,82 +117,6 @@ export function SurfaceIcon({ field, size = 18 }: { field: "padding" | "radius";
         <path d="M3 17v-5a9 9 0 0 1 9-9h5" />
       )}
     </svg>
-  );
-}
-
-export function NumberField({
-  label,
-  ariaLabel = label,
-  inlineUnit,
-  icon,
-  value,
-  min,
-  max,
-  step = 1,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  ariaLabel?: string;
-  inlineUnit?: string;
-  icon?: ReactNode;
-  value: number | undefined;
-  min: number;
-  max: number;
-  step?: number;
-  disabled: boolean;
-  onChange: (value: number) => void;
-}) {
-  const current = value === undefined ? "" : String(value);
-  const [draft, setDraft] = useState(current);
-  useEffect(() => setDraft(current), [current]);
-  const number = Number(draft);
-  const valid =
-    (value === undefined && draft === "") ||
-    draft.trim() !== "" &&
-    Number.isFinite(number) &&
-    number >= min &&
-    number <= max;
-  return (
-    <label
-      className={inlineUnit ? "board-number-with-unit" : undefined}
-      title={inlineUnit || icon ? label : undefined}
-    >
-      {icon}
-      {!inlineUnit && !icon && label}
-      <input
-        type="number"
-        aria-label={ariaLabel}
-        aria-invalid={!valid || undefined}
-        min={min}
-        max={max}
-        step={step}
-        value={draft}
-        placeholder={value === undefined ? "—" : undefined}
-        disabled={disabled}
-        onChange={(event) => {
-          const next = event.target.value;
-          setDraft(next);
-          const number = Number(next);
-          if (
-            next.trim() !== "" &&
-            Number.isFinite(number) &&
-            number >= min &&
-            number <= max
-          )
-            onChange(number);
-        }}
-        onBlur={() => setDraft(current)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape" || event.key === "Enter") {
-            event.preventDefault();
-            setDraft(current);
-            event.currentTarget.blur();
-          }
-        }}
-      />
-      {inlineUnit && <span aria-hidden="true">{inlineUnit}</span>}
-    </label>
   );
 }
 
@@ -403,7 +333,7 @@ export function TextSettings({
   );
 }
 
-type ShapeAppearance = Pick<ShapeSpec, "strokeStyle" | "strokeWidth" | "opacity" | "cornerRadius">;
+type ShapeAppearance = Pick<ShapeSpec, "strokeStyle" | "strokeWidth" | "cornerRadius">;
 
 export function ShapeAppearanceFields({ value, disabled, update, rounded }: {
   value: ShapeAppearance;
@@ -438,15 +368,6 @@ export function ShapeAppearanceFields({ value, disabled, update, rounded }: {
         step={0.5}
         disabled={disabled}
         onChange={(strokeWidth) => update({ strokeWidth })}
-      />
-      <NumberField
-        label="Непрозрачность, %"
-        value={value.opacity === undefined ? undefined : Number((value.opacity * 100).toFixed(6))}
-        min={0}
-        max={100}
-        step={0.1}
-        disabled={disabled}
-        onChange={(opacity) => update({ opacity: opacity / 100 })}
       />
       {rounded && (
         <NumberField
@@ -543,6 +464,7 @@ export default function ShapeSettings({
               label="Заливка"
               showHex={false}
               value={value.fill}
+              opacity={{ value: value.fillOpacity, onChange: fillOpacity => update({ fillOpacity }) }}
               disabled={disabled}
               allowTransparent
               onChange={(fill) => update(shapeWithFill(shape, fill, ink))}
@@ -552,6 +474,7 @@ export default function ShapeSettings({
             label="Обводка"
             showHex={false}
             value={value.stroke}
+            opacity={{ value: value.strokeOpacity, onChange: strokeOpacity => update({ strokeOpacity }) }}
             disabled={disabled}
             allowTransparent
             transparentLabel="Без обводки"

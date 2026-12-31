@@ -25,7 +25,7 @@ function scheduleEvaluation(evaluate: () => Promise<void>) {
   return () => waiting.delete(start);
 }
 
-async function extendPage(
+export async function extendVisualTablePage(
   table: VisualTableSpec,
   rangeColumns: string[] | undefined,
   page: VisualTableResult,
@@ -96,7 +96,7 @@ export function useVisualTableEvaluation(
     const cancelQueued = scheduleEvaluation(async () => {
       try {
         const data = current
-          ? await extendPage(spec, rangeColumns, current, extendTo, controller.signal)
+          ? await extendVisualTablePage(spec, rangeColumns, current, extendTo, controller.signal)
           : await evaluateVisualTable(
               { table: spec, rangeColumns, offset, limit: VISUAL_TABLE_LIMITS.pageSize },
               controller.signal,

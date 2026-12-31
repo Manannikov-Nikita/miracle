@@ -485,6 +485,29 @@ export function nextColumnName(table: VisualTableSpec, index = table.columns.len
   return `Столбец ${index}`;
 }
 
+export function visualTableColumnPlaceholder(table: VisualTableSpec, column: VisualTableColumn) {
+  if (column.sourceColumnId) return;
+  if (column.autoName) return column.name;
+  const index = table.columns.findIndex(item => item.id === column.id);
+  const others = table.columns.filter(item => item.id !== column.id);
+  return nextColumnName({ ...table, columns: others }, index + 1);
+}
+
+/** Free all cleared names before allocating replacements, including when
+ * someone explicitly named a column after its own placeholder. */
+export function resetVisualTableColumnNames(table: VisualTableSpec, ids: ReadonlySet<string>) {
+  const columns = table.columns.map(column =>
+    ids.has(column.id) && !column.autoName && !column.sourceColumnId
+      ? { ...column, name: "", autoName: true }
+      : column,
+  );
+  if (columns.every((column, i) => column === table.columns[i])) return table.columns;
+  for (const [index, column] of columns.entries()) {
+    if (column !== table.columns[index]) column.name = nextColumnName({ ...table, columns }, index + 1);
+  }
+  return rebindVisualTableColumns(table.columns, columns);
+}
+
 export function createEmptyVisualTable(): VisualTableSpec {
   const columns: VisualTableColumn[] = Array.from({ length: 3 }, (_, i) => ({
     id: crypto.randomUUID(),
@@ -702,13 +725,13 @@ export function renameVisualTableColumn(
 ): VisualTableSpec {
   const index = table.columns.findIndex(c => c.id === id);
   if (index < 0) throw new Error("Столбец не найден.");
+  if (!name.trim()) {
+    const columns = resetVisualTableColumnNames(table, new Set([id]));
+    return columns === table.columns ? table : visualTableSpecSchema.parse({ ...table, columns });
+  }
   const columns = [...table.columns];
   const column = { ...columns[index], name: name.trim() };
-  if (!column.name && table.headerRow === false && !table.sourceResultSetId) {
-    if (column.autoName) return table;
-    column.name = nextColumnName(table, index + 1);
-    column.autoName = true;
-  } else delete column.autoName;
+  delete column.autoName;
   columns[index] = column;
   return visualTableSpecSchema.parse({
     ...table,

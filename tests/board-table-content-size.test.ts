@@ -8,6 +8,8 @@ import {
 } from "../src/client/board/board-table-column-sizing";
 import { SqlTableHeader } from "../src/client/board/SqlTableHeader";
 import { bindCanvasDividers } from "../src/client/board/table-column-resize";
+import { formatCellAt } from "../src/client/board/table-cell-selection";
+import { selectionBounds } from "../src/client/board/table-range-bounds";
 import {
   liveTableRowHeight,
   measureBoardTableContent,
@@ -93,6 +95,31 @@ it("snapshots actual widths in displayed order, excluding hidden columns during 
   ]);
   grid.dataset.boardTableSizePending = "true";
   expect(measureTableColumnsForResize(article)).toBeUndefined();
+});
+
+it("keeps pivot row and column keys distinct when drawing a range across escaped cells", () => {
+  const columnIds = ['pivot:["string","A&B"]', 'pivot:["string","A&amp;B"]'];
+  const rowIds = ['["string","<cart>"]', '["string","&lt;cart&gt;"]'];
+  const { grid } = renderGrid({
+    columnDefs: columnIds.map(colId => ({ colId, width: 100 })),
+    getRowId: ({ data }) => data.a,
+    rowData: rowIds.map(a => ({ a })),
+  });
+  const rect = (element: Element, x: number, y: number, width: number, height: number) =>
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(new DOMRect(x, y, width, height));
+  rect(grid, 0, 0, 200, 90);
+  rect(grid.querySelector(".ag-header")!, 0, 0, 200, 30);
+  rect(grid.querySelector(".ag-grid-viewport")!, 0, 0, 200, 90);
+  grid.querySelectorAll(".ag-header-cell[col-id]").forEach((el, i) => rect(el, i * 100, 0, 100, 30));
+  rowIds.forEach((rowId, i) => {
+    const row = grid.querySelector(`.ag-row[row-index="${i}"]`)!;
+    rect(row, 0, 30 + i * 30, 200, 30);
+    const cells = row.querySelectorAll(".ag-cell[col-id]");
+    columnIds.forEach((columnId, j) =>
+      expect(formatCellAt(cells[j])).toEqual({ kind: "cell", columnId, rowId }));
+  });
+  expect(selectionBounds(grid, { kind: "range", columnIds, rowIds }))
+    .toEqual({ left: 0, top: 30, width: 200, height: 60 });
 });
 
 it("requires a complete set of identified, measured headers for HTML tables", () => {

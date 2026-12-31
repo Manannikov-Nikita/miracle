@@ -4,7 +4,7 @@ import { CHART_METRIC_LIMIT } from "../../shared/chart-appearance";
 import "./chart-y-column-picker.css";
 
 type Props = {
-  columns: readonly { id: string; name: string }[];
+  columns: readonly { id: string; name: string; aggregateLabel?: string }[];
   value: readonly string[];
   onChange: (value: string[]) => void;
   disabled?: boolean;
@@ -147,7 +147,7 @@ export function ChartYColumnPicker({
             />
           )}
           <div className="chart-metric-options" ref={options}>
-            {visible.map(({ id, name }) => (
+            {visible.map(({ id, name, aggregateLabel }) => (
               <button
                 type="button"
                 key={id}
@@ -156,6 +156,7 @@ export function ChartYColumnPicker({
                 onClick={() => add(id)}
               >
                 <span>{name}</span>
+                {aggregateLabel && <small>{aggregateLabel}</small>}
                 <Plus size={14} aria-hidden="true" />
               </button>
             ))}

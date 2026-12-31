@@ -1,0 +1,137 @@
+.guide-connect-field {
+  position: relative;
+  width: min(94%, 520px);
+  height: min(100%, 204px);
+  color: var(--board-accent);
+}
+.guide-connect-line {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.guide-connect-line path {
+  vector-effect: non-scaling-stroke;
+}
+.guide-connect-hint {
+  position: absolute;
+  left: 30%;
+  bottom: 57%;
+  width: 22%;
+  max-height: 38%;
+  color: var(--board-text);
+}
+.guide-connect-pointer {
+  position: absolute;
+  top: calc(50% + 6px);
+  left: calc(32% + 4px);
+  width: clamp(20px, 5%, 26px);
+}
+.board-workspace .board-guide .guide-connect-field .guide-connect-block {
+  position: absolute;
+  top: 24%;
+  width: 32%;
+  height: 52%;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 12px;
+  overflow: visible;
+  pointer-events: auto;
+}
+.board-workspace .board-guide .guide-connect-source {
+  left: 0;
+  cursor: grab;
+  touch-action: none;
+}
+.board-workspace .board-guide .guide-connect-source:active {
+  cursor: grabbing;
+}
+.board-workspace .board-guide .guide-connect-target {
+  right: 0;
+  cursor: default;
+  touch-action: manipulation;
+}
+.board-guide .guide-connect-target[aria-disabled="false"] {
+  cursor: pointer;
+}
+.guide-connect-block > svg {
+  width: 82%;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+.guide-connect-caption {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(100% + 3px);
+  color: var(--board-text);
+  font: 550 clamp(17px, 4cqw, 23px)/1.1 "Caveat Variable", cursive;
+}
+.guide-connect-port {
+  position: absolute;
+  top: 50%;
+  left: 100%;
+  transform: translate(-50%, -50%);
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+}
+.guide-connect-target .guide-connect-port {
+  left: 0;
+}
+.guide-connect-port::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  background: currentColor;
+  border: 2px solid var(--board-bg);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px currentColor, 0 0 0 7px color-mix(in srgb, currentColor 12%, transparent);
+}
+.guide-connect-target .guide-connect-port::before {
+  background: var(--board-bg);
+  box-shadow: 0 0 0 2px currentColor;
+}
+.guide-connect-source:is(:hover, :focus-visible, [aria-pressed="true"]) .guide-connect-port::before,
+.guide-connect-target[aria-disabled="false"] .guide-connect-port::before,
+.guide-connect-field[data-over] .guide-connect-target .guide-connect-port::before {
+  transform: scale(1.2);
+  background: currentColor;
+}
+.guide-connect-field:is([data-connected], [data-over]) {
+  color: color-mix(in srgb, var(--mint) 76%, var(--board-text));
+}
+.guide-connect-field[data-connected] .guide-connect-port::before {
+  box-shadow: none;
+  border: 0;
+  width: 8px;
+  height: 8px;
+}
+.board-workspace .board-guide .guide-connect-field[data-connected] .guide-connect-block {
+  pointer-events: none;
+}
+.guide-connect-stars {
+  position: absolute;
+  top: 3%;
+  right: 0;
+  width: 12%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-no-animations]) .guide-connect-port::before {
+    transition: transform 140ms ease-out;
+  }
+  :root:not([data-no-animations]) .guide-connect-stars {
+    animation: guide-connect-spark 360ms ease-out;
+  }
+}
+@keyframes guide-connect-spark {
+  from { transform: scale(.2) rotate(-18deg); opacity: 0; }
+  65% { transform: scale(1.15); }
+}

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import ShapePicker from "../src/client/board/ShapePicker";
+import type { ShapeTool } from "../src/client/board/canvas-tools";
 
 it("closes after picking a shape and repeats the last tool from the main button", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -16,8 +17,12 @@ it("closes after picking a shape and repeats the last tool from the main button"
   const root = createRoot(host);
   const onSelect = vi.fn();
   const onOpenChange = vi.fn();
+  function Picker({ open }: { open: boolean }) {
+    const [selectedType, onSelectedTypeChange] = useState<ShapeTool>("rounded-rectangle");
+    return createElement(ShapePicker, { open, disabled: false, onSelect, onOpenChange, selectedType, onSelectedTypeChange });
+  }
   const render = (open: boolean) => act(async () => {
-    root.render(createElement(ShapePicker, { open, disabled: false, onSelect, onOpenChange }));
+    root.render(createElement(Picker, { open }));
   });
   const item = (name: string) => document.querySelector<HTMLElement>(
     `[role="menuitem"][aria-label="${name}"]`,
@@ -28,6 +33,10 @@ it("closes after picking a shape and repeats the last tool from the main button"
     expect(document.body.style.pointerEvents).not.toBe("none");
     expect(current()).toBe("rounded-rectangle");
     expect(item("Стрелка").textContent).toBe("");
+    expect(item("Стрелка").getAttribute("aria-keyshortcuts")).toBe("A");
+    expect(item("Фигурная стрелка").hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(item("Прямоугольник").getAttribute("aria-keyshortcuts")).toBe("R");
+    expect(item("Фрейм").getAttribute("aria-keyshortcuts")).toBe("F");
     expect(item("Линия")).not.toBeNull();
     expect(item("Фигурная стрелка")).not.toBeNull();
     const click = (element: Element) => act(async () => {

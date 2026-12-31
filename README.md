@@ -10,8 +10,19 @@ Miracle — локальная среда для работы с данными.
 
 **[Miracle 0.29.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.29.0)** доступен как [настольное приложение](docs/desktop.md) и как локальный сервер с интерфейсом в браузере.
 
-- **Mac с Apple Silicon.** [Установите Miracle.app](docs/desktop.md#macos-на-apple-silicon) и выберите папку проекта. Сервер уже внутри приложения.
-- **Windows x64.** [Установите CLI в WSL 2](docs/desktop.md#windows-x64-с-wsl-2), распакуйте ZIP для Windows и запустите `Miracle.exe`.
+- **Mac с Apple Silicon.** Установите [Miracle.app](docs/desktop.md#macos-на-apple-silicon) через Homebrew или вручную. Сервер уже внутри приложения.
+
+  ```sh
+  brew install --cask Manannikov-Nikita/tap/miracle
+  ```
+
+- **Windows x64.** Установите Desktop через Scoop в PowerShell или распакуйте ZIP для Windows. Нужны [WebView2 в Windows и CLI в WSL 2](docs/desktop.md#windows-x64-с-wsl-2). Версии CLI и Desktop должны совпадать.
+
+  ```powershell
+  scoop bucket add miracle https://github.com/Manannikov-Nikita/homebrew-tap.git
+  scoop install miracle
+  ```
+
 - **Браузер.** На macOS с Apple Silicon, GNU/Linux x64 или ARM64 и в WSL 2 выполните в терминале команду ниже. Установщик загрузит стабильную версию CLI вместе с Node.js.
 
 ```sh

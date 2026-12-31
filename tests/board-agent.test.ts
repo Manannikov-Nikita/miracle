@@ -104,18 +104,26 @@ it("persists rotation on free text and reports the painted rectangle after a tex
   expect(ops.board(id).document.nodes[0].data).not.toHaveProperty("rotation");
 });
 
-it("limits data.rotation to free text and keeps shape rotation separate", () => {
+const image = {
+  id: "a".repeat(64), name: "logo.png", mimeType: "image/png", size: 100,
+  crop: { x: 0.1, y: 0.1, width: 0.7, height: 0.8 },
+} as const;
+
+it("limits data.rotation to free text and images and keeps shape rotation separate", () => {
   const valid = (data: object) =>
     boardDocumentSchema.safeParse({
       schemaVersion: 1,
       nodes: [{ ...note("item", 0, 0), data: { title: "", ...data } }],
       edges: [],
     }).success;
-  for (const rotation of [undefined, 0, 0.125, 359, 360])
-    expect(valid({ kind: "text", rotation })).toBe(true);
-  for (const rotation of [-0.01, 360.1, NaN, Infinity, null, "30"])
-    expect(valid({ kind: "text", rotation })).toBe(false);
-  for (const kind of ["note", "markdown", "shape", "result", "image"])
+  for (const data of [{ kind: "text" }, { kind: "image", image }]) {
+    for (const rotation of [undefined, 0, 0.125, 359, 360])
+      expect(valid({ ...data, rotation })).toBe(true);
+    for (const rotation of [-0.01, 360.1, NaN, Infinity, null, "30"])
+      expect(valid({ ...data, rotation })).toBe(false);
+  }
+  expect(valid({ kind: "image", image: { ...image, rotation: 30 } })).toBe(false);
+  for (const kind of ["note", "markdown", "shape", "result"])
     expect(valid({ kind, rotation: 0 })).toBe(false);
   const shape = { type: "rectangle" as const, rotation: 42 };
   expect(valid({ kind: "shape", shape })).toBe(true);
@@ -124,12 +132,13 @@ it("limits data.rotation to free text and keeps shape rotation separate", () => 
   expect(getNodeRotation({ ...node, data: { ...node.data, shape } })).toBe(0);
   expect(getNodeRotation({ ...node, data: { ...node.data, kind: "text", shape } })).toBe(0);
   expect(getNodeRotation({ ...node, data: { ...node.data, kind: "text", rotation: 360 } })).toBe(0);
+  expect(getNodeRotation({ data: { kind: "image", title: "", image, rotation: 360 } })).toBe(0);
 });
 
-it("places and resizes rotated free text from its visible bounds", () => {
+it.each(["text", "image"] as const)("places and resizes rotated %s from its visible bounds", (kind) => {
   const node: BoardNode = {
-    ...note("text", 10, 20),
-    data: { kind: "text", title: "", rotation: 315 },
+    ...note(kind, 10, 20),
+    data: { kind, title: "", rotation: 315, ...(kind === "image" && { image }) },
   };
   const box = getNodeVisualBounds(node);
   const half = 90 / Math.SQRT2;
@@ -142,6 +151,7 @@ it("places and resizes rotated free text from its visible bounds", () => {
   expect(getNodeVisualBounds(resized).x).toBeCloseTo(20);
   expect(getNodeVisualBounds(resized).y).toBeCloseTo(40);
   expect(resized.data.rotation).toBe(315);
+  if (kind === "image") expect(resized.data.image).toEqual(image);
 });
 
 it("reports painted geometry, focused gaps and incident links without exposing node payloads", () => {
@@ -544,6 +554,7 @@ it("adds only verified project images, rolling storage back if a board edit fail
     "oversize.png",
   ])
     expect(() => boardAgent.addBoardImage(ops, { ...args, path })).toThrow();
+  expect(() => boardAgent.addBoardImage(ops, { ...args, rotation: -1 })).toThrow();
   expect(() =>
     boardAgent.addBoardImage(ops, { ...args, nodeId: "conversion" }),
   ).toThrow();
@@ -564,6 +575,16 @@ it("adds only verified project images, rolling storage back if a board edit fail
     fit: "contain",
     mimeType: "image/png",
   });
+  const patch = (data: object) => ops.patchBoard(id, {
+    baseRevision: ops.board(id).revision,
+    mutationId: randomUUID(),
+    operations: [{ type: "update_node", id: args.nodeId, patch: { data } }],
+  });
+  patch({ rotation: 90 });
+  expect(ops.board(id).document.nodes.at(-1)?.data.rotation).toBe(90);
+  expect(() => patch({ kind: "note", rotation: 90 })).toThrow();
+  patch({ kind: "note" });
+  expect(ops.board(id).document.nodes.at(-1)?.data).not.toHaveProperty("rotation");
 });
 
 function researchBoard() {

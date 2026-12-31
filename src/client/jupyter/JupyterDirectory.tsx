@@ -1,3 +1,4 @@
+import { DeleteUndo, useTimedDelete } from "../components/DeleteUndo";
 import { fileRowLabel, ModifiedTime, ProjectSortContext, sortEntries } from "../components/ProjectFileSort";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -332,9 +333,6 @@ function DirectoryBranch(
   );
   const [error, setError] = useState("");
   const [nameRequest, setNameRequest] = useState<NameRequest>();
-  const [deleteEntry, setDeleteEntry] = useState<JupyterEntry>();
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState("");
   const [disconnecting, setDisconnecting] = useState(false);
   const { connection, busy } = workspace;
   const id = connection?.id;
@@ -345,14 +343,13 @@ function DirectoryBranch(
     }
     return notebookLocks.get(entry.path);
   }
-  const deleteLock = deleteEntry && entryLock(deleteEntry);
   const renameEntry = nameRequest?.kind === "rename" ? nameRequest.entry : undefined;
   // A tab can be activated while its kernel runs. Only file mutations need
   // to wait for the editor that owns this path, even in a background tab.
   function entryBusy(entry: JupyterEntry) {
     return entry.type !== "file" && (!!busy || !!props.isNotebookBusy?.(entry.path));
   }
-  const deleteBlocked = !!deleteLock || (!!deleteEntry && entryBusy(deleteEntry));
+  const deletion = useTimedDelete<JupyterEntry>(id, remove);
 
   useEffect(() => {
     if (!id) return;
@@ -435,11 +432,13 @@ function DirectoryBranch(
   useLayoutEffect(() => {
     if (search && !nested) onSearchStatus?.(search, searchStatus);
   }, [search, searchStatus, nested, onSearchStatus]);
-  async function remove() {
-    if (!id || !deleteEntry?.last_modified || deleting || deleteBlocked) return;
+  async function remove(deleteEntry: JupyterEntry) {
+    if (!id || !deleteEntry.last_modified) return;
+    if (entryLock(deleteEntry) || entryBusy(deleteEntry)) {
+      onNotify?.("Объект Jupyter занят. Удаление отменено.", "error");
+      return;
+    }
     const target = { connectionId: id, path: deleteEntry.path };
-    setDeleting(true);
-    setDeleteError("");
     try {
       const directory = deleteEntry.type === "directory";
       const query = new URLSearchParams({
@@ -464,13 +463,12 @@ function DirectoryBranch(
         listing.entries = listing.entries.filter((entry) => entry.path !== target.path);
         if (parent === path) setEntries(listing.entries);
       }
-      setDeleteEntry(undefined);
       props.onDeleted?.(target);
       refresh(parent);
     } catch (reason) {
-      setDeleteError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setDeleting(false);
+      const message = reason instanceof Error ? reason.message : String(reason);
+      if (onNotify) onNotify(message, "error");
+      else setError(message);
     }
   }
   async function createNotebook(directory: string) {
@@ -724,6 +722,7 @@ function DirectoryBranch(
               ? entry.path === selectedPath
               : notebook && entry.path === workspace.document?.path;
             const work = notebookLocks.get(entry.path);
+            const pending = deletion.find(entry.path);
             const locked = !!entryLock(entry) || entryBusy(entry) || entry.writable === false;
             const canRename = !locked && (directory ? !!entry.path && !!entry.last_modified : notebook && !!onRenameNotebook);
             const Icon = directory ? Folder : notebook ? Notebook : File;
@@ -737,7 +736,7 @@ function DirectoryBranch(
             return (
               <div key={entry.path} role="none">
                 <div className="jupyter-directory-entry">
-                  <ContextMenu.Root>
+                  <ContextMenu.Root modal={false}>
                     <ContextMenu.Trigger asChild>
                       <button
                         type="button"
@@ -918,13 +917,15 @@ function DirectoryBranch(
                         <ContextMenu.Separator className="project-menu-separator" />
                         <ContextMenu.Item
                           className="project-menu-delete"
-                          disabled={!entry.path || locked || !entry.last_modified}
-                          onSelect={() => {
-                            setDeleteError("");
-                            setDeleteEntry(entry);
+                          disabled={!pending && (!entry.path || locked || !entry.last_modified)}
+                          onSelect={event => {
+                            if (pending) return pending.cancel();
+                            event.preventDefault();
+                            deletion.start(entry.path, (directory ? "Папка с содержимым · " : "") +
+                              connection.host + " / " + entry.path, entry);
                           }}
                         >
-                          <Trash size={16} /> Удалить…
+                          {pending ? <DeleteUndo task={pending} /> : <><Trash size={16} /> Удалить</>}
                         </ContextMenu.Item>
                       </ContextMenu.Content>
                     </ContextMenu.Portal>
@@ -946,62 +947,6 @@ function DirectoryBranch(
             );
           })}
         </>
-      )}
-      {connection && deleteEntry && (
-        <Modal
-          open
-          dismissible={!deleting}
-          title={
-            deleteEntry.type === "directory"
-              ? "Удалить папку Jupyter?"
-              : deleteEntry.type === "notebook"
-                ? "Удалить ноутбук Jupyter?"
-                : "Удалить файл Jupyter?"
-          }
-          onOpenChange={(open) => {
-            if (!open) setDeleteEntry(undefined);
-          }}
-        >
-          {deleteEntry.type === "directory" ? (
-            <p>
-              Папка <strong>{deleteEntry.path}</strong> будет удалена с сервера{" "}
-              {connection.host} вместе со всеми файлами, ноутбуками и вложенными папками.
-            </p>
-          ) : (
-            <p>
-              Файл <strong>{deleteEntry.path}</strong> будет удалён с сервера{" "}
-              {connection.host}.
-            </p>
-          )}
-          <p className="muted">
-            Содержимое открытых вкладок и несохранённые правки останутся доступны для копирования.
-          </p>
-          {deleteLock && <p role="status">{workTitle(deleteLock)}</p>}
-          {deleteError && (
-            <p className="jupyter-error" role="alert">
-              {deleteError}
-            </p>
-          )}
-          <div className="modal-actions">
-            <button
-              type="button"
-              className="button"
-              autoFocus
-              disabled={deleting}
-              onClick={() => setDeleteEntry(undefined)}
-            >
-              Отмена
-            </button>
-            <button
-              type="button"
-              className="button danger"
-              disabled={deleting || deleteBlocked}
-              onClick={() => void remove()}
-            >
-              {deleting && <Spinner />}Удалить
-            </button>
-          </div>
-        </Modal>
       )}
       {connection && nameRequest && (
         <JupyterNameDialog

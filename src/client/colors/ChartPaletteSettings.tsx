@@ -1,3 +1,4 @@
+import { DeleteButton, useTimedDelete } from "../components/DeleteUndo";
 import { PencilSimple, Plus, Trash } from "@phosphor-icons/react";
 import { useId, useRef, useState } from "react";
 import {
@@ -13,7 +14,7 @@ type Settings = ReturnType<typeof useSavedPalettes>;
 type Palette = Settings["palettes"][number];
 type PaletteColorsSnapshot = Pick<Palette, "id" | "colors">;
 type PaletteAction =
-  { type: "create" } | { type: "rename" | "delete"; id: string };
+  { type: "create" } | { type: "rename"; id: string };
 
 function PaletteNameForm({
   initialName = "",
@@ -137,6 +138,9 @@ export default function ChartPaletteSettings() {
   const [action, setAction] = useState<PaletteAction | null>(null);
   const titleId = useId();
   const cancel = () => setAction(null);
+  const deletion = useTimedDelete<string>("palette", id => {
+    if (library.remove(id) && action?.type === "rename" && action.id === id) cancel();
+  });
   return (
     <section
       className="chart-palette-settings"
@@ -173,8 +177,9 @@ export default function ChartPaletteSettings() {
       )}
       {library.palettes.length > 0 && (
         <ul className="chart-palette-list">
-          {library.palettes.map((palette) => (
-            <li className="chart-palette-row" key={palette.id}>
+          {library.palettes.map((palette) => {
+            const pending = deletion.find(palette.id);
+            return <li className="chart-palette-row" key={palette.id}>
               <div className="chart-palette-row-heading">
                 <strong title={palette.name}>{palette.name}</strong>
                 <IconButton
@@ -183,12 +188,14 @@ export default function ChartPaletteSettings() {
                 >
                   <PencilSimple size={15} aria-hidden="true" />
                 </IconButton>
-                <IconButton
-                  label={`Удалить палитру · ${palette.name}`}
-                  onClick={() => setAction({ type: "delete", id: palette.id })}
-                >
-                  <Trash size={15} aria-hidden="true" />
-                </IconButton>
+                {pending ? <DeleteButton task={pending} /> : (
+                  <IconButton
+                    label={`Удалить палитру · ${palette.name}`}
+                    onClick={() => deletion.start(palette.id, palette.name, palette.id)}
+                  >
+                    <Trash size={15} aria-hidden="true" />
+                  </IconButton>
+                )}
               </div>
               {action?.type === "rename" && action.id === palette.id && (
                 <PaletteNameForm
@@ -198,27 +205,6 @@ export default function ChartPaletteSettings() {
                   onCancel={cancel}
                 />
               )}
-              {action?.type === "delete" && action.id === palette.id && (
-                <div className="chart-palette-delete">
-                  <span>Удалить палитру «{palette.name}»?</span>
-                  <button
-                    type="button"
-                    className="button small danger"
-                    onClick={() => {
-                      if (library.remove(palette.id)) cancel();
-                    }}
-                  >
-                    Удалить палитру
-                  </button>
-                  <button
-                    type="button"
-                    className="button small"
-                    onClick={cancel}
-                  >
-                    Отмена
-                  </button>
-                </div>
-              )}
               <PaletteColors
                 palette={palette}
                 record={history.record}
@@ -227,8 +213,8 @@ export default function ChartPaletteSettings() {
                 updateColor={library.updateColor}
                 removeColor={library.removeColor}
               />
-            </li>
-          ))}
+            </li>;
+          })}
         </ul>
       )}
     </section>

@@ -104,7 +104,7 @@ describe("standalone line shape rendering", () => {
     },
   );
 
-  it("keeps both arrowheads solid while applying dashes, stroke and opacity to the line", async () => {
+  it("applies stroke opacity to the shaft and both arrowheads regardless of fill opacity", async () => {
     await render({
       type: "line",
       lineStart: "arrow",
@@ -112,7 +112,9 @@ describe("standalone line shape rendering", () => {
       stroke: "#123456",
       strokeWidth: 3,
       strokeStyle: "dashed",
-      opacity: 0.4,
+      opacity: 0.8,
+      fillOpacity: 0,
+      strokeOpacity: 0.4,
     });
     const line = host.querySelector(".board-line-shaft")!;
     expect(line.getAttribute("stroke")).toBe("#123456");
@@ -135,6 +137,11 @@ describe("standalone line shape rendering", () => {
     // sticking out beside the triangle's tip.
     expect(Number(line.getAttribute("x1"))).toBeGreaterThan(start[0][0]);
     expect(Number(line.getAttribute("x2"))).toBeLessThan(end[0][0]);
+  });
+
+  it("uses legacy opacity for a line with no explicit stroke opacity", async () => {
+    await render({ type: "line", opacity: 0.3 });
+    expect(host.querySelector<HTMLElement>(".board-shape-line")!.style.opacity).toBe("0.3");
   });
 
   it("uses unscaled dimensions so resizing a wide node does not stretch its arrowhead", async () => {

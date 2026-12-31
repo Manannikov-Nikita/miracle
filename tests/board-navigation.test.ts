@@ -1558,8 +1558,10 @@ describe("board navigation is local view state", () => {
     const canvas = host.querySelector<HTMLElement>(".board-canvas")!;
     const pages = canvas.querySelector<HTMLElement>(".board-guide-pages")!;
     const chapters = Array.from(pages.children);
-    expect(chapters).toHaveLength(7);
-    for (const section of chapters.slice(1)) {
+    expect(chapters).toHaveLength(11);
+    expect(chapters.slice(1, 5).map(section => section.getAttribute("aria-label")))
+      .toEqual(["Таблицы", "Стикеры", "Связи", "Графики"]);
+    for (const section of chapters.slice(5)) {
       expect(section.querySelectorAll("li svg.board-guide-scene")).toHaveLength(3);
     }
     Object.defineProperty(pages, "clientHeight", { value: 700 });
@@ -1580,8 +1582,21 @@ describe("board navigation is local view state", () => {
     await act(async () => pages.dispatchEvent(new Event("scroll")));
     expect(nav[1].getAttribute("aria-current")).toBe("step");
     expect(canvas.querySelector(".board-guide-hints")?.getAttribute("aria-hidden")).toBe("true");
+    const table = chapters[1].querySelector("table")!;
+    const march = table.rows[3].cells[1];
+    await act(async () => march.focus());
+    await act(async () => { march.dispatchEvent(key("ArrowDown")); });
+    expect(table.querySelector(".guide-table-preview")).not.toBeNull();
+    expect(nav[1].hasAttribute("data-done")).toBe(false);
+    await act(async () => { march.dispatchEvent(key("ArrowDown")); });
+    expect(table.querySelector(".guide-table-preview")).toBeNull();
+    expect(document.activeElement).toBe(table.rows[4].cells[1]);
+    expect(nav[1].hasAttribute("data-done")).toBe(true);
+    await act(async () => chapters[1].querySelector<HTMLButtonElement>(".board-practice-retry")!.click());
+    expect(chapters[1].querySelectorAll("tr")).toHaveLength(4);
+    expect(nav[1].hasAttribute("data-done")).toBe(false);
     await act(async () => workspace.dispatchEvent(key("End")));
-    expect(pages.scrollTo).toHaveBeenLastCalledWith({ top: 4200, behavior: "instant" });
+    expect(pages.scrollTo).toHaveBeenLastCalledWith({ top: 7000, behavior: "instant" });
     await act(async () => jumps[1].click());
     expect(pages.scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: "instant" });
 

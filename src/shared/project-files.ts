@@ -62,8 +62,9 @@ export interface MoveProjectFile {
 
 export interface DeleteProjectFile {
   path: string;
-  /** Kind displayed in the explorer's confirmation. Older clients sent only the path. */
+  /** Snapshot of the explorer entry when the user scheduled deletion. */
   expectedKind?: ProjectTreeEntry["kind"];
+  expectedUpdatedAt?: string;
 }
 
 export interface ProjectFileDeletion {

@@ -38,8 +38,36 @@
   flex: 0 1 auto;
   max-height: 30%;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
-  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.bk-legend::-webkit-scrollbar {
+  display: none;
+}
+.bk-legend[data-more-before] {
+  --bk-fade-before: 12px;
+}
+.bk-legend[data-more-after] {
+  --bk-fade-after: 12px;
+}
+.bk-legend:is([data-more-before], [data-more-after]):not(:has(:focus-visible)) {
+  mask-image: linear-gradient(
+    var(--bk-fade-direction, to bottom),
+    transparent,
+    black var(--bk-fade-before, 0px),
+    black calc(100% - var(--bk-fade-after, 0px)),
+    transparent
+  );
+}
+.bk-chart:is([data-legend-position="top"], [data-legend-position="bottom"])
+  .bk-legend[data-priority="plot"] {
+  --bk-fade-direction: to right;
+}
+.bk-chart:is([data-legend-position="top"], [data-legend-position="bottom"])
+  .bk-legend[data-priority="plot"] > button {
+  max-width: none;
 }
 .bk-chart:is([data-legend-position="left"], [data-legend-position="right"])
   .bk-legend {
@@ -300,8 +328,9 @@
   font-size: 24px;
 }
 
-/* Zooming back to a snapshot already on screen should immediately show its
-   finished geometry. A new result still gets its normal entrance animation. */
-.bk-chart[data-zoom-restored] .bk-plot svg * {
+/* Only skip the marks' entrance. Loading indicators and inspection transitions
+   are independent of whether the result animates into view. */
+.bk-chart[data-zoom-restored] .bk-plot svg *,
+.bk-chart[data-animate="false"] .bk-plot svg :not(.chart-skeleton *) {
   animation: none !important;
 }

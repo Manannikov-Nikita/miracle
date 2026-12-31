@@ -444,6 +444,31 @@ it("requires fixing a legacy dimension that has collapsed below its stroke width
   expect(ops.board(base.id)).toEqual(base);
 });
 
+it("saves the final child coordinates when two edge resizes add up to a change in origin", () => {
+  const frame = {
+    background: "#ddeeff", layout: "free" as const, padding: 8, gap: 12, childIds: ["a"],
+  };
+  const base = board(
+    { ...note("f", 0, 0, 400, 200), data: { kind: "frame", title: "Frame", frame } },
+    note("a", 30, 20, 90, 70),
+  );
+  const [parent, child] = base.document.nodes;
+  const saved = ops.updateBoard(base.id, {
+    baseRevision: base.revision,
+    framePositionsResolved: true,
+    document: {
+      ...base.document,
+      nodes: [{ ...parent, position: { x: 10, y: 0 } }, child],
+    },
+  });
+  expect(saved.document.nodes[1]).toEqual(child);
+  const moved = ops.patchBoard(base.id, {
+    baseRevision: saved.revision, mutationId: randomUUID(),
+    operations: [{ type: "update_node", id: "f", patch: { position: { x: 60, y: 0 } } }],
+  });
+  expect(moved.document.nodes[1].position).toEqual({ x: 80, y: 20 });
+});
+
 it("allows unrelated membership changes while a free-frame child is reserved", () => {
   const frame = {
     background: "#ddeeff",

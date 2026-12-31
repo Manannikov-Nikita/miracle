@@ -218,6 +218,7 @@ export function registerProjectRoutes(
       .object({
         path: z.string().min(1).max(4096),
         expectedKind: z.enum(["file", "directory"]).optional(),
+        expectedUpdatedAt: z.string().datetime().optional(),
       })
       .parse(req.query);
     const removed = store.atomic(() =>

@@ -85,10 +85,6 @@ body > .canvas-format-layer {
   position: fixed;
   z-index: 1550;
 }
-.board-text-format.table-format-controls {
-  flex-wrap: wrap;
-  gap: 2px;
-}
 .board-text-format button.shape-format-stroke[type="button"] {
   display: inline-flex;
   justify-content: center;
@@ -98,16 +94,8 @@ body > .canvas-format-layer {
 .shape-format-stroke > svg:last-child {
   color: var(--board-muted);
 }
-.board-text-format-divider {
-  height: 17px;
-  margin: 0 3px;
-  border-left: 1px solid var(--border);
-}
 .board-text-format .board-text-format-action[aria-pressed="mixed"] {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.board-text-format .board-text-format-action[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 .board-text-format .board-text-format-action[aria-disabled="true"] {
   cursor: default;

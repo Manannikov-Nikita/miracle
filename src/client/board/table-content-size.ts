@@ -1,5 +1,6 @@
 import type { GridApi, IRowNode } from "ag-grid-community";
 import { tableRowWindow } from "./table-row-window";
+import { bindTableScroll } from "../table-scroll";
 import {
   syncTableMinimumWidth,
   tableColumnContentWidths,
@@ -17,7 +18,6 @@ const tableChrome = [
   ".sql-table-toolbar",
   ".sql-table-filters",
   ".sql-table-error",
-  ".sql-table-row-notice",
   ".sql-table-footer",
   ".sql-table-query",
 ].join(", ");
@@ -334,6 +334,8 @@ export function registerBoardTableGrid<T>(host: HTMLElement, api: GridApi<T>) {
     ".ag-grid-viewport, .ag-grid-scrolling-container, .ag-grid-pinned-top-rows, .ag-grid-pinned-bottom-rows",
   ));
   let stretched = false;
+  const viewport = host.querySelector<HTMLElement>(".ag-grid-viewport");
+  const stopScroll = viewport && bindTableScroll(viewport);
   const rowWindow = tableRowWindow(host, api);
   const article = host.closest<HTMLElement>("article[data-canvas-table]");
   const sizing = observeBoardTableHeight(
@@ -360,6 +362,7 @@ export function registerBoardTableGrid<T>(host: HTMLElement, api: GridApi<T>) {
     if (article?.dataset.tableGrowLimit || host.dataset.tableScrollable === "false") sizing?.refresh(fill);
   });
   return () => {
+    stopScroll?.();
     sizing?.disconnect();
     rowWindow?.disconnect();
     activeFits.get(host)?.();
@@ -418,6 +421,19 @@ function scrollbarWidth(grid: HTMLElement) {
 function tableGrid(article: HTMLElement) {
   const grid = article.querySelector<HTMLElement>(".sql-table-grid");
   if (grid && !grid.hasAttribute("data-board-table-size-pending")) return grid;
+}
+
+/** Add just the hidden width. The viewport already accounts for pinned cells
+ * and the vertical scrollbar, in board pixels at any canvas zoom. */
+export function measureTableWidthToFit(article: HTMLElement) {
+  const grid = tableGrid(article);
+  if (grid?.dataset.tableScrollable === "false") return;
+  const viewport = grid
+    ? grid.querySelector<HTMLElement>(".ag-grid-viewport")
+    : article.querySelector<HTMLElement>('.table-view > .board-table-scroll:not([aria-busy="true"])');
+  if (!viewport?.clientWidth || !article.offsetWidth) return;
+  const overflow = viewport.scrollWidth - viewport.clientWidth;
+  if (overflow > 0) return article.offsetWidth + overflow;
 }
 
 /** Capture the painted widths, including spare space assigned by flex, in

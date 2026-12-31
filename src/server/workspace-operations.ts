@@ -38,13 +38,15 @@ import {
   createPresentationLayout,
   PRESENTATION_LAYOUTS,
 } from "../shared/presentation-layouts.js";
-import { getNodeVisualBounds } from "../shared/board-geometry.js";
+import { getNodeVisualBounds, supportsDataRotation } from "../shared/board-geometry.js";
 import { supportsTextRuns, updateTextRuns } from "../shared/text-runs.js";
 import type { AgentWorkTarget } from "../shared/agent-work.js";
 import {
   boardKind,
   emptyPresentationDocument,
   PRESENTATION_MAX_SLIDES,
+  presentationSize,
+  presentationSlideDefaults,
 } from "../shared/presentation.js";
 import {
   CUSTOM_CHART_LIMITS,
@@ -94,11 +96,12 @@ const queryDto = (r: any): QueryDocument => ({
 });
 // Only creation commands supply dimensions. Full document saves preserve exact
 // geometry for undo, copies and legacy nodes whose dimensions were omitted.
-function withNewChartSize(node: BoardNode): BoardNode {
+function withNewChartSize(node: BoardNode, slides?: BoardDocument["slides"]): BoardNode {
   if (!node?.data || !isBoardChartCard(node.data)) return node;
+  const size = presentationSize(slides?.find(slide => slide.id === node.slideId));
   const {
-    width = DEFAULT_CHART_SIZE.width,
-    height = DEFAULT_CHART_SIZE.height,
+    width = Math.min(DEFAULT_CHART_SIZE.width, size.width),
+    height = Math.min(DEFAULT_CHART_SIZE.height, size.height),
   } = node;
   return { ...node, width, height };
 }
@@ -626,11 +629,11 @@ export class WorkspaceOperations {
       b.mutationId || randomUUID(),
       request,
       () => {
-        const initial = request.document ?? emptyPresentationDocument(getDefaultPresentationGrid(this.db));
+        const initial: BoardDocument = request.document ?? emptyPresentationDocument(getDefaultPresentationGrid(this.db));
         const document = this.writeBoardDocument(
           boardDocumentSchema.parse({
             ...initial,
-            nodes: layoutBoardFrames(initial.nodes.map(withNewChartSize)),
+            nodes: layoutBoardFrames(initial.nodes.map(node => withNewChartSize(node, initial.slides))),
           }),
           [],
         );
@@ -708,6 +711,7 @@ export class WorkspaceOperations {
         name: name.optional(),
         baseRevision: z.number().int().nonnegative(),
         document: boardDocumentSchema,
+        framePositionsResolved: z.literal(true).optional(),
         mutationId: z.uuid().optional(),
       })
       .parse(input);
@@ -727,7 +731,9 @@ export class WorkspaceOperations {
         const base = this.boardAtRevision(id, b.baseRevision);
         const proposed = {
           ...b.document,
-          nodes: reconcileFrameNodes(base.document.nodes, b.document.nodes),
+          nodes: b.framePositionsResolved
+            ? layoutBoardFrames(b.document.nodes)
+            : reconcileFrameNodes(base.document.nodes, b.document.nodes),
         };
         const changed = boardChangedEntities(base.document, proposed);
         const merged = mergeBoardDocuments(
@@ -1004,7 +1010,10 @@ export class WorkspaceOperations {
         switch (type) {
           case "add_slide": {
             const list = slides();
-            const slide = field("slide", presentationSlideSchema);
+            const slide = {
+              ...presentationSlideDefaults(list.at(-1)),
+              ...field("slide", presentationSlideSchema),
+            };
             if (list.some((item) => item.id === slide.id))
               throw new z.ZodError([
                 {
@@ -1066,6 +1075,7 @@ export class WorkspaceOperations {
               document.nodes,
               withNewChartSize(
                 field("node", newBoardItem) as unknown as BoardNode,
+                document.slides,
               ),
               index,
             );
@@ -1079,8 +1089,8 @@ export class WorkspaceOperations {
             if (patch.data?.color === null) delete data.color;
             if (
               patch.data &&
-              node.data?.kind === "text" &&
-              data.kind !== "text" &&
+              supportsDataRotation(node.data?.kind) &&
+              !supportsDataRotation(data.kind) &&
               !Object.hasOwn(patch.data, "rotation")
             ) delete data.rotation;
             if (
@@ -1107,7 +1117,7 @@ export class WorkspaceOperations {
               patch.width === undefined &&
               patch.height === undefined &&
               patch.position === undefined
-                ? firstChartFrame(node)
+                ? firstChartFrame(node, document.slides?.find(slide => slide.id === node.slideId))
                 : {};
             Object.assign(node, frame, patch, { data });
             break;

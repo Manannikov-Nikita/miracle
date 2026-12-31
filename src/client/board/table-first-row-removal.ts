@@ -5,6 +5,31 @@ import {
 } from "../../shared/visual-table";
 import type { TableFormatRule } from "../../shared/visual-table-format";
 
+export function removeTableRows(
+  spec: VisualTableSpec,
+  ids: ReadonlySet<string>,
+  includeFirst: boolean,
+): VisualTableSpec | undefined {
+  if (!ids.size) return includeFirst ? removePlainFirstRow(spec) : undefined;
+  if (!spec.rows) return;
+  const rows = spec.rows.filter(row => !ids.has(row.id));
+  // A stale selection or one containing a SQL row invalidates the whole edit.
+  if (spec.rows.length - rows.length !== ids.size) return;
+
+  const next = {
+    ...spec,
+    rows,
+    edits: spec.edits.filter(edit => !ids.has(edit.rowId)),
+    // Promote only the first survivor, even when a removed row could not
+    // be represented as captions. Numeric keys belong to the SQL snapshot.
+    ...(spec.rowOrder && { rowOrder: spec.rowOrder.filter(key => typeof key === "number" || !ids.has(key)) }),
+  };
+  if (includeFirst) return removePlainFirstRow(next);
+  // Schema normalization also drops row and cell styles for deleted IDs.
+  const result = visualTableSpecSchema.safeParse(next);
+  return result.success ? result.data : undefined;
+}
+
 /** In a headerless manual table, captions are the first visible row. */
 export function removePlainFirstRow(spec: VisualTableSpec): VisualTableSpec | undefined {
   const { rows, rowOrder } = spec;

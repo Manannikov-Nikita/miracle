@@ -1,5 +1,5 @@
 import type { Cell, Column } from "./types.js";
-import type { TableColor, TableSpec } from "./tableTypes.js";
+import type { TableSpec } from "./tableTypes.js";
 
 export const CUSTOM_CHART_LIMITS = {
   description: 4000,
@@ -28,7 +28,8 @@ export interface CustomChartData {
   columns: Column[];
   rows: Cell[][];
   displayRows?: string[][];
-  cellColors?: (TableColor | null)[][];
+  /** Original named colors and custom #RRGGBB threshold colors. */
+  cellColors?: (string | null)[][];
 }
 
 export type CustomChartRenderState = "rendering" | "rendered" | "error";

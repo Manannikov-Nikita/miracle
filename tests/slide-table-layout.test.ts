@@ -23,6 +23,18 @@ it("can split an auto-expanded table at the bottom of the slide", () => {
   });
 });
 
+it.each([false, true, undefined])("uses the current slide edge for page splits (scrollable=%s)", scrollable => {
+  const report = { ...metrics, scrollable };
+  const short = slideTableLayout(270, report, 6, {}, 0, 560, 720);
+  expect(short).toMatchObject({
+    visible: scrollable === undefined ? 2 : 3,
+    fullHeight: 270,
+    pages: [{ offset: 0, limit: 3 }, { offset: 3, limit: 3 }],
+  });
+  expect(slideTableLayout(270, report, 6, {}, 0, 1000, 1280))
+    .toMatchObject({ visible: 6, overflow: false, pages: [] });
+});
+
 it("keeps all complete rows at the exact fit and reserves navigation only for overflow", () => {
   expect(slideTableLayout(270, metrics, 6)).toMatchObject({
     visible: 6,

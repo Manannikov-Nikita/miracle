@@ -13,6 +13,7 @@ import type { ShapeSpec } from "../../shared/shapes";
 import type { TextEditorSelection } from "./text-editor-selection";
 import type { ListKind } from "./text-list";
 import TextFormatBar from "./TextFormatBar";
+import { FormatDivider } from "./CanvasFormatBar";
 import ShapeFormatControls from "./ShapeFormatControls";
 import { stickyNoteFill } from "./text-format";
 
@@ -25,6 +26,33 @@ export const selectionMarks = [
 ] as const;
 
 type Alignment = Required<Pick<TextStyleSpec, "textAlign" | "verticalAlign">>;
+type Marks = Pick<InlineStyle, (typeof selectionMarks)[number]["style"]>;
+
+export function TextMarkButtons({ marks, selection, shortcuts, onChange }: {
+  marks: Marks;
+  selection?: boolean;
+  shortcuts?: boolean;
+  onChange: (patch: Marks) => void;
+}) {
+  return selectionMarks.map(({ style, label, Icon, key }) => {
+    if (!selection && style === "strikethrough") return null;
+    const name = !selection && style === "bold" ? "Жирный" : label;
+    return (
+      <button
+        type="button"
+        key={style}
+        className="board-text-format-action"
+        aria-label={name}
+        aria-pressed={marks[style] ?? "mixed"}
+        aria-keyshortcuts={shortcuts ? `Meta+${key} Control+${key}` : undefined}
+        data-shortcut={shortcuts ? `Mod+${key}` : undefined}
+        onClick={() => onChange({ [style]: marks[style] !== true })}
+      >
+        <Icon size={16} weight={style === "bold" ? "bold" : "regular"} aria-hidden="true" />
+      </button>
+    );
+  });
+}
 
 export default function TextSelectionToolbar({
   anchor, toolbar, selection, baseColor, color, mixedColor, styleColor, fontSize, fontFamily,
@@ -40,7 +68,7 @@ export default function TextSelectionToolbar({
   styleColor?: string;
   fontSize?: number;
   fontFamily: InlineStyle["fontFamily"];
-  marks: Pick<InlineStyle, (typeof selectionMarks)[number]["style"]>;
+  marks: Marks;
   canReset: boolean;
   onReset: () => void;
   onChange: (patch: TextStyleSpec & { strikethrough?: boolean }) => void;
@@ -78,7 +106,7 @@ export default function TextSelectionToolbar({
             onChange={onShapeChange}
             onReturnToEditor={onReturnToEditor}
           />
-          <span className="board-text-format-divider" aria-hidden="true" />
+          <FormatDivider />
         </>
       )}
       <TextStyleMenu
@@ -90,24 +118,7 @@ export default function TextSelectionToolbar({
         onChange={onChange}
         onReturnToEditor={onReturnToEditor}
       />
-      {selectionMarks.map(({ style, label, Icon, key }) => {
-        if (!selection && style === "strikethrough") return null;
-        const name = !selection && style === "bold" ? "Жирный" : label;
-        return (
-          <button
-            type="button"
-            key={style}
-            className="board-text-format-action"
-            aria-label={name}
-            aria-pressed={marks[style] ?? "mixed"}
-            aria-keyshortcuts={onReturnToEditor ? `Meta+${key} Control+${key}` : undefined}
-            data-shortcut={onReturnToEditor ? `Mod+${key}` : undefined}
-            onClick={() => onChange({ [style]: marks[style] !== true })}
-          >
-            <Icon size={16} weight={style === "bold" ? "bold" : "regular"} aria-hidden="true" />
-          </button>
-        );
-      })}
+      <TextMarkButtons marks={marks} selection={!!selection} shortcuts={!!onReturnToEditor} onChange={onChange} />
       <span className="table-format-color">
         <ColorPicker
           beside={toolbar}

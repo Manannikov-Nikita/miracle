@@ -1,10 +1,9 @@
 import type {
-  TableColor,
   TableViewColumn,
   TableColumnOptions,
 } from "../../shared/tableTypes";
 import type { Cell, Column } from "../../shared/types";
-import { defaultTableColorScale } from "../../shared/tableTypes";
+import { defaultTableColorScale, resolveTableColor, tablePalette } from "../../shared/tableTypes";
 import {
   formatTableCell,
   tableBarPercent,
@@ -12,14 +11,8 @@ import {
 } from "../../shared/tableModel";
 
 export * from "../../shared/tableModel";
+export { tablePalette };
 
-export const tablePalette: Record<TableColor, string> = {
-  green: "#91cbb3",
-  yellow: "#e7bd7e",
-  red: "#ef9c9c",
-  blue: "#91b5ff",
-  purple: "#c5a4eb",
-};
 export const summaryNames = {
   sum: "Σ",
   avg: "Среднее",
@@ -47,16 +40,24 @@ export function tableScaleTint(
   };
 }
 
+export function tableCellTint(
+  value: Cell,
+  options: TableColumnOptions,
+  range: TableRange | undefined,
+  tint?: string,
+) {
+  return options.display === "color-background" && tint
+    ? { color: tint, amount: 0.2 }
+    : tableScaleTint(value, options, range);
+}
+
 export function tableCellBackground(
   value: Cell,
   options: TableColumnOptions,
   range: TableRange | undefined,
   tint?: string,
 ) {
-  const mix =
-    options.display === "color-background" && tint
-      ? { color: tint, amount: 0.2 }
-      : tableScaleTint(value, options, range);
+  const mix = tableCellTint(value, options, range, tint);
   if (mix)
     return `color-mix(in srgb, ${mix.color} ${mix.amount * 100}%, var(--table-cell-background, var(--sql-table-bg, var(--table-surface, var(--board-bg, #202329)))))`;
 }
@@ -73,7 +74,7 @@ export function tableGridCellStyle(
   range?: TableRange,
 ) {
   const { color } = formatTableCell(value, column, options);
-  const tint = color && tablePalette[color];
+  const tint = resolveTableColor(color);
   const autoAlign = tableValueAlignment(value, numeric);
   const bar =
     options.display === "bar" && range && value !== null

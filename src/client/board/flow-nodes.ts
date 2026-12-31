@@ -61,7 +61,7 @@ const flowNodes = new WeakMap<
 >();
 
 function needsLocalFrame(node: BoardNode) {
-  return node.data.kind === "shape" || (node.data.kind === "text" && getNodeRotation(node) !== 0);
+  return node.data.kind === "shape" || getNodeRotation(node) !== 0;
 }
 
 export function toArtifactFlowNode(
@@ -108,11 +108,13 @@ export function toArtifactFlowNode(
           height,
         },
       },
-      className: node.data.kind === "shape" ? "board-flow-shape" : "board-flow-rotated-text",
+      className: node.data.kind === "shape" ? "board-flow-shape" : `board-flow-rotated-${node.data.kind}`,
     }),
+    ...(node.data.kind === "drawing" && { className: "board-flow-drawing" }),
     selected: isSelected,
     dragHandle:
-      node.data.kind === "frame" || node.data.kind === "note" || node.data.kind === "markdown"
+      node.data.kind === "frame" || node.data.kind === "note" || node.data.kind === "markdown" ||
+      node.data.kind === "function-plot" || node.data.kind === "drawing"
         ? `.board-artifact-${node.data.kind}`
         : node.data.kind === "shape"
           ? ".board-shape-content"
@@ -128,7 +130,7 @@ export function toArtifactFlowNode(
       width: renderedWidth,
       height: renderedHeight,
       // XYFlow sets this inline; CSS alone cannot disable its empty hit box.
-      ...(projected && { pointerEvents: "none" }),
+      ...((projected || node.data.kind === "drawing") && { pointerEvents: "none" }),
     },
   };
   if (!cached) {

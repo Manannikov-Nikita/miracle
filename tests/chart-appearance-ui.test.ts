@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, Fragment, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { chartSpecSchema } from "../src/shared/board-schema";
+import { chartMetricColumns } from "../src/shared/chart-aggregates";
+import { prepareTableData } from "../src/shared/tableModel";
 import { ChartSettings } from "../src/client/board/ResultView";
 import { saveAppearance } from "../src/client/appearance";
 import { chartSeries } from "../src/client/board/model";
@@ -20,7 +22,7 @@ vi.mock("../src/client/components/Select", () => ({
     value: string;
     disabled?: boolean;
     onValueChange: (value: string) => void;
-    options: { value: string; label: string; content?: ReactNode }[];
+    options: { value: string; label: string; content?: ReactNode; disabled?: boolean }[];
     "aria-label": string;
   }) =>
     createElement(
@@ -38,7 +40,7 @@ vi.mock("../src/client/components/Select", () => ({
         props.options.map((option) =>
           createElement(
             "option",
-            { key: option.value, value: option.value },
+            { key: option.value, value: option.value, disabled: option.disabled },
             option.label,
           ),
         ),
@@ -82,13 +84,6 @@ describe("chart appearance controls", () => {
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.mocked(api).mockReset();
-    vi.mocked(api).mockResolvedValue({
-      result,
-      rows: [
-        ["Jan", 10, "North"],
-        ["Jan", 20, "South"],
-      ],
-    });
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -99,7 +94,18 @@ describe("chart appearance controls", () => {
     host.remove();
     vi.unstubAllGlobals();
   });
-  async function render(spec = initial, disabled = false, source = result) {
+  async function render(spec = initial, disabled = false, source = result, rows = [
+    ["Jan", 10, "North"],
+    ["Jan", 20, "South"],
+  ]) {
+    vi.mocked(api).mockImplementation(async (path, request) => {
+      if (path === "/api/chart-data") {
+        const { query } = JSON.parse(String(request?.body));
+        const data = prepareTableData(source.columns, []);
+        return { ...data, columns: chartMetricColumns(query, data.columns) };
+      }
+      return { result: source, rows };
+    });
     function Harness() {
       const [value, setValue] = useState(spec);
       current = value;
@@ -218,7 +224,7 @@ describe("chart appearance controls", () => {
         button.getAttribute("aria-label")!.slice("Удалить метрику · ".length),
     );
 
-  it("adds multiple metric cards inline, keeps only available numeric fields and restores the saved order", async () => {
+  it("offers a sum or count for available fields and restores the saved metric order", async () => {
     await render(initial, false, wideResult);
     await openAxis("Ось Y");
     const picker = addMetric()!;
@@ -227,14 +233,16 @@ describe("chart appearance controls", () => {
     expect(metricOption("Метрика 30")).toBeNull();
     await click("Добавить метрику");
     expect(picker.getAttribute("aria-expanded")).toBe("true");
-    expect(metricOption("Метрика 30")?.textContent).toBe("Метрика 30");
+    expect(metricOption("Метрика 30")?.querySelector("span")?.textContent).toBe("Метрика 30");
+    expect(metricOption("Метрика 30")?.querySelector("small")?.textContent).toBe("Сумма");
     expect(metricOption("Выручка")).toBeNull();
-    expect(metricOption("Регион")).toBeNull();
+    expect(metricOption("Регион")?.querySelector("small")?.textContent).toBe("Количество");
     expect(metricOption("Месяц")).toBeNull();
     await click("Добавить · Метрика 30");
     expect(metricOption("Метрика 30")).toBeNull();
     await click("Добавить · Метрика 29");
     expect(current.y).toEqual(["value", "metric_30", "metric_29"]);
+    expect(current.analysis?.metricAggregates).toMatchObject({ metric_30: "sum", metric_29: "sum" });
     expect(metricCards()).toEqual(["Выручка", "Метрика 30", "Метрика 29"]);
     expect(host.textContent).not.toContain("/20");
     await keydown(metricOption("Метрика 28")!, "Escape");
@@ -288,20 +296,31 @@ describe("chart appearance controls", () => {
     },
   );
 
-  it("shows a saved row count without an add action when there are no numeric fields", async () => {
+  it("preserves a saved row count until a text field is explicitly added as a count", async () => {
     const source = {
       ...result,
       columns: result.columns.filter((column) => column.type === "String"),
     };
     const count = { ...initial, y: [], countRows: true };
-    await render(count, false, source);
+    await render(count, false, source, [["Jan", "North"], ["Jan", "South"]]);
     await openAxis("Ось Y");
     expect(
       host.querySelector('summary[aria-label="Ось Y"]')?.textContent,
     ).toContain("Количество строк");
-    expect(addMetric()).toBeNull();
     expect(metricCards()).toEqual([]);
     expect(current).toEqual(count);
+    await click("Добавить метрику");
+    expect(metricOption("Месяц")).toBeNull();
+    expect(metricOption("Регион")?.querySelector("small")?.textContent).toBe("Количество");
+    await click("Добавить · Регион");
+    expect(current.countRows).toBeUndefined();
+    expect(current.y).toEqual(["group"]);
+    expect(current.analysis?.metricAggregates).toEqual({ group: "count" });
+    expect(metricCards()).toEqual(["Регион"]);
+    const aggregate = control<HTMLSelectElement>("Агрегация · Регион");
+    expect(aggregate.value).toBe("count");
+    expect(aggregate.querySelector<HTMLOptionElement>('option[value="sum"]')?.disabled).toBe(true);
+    expect(addMetric()).toBeNull();
   });
 
   it.each([
@@ -327,7 +346,6 @@ describe("chart appearance controls", () => {
         ["2026-01", "North", "763486000"],
         ["2026-02", "North", "287316000"],
       ];
-      vi.mocked(api).mockResolvedValue({ result: source, rows });
       const saved = chartSpecSchema.parse({
         kind: "bar",
         orientation,
@@ -337,7 +355,7 @@ describe("chart appearance controls", () => {
         countRows: true,
         legend: true,
       });
-      await render(saved, false, source);
+      await render(saved, false, source, rows);
       await openAxis(categoryAxis);
       const category = host.querySelector<HTMLSelectElement>(
         `select[aria-label="${categoryAxis}"]`,
@@ -358,7 +376,8 @@ describe("chart appearance controls", () => {
       expect(axis?.textContent).toContain("Количество строк");
       await click("Добавить метрику");
       expect(metricOption("district")).toBeNull();
-      expect(metricOption("sales")?.textContent).toBe("sales");
+      expect(metricOption("sales")?.querySelector("span")?.textContent).toBe("sales");
+      expect(metricOption("sales")?.querySelector("small")?.textContent).toBe("Сумма");
       await click("Добавить · sales");
       expect(metricCards()).toEqual(["sales"]);
       expect(addMetric()).toBeNull();
@@ -368,6 +387,7 @@ describe("chart appearance controls", () => {
       expect(updated.countRows).toBeUndefined();
       expect(updated.x).toBe("month");
       expect(updated.y).toEqual(["sales"]);
+      expect(updated.analysis?.metricAggregates).toEqual({ sales: "sum" });
       expect(chartSeries(source.columns, rows, updated)[0].data).toEqual([
         ["2026-01", 763486000],
         ["2026-02", 287316000],

@@ -1,3 +1,4 @@
+import { draftAddress, useCommentDraft, useComments } from "../comments/Comments";
 import { colorScheme, useAnimationsEnabled, useAppearance } from "../appearance";
 import { useMemoryPressure } from "../memory-pressure";
 import { startPaneTabDrag } from "../components/WorkspaceColumn";
@@ -6,6 +7,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type Ref,
@@ -19,7 +21,7 @@ import { AgentLockedFiles } from "./AgentLockedFiles";
 import type { CanvasTab } from "../canvas-tabs";
 import { ErrorBox, Spinner } from "../components/UI";
 import { TabStatusIcon, useTabCompletion, type TabStatus } from "../components/TabStatus";
-import AgentProfiles from "./AgentProfiles";
+import AgentProfiles, { useProfileDeletion } from "./AgentProfiles";
 import { useProfileChecks } from "./agent-profile-checks";
 import { turnEnded, useAgentChat } from "./useAgentChat";
 import { sameAgentNotebook, type AgentNotebookReference } from "../../shared/agents";
@@ -111,6 +113,7 @@ export default function AgentAssistant({
   const placementButton = useRef<HTMLButtonElement>(null);
   const project = useProjectSync();
   const profileChecks = useProfileChecks();
+  const profileDeletion = useProfileDeletion(state.profiles, state.refreshProfiles, profileChecks);
   const targetContext = useProjectTargetContext();
   const editorTabs = useOpenEditorTabs();
   const [settings, setSettings] = useState<"profiles" | "mcp" | null>(null),
@@ -154,6 +157,9 @@ export default function AgentAssistant({
   const draftKey = state.selected || "new",
     draft = drafts[draftKey] || "";
   const quote = quotes[draftKey];
+  const commentStore = useComments();
+  const commentDraft = draftAddress(tab?.key || "default", state.selected || undefined);
+  const comments = useCommentDraft(commentDraft);
   const changeQuote = useCallback((value?: AgentQuote) => {
     setQuotes(items => ({ ...items, [draftKey]: value }));
     document.getElementById(messageId)?.focus({ preventScroll: true });
@@ -282,9 +288,16 @@ export default function AgentAssistant({
     }
     wasOpen.current = state.open;
   }, [state.open, state.loading, messageId, inactive]);
+  const draftToken = useMemo(() => ({}), [
+    draftKey, draft, quote, comments, files[draftKey], notebooks[draftKey], editorTargets[draftKey],
+    imageDraft.images.length ? imageDraft.images : undefined, imageDraft.loading, state.busy, settingsBusy,
+  ]);
   useImperativeHandle(composerRef, () => ({
+    draftToken,
+    commentDraft,
+    discardComments: () => commentStore?.actions.detach(commentDraft),
     collapse: state.close,
-    hasDraft: () => Boolean(draft || quote || files[draftKey]?.length || imageDraft.images.length || imageDraft.loading ||
+    hasDraft: () => Boolean(draft || quote || comments.length || files[draftKey]?.length || imageDraft.images.length || imageDraft.loading ||
       notebooks[draftKey]?.length || editorTargets[draftKey] || state.busy || settingsBusy),
     isOpen: () => state.open,
     refresh: () => void state.reconnect(),
@@ -307,7 +320,7 @@ export default function AgentAssistant({
     const text = command ?? draft.trim();
     const images = [...imageDraft.images];
     if (
-      (!text && !images.length) ||
+      (!text && !images.length && !comments.length) ||
       imageDraft.loading ||
       state.busy ||
       (state.active && state.active.chatId !== state.selected)
@@ -335,6 +348,7 @@ export default function AgentAssistant({
       // Explicitly override editor focus captured by ProjectSync.prepare().
       editorDocumentId: editorTarget?.path ? undefined : editorTarget?.id,
       selection: undefined,
+      comments: comments.length ? comments : undefined,
       filePaths,
       jupyterNotebooks: attachedNotebooks.length ? attachedNotebooks : undefined,
       boardId: current.boardId,
@@ -343,6 +357,7 @@ export default function AgentAssistant({
     };
     const signature = JSON.stringify({
       content,
+      comments: references.comments,
       filePaths,
       boardId: references.boardId,
       slideId: references.slideId,
@@ -377,6 +392,7 @@ export default function AgentAssistant({
         requestId,
         (id) => {
           createdId = id;
+          commentStore?.actions.move(commentDraft, draftAddress("", id));
           requestIds.current.set(id, { content: signature, id: requestId });
           setDrafts((items) => ({
             ...items,
@@ -431,6 +447,7 @@ export default function AgentAssistant({
           if (next[key]?.id === editorTarget?.id) delete next[key];
         return next;
       });
+      commentStore?.actions.sent([commentDraft, ...(createdId ? [draftAddress("", createdId)] : [])], comments);
       imageDraft.clear([draftKey, ...(createdId ? [createdId] : [])], images);
       if (createdId) requestIds.current.delete(createdId);
       requestIds.current.delete(draftKey);
@@ -481,6 +498,9 @@ export default function AgentAssistant({
             <TabStatusIcon state={tabStatus.state} size={25} />
           ) : (
             <ChatCircle size={25} />
+          )}
+          {!!comments.length && !state.open && (
+            <span className="comment-count" title="Комментарии в черновике">{comments.length}</span>
           )}
           {state.unread && (
             <span className="agent-unread" aria-label="Новое сообщение" />
@@ -589,6 +609,8 @@ export default function AgentAssistant({
                   selectedProfile={selectedProfile}
                   onProfileChange={setProfileId}
                   draft={draft}
+                  comments={comments}
+                  commentDraft={commentDraft}
                   quote={quote}
                   onQuote={changeQuote}
                   onDraftChange={(value) =>
@@ -656,6 +678,7 @@ export default function AgentAssistant({
                 <AgentProfiles
                   profiles={state.profiles}
                   checks={profileChecks}
+                  deletion={profileDeletion}
                   openMcp={settings === "mcp"}
                   currentProfileId={selectedProfile}
                   hasChat={Boolean(state.selected)}

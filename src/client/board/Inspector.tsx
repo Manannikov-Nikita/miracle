@@ -1,5 +1,5 @@
-import FrameSettings from "./FrameSettings";
 import LinkedChartSettings from "./LinkedChartSettings";
+import FunctionPlotSettings from "./FunctionPlotSettings";
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import type { BoardNode, ChartSpec, ResultSet } from "../../shared/types";
 import { ArrowsOut, Code, X } from "@phosphor-icons/react";
@@ -31,7 +31,6 @@ import CustomChartDetails from "./CustomChartDetails";
 import MarkdownBlockSettings from "./MarkdownBlockSettings";
 import ShapeSettings, { ColorField, NumberField } from "./ShapeSettings";
 import ColorPicker from "../colors/ColorPicker";
-import { Select } from "../components/Select";
 import { useRoleColors } from "../colors/role-colors";
 import { resolveRoleColor } from "../../shared/color-roles";
 import { chartSurfaceColors } from "./chart-surface";
@@ -76,10 +75,8 @@ export default function Inspector({
   gradientEnd,
   gradientAngle,
   autoFocus = true,
-  frameNodes = [],
   sourceNodes = [],
   goToCard,
-  canEditFrameMember = () => true,
   convertShape,
 }: {
   boardId?: string;
@@ -98,10 +95,8 @@ export default function Inspector({
   gradientEnd?: string;
   gradientAngle?: number;
   autoFocus?: boolean;
-  frameNodes?: BoardNode[];
   sourceNodes?: BoardNode[];
   goToCard?: (id:string) => void;
-  canEditFrameMember?: (id: string) => boolean;
   convertShape?: (id: string) => void;
 }) {
   const firstField = useRef<HTMLInputElement>(null);
@@ -118,6 +113,7 @@ export default function Inspector({
   const [editingTitle, setEditingTitle] = useState<string>();
   const showNameField =
     !showCardHeadings &&
+    node.data.kind !== "function-plot" &&
     node.data.kind !== "shape" &&
     node.data.kind !== "text";
   const tableView = isBoardTableCard(node.data);
@@ -247,6 +243,7 @@ export default function Inspector({
         trigger.focus({ preventScroll: true });
     };
   }, []);
+  if (node.data.kind === "image" || node.data.kind === "frame" || node.data.kind === "drawing") return null;
   return (
     <aside
       ref={panel}
@@ -256,7 +253,7 @@ export default function Inspector({
       tabIndex={-1}
     >
       <header>
-        <strong>Свойства блока</strong>
+        <strong>{node.data.kind === "function-plot" ? "График функций" : "Свойства блока"}</strong>
         {isChart && editable && (
           <button
             type="button"
@@ -277,6 +274,18 @@ export default function Inspector({
         </button>
       </header>
       <div className="board-inspector-body">
+        {node.data.kind === "function-plot" && (
+          <fieldset className="function-plot-fields" disabled={!editable}>
+            <FunctionPlotSettings
+              key={node.id}
+              spec={node.data.functionPlot}
+              onChange={functionPlot => {
+                if (editable && node.data.kind === "function-plot")
+                  change({ ...node, data: { ...node.data, functionPlot } });
+              }}
+            />
+          </fieldset>
+        )}
         {showCardHeadings && (
           <div className="board-card-heading-fields" key={node.id}>
             {cardHeadingFields.map((field) => (
@@ -368,17 +377,6 @@ export default function Inspector({
             }}
           />
         )}
-        {node.data.kind === "frame" && (
-          <FrameSettings
-            node={node}
-            nodes={frameNodes}
-            disabled={!editable}
-            canEdit={canEditFrameMember}
-            change={(frame) =>
-              change({ ...node, data: { ...node.data, frame } })
-            }
-          />
-        )}
         {node.data.kind === "shape" && (
           <ShapeSettings
             key={node.id}
@@ -390,52 +388,6 @@ export default function Inspector({
               if (editable) change({ ...node, data: { ...node.data, shape } });
             }}
           />
-        )}
-        {node.data.kind === "image" && node.data.image && (
-          <>
-            <label>
-              Описание изображения
-              <textarea
-                aria-label="Описание изображения"
-                maxLength={2000}
-                value={node.data.image.alt ?? ""}
-                readOnly={!editable}
-                onChange={(event) =>
-                  change({
-                    ...node,
-                    data: {
-                      ...node.data,
-                      image: { ...node.data.image!, alt: event.target.value },
-                    },
-                  })
-                }
-              />
-            </label>
-            <label>
-              Размещение
-              <Select
-                aria-label="Размещение изображения"
-                disabled={!editable}
-                value={node.data.image.fit ?? "contain"}
-                options={[
-                  { value: "contain", label: "Вписать целиком" },
-                  { value: "cover", label: "Заполнить блок" },
-                ]}
-                onValueChange={(fit) =>
-                  change({
-                    ...node,
-                    data: {
-                      ...node.data,
-                      image: {
-                        ...node.data.image!,
-                        fit: fit as "contain" | "cover",
-                      },
-                    },
-                  })
-                }
-              />
-            </label>
-          </>
         )}
         {node.data.kind === "text" && (
           <TextBlockSettings
@@ -500,6 +452,7 @@ export default function Inspector({
               <ChartSettings
                 inferBindings={!node.data.chart}
                 key={node.id}
+                presentation={presentation}
                 presentationBackground={presentationBackground}
                 gradientEnd={gradientEnd}
                 result={source}
@@ -522,6 +475,7 @@ export default function Inspector({
                 gradientAngle={gradientAngle}
                 title={node.data.title}
                 inferBindings={!node.data.chart}
+                presentation={presentation}
                 presentationBackground={presentationBackground}
                 gradientEnd={gradientEnd}
                 result={source}

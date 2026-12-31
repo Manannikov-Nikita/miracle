@@ -1,4 +1,5 @@
 import { renderWidget, widgetInput } from "./widgets.js";
+import { changedChartIds, chartRendering } from "./chart-rendering.js";
 import { boardTaskInput, notebookTaskInput, reviewInput } from "./board-workers.js";
 import { readAgentFile, writeAgentFile, listAgentFiles } from "./project-tools.js";
 import { agentSqlFields } from "./sql-format.js";
@@ -292,7 +293,7 @@ export const miracleTools = [
   {
     ...tool(
       "inspect_board_view",
-      "Read rendered layout for 1–4 exact nodes on a board or slide visible in the initiating browser, without changing focus. Returns CSS pixel bounds, overflow and sampled table, axis and chart label diagnostics (overlap and truncation) when observable, never row values. Compare columnCount to preview_board_table. Only rendered headers can be checked. Missing observations or a hidden tab do not establish success. Do not open a document without user direction.",
+      "Check 1–4 visible board or slide nodes in the requesting browser without moving focus. Returns bounds, overflow, sampled headers and chart labels. Only chart.status=rendered confirms a native plot. Inspect plotScroll and legendScroll per axis. Missing means unknown. initialized only confirms custom startup. Never open a document without user direction.",
     ),
     inputSchema: toolInputSchema(inspectBoardInput),
   },
@@ -530,14 +531,14 @@ export const miracleTools = [
   {
     ...tool(
       "inspect_board_charts",
-      "Prepare linked charts from sourceId (optional for a single table). Returns geometry, column IDs and sample rows. With chartIds check saved native chart bindings, data and overlaps instead. No SQL or rendering.",
+      "Prepare linked charts from sourceId (optional for one table). With chartIds check saved bindings, data, overlaps and visible rendering in the requesting browser. No SQL.",
     ),
     inputSchema: inspectChartsSchema,
   },
   {
     ...tool(
       "create_linked_charts",
-      "Add 1–8 native charts linked to one board table. Validates data before atomic save and returns saved specifications, data checks and overlaps. Does not edit the source or run SQL.",
+      "Add 1–8 linked native charts. Returns saved specs, data checks, overlaps and available browser observations in rendering. No source edits or SQL.",
       {}, [], "write",
     ),
     inputSchema: createChartsSchema,
@@ -893,6 +894,7 @@ async function executeMiracleTool(
     ops = manager.operations,
     services = manager.services;
   let result: unknown;
+  let chartCheck: { id: string; revision: number; ids: string[] } | undefined;
   const response = name === "board_patch"
     ? boardPatchResponse.default("compact").parse(args.response)
     : documentMutations.has(name)
@@ -921,9 +923,13 @@ async function executeMiracleTool(
     case "write_project_file":
       result = writeAgentFile(store, args, active.sqlFormat);
       break;
-    case "render_widget":
-      result = renderWidget(manager, active, args);
+    case "render_widget": {
+      const saved = renderWidget(manager, active, args);
+      if ("boardId" in saved && saved.view === "chart")
+        chartCheck = { id: saved.boardId, revision: saved.revision, ids: [saved.nodeId] };
+      result = saved;
       break;
+    }
     case "prepare_pull_request":
       z.strictObject({}).parse(args);
       result = await prepareAgentPullRequest(store, active.turn.chatId);
@@ -956,7 +962,7 @@ async function executeMiracleTool(
     case "inspect_board_view": {
       const { id, nodeIds, messageId } = inspectBoardInput.parse(args);
       const board = ops.board(id);
-      const available = new Set(board.document.nodes.map((node) => node.id));
+      const available = new Map(board.document.nodes.map((node) => [node.id, node.data.view]));
       if (nodeIds.some((nodeId) => !available.has(nodeId)))
         throw problem(404, "Блок не найден на доске.", "BOARD_NODE_NOT_FOUND");
       const viewId = manager.browserViewForMessage(active, messageId);
@@ -966,6 +972,7 @@ async function executeMiracleTool(
         nodeIds,
         active.turn.id,
         () => manager.isActive(active),
+        nodeIds.some(key => ["chart", "custom"].includes(available.get(key) ?? "")) ? board.revision : undefined,
       );
       break;
     }
@@ -1355,10 +1362,15 @@ async function executeMiracleTool(
       break;
     case "board_patch": {
       if (response === "items") {
-        result = patchBoardItems(ops, key(), args);
+        const saved = patchBoardItems(ops, key(), args);
+        if ("items" in saved && saved.items)
+          chartCheck = { id: saved.id, revision: saved.revision, ids: changedChartIds(saved.items.nodes, args.operations) };
+        result = saved;
         break;
       }
       const board = ops.patchBoard(key(), args);
+      if (response === "compact" && active.turn.context.browserViewId)
+        chartCheck = { id: board.id, revision: board.revision, ids: changedChartIds(board.document.nodes, args.operations) };
       result = active.worker
         ? {
             id: board.id,
@@ -1387,12 +1399,19 @@ async function executeMiracleTool(
     case "preview_board_table":
       result = await previewBoardTable(ops, services, args);
       break;
-    case "inspect_board_charts":
-      result = await inspectBoardCharts(ops, services, args);
+    case "inspect_board_charts": {
+      const saved = await inspectBoardCharts(ops, services, args);
+      if ("charts" in saved && saved.charts)
+        chartCheck = { id: saved.id, revision: saved.revision, ids: saved.charts.map(chart => chart!.id) };
+      result = saved;
       break;
-    case "create_linked_charts":
-      result = await createLinkedCharts(ops, services, args);
+    }
+    case "create_linked_charts": {
+      const saved = await createLinkedCharts(ops, services, args);
+      chartCheck = { id: saved.id, revision: saved.revision, ids: saved.charts.map(chart => chart.id) };
+      result = saved;
       break;
+    }
     case "presentation_guide":
       result = slideGuide.read(args);
       break;
@@ -1458,10 +1477,21 @@ async function executeMiracleTool(
       if (!isJupyterTool(name)) throw problem(404, "Unknown Miracle tool");
       result = await callJupyterTool(manager, active, name, args);
   }
+  const rendering = chartCheck && !nativeReader && !active.worker && manager.isActive(active)
+    ? await chartRendering(manager, active, chartCheck.id, chartCheck.revision, chartCheck.ids)
+    : undefined;
   store.work.assertActor();
   if (!manager.isActive(active))
     throw problem(401, "Agent task ended during tool call");
-  if (response === "compact") return compactResult(result, name);
+  if (response === "compact") {
+    const receipt = compactResult(result, name);
+    return rendering ? { ...receipt, rendering } : receipt;
+  }
+  if (rendering) {
+    const checked = { ...result as object, rendering };
+    if (response !== "items" || Buffer.byteLength(JSON.stringify(JSON.stringify(checked))) + 160 <= 8192)
+      result = checked;
+  }
   const json = JSON.stringify(result);
   if (Buffer.byteLength(json) > responseLimit) {
     if (

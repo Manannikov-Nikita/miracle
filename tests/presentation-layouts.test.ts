@@ -3,6 +3,7 @@ import { boardDocumentSchema } from "../src/shared/board-schema";
 import {
   DEFAULT_PRESENTATION_GRID,
   emptyPresentationDocument,
+  presentationGridLines,
 } from "../src/shared/presentation";
 import {
   createPresentationLayout,
@@ -78,8 +79,8 @@ describe("presentation layout templates", () => {
           expect(frame.position.y).toBeGreaterThanOrEqual(60);
           const right = frame.position.x + frame.width!;
           const bottom = frame.position.y + frame.height!;
-          expect(right).toBeLessThanOrEqual(1520);
-          expect(bottom).toBeLessThanOrEqual(840);
+          expect(right).toBeLessThanOrEqual(slide.width! - 80);
+          expect(bottom).toBeLessThanOrEqual(slide.height! - 60);
           expect(frame.data.frame?.layout).toBe("free");
           const surface = luminance(frame.data.frame!.background);
           for (const childId of frame.data.frame!.childIds) {
@@ -135,14 +136,14 @@ describe("presentation layout templates", () => {
       marginX: 120,
       marginY: 100,
       gutter: 40,
-      edges: [120, 780, 820, 1480],
+      edges: [120, 620, 660, 1160],
     },
     {
       columns: 5,
       marginX: 160,
       marginY: 90,
       gutter: 20,
-      edges: [160, 660, 940, 1440],
+      edges: [160, 532, 748, 1120],
     },
   ])(
     "aligns comparable cards to a $columns-column grid",
@@ -153,18 +154,15 @@ describe("presentation layout templates", () => {
       };
       const nodes = createPresentationLayout("comparison", slide);
       const frames = nodes.filter(({ data }) => data.kind === "frame");
-      expect(
-        frames.flatMap((frame) => [
-          frame.position.x,
-          frame.position.x + frame.width!,
-        ]),
-      ).toEqual(edges);
+      const actual = frames.flatMap(frame => [frame.position.x, frame.position.x + frame.width!]);
+      expect(actual).toHaveLength(edges.length);
+      actual.forEach((value, i) => expect(value).toBeCloseTo(edges[i]));
       expect(frames[0].width).toBe(frames[1].width);
       expect(frames[0].height).toBe(frames[1].height);
       for (const node of nodes) {
         expect(node.position.y).toBeGreaterThanOrEqual(grid.marginY);
         expect(node.position.y + node.height!).toBeLessThanOrEqual(
-          900 - grid.marginY,
+          slide.height! - grid.marginY,
         );
       }
     },
@@ -179,8 +177,15 @@ describe("presentation layout templates", () => {
       const document = emptyPresentationDocument();
       const slide = {
         ...document.slides![0],
+        width: 360.5,
+        height: 640,
         grid: { ...DEFAULT_PRESENTATION_GRID, ...grid },
       };
+      const { frame } = presentationGridLines(slide.grid, slide);
+      expect(frame.x).toBeGreaterThanOrEqual(0);
+      expect(frame.y).toBeGreaterThanOrEqual(0);
+      expect(frame.right).toBeLessThanOrEqual(slide.width);
+      expect(frame.bottom).toBeLessThanOrEqual(slide.height);
       for (const [layout] of expectedFrames) {
         const nodes = createPresentationLayout(layout, slide);
         expect(
@@ -188,13 +193,13 @@ describe("presentation layout templates", () => {
             .success,
         ).toBe(true);
         for (const node of nodes) {
-          expect(node.position.x).toBeGreaterThanOrEqual(grid.marginX);
-          expect(node.position.y).toBeGreaterThanOrEqual(grid.marginY);
+          expect(node.position.x).toBeGreaterThanOrEqual(frame.x);
+          expect(node.position.y).toBeGreaterThanOrEqual(frame.y);
           expect(node.position.x + node.width!).toBeLessThanOrEqual(
-            1600 - grid.marginX + 1e-8,
+            frame.right + 1e-8,
           );
           expect(node.position.y + node.height!).toBeLessThanOrEqual(
-            900 - grid.marginY,
+            frame.bottom + 1e-8,
           );
         }
       }

@@ -72,7 +72,7 @@ export default memo(function BoardTablePreview({ data, width, height }: Props) {
     ? Math.max(baseHeight, (height - headingHeight) / (rowCount + (header ? 0 : 1)))
     : baseHeight;
   const rows = columns.length ? previewRows(data, grid, Math.min(12, Math.ceil(height / rowHeight))) : [];
-  const formatting = grid?.formatting;
+  const formatting = grid ? grid.formatting : table?.formatting;
   const format = formatting?.length && formatting.length <= 128 ? createTableFormatLookup(formatting) : undefined;
   const weights = columns.map(column => column.width ?? table?.columns?.[column.id]?.width ?? 160);
   const total = weights.reduce((sum, size) => sum + size, 0);
@@ -112,7 +112,9 @@ export default memo(function BoardTablePreview({ data, width, height }: Props) {
               color: heading && formatInk(heading),
               fontWeight: heading?.bold === undefined ? undefined : heading.bold ? 700 : 400,
               textAlign: heading?.textAlign ?? (header ? table?.appearance?.headerAlign : table?.appearance?.rowAlign),
-            }}>{line(caption)}</span>
+            }}>{header && column.autoName
+              ? <span className="board-table-preview-placeholder">{line(caption)}</span>
+              : line(caption)}</span>
             {text}
           </div>
         );

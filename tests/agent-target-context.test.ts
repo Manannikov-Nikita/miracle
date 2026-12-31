@@ -510,3 +510,49 @@ it("validates selected edges against the board and slide and persists canonical 
     }),
   ).toThrow(expect.objectContaining({ code: "MUTATION_CONFLICT" }));
 });
+it("accepts a comments-only message for several boards and gives the agent canonical targets", async () => {
+  const first = board(), second = board("Second");
+  const box = { x: 10, y: 20, width: 0, height: 0 };
+  const make = (boardId: string, text: string) => ({
+    id: randomUUID(), text, target: {
+      kind: "board", boardId, box, name: "Untrusted", edges: [],
+      nodes: [{ id: "selected-node", label: "Untrusted", kind: "image" }],
+    },
+  });
+  const comments = [make(first.id, "Сократи"), make(second.id, "Перенеси ниже")];
+  const request = { ...payload({ comments }), content: "" };
+  const turn = manager.start(chatId, request);
+  const expected = comments.map(item => ({
+    ...item, target: { ...item.target, name: "Test board", nodes: [
+      { id: "selected-node", label: "Only this node", kind: "note" },
+    ] },
+  }));
+  expect(turn.context.comments).toEqual(expected);
+  expect(store.conversation(chatId).messages[0].details?.context).toMatchObject({ comments: expected });
+  await manager.active!.completion;
+  const prompt = vi.mocked(startAgentTurn).mock.calls[0][0].prompt;
+  expect(prompt).toContain(first.id);
+  expect(prompt).toContain(second.id);
+  expect(prompt).toContain("Перенеси ниже");
+  expect(prompt).not.toContain('"Untrusted"');
+  expect(manager.start(chatId, request).id).toBe(turn.id);
+  expect(() => manager.start(chatId, {
+    ...request, context: { comments: [{ ...comments[0], text: "Другая задача" }, comments[1]] },
+  })).toThrow(/уже использован/);
+  expect(startAgentTurn).toHaveBeenCalledOnce();
+});
+
+it("rejects stale targets, empty comments and duplicate IDs before starting work", () => {
+  const doc = board();
+  const note = {
+    id: randomUUID(), text: "Найди причину", target: {
+      kind: "board", boardId: doc.id, box: { x: 5, y: 10, width: 25, height: 25 }, name: doc.name,
+      nodes: [{ id: "gone", label: "Что-то", kind: "note" }], edges: [],
+    },
+  };
+  expect(() => manager.start(chatId, payload({ comments: [note] })))
+    .toThrow(expect.objectContaining({ code: "INVALID_BOARD_REFERENCE" }));
+  expect(() => manager.start(chatId, payload({ comments: [{ ...note, text: " " }] }))).toThrow();
+  expect(() => manager.start(chatId, payload({ comments: [note, note] }))).toThrow();
+  expect(startAgentTurn).not.toHaveBeenCalled();
+});

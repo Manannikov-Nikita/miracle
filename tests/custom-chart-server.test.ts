@@ -479,7 +479,7 @@ it("prepares custom chart rows with table filtering, melt, ordering, labels and 
         format: "currency",
         currency: "USD",
         decimals: 2,
-        thresholds: [{ value: "10", color: "red" }],
+        thresholds: [{ value: "8", color: "#31B7B0" }, { value: "10", color: "red" }],
         mappings: [{ value: null, text: "Нет", color: "blue" }],
       },
     },
@@ -512,7 +512,7 @@ it("prepares custom chart rows with table filtering, melt, ordering, labels and 
     ],
     cellColors: [
       [null, null, null],
-      [null, null, null],
+      ["#31B7B0", null, null],
       ["red", null, null],
       ["blue", null, null],
     ],

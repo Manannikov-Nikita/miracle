@@ -1,6 +1,6 @@
 import type { AgentTargetContext } from "../../shared/agents.js";
 import type { Board } from "../../shared/types.js";
-import { boardKind } from "../../shared/presentation.js";
+import { boardKind, presentationSize } from "../../shared/presentation.js";
 
 const short = (value: string, limit = 120) =>
   value.length > limit ? value.slice(0, limit - 1) + "…" : value;
@@ -33,6 +33,7 @@ export function compactBoardContext(board: Board, targets: AgentTargetContext) {
             id: slide.id,
             title: short(slide.title),
             background: slide.background,
+            ...presentationSize(slide),
           }
         : { id: slideId, missing: true },
     }),
@@ -73,12 +74,12 @@ export const paletteGuidance =
   "Call get_color_palette before choosing colors. Match savedColors by name to the intended use and apply the exact HEX.";
 
 // Show the fast path only for chart requests, never based on saved board text.
-export const mentionsChart = /график|диаграм|гистограмм|визуализац|спарклайн|\b(?:charts?|plots?|histograms?|sparklines?|heatmaps?|visuali[sz]ations?)\b/iu;
+export const mentionsChart = /график|диаграм|гистограмм|(?:^|[^а-яё])гант|визуализац|спарклайн|\b(?:charts?|plots?|histograms?|sparklines?|heatmaps?|gantt|visuali[sz]ations?)\b/iu;
 export const linkedChartInstructions = [
-  "For new native charts from an existing board table (not slides), use these two direct actions. No search, separate claims, guides, SQL, palette or delegation needed for standard settings. Source is read-only.",
+  "For native charts from an existing board table use these two actions directly. No claims, search or SQL. Source is read-only.",
   '1. read_tool {name:"inspect_board_charts",arguments:{id:boardId,sourceId?}}. Omit sourceId for a sole table. Respect selection. Use returned revision, source geometry and preview.columns IDs. For otherBlocks check placement via read_board_scene if needed.',
-  '2. call_tool {name:"create_linked_charts",arguments:{id:boardId,sourceId:source.id,baseRevision:revision,mutationId,charts:[{id,title,x,y,width,height,chart:{kind,x,y:[metricId],series?,legend,showLabels?}}]}}. Batch up to 8, fresh node IDs, document pixels. Use kind "line" or "bar" (vertical by default, stacked:true for absolute stacks), series is a column ID. Omit colors and unit suffixes unless requested.',
-  "Verify committed specs, sourceId, rows, groups, warnings, completeness and overlaps in the reply. Use its markdown directly as the board link. Finish on success without search, get_object_link or rereading. For existing native charts use read_tool inspect_board_charts({id,chartIds}). Only inspect_board_view on visible charts can check rendering, including truncatedLabels and overlappingLabels.",
+  '2. call_tool {name:"create_linked_charts",arguments:{id:boardId,sourceId:source.id,baseRevision:revision,mutationId,charts:[{id,title,x,y,width,height,chart:{kind,x,y:[metricId],series?,legend,showLabels?}}]}}. Batch up to 8, fresh node IDs, document pixels. Use kind "line" or "bar" (vertical by default, stacked:true for absolute stacks), series is a column ID. For gantt use x:taskId, y:[startId,endId], optional ganttProgress:percentColumnId (0..100). Omit colors and unit suffixes unless requested.',
+  "Check committed specs, data, warnings, overlaps and rendering.nodes[].chart. Reuse markdown. For existing charts read_tool inspect_board_charts({id,chartIds}). Only status:rendered confirms a visible plot. Check plotScroll and legendScroll separately, truncatedLabels and overlappingLabels. Missing means unknown. If pending or absent use inspect_board_view({id,nodeIds}) for up to 4 visible nodes when available.",
 ].join("\n");
 
 const geometry =
@@ -103,7 +104,7 @@ export const boardEditingInstructions = [
   "Use preview_board_table, board_table_patch for values and board_table_format for styles.",
   paletteGuidance,
   "Preserve fills. On free text OMIT textColor in both textStyle and textRuns unless requested or set by a preset or saved color. Put headings in text.",
-  "Check rendering via inspect_board_view only when visible and available. Check read_custom_chart_status, report not_observed or remaining errors after at most three fixes.",
+  "For charts check rendering or inspect_board_view when available. Only rendered confirms a native plot. Check plotScroll and legendScroll. Check read_custom_chart_status for custom errors (max three fixes).",
 ].join(" ");
 
 export const boardAgentInstructions = boardEditingInstructions +

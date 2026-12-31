@@ -81,6 +81,7 @@ export function chartPercentWarning(
     spec.countRows ||
     spec.y.length < 2 ||
     spec.kind === "histogram" ||
+    spec.kind === "gantt" ||
     spec.kind === "sparkline" ||
     (spec.stacked &&
       spec.series &&

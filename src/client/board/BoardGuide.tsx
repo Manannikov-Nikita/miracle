@@ -1,12 +1,25 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { GuideCover, guideLessons, SampleQuery } from "./BoardGuideLessons";
+import BoardGuideTable from "./BoardGuideTable";
+import BoardGuideSticker from "./BoardGuideSticker";
+import BoardGuideConnect from "./BoardGuideConnect";
+import BoardGuideChart from "./BoardGuideChart";
 import "./board-guide.css";
 
-const sections = ["Обзор доски", ...guideLessons.map(lesson => lesson.title)];
+const exercises = [
+  { title: "Таблицы", Lesson: BoardGuideTable },
+  { title: "Стикеры", Lesson: BoardGuideSticker },
+  { title: "Связи", Lesson: BoardGuideConnect },
+  { title: "Графики", Lesson: BoardGuideChart },
+];
+const examplesStart = exercises.length + 1;
+const sections = ["Обзор доски", ...exercises.map(item => item.title), ...guideLessons.map(lesson => lesson.title)];
 
 function goTo(pages: HTMLElement, index: number) {
   const page = pages.children[index] as HTMLElement | undefined;
   if (!page) return;
+  if (pages.contains(pages.ownerDocument.activeElement))
+    pages.focus({ preventScroll: true });
   const top = page.offsetTop - Math.max(0, (pages.clientHeight - page.offsetHeight) / 2);
   pages.scrollTo({
     top,
@@ -15,12 +28,28 @@ function goTo(pages: HTMLElement, index: number) {
   });
 }
 
+function LessonTitle({ number, title, done }: { number: number; title: string; done?: boolean }) {
+  return (
+    <h3>
+      <span aria-hidden="true">
+        <svg viewBox="0 0 50 50">
+          <path d="M36 5C8-1-8 32 12 44Q31 54 44 34C54 14 35 1 19 9" />
+          {done && <path strokeWidth="3" d="M13 25Q18 29 22 35Q29 23 43 12" />}
+        </svg>
+        {done ? null : number}
+      </span>
+      {title}
+    </h3>
+  );
+}
+
 /** Keep onboarding out of the document, undo stack, and exported content. */
 export default function BoardGuide({ workspace }: {
   workspace: RefObject<HTMLElement | null>;
 }) {
   const pages = useRef<HTMLDivElement>(null);
   const [chapter, setChapter] = useState(0);
+  const [results, setResults] = useState<Record<number, { done: boolean; attempt: number }>>({});
   const [atTop, setAtTop] = useState(true);
   const createHint = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -46,6 +75,7 @@ export default function BoardGuide({ workspace }: {
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
           canvas.hasAttribute("data-dragging-nodes") || !(event.target instanceof Element) ||
+          event.target.closest("input,textarea,select,[role=slider],[role=combobox],[contenteditable=true]") ||
           (event.target !== host && !event.target.closest(".board-guide"))) return;
       if (event.key === "Home") goTo(track, 0);
       else if (event.key === "End") goTo(track, sections.length - 1);
@@ -87,7 +117,7 @@ export default function BoardGuide({ workspace }: {
   }, [workspace]);
   return (
     <div className="board-canvas-empty board-guide" role="region" aria-label="Подсказки по доске">
-      <div className="board-guide-pages" ref={pages} onScroll={({ currentTarget: track }) => {
+      <div className="board-guide-pages" tabIndex={-1} ref={pages} onScroll={({ currentTarget: track }) => {
         setAtTop(track.scrollTop < 8);
         const middle = track.scrollTop + track.clientHeight / 2;
         const next = Array.from(track.children).findIndex(page => (page as HTMLElement).offsetTop > middle);
@@ -98,26 +128,44 @@ export default function BoardGuide({ workspace }: {
             <GuideCover />
             <h2>От данных до презентации</h2>
             <p>Начните с данных из SQL или Jupyter. Постройте график, обсудите его с агентом и соберите слайды.</p>
-            <button type="button" className="board-guide-jump" tabIndex={chapter === 0 ? 0 : -1}
-              onClick={() => goTo(pages.current!, 1)}>
-              <svg viewBox="0 0 20 24" aria-hidden="true">
-                <rect x="3" y="1" width="14" height="22" rx="7" />
-                <path d="M10 6v4" />
-              </svg>
-              Листайте вниз
-              <svg viewBox="0 0 20 24" aria-hidden="true"><path d="M4 10l6 6 6-6" /></svg>
-            </button>
+            <div className="board-guide-start">
+              <button type="button" className="board-guide-jump" tabIndex={chapter === 0 ? 0 : -1}
+                onClick={() => goTo(pages.current!, 1)}>
+                Начать уроки
+                <svg viewBox="0 0 20 24" aria-hidden="true"><path d="M10 3Q9 12 11 20M3 13L11 21 18 12" /></svg>
+              </button>
+              <button type="button" className="board-guide-skip" tabIndex={chapter === 0 ? 0 : -1}
+                onClick={() => goTo(pages.current!, examplesStart)}>К примерам</button>
+            </div>
           </div>
         </section>
+        {exercises.map(({ title, Lesson }, index) => {
+          const number = index + 1;
+          const { done = false, attempt = 0 } = results[number] ?? {};
+          const active = chapter === number;
+          return (
+            <section key={title} aria-label={title} className="board-guide-lesson board-practice nokey nodrag nopan"
+              inert={!active} data-done={done || undefined} onKeyDown={event => event.stopPropagation()}>
+              <LessonTitle number={number} title={title} done={done} />
+              <Lesson key={attempt} active={active} onComplete={() =>
+                setResults(state => ({ ...state, [number]: { done: true, attempt } }))} />
+              <div className="board-practice-actions">
+                <button type="button" className="board-practice-retry" onClick={() =>
+                  setResults(state => ({ ...state, [number]: { done: false, attempt: attempt + 1 } }))}>
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7a7 7 0 1 1 0 6M3 2v6h6" /></svg>
+                  Повторить
+                </button>
+                <button type="button" className="board-practice-next" onClick={() => goTo(pages.current!, number + 1)}>
+                  {done ? (number === exercises.length ? "К примерам" : "Дальше") : "Пропустить"}
+                  <svg viewBox="0 0 30 18" aria-hidden="true"><path d="M2 9Q13 7 27 9M20 2L28 9 20 16" /></svg>
+                </button>
+              </div>
+            </section>
+          );
+        })}
         {guideLessons.map(({ title, steps }, index) => (
           <section key={title} className="board-guide-lesson">
-            <h3>
-              <span aria-hidden="true">
-                <svg viewBox="0 0 50 50"><path d="M36 5C8-1-8 32 12 44Q31 54 44 34C54 14 35 1 19 9" /></svg>
-                {index + 1}
-              </span>
-              {title}
-            </h3>
+            <LessonTitle number={index + examplesStart} title={title} />
             <ol>
               {steps.map(({ art, caption }, step) => (
                 <li key={step}>
@@ -132,9 +180,9 @@ export default function BoardGuide({ workspace }: {
                 </li>
               ))}
             </ol>
-            {index === 0 && <SampleQuery active={chapter === 1} />}
+            {index === 0 && <SampleQuery active={chapter === examplesStart} />}
             {index === guideLessons.length - 1 && (
-              <button type="button" className="board-guide-jump" tabIndex={chapter === index + 1 ? 0 : -1}
+              <button type="button" className="board-guide-jump" tabIndex={chapter === index + examplesStart ? 0 : -1}
                 onClick={() => goTo(pages.current!, 0)}>
                 <svg viewBox="0 0 20 24" aria-hidden="true"><path d="M4 11L10 5 16 11M10 5V20" /></svg>
                 Вернуться к обзору
@@ -149,6 +197,7 @@ export default function BoardGuide({ workspace }: {
       <nav className="board-guide-nav" aria-label="Разделы обучения">
         {sections.map((title, index) => (
           <button key={title} type="button" aria-label={title} aria-current={chapter === index ? "step" : undefined}
+            data-done={results[index]?.done || undefined} title={title + (results[index]?.done ? " ✓" : "")}
             onClick={() => goTo(pages.current!, index)} />
         ))}
       </nav>

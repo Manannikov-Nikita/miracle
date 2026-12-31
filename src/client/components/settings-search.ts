@@ -97,8 +97,7 @@ export const settingsSections = [
     label: "Презентации",
     items: {
       ...Object.fromEntries(presentationGridFields),
-      visible: "Показывать направляющие",
-      snap: "Привязывать блоки к сетке привязка",
+      visible: "Показывать сетку направляющие привязка к сетке",
     },
   },
 ] as const;

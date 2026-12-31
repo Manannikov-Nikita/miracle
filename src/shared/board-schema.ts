@@ -1,8 +1,11 @@
 import { notebookOutputSchema } from "./notebook-output.js";
 import { boardFrameSchema, frameMembershipError } from "./board-frames.js";
+import { supportsDataRotation } from "./board-geometry.js";
 import { BOARD_EDGE_LIMIT, BOARD_NODE_LIMIT } from "./board-limits.js";
 import { surfacePaddingSchema } from "./board-padding.js";
 import { boardImageSchema } from "./board-images.js";
+import { drawingSchema } from "./drawing.js";
+import { functionPlotSchema } from "./function-plot.js";
 import { roleColorSchema } from "./color-roles.js";
 import {
   chartMarkRulesSchema,
@@ -14,11 +17,14 @@ import { linkedGridLayoutSchema, visualTableSpecSchema } from "./visual-table.js
 import { DATE_ALIAS_PATTERN, dateRangeDates } from "./date-batch.js";
 import { customChartSchema } from "./custom-chart-schema.js";
 import { CHART_DATE_FORMATS } from "./chart-date.js";
+import { CHART_EXPRESSION_LIMIT } from "./chart-expression.js";
 import {
   boardKind,
   PRESENTATION_GRID_LIMITS,
+  PRESENTATION_MAX_SIZE,
   PRESENTATION_MAX_SLIDES,
-  presentationColumnWidth,
+  PRESENTATION_MIN_SIZE,
+  PRESENTATION_WIDTH,
 } from "./presentation.js";
 import { shapeSpecSchema } from "./shapes.js";
 import {
@@ -93,12 +99,34 @@ const composedAxis = z.strictObject({
   visible: z.boolean().optional(),
   numberFormat: chartNumberFormat.optional(),
 });
+function metricSettings<T extends z.ZodType>(key: z.ZodString, value: T) {
+  // Inspect input keys before z.record silently drops an own __proto__.
+  return z.preprocess((input, ctx) => {
+    if (input && typeof input === "object") {
+      const keys = Object.keys(input);
+      if (keys.length > CHART_METRIC_LIMIT)
+        ctx.addIssue({ code: "custom", message: "Не более 20 метрик" });
+      if (keys.some(key => key === "prototype" || Object.hasOwn(Object.prototype, key)))
+        ctx.addIssue({ code: "custom", message: "Недопустимый идентификатор метрики" });
+    }
+    return input;
+  }, z.record(key, value).meta({ maxProperties: CHART_METRIC_LIMIT })).optional();
+}
 export const chartSpecSchema = z.object({
   analysis: z.strictObject({
     aggregate: z.enum(["avg", "sum", "min", "max", "median"]).optional(),
+    metricAggregates: metricSettings(identifier, z.enum(["avg", "sum", "min", "max", "median", "count"])),
+    formulas: metricSettings(identifier.regex(/^calc:\S+$/), z.strictObject({
+      name: identifier.regex(/\S/),
+      expression: z.string().max(CHART_EXPRESSION_LIMIT).regex(/\S/),
+    })),
     month: z.boolean().optional(),
     filter: z.strictObject({ column: identifier, value: z.string().max(4096) }).optional(),
-  }).optional(),
+  }).refine(
+    ({ formulas, metricAggregates }) =>
+      !formulas || !metricAggregates || !Object.keys(formulas).some(id => Object.hasOwn(metricAggregates, id)),
+    "Для вычисляемой метрики агрегация задаётся в формуле",
+  ).optional(),
   surface: z.strictObject({
     mode: z.enum(["transparent", "auto", "solid"]),
     color: roleColorSchema.optional(),
@@ -125,6 +153,7 @@ export const chartSpecSchema = z.object({
     "scatter",
     "composed",
     "sparkline",
+    "gantt",
     "heatmap",
     "histogram",
   ]),
@@ -171,6 +200,9 @@ export const chartSpecSchema = z.object({
   xLabelStep: z.literal(CHART_LABEL_STEPS).optional(),
   showGrid: z.boolean().optional(),
   showLabels: z.boolean().optional(),
+  labelColumn: identifier.optional(),
+  ganttProgress: identifier.optional(),
+  animate: z.boolean().optional(),
   showTotals: z.boolean().optional(),
   labelPosition: z.enum(["auto", "outside", "inside"]).optional(),
   palette: z.enum(["default", "cool", "warm", "vivid"]).optional(),
@@ -246,13 +278,19 @@ export const presentationGridSchema = z
     snap: z.boolean(),
   })
   .strict()
-  .refine((grid) => presentationColumnWidth(grid) >= gridLimits.columnWidth, {
+  .refine((grid) =>
+    2 * grid.marginX + (grid.columns - 1) * grid.gutter +
+    grid.columns * gridLimits.columnWidth <= PRESENTATION_WIDTH, {
     message: "Уменьшите число колонок, поля или межколонник.",
   });
+const slideDimension = z.number().min(PRESENTATION_MIN_SIZE).max(PRESENTATION_MAX_SIZE);
 export const presentationSlideSchema = z
   .object({
     id: identifier,
     title: z.string().trim().min(1).max(200),
+    width: slideDimension.optional(),
+    height: slideDimension.optional(),
+    lockAspectRatio: z.boolean().optional(),
     background: hexColor,
     backgroundGradient: z
       .object({
@@ -340,6 +378,14 @@ const artifactDataSchema = z.discriminatedUnion("kind", [
     kind: z.literal("notebook-output"),
     outputs: z.array(notebookOutputSchema).min(1),
   }),
+  artifactDataFields.extend({
+    kind: z.literal("drawing"),
+    drawing: drawingSchema,
+  }),
+  artifactDataFields.extend({
+    kind: z.literal("function-plot"),
+    functionPlot: functionPlotSchema,
+  }),
 ]);
 // These validation rules contain static domain guidance safe for agent activity.
 const publicBoardRule = {
@@ -368,11 +414,11 @@ export const boardDocumentSchema = z
           width: dimension.optional(),
           height: dimension.optional(),
           data: artifactDataSchema.superRefine((data, context) => {
-            if (data.rotation !== undefined && data.kind !== "text")
+            if (data.rotation !== undefined && !supportsDataRotation(data.kind))
               context.addIssue({
                 ...publicBoardRule,
                 path: ["rotation"],
-                message: "Поле data.rotation доступно только текстовым блокам. Для фигур используйте data.shape.rotation.",
+                message: "Поле data.rotation доступно только текстовым блокам и изображениям. Для фигур используйте data.shape.rotation.",
               });
             if (data.textRuns?.length) {
               if (!supportsTextRuns(data))

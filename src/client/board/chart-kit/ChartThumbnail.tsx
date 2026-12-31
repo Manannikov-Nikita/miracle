@@ -10,6 +10,7 @@ const names: Record<ChartKind, string> = {
   composed: "Комбинированный график",
   scatter: "Точечная диаграмма",
   histogram: "Гистограмма",
+  gantt: "Диаграмма Ганта",
   heatmap: "Тепловая карта",
   sparkline: "Спарклайн",
 };

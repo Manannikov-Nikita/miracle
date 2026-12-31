@@ -269,6 +269,33 @@ it.each([
   expect(nodes[3]).toEqual(stored.nodes[3]);
 });
 
+it("uses the focused slide for MCP overflow and grid placement in a mixed-size deck", () => {
+  const original = { id: "wide", title: "Wide", background: "#ffffff" };
+  const base = ops.createBoard({
+    name: "Deck",
+    document: {
+      schemaVersion: 1,
+      kind: "presentation",
+      slides: [original, { ...original, id: "small", width: 400, height: 600, lockAspectRatio: true }],
+      nodes: [{ ...card("a", 490, 570), slideId: "small" }],
+      edges: [],
+    },
+  });
+  const list = readBoardScene(ops, { id: base.id });
+  expect(list.frame).toBeUndefined();
+  expect(list.items).toMatchObject([
+    { id: "wide", width: 1600, height: 900 },
+    { id: "small", width: 400, height: 600, lockAspectRatio: true },
+  ]);
+  expect(readBoardScene(ops, { id: base.id, nodeIds: ["a"] })).toMatchObject({
+    frame: { x: 0, y: 0, right: 400, bottom: 600 },
+    items: [{ id: "a", outsideSlide: true }],
+  });
+  applyBoardSpatial(ops, batch(base, { type: "snap_to_grid", nodeIds: ["a"] }));
+  const cardAfter = ops.board(base.id).document.nodes[0];
+  expect(cardAfter.position).toEqual({ x: 260, y: 490 });
+});
+
 it("isolates frames by depth, connectors by canvas, and reports overflow in slide coordinates", () => {
   const on = (item: BoardNode, slideId = "s") => ({ ...item, slideId });
   const base = ops.createBoard({

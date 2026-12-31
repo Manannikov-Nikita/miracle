@@ -34,7 +34,8 @@
 .table-format-controls button:is(:hover, [data-state="open"], [aria-pressed="true"]) {
   background: var(--hover);
 }
-.table-format-controls button[aria-pressed="true"] {
+.table-format-controls button[aria-pressed="true"],
+.table-format-controls button.table-conditional-active {
   color: var(--accent);
 }
 .table-format-color {

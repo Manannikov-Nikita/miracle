@@ -1,9 +1,10 @@
 import { useState } from "react";
 import {
   commonCornerRadius,
-  expandCornerRadii,
+  rectangleCornerRadii,
   type ShapeCornerRadii,
 } from "../../shared/shapes";
+import { commonValues } from "./selection-style";
 import { NumberField, SurfaceIcon } from "./ShapeSettings";
 import ShapeFieldMenu from "./ShapeFieldMenu";
 
@@ -14,23 +15,28 @@ const corners = [
   ["bottomRight", "Нижний правый угол"],
 ] as const;
 
-type Radius = number | ShapeCornerRadii;
+type CornerItem = { value: number | ShapeCornerRadii; shortSide: number };
+
+// Compare the visible radii in document pixels, even for differently sized shapes.
+function pixelRadii({ value, shortSide }: CornerItem) {
+  const radii = rectangleCornerRadii(shortSide, shortSide, value);
+  for (const [key] of corners) radii[key] = Number(radii[key].toFixed(2));
+  return radii;
+}
 
 export default function ShapeCornerMenu({
-  value, shortSide, onChange, onReturnToEditor,
+  items, onChange, onReturnToEditor,
 }: {
-  value: Radius;
-  shortSide: number;
-  onChange: (value: Radius) => void;
+  items: CornerItem[];
+  onChange: (pixels: number, corner?: keyof ShapeCornerRadii) => void;
   onReturnToEditor?: () => void;
 }) {
   const [separate, setSeparate] = useState(false);
-  const common = commonCornerRadius(value);
-  const radii = expandCornerRadii(value);
-  // Use document pixels independent of zoom, keeping the stored proportions on resize.
-  const pixels = (percent: number) => Number((shortSide * percent / 100).toFixed(2));
-  const max = pixels(50);
-  const description = common === undefined ? "Разные радиусы" : pixels(common) + " px";
+  const values = items.map(pixelRadii);
+  const radii = commonValues(values);
+  const common = corners.every(([key]) => radii[key] === radii.topLeft) ? radii.topLeft : undefined;
+  const max = Number((Math.min(...items.map(item => item.shortSide)) / 2).toFixed(2));
+  const description = common === undefined ? "Разные радиусы" : common + " px";
 
   function field(name: string, key?: keyof ShapeCornerRadii) {
     const current = key ? radii[key] : common;
@@ -43,13 +49,9 @@ export default function ShapeCornerMenu({
         min={0}
         max={max}
         disabled={false}
-        value={current === undefined ? undefined : pixels(current)}
+        value={current}
         onChange={size => {
-          if (current !== undefined && size === pixels(current)) return;
-          const percent = size === max ? 50 : Math.min(50, size * 100 / shortSide);
-          if (!key) return onChange(percent);
-          const next = { ...radii, [key]: percent };
-          onChange(commonCornerRadius(next) ?? next);
+          if (size !== current) onChange(size, key);
         }}
       />
     );
@@ -61,7 +63,7 @@ export default function ShapeCornerMenu({
       description={description}
       trigger={<SurfaceIcon field="radius" size={17} />}
       // Keep all four fields mounted if the values happen to match mid-edit.
-      onOpen={() => setSeparate(common === undefined)}
+      onOpen={() => setSeparate(values.some(value => commonCornerRadius(value) === undefined))}
       onReturnToEditor={onReturnToEditor}
     >
       <div className="shape-corner-fields" data-separate={separate || undefined}>

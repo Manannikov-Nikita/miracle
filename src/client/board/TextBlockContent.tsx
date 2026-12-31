@@ -23,7 +23,8 @@ import {
   type TextRunPatch,
 } from "../../shared/text-runs";
 import type { BoardArtifactEdit, BoardNodeData } from "../../shared/types";
-import { resolveShape, SHAPE_OPTIONS, type ShapeKind } from "../../shared/shapes";
+import { resolveShape } from "../../shared/shapes";
+import { defaultShapeTitle } from "./selection-style";
 import { formatShapeText, formatTextBlock, resetBlockText } from "./text-format";
 import { rgbToHex } from "../colors/color-values";
 import { resolveRoleColor } from "../../shared/color-roles";
@@ -55,7 +56,6 @@ import {
 import "./text-block.css";
 
 const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
-const defaultShapeTitle = (type: ShapeKind) => SHAPE_OPTIONS.find(option => option.type === type)!.label;
 type InlineStyle = Omit<TextStyleRun, "start" | "end">;
 const resetPatch: TextRunPatch = Object.fromEntries(
   textRunStyleKeys.map((key) => [key, null]),

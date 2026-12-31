@@ -104,7 +104,7 @@ export const tableGuide = {
     placement:
       "order lists column IDs first, leaving others in relative order. moveRows uses stable IDs across filters and pages. Sorting resets manual row order and prevents moves unless you send sort:null. resetRowOrder:true restores original order before moves. Manual tables wrap by default and can grow to the slide bottom. SQL defaults to compact rows. tableFillHeight:true spreads extra height. Reserve room and inspect_board_view after text, size or width changes.",
     verify:
-      "preview_board_table({id,nodeId,revision,format:'styles'}) returns header[] and rows[][] of merged overrides in result.columns order. {} inherits table defaults. For truncatedCells (header row -1), reduce limit or read_board_items with dataFields:['visualTable']. Use format:'display' for formatted values.",
+      "preview_board_table({id,nodeId,revision,format:'styles'}) returns header[] and rows[][] of merged overrides in result.columns order. {} inherits table defaults. Pivot, melt, nested and snapshot-only tables use output styles from data.table.formatting. For truncatedCells (header row -1), reduce limit or read_board_items with dataFields:['table','visualTable']. Use format:'display' for formatted values.",
     exampleChanges: {
       formatting: [
         {
@@ -176,7 +176,9 @@ export const tableGuide = {
     layout:
       "data.table.columns is keyed by stable column ID. Set hidden, label, align, width, summary and formatting. Set density, wrap and frozenColumns on table. On visual sheets set names, widths, summary and order directly on visualTable.columns. Keep formatting on table.columns.",
     formats:
-      "Use dataType:'date' for date semantics on an existing field. Use percent for fractions, percent100 for values already in percent. Set currency to RUB, USD or EUR for currency. decimals is 0–12. Mapping values are strings or null. A mapping takes precedence over formatting and thresholds. Threshold values are decimal strings, largest matching lower bound wins.",
+      "Use dataType:'date' for date semantics on an existing field. Use percent for fractions, percent100 for values already in percent. Set currency to RUB, USD or EUR for currency. decimals is 0–12. Mapping values are strings or null. A mapping takes precedence over formatting and thresholds.",
+    thresholds:
+      "Each threshold takes a decimal string value, color (#RRGGBB or a named mapping color) and optional op (gt, lt, eq, gte, lte, neq). Default gte. Only numbers match. Equality wins, then the tightest matching lower and upper bounds, then neq. The later rule wins ties and overlaps between the two bounds.",
     display:
       "Editable sheets show empty cells for null by default and checkboxes for booleans. preview_board_table with format:'display' returns text (Да/Нет for plain booleans), with format:'rows' returns raw booleans and null. Use nullText or mappings for explicit labels. Omit width for automatic sizing by heading and cell content.",
     example: {

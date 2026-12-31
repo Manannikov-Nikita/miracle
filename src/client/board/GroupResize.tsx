@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, type Ref } from "react";
 import { GroupMoveContext } from "./group-move";
 import { useStore, useStoreApi, useViewport } from "@xyflow/react";
 import { unionBounds } from "../../shared/board-layout";
@@ -185,6 +185,7 @@ export function MarqueeOutlines({ nodes, edges }: { nodes: readonly BoardCanvasN
 }
 
 export function GroupResize({
+  ref,
   source,
   members,
   edges,
@@ -193,6 +194,7 @@ export function GroupResize({
   preview,
   commit,
 }: {
+  ref?: Ref<HTMLDivElement>;
   source: BoardDocument;
   members: BoardNode[];
   edges: BoardEdge[];
@@ -257,6 +259,7 @@ export function GroupResize({
   }, [source, preview, readOnly]);
   return (
     <div
+      ref={ref}
       className="board-group-bounds nodrag nopan"
       style={{ transform: `translate(${(box.x + dx) * zoom + x}px, ${(box.y + dy) * zoom + y}px)`, width, height }}
     >

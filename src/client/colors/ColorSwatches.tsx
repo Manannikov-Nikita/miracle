@@ -68,30 +68,9 @@ function Swatches({
   );
 }
 
-export function ColorSwatches({
-  current,
-  select,
-  saved,
-  paletteId,
-  transparentLabel,
-  defaultOption,
-}: {
-  current: string | null;
-  select: (color: string) => void;
-  saved: SavedColor[];
-  paletteId?: string;
-  transparentLabel?: string;
-  defaultOption?: DefaultColor;
-}) {
-  const { theme, text } = useThemeInk();
-  const baseColors = [defaultOption?.color ?? text, ...themeBaseColors(theme).map(item => item.color)];
-  if (transparentLabel) {
-    baseColors[BASE_COLUMNS] = defaultOption ? "transparent" : text;
-    if (!defaultOption) baseColors[0] = "transparent";
-  }
+export function usePaletteOptions() {
   const active = useContext(ColorPaletteContext);
   const { palettes } = useSavedPalettes();
-  const [selected, setSelected] = useState<string>();
   // A chart can retain an earlier palette, including after library edits or deletion.
   const isActive = (palette: CustomChartPalette) =>
     active !== null &&
@@ -114,7 +93,7 @@ export function ColorSwatches({
       palettes: CHART_PALETTES.filter((p) => !isActive(p)),
     },
   ];
-  const options = groups.flatMap((group) =>
+  return groups.flatMap((group) =>
     group.palettes
       .filter((p) => p.colors.length)
       .map((palette) => ({
@@ -124,6 +103,31 @@ export function ColorSwatches({
         value: group.id + ":" + palette.id,
       })),
   );
+}
+
+export function ColorSwatches({
+  current,
+  select,
+  saved,
+  paletteId,
+  transparentLabel,
+  defaultOption,
+}: {
+  current: string | null;
+  select: (color: string) => void;
+  saved: SavedColor[];
+  paletteId?: string;
+  transparentLabel?: string;
+  defaultOption?: DefaultColor;
+}) {
+  const { theme, text } = useThemeInk();
+  const baseColors = [defaultOption?.color ?? text, ...themeBaseColors(theme).map(item => item.color)];
+  if (transparentLabel) {
+    baseColors[BASE_COLUMNS] = defaultOption ? "transparent" : text;
+    if (!defaultOption) baseColors[0] = "transparent";
+  }
+  const options = usePaletteOptions();
+  const [selected, setSelected] = useState<string>();
   const chosen =
     options.find(({ value }) => value === selected) ??
     options.find(({ value }) => paletteId && value === "saved:" + paletteId) ??

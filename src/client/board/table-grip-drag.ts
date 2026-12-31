@@ -1,5 +1,6 @@
 import type { TableFormatTarget } from "../../shared/visual-table-format";
 import type { InsertPosition } from "./SqlTableGridFrame";
+import { readGridId } from "./table-grid-id";
 
 export type MovableTarget = Extract<TableFormatTarget, { kind: "column" | "row" }>;
 
@@ -32,7 +33,7 @@ function dropAt(grid: HTMLElement, source: MovableTarget, cursor: number, initia
     const end = column ? box.right : box.bottom;
     const lower = pinnedEnd && !cell.closest(".ag-grid-pinned-left-cells") ? pinnedEnd : min;
     if (end <= lower || start >= max || end <= start) continue;
-    const key = cell.getAttribute(column ? "col-id" : "row-id")!;
+    const key = readGridId(cell, column ? "col-id" : "row-id")!;
     if (key === id) {
       ownStart = start;
       ownEnd = end;

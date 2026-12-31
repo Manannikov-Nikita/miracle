@@ -1,3 +1,5 @@
+import CommentChips from "../comments/CommentChips";
+import { agentCommentsSchema } from "../../shared/agent-comments";
 import { useId, useState } from "react";
 import MessageContent from "./AgentMessageContent";
 import AgentWidget from "./AgentWidget";
@@ -62,7 +64,9 @@ function MessageReferences({ context }: { context: unknown }) {
     typeof value.editorDocumentName === "string"
       ? { id: value.editorDocumentId, name: value.editorDocumentName }
       : undefined;
-  return (
+  const comments = Array.isArray(value.comments) && agentCommentsSchema.safeParse(value.comments);
+  return (<>
+    {comments && comments.success && <CommentChips notes={comments.data} />}
     <AgentContextChips
       notebookPath={pinnedActive ? undefined : notebookPath}
       notebooks={notebooks}
@@ -72,7 +76,7 @@ function MessageReferences({ context }: { context: unknown }) {
       boardEdges={boardEdges}
       editorTarget={editorTarget}
     />
-  );
+  </>);
 }
 
 function SteerReceipt({ value }: { value: unknown }) {

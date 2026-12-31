@@ -3,6 +3,9 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { CaretDown, ChartBarHorizontal, Check } from "@phosphor-icons/react";
 import type { ChartSpec, Column } from "../../shared/types";
 import { isNumericColumn } from "../../shared/column-types";
+import { chartFormula, metricAggregate } from "../../shared/chart-aggregates";
+import { defaultChart } from "./model";
+import { ganttBindings } from "./gantt-bindings";
 
 const types = [
   { kind: "bar", label: "Столбцы" },
@@ -13,6 +16,7 @@ const types = [
   { kind: "composed", label: "Комбинированный" },
   { kind: "sparkline", label: "Спарклайн" },
   { kind: "heatmap", label: "Тепловая карта" },
+  { kind: "gantt", label: "Гант" },
 ] as const;
 
 export function chartTypeName(spec: ChartSpec) {
@@ -30,8 +34,16 @@ function Preview({
 }) {
   return (
     <svg viewBox="0 0 48 36" fill="none" aria-hidden="true" focusable="false">
-      {kind !== "sparkline" && kind !== "heatmap" && (
+      {kind !== "sparkline" && kind !== "heatmap" && kind !== "gantt" && (
         <path d="M5 4V31H44" stroke="currentColor" opacity="0.35" />
+      )}
+      {kind === "gantt" && (
+        <g fill="currentColor">
+          <path d="M6 4H43M11 5V32M23 5V32M35 5V32" stroke="currentColor" opacity=".32" />
+          <rect x="6" y="8" width="17" height="5" rx="2" />
+          <rect x="15" y="16" width="20" height="5" rx="2" opacity=".65" />
+          <rect x="29" y="24" width="14" height="5" rx="2" />
+        </g>
       )}
       {kind === "histogram" && (
         <path d="M9 30v-5h5v-7h5V9h5V5h5v8h5v9h5v5h4v3Z" fill="currentColor" />
@@ -138,17 +150,41 @@ export default function ChartTypePicker({
   const { kind: value, orientation } = spec;
   const numeric = columns.filter(isNumericColumn);
   const available = (id: string) => numeric.some((column) => column.id === id);
+  const derived = (id: string) => !!chartFormula(spec, id) || metricAggregate(spec, id) === "count";
   function requirement(kind: ChartSpec["kind"]) {
-    if (kind === "scatter" && numeric.length < 2)
+    if (kind === "gantt" && columns.length < 2) return "Нужны задача и дата";
+    if (kind === "scatter" && (!numeric.length || (numeric.length < 2 && !spec.y.some(derived))))
       return "Нужны два числовых поля";
     if (kind === "histogram" && !numeric.length) return "Нужно числовое поле";
   }
   function changeKind(kind: ChartSpec["kind"]) {
     if (kind === value || requirement(kind)) return;
+    if (kind === "gantt") {
+      const bindings = ganttBindings(columns);
+      const series = spec.series && ![bindings.x, ...bindings.y, bindings.ganttProgress].includes(spec.series)
+        ? spec.series : undefined;
+      onChange({
+        ...spec, ...bindings, kind, series, countRows: undefined, sort: "none",
+        stacked: undefined, stackMode: undefined, markRules: undefined,
+        labelColumn: columns.some(c => c.id === spec.labelColumn) ? spec.labelColumn : undefined,
+        analysis: spec.analysis?.filter ? { filter: spec.analysis.filter } : {},
+      });
+      return;
+    }
+    if (value !== "gantt") return changePlot(spec, kind);
+    // The pair of dates is never a pair of numerical metrics.
+    const { x, y, countRows } = defaultChart(columns);
+    changePlot({
+      ...spec, x, y, countRows, ganttProgress: undefined, sort: "none",
+      series: spec.series === x || y.includes(spec.series ?? "") ? undefined : spec.series,
+      markRules: undefined,
+    }, kind);
+  }
+  function changePlot(spec: ChartSpec, kind: ChartSpec["kind"]) {
     if (kind === "scatter") {
       // Reuse the selected metrics. Prefer an unused numeric X so the
       // initial scatter does not plot the same column against itself.
-      const selected = spec.y.filter(available);
+      const selected = spec.y.filter(id => available(id) || derived(id));
       const unused = numeric.filter((c) => !selected.includes(c.id));
       const x =
         unused.find((c) => c.id === spec.x)?.id ??

@@ -1,6 +1,6 @@
-import { PRESENTATION_HEIGHT, PRESENTATION_WIDTH } from "./presentation.js";
+import { presentationSize } from "./presentation.js";
 import { hasBoardCardHeading } from "./board-card-heading.js";
-import type { BoardNode } from "./types.js";
+import type { BoardNode, PresentationSlide } from "./types.js";
 
 export const DEFAULT_RESULT_SIZE = { width: 540, height: 350 } as const;
 export const DEFAULT_CHART_SIZE = { width: 702, height: 455 } as const;
@@ -21,6 +21,7 @@ function slideOrigin(
 
 export function firstChartFrame(
   node: BoardNode,
+  slide?: Pick<PresentationSlide, "width" | "height">,
 ): Partial<Pick<BoardNode, "width" | "height" | "position">> {
   const defaultTable =
     node.width === DEFAULT_RESULT_SIZE.width &&
@@ -34,20 +35,24 @@ export function firstChartFrame(
   )
     return {};
   if (!node.slideId) return DEFAULT_CHART_SIZE;
+  const size = presentationSize(slide);
+  const width = Math.min(DEFAULT_CHART_SIZE.width, size.width);
+  const height = Math.min(DEFAULT_CHART_SIZE.height, size.height);
   return {
-    ...DEFAULT_CHART_SIZE,
+    width,
+    height,
     position: {
       x: slideOrigin(
         node.position.x,
         node.width ?? 480,
-        DEFAULT_CHART_SIZE.width,
-        PRESENTATION_WIDTH,
+        width,
+        size.width,
       ),
       y: slideOrigin(
         node.position.y,
         node.height ?? 300,
-        DEFAULT_CHART_SIZE.height,
-        PRESENTATION_HEIGHT,
+        height,
+        size.height,
       ),
     },
   };

@@ -3,7 +3,7 @@ import {
   checkChartData,
   previewTableData,
 } from "../src/server/board-table-preview";
-import { createTableSpec } from "../src/shared/tableModel";
+import { buildTable, createTableSpec } from "../src/shared/tableModel";
 import type { BoardNodeData, Cell, ChartSpec } from "../src/shared/types";
 
 const columns = [
@@ -151,6 +151,73 @@ it("flags empty or unusable data without leaking oversized labels", async () => 
   });
   expect(check.checks[2].warnings[0]).toContain("duplicate");
   expect(JSON.stringify(check)).not.toContain("Subject");
+});
+
+it("checks virtual Y columns and counts of text fields against grouped rows", async () => {
+  const grouped: ChartSpec = {
+    ...bar, series: undefined, y: ["calc:ratio", "area"], labelColumn: "calc:ratio",
+    analysis: {
+      metricAggregates: { area: "count" },
+      formulas: { "calc:ratio": { name: "В день", expression: "sum(Сделки) / sum(Дней)" } },
+    },
+  };
+  const { checks } = await checkChartData(
+    reader(Array.from({ length: 5010 }, () => ["March", "East", 12, 4])),
+    data, args, [grouped],
+  );
+  expect(checks[0]).toMatchObject({
+    complete: false, warnings: [], plottedRows: 1, xValues: ["March"],
+  });
+});
+
+it("validates data labels against the projected pivot fields instead of the source columns", async () => {
+  const rows = [["May", "East", 2, 1], ["April", "East", 5, 6]];
+  const table = createTableSpec(columns);
+  table.reshape = { kind: "pivot", rows: ["month"], column: "area", value: "deals" };
+  const output = buildTable(columns, rows, table, true);
+  const chart = { ...bar, series: undefined, x: output.columns[0].id, y: [], countRows: true };
+  const { checks } = await checkChartData(reader(rows), { ...data, table }, args, [
+    { ...chart, labelColumn: output.columns[1].id },
+    { ...chart, labelColumn: "area" },
+  ]);
+  expect(checks[0]).toMatchObject({ warnings: [], plottedRows: 2 });
+  expect(checks[1].warnings).toEqual(["Missing data label column."]);
+});
+
+it("previews styles on a sorted pivot without exposing output keys as editable row IDs", async () => {
+  const rows = [["May", "East", 2, 1], ["April", "East", 5, 6]];
+  const table = createTableSpec(columns);
+  table.reshape = { kind: "pivot", rows: ["month"], column: "area", value: "deals" };
+  const output = buildTable(columns, rows, table, true, false, {});
+  const columnId = output.columns[1].id;
+  table.formatting = [
+    { target: { kind: "column", columnId }, style: { bold: true } },
+    { target: { kind: "headerCell", columnId }, style: { italic: true } },
+    { target: { kind: "cell", columnId, rowId: output.rowIds![0] }, style: { textColor: "#123456" } },
+  ];
+  table.sort = { column: "month", direction: "asc" };
+  const page = await previewTableData(reader(rows), { ...data, view: "table", table }, {
+    ...args, format: "styles", offset: 1, limit: 1, columnLimit: 1, columnOffset: 1,
+  });
+  expect(page).toMatchObject({
+    header: [{ bold: true, italic: true }],
+    rows: [[{ bold: true, textColor: "#123456" }]],
+    offset: 1, nextOffset: null,
+  });
+  expect(page).not.toHaveProperty("result.rowIds");
+});
+
+it("keeps snapshot styling and editable row IDs distinct when paging", async () => {
+  const table = createTableSpec(columns);
+  table.formatting = [{ target: { kind: "row", rowId: "1" }, style: { bold: true } }];
+  const services = reader([["April", "East", 2, 1], ["May", "East", 5, 6]]);
+  const page = await previewTableData(services, { ...data, view: "table", table }, {
+    ...args, format: "styles", offset: 1, limit: 1, columnLimit: 1, columnOffset: 0,
+  });
+  expect(page).toMatchObject({
+    header: [{}], rows: [[{ bold: true }]], result: { rowIds: ["sales:1"] },
+  });
+  expect(services.rows).toHaveBeenCalledWith("sales", 1, 1);
 });
 
 it("keeps schema previews metadata-only, and propagates data access failures", async () => {

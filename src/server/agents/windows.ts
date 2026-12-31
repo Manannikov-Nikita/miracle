@@ -27,13 +27,16 @@ export function requireAgentWindowTarget(
 
 type Action =
   | { kind: "list" }
-  | { kind: "inspect"; id: string; nodeIds: string[]; turnId: string }
+  | { kind: "inspect"; id: string; nodeIds: string[]; turnId: string; revision?: number }
   | { kind: "open"; target: AgentObjectLink; turnId: string }
   | { kind: "panel"; target: AgentPanel; turnId: string }
   | { kind: "arrange"; target: AgentArrangement; turnId: string }
   | { kind: "focus"; target: AgentFocusTarget; turnId: string };
 const replySchema = z.union([
-  z.strictObject({ nodes: z.array(agentNodeObservation).min(1).max(4) }),
+  z.strictObject({
+    nodes: z.array(agentNodeObservation).min(1).max(4),
+    revision: z.int().nonnegative().optional(),
+  }),
   z.strictObject({ windows: z.array(agentWindowSchema).max(10000) }),
   agentArrangementReceipt,
   z.strictObject({
@@ -80,6 +83,7 @@ function matchesAction(action: Action, result: Result) {
   if ("nodes" in result)
     return (
       action.kind === "inspect" &&
+      (result.revision === action.revision || (result.revision === undefined && result.nodes.every(n => !n.observed))) &&
       result.nodes.length === action.nodeIds.length &&
       result.nodes.every((node, i) => node.nodeId === action.nodeIds[i])
     );
@@ -135,10 +139,11 @@ export class AgentWindows {
     nodeIds: string[],
     turnId: string,
     active: () => boolean,
+    revision?: number,
   ) {
     const result = await this.request(
       viewId,
-      { kind: "inspect", id, nodeIds, turnId },
+      { kind: "inspect", id, nodeIds, turnId, revision },
       active,
     );
     if ("nodes" in result) return result;
@@ -178,6 +183,8 @@ export class AgentWindows {
         if (result) resolve(result);
         else reject(error);
       };
+      const timeout = action.kind === "inspect" && action.revision !== undefined
+        ? Math.min(this.timeout, 2500) : this.timeout;
       const timer = setTimeout(
         () =>
           finish(
@@ -188,13 +195,13 @@ export class AgentWindows {
               "WINDOW_VIEW_UNAVAILABLE",
             ),
           ),
-        this.timeout,
+        timeout,
       );
       this.pending.set(id, {
         viewId,
         action,
         active,
-        expiresAt: Date.now() + this.timeout,
+        expiresAt: Date.now() + timeout,
         finish,
       });
       try {

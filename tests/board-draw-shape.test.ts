@@ -50,6 +50,20 @@ describe("drawing a shape between two board points", () => {
     });
   });
 
+  it("draws a free frame from its starting corner without adding shape metadata", () => {
+    const source = createToolNode({ kind: "frame" }, start, { id: "frame" });
+    const frame = drawShape(source, start, { x: start.x - 320, y: start.y + 12 });
+    expect(frame).toEqual({
+      ...source,
+      position: { x: start.x - 320, y: start.y },
+      width: 320,
+      height: 40,
+    });
+    expect(frame.data.frame).toMatchObject({ layout: "free", childIds: [] });
+    expect(frame.data.shape).toBeUndefined();
+    expect(boardDocumentSchema.safeParse({ schemaVersion: 1, nodes: [frame], edges: [] }).success).toBe(true);
+  });
+
   it.each([
     { x: 415.75, y: start.y },
     { x: start.x, y: -134.6 },

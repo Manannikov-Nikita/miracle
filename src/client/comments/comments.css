@@ -1,0 +1,316 @@
+.comment-chips {
+  display: flex;
+  padding: 3px 0;
+  min-width: 0;
+  max-width: 100%;
+}
+.comment-chips button.comment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(100%, 295px);
+  height: 29px;
+  padding: 3px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text) 5%, var(--surface));
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.comment-chips .comment-chip[aria-expanded=true],
+.comment-chips button.comment-chip:hover { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.comment-chip > span, .comment-target > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.comment-chip > svg, .comment-target > svg { flex: 0 0 auto; }
+.comment-chip strong, .comment-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 1px 5px;
+  border-radius: 12px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 10%, var(--surface));
+  font-size: 12px;
+  font-weight: 500;
+}
+.comment-count {
+  position: absolute;
+  bottom: -3px;
+  right: -3px;
+  background: var(--accent);
+  color: var(--bg);
+  border: 1px solid var(--surface);
+}
+.comment-list {
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 40px #0003, 0 2px 6px #0002;
+  border-radius: 13px;
+  font-size: 13px;
+  outline: none;
+  position: fixed;
+  z-index: 11500;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  width: min(380px, 100vw - 20px);
+  padding: 0 12px;
+}
+.comment-list-item { padding: 10px 0; }
+.comment-list-item + .comment-list-item, .comment-list footer { border-top: 1px solid var(--border); }
+.comment-list-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.comment-list button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 25px;
+  height: 25px;
+  min-height: 0;
+  padding: 4px;
+  color: var(--muted);
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+}
+.comment-list button:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.comment-list button:disabled { opacity: .42; cursor: default; }
+.comment-list button.comment-target {
+  margin-right: auto;
+  justify-content: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+.comment-list p { margin: 4px 3px 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.comment-list textarea {
+  display: block;
+  width: 100%;
+  min-height: 62px;
+  max-height: 180px;
+  resize: vertical;
+  background: var(--bg);
+  color: var(--text);
+  border: 0;
+  border-radius: 6px;
+  outline: none;
+  padding: 6px 3px;
+  margin-top: 5px;
+  font: inherit;
+  line-height: 1.4;
+  user-select: text;
+}
+.comment-list footer { display: flex; padding: 6px 0; justify-content: flex-end; }
+.comment-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: 6;
+  pointer-events: none;
+  outline: none;
+  --comment-accent: #d74a89;
+}
+.comment-hit-area {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  cursor: url("./comment-bubble.svg") 3 25, pointer;
+}
+.comment-outline, .comment-region {
+  position: absolute;
+  pointer-events: none;
+  border: 1.5px solid var(--comment-accent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--comment-accent) 4%, transparent);
+}
+.comment-region {
+  border-style: dashed;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.comment-overlay > button.comment-pin[aria-expanded],
+.comment-overlay > button.comment-pin[aria-expanded]:hover {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  cursor: pointer;
+  height: 30px;
+  width: 30px;
+  min-height: 0;
+  padding: 0;
+  border: 1.5px solid white;
+  border-radius: 50% 50% 50% 1px;
+  color: white;
+  background: #c33777;
+  box-shadow: 0 2px 6px #0003;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+}
+.comment-overlay > button.comment-pin[aria-expanded]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.comment-pin svg,
+.comment-pin[aria-expanded=true]:is(:hover, :focus-visible) span { display: none; }
+.comment-pin[aria-expanded=true]:is(:hover, :focus-visible) svg { display: block; }
+
+.comment-editor {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px 11px 11px 15px;
+  width: min(300px, 100% - 16px);
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  box-shadow: 0 8px 26px #0002, 0 2px 7px #0002;
+  font-size: 14px;
+}
+.comment-overlay .comment-editor textarea {
+  --control-focus: none;
+  display: block;
+  width: 100%;
+  min-height: 22px;
+  max-height: 154px;
+  field-sizing: content;
+  resize: none;
+  padding: 0 4px 0 0;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.comment-overlay .comment-editor textarea:focus { box-shadow: none; }
+.comment-editor textarea::placeholder { color: var(--text-quiet); }
+.comment-editor-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 30px;
+}
+.comment-editor-footer label {
+  position: relative;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  margin-right: auto;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.comment-editor-footer label input[type=checkbox] {
+  flex: none;
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: transparent;
+  cursor: inherit;
+}
+.comment-editor-footer label input:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.comment-editor-footer label svg {
+  display: none;
+  position: absolute;
+  left: 2px;
+  top: calc(50% - 6.5px);
+  pointer-events: none;
+  color: var(--accent-text);
+}
+.comment-editor-footer label input:checked + svg { display: block; }
+.comment-overlay .comment-editor-footer button:not(.delete-button) {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  border: none;
+  border-radius: 8px;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+}
+.comment-overlay .comment-editor-footer button[type=button]:not(.delete-button):hover {
+  background: var(--hover);
+  color: var(--danger);
+}
+.comment-overlay .comment-editor-footer button[type=submit]:enabled {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+.comment-overlay .comment-editor-footer button[type=submit]:enabled:hover {
+  background: var(--accent-hover);
+}
+.comment-overlay .comment-editor-footer button[type=submit]:disabled {
+  opacity: 1;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: color-mix(in srgb, var(--text) 35%, transparent);
+  cursor: default;
+}
+.comment-editor-footer input:focus-visible,
+.comment-editor-footer button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+.comment-editor [role=alert] { font-size: 12px; color: var(--danger); }
+.comment-hint {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: 16px;
+  max-width: 90%;
+  width: max-content;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 10px;
+  box-shadow: 0 3px 10px #0002;
+}
+.comment-hint kbd { color: var(--muted); margin-left: 8px; }
+.notebook-comment-host { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.board-canvas[data-canvas-mode] :is(.canvas-format-layer, .board-inspector) { visibility: hidden; }

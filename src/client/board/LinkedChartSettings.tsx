@@ -18,6 +18,8 @@ import { isCalendarHeatmap } from "../../shared/chart-appearance";
 import { gridForBoardView } from "./board-result-view";
 import { visualTableLayout, visualTableResultColumns } from "./board-sql-table";
 import { chartBindingError } from "./chartTableModel";
+import { chartFormula } from "../../shared/chart-aggregates";
+import { compileChartExpression } from "../../shared/chart-expression";
 import { tableSourceSchema } from "../../shared/tableModel";
 import { tableSpecSchema } from "../../shared/table-schema";
 import { getResultRows } from "../api";
@@ -40,24 +42,15 @@ export function AnalysisSettings({
   message?: string;
 }) {
   const analysis = spec.analysis ?? {};
-  const { filter, aggregate, month } = analysis;
+  const { filter, month } = analysis;
   const change = (patch: ChartSpec["analysis"]) =>
     onChange({ ...spec, analysis: { ...analysis, ...patch } });
-  const labels = {
-    avg: "Среднее",
-    sum: "Сумма",
-    median: "Медиана",
-    min: "Минимум",
-    max: "Максимум",
-  };
-  const group = spec.kind !== "histogram";
+  const group = spec.kind !== "histogram" && spec.kind !== "gantt";
   const calendar = isCalendarHeatmap(spec);
-  const groupBy = calendar ? (month ? "месяцам" : "дням") : "оси X и серии";
   // Keep old charts truthful until the author explicitly clears their stored analysis.
   if (linked) {
     const active = [
-      aggregate && labels[aggregate],
-      month && "По месяцам",
+      group && month && "По месяцам",
       filter &&
         `${columns.find((c) => c.id === filter.column)?.name ?? filter.column} = ${filter.value}`,
     ]
@@ -76,7 +69,7 @@ export function AnalysisSettings({
             <button
               type="button"
               disabled={disabled}
-              onClick={() => onChange({ ...spec, analysis: {} })}
+              onClick={() => change({ month: undefined, filter: undefined })}
             >
               Сбросить
             </button>
@@ -93,37 +86,16 @@ export function AnalysisSettings({
         </p>
       )}
       <InspectorSection
-        name="Отбор и группировка"
+        name={spec.kind === "gantt" ? "Отбор" : "Отбор и группировка"}
         value={
           [
-            group &&
-              (spec.countRows ? "Количество" : aggregate && labels[aggregate]),
+            group && month && "По месяцам",
             filter && "Фильтр",
           ]
             .filter(Boolean)
             .join(" · ") || "Все строки"
         }
       >
-        {group && !spec.countRows && (
-          <label>
-            По {groupBy}
-            <Select
-              aria-label={"Агрегация по " + groupBy}
-              disabled={disabled}
-              value={aggregate ?? ""}
-              options={[
-                { value: "", label: "Без агрегации" },
-                ...Object.entries(labels).map(([value, label]) => ({
-                  value,
-                  label,
-                })),
-              ]}
-              onValueChange={(value) =>
-                change({ aggregate: (value || undefined) as typeof aggregate })
-              }
-            />
-          </label>
-        )}
         {group && spec.kind !== "scatter" && (!calendar || month) && (
           <label className="linked-chart-month">
             <input
@@ -251,6 +223,12 @@ export default function LinkedChartSettings({
       if (error && !layout?.pivot && !layout?.reshape) {
         setWarning(error);
         return;
+      }
+      if (chart && !layout?.pivot && !layout?.reshape) {
+        for (const id of chart.y) {
+          const formula = chartFormula(chart, id);
+          if (formula) compileChartExpression(formula.expression, columns);
+        }
       }
       change({
         ...node,

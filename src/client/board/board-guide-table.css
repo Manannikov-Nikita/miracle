@@ -1,0 +1,105 @@
+.guide-table {
+  container: guide-table / size;
+}
+.guide-table-demo {
+  --row-size: min(18cqh, 42px);
+  position: relative;
+  width: min(64%, 352px);
+  height: calc(5 * var(--row-size));
+  color: var(--board-text);
+}
+.guide-table-demo table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-family: var(--font-table, inherit);
+  font-size: clamp(12px, 2.7cqw, 14px);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.guide-table-demo :is(th, td) {
+  box-sizing: border-box;
+  height: var(--row-size);
+  padding: 0 clamp(6px, 2cqw, 12px);
+  text-align: right;
+  border: 1px solid color-mix(in srgb, var(--board-border) 72%, transparent);
+}
+.guide-table-demo :is(th, td):first-child {
+  width: 42%;
+  text-align: left;
+}
+.guide-table-demo th {
+  background: var(--board-raised);
+  font-weight: 500;
+}
+.guide-table-demo td {
+  background: var(--board-bg);
+}
+.guide-table-demo [tabindex] {
+  pointer-events: auto;
+  touch-action: manipulation;
+  cursor: cell;
+}
+.guide-table-demo [data-hint] td,
+.guide-table-demo [data-added] td {
+  background: color-mix(in srgb, var(--mint) 9%, var(--board-bg));
+}
+.guide-table-demo [data-hint] {
+  outline: 1px solid color-mix(in srgb, var(--mint) 65%, transparent);
+  outline-offset: -1px;
+}
+.guide-table-demo tr [tabindex]:hover {
+  background: var(--board-hover);
+}
+.guide-table-demo tr [tabindex]:focus {
+  outline: 2px solid var(--board-accent);
+  outline-offset: -2px;
+}
+.guide-table-demo .guide-table-preview td {
+  border: 1px dashed color-mix(in srgb, var(--board-text) 46%, transparent);
+  background: transparent;
+}
+.guide-table-hint {
+  position: absolute;
+  width: 24%;
+  right: calc(100% + 3px);
+  bottom: calc(1.5 * var(--row-size) - 7px);
+}
+.guide-table-demo:has(.guide-table-preview) .guide-table-hint {
+  bottom: calc(.5 * var(--row-size) - 7px);
+}
+.board-workspace .board-guide button.guide-table-down {
+  position: absolute;
+  top: 70%;
+  left: calc(100% + 12px);
+  transform: translateY(-50%);
+  width: 40px;
+  height: 38px;
+  border: 1px solid var(--board-border);
+  border-radius: 8px;
+  box-shadow: 0 3px 0 var(--board-border);
+  background: var(--board-raised);
+  color: var(--board-accent);
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+.board-workspace .board-guide button.guide-table-down:active {
+  transform: translateY(calc(-50% + 2px));
+  box-shadow: 0 1px 0 var(--board-border);
+}
+.guide-table-down svg {
+  width: 21px;
+}
+.guide-table-success {
+  position: absolute;
+  left: calc(100% + 6px);
+  bottom: 0;
+  width: 46px;
+}
+@container guide-table (width < 400px) {
+  .guide-table-demo {
+    width: calc(100% - 56px);
+    margin-right: 56px;
+  }
+  .guide-table-hint { display: none; }
+}

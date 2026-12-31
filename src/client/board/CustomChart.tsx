@@ -9,6 +9,12 @@ import type { ChartRuntimeStatus } from "./custom-chart-runtime";
 import { startCustomChartRun } from "./custom-chart-session";
 import "./custom-chart.css";
 
+type ViewStatus = ChartRuntimeStatus & {
+  frameSize?: { width: number; height: number };
+  scrollX?: boolean;
+  scrollY?: boolean;
+};
+
 export default function CustomChart({
   boardId,
   nodeId,
@@ -33,9 +39,7 @@ export default function CustomChart({
   const descriptionId = useId();
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const [status, setStatus] = useState<ChartRuntimeStatus>({
-    status: "rendering",
-  });
+  const [status, setStatus] = useState<ViewStatus>({ status: "rendering" });
   const [connected, setConnected] = useState<boolean | null>(null);
   const [retry, setRetry] = useState(0);
   const specKey = serializeCustomChartPresentation(spec, table, visibleColumns);
@@ -78,7 +82,10 @@ export default function CustomChart({
   }, []);
 
   useEffect(() => {
-    if (!host.current || size.width <= 0 || size.height <= 0) return;
+    if (!host.current || size.width <= 0 || size.height <= 0) {
+      setStatus(previous => previous.status === "rendering" ? previous : { status: "rendering" });
+      return;
+    }
     return startCustomChartRun({
       host: host.current,
       boardId,
@@ -90,7 +97,13 @@ export default function CustomChart({
       ...size,
       theme,
       reportStatus,
-      onStatus: setStatus,
+      onStatus: next => setStatus({ ...next, frameSize: size }),
+      // Scroll observations stay in this mounted view. Each new runtime
+      // status replaces the previous observation, including its scroll flags.
+      onScrollability: (scrollX, scrollY) =>
+        setStatus(previous =>
+          previous.status === "rendered" ? { ...previous, scrollX, scrollY } : previous,
+        ),
       onDiagnosticConnection: setConnected,
     });
   }, [
@@ -109,6 +122,11 @@ export default function CustomChart({
     <div
       ref={container}
       className="board-chart custom-chart nodrag nowheel"
+      data-chart-status={status.status}
+      data-frame-width={status.frameSize?.width}
+      data-frame-height={status.frameSize?.height}
+      data-scroll-x={status.scrollX}
+      data-scroll-y={status.scrollY}
       aria-describedby={descriptionId}
       aria-busy={status.status === "rendering"}
     >

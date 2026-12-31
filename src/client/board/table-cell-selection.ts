@@ -1,45 +1,52 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 import type { GridApi } from "ag-grid-community";
-import type { VisualTableRow } from "../../shared/visual-table";
 import type { TableFormatSelection, TableFormatTarget } from "../../shared/visual-table-format";
+import { readGridId } from "./table-grid-id";
 
 export type Cell = Extract<TableFormatTarget, { kind: "cell" | "headerCell" }>;
 
-function sameCell(a: Cell, b: Cell) {
+export function sameCell(a: Cell, b: Cell) {
   return a.columnId === b.columnId && a.kind === b.kind &&
     (a.kind === "headerCell" || (b.kind === "cell" && a.rowId === b.rowId));
 }
 
-// A cell identifies both axes. A range only identifies an axis when all
-// selected cells belong to one row or one column. Grips select one axis.
-export function tableMenuAxes(selection: TableFormatSelection, hit?: Cell):
-  { rowId?: string; columnId?: string; firstRow?: boolean } | undefined {
+export type TableMenuAxes = { rowIds?: string[]; columnIds?: string[]; firstRow?: boolean };
+
+// Only explicitly selected axes can identify multiple rows or columns.
+// A rectangular range can identify at most a single row or column.
+export function tableMenuAxes(selection: TableFormatSelection, hit?: Cell): TableMenuAxes | undefined {
   switch (selection.kind) {
     case "table":
       return;
+    case "rows":
+      if (hit && (hit.kind === "headerCell" ? !selection.includeHeader : !selection.rowIds.includes(hit.rowId))) return;
+      return { rowIds: selection.rowIds, firstRow: selection.includeHeader };
+    case "columns":
+      if (hit && !selection.columnIds.includes(hit.columnId)) return;
+      return { columnIds: selection.columnIds };
     case "cell":
     case "headerCell":
       if (hit && !sameCell(selection, hit)) return;
       return selection.kind === "cell"
-        ? { rowId: selection.rowId, columnId: selection.columnId }
-        : { firstRow: true, columnId: selection.columnId };
+        ? { rowIds: [selection.rowId], columnIds: [selection.columnId] }
+        : { firstRow: true, columnIds: [selection.columnId] };
     case "header":
       if (hit && hit.kind !== "headerCell") return;
       return { firstRow: true };
     case "row":
       if (hit && (hit.kind !== "cell" || hit.rowId !== selection.rowId)) return;
-      return { rowId: selection.rowId };
+      return { rowIds: [selection.rowId] };
     case "column":
       if (hit && hit.columnId !== selection.columnId) return;
-      return { columnId: selection.columnId };
+      return { columnIds: [selection.columnId] };
     case "range": {
       const { rowIds, columnIds, includeHeader } = selection;
       if (hit && (!columnIds.includes(hit.columnId) ||
           (hit.kind === "headerCell" ? !includeHeader : !rowIds.includes(hit.rowId)))) return;
       return {
-        rowId: !includeHeader && rowIds.length === 1 ? rowIds[0] : undefined,
+        rowIds: !includeHeader && rowIds.length === 1 ? rowIds : undefined,
         firstRow: includeHeader && rowIds.length === 0,
-        columnId: columnIds.length === 1 ? columnIds[0] : undefined,
+        columnIds: columnIds.length === 1 ? columnIds : undefined,
       };
     }
   }
@@ -47,16 +54,33 @@ export function tableMenuAxes(selection: TableFormatSelection, hit?: Cell):
 
 export function formatCellAt(element: Element): Cell | undefined {
   const cell = element.closest(".ag-cell[col-id], .ag-header-cell[col-id]");
-  const columnId = cell?.getAttribute("col-id");
+  const columnId = readGridId(cell, "col-id");
   if (!cell || !columnId) return;
   if (cell.classList.contains("ag-header-cell")) return { kind: "headerCell", columnId };
-  const rowId = cell.closest(".ag-row:not(.ag-row-pinned)")?.getAttribute("row-id");
+  const rowId = readGridId(cell.closest(".ag-row:not(.ag-row-pinned)"), "row-id");
   if (rowId) return { kind: "cell", rowId, columnId };
+}
+
+// Grid shortcuts run in capture, before AG Grid and its text editors.
+export function tableKeyCell(event: KeyboardEvent) {
+  const target = event.target;
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      !(target instanceof Element) || target.closest(
+        "input,textarea,select,button:not(.sql-table-column-name),[contenteditable]:not([contenteditable=false])," +
+        "[role=textbox],[role=combobox],.ag-cell-inline-editing",
+      )) return;
+  return formatCellAt(target);
+}
+
+export function tableRowTarget(cell: Cell) {
+  return cell.kind === "cell"
+    ? { kind: "row" as const, rowId: cell.rowId }
+    : { kind: "header" as const };
 }
 
 // Collect IDs from the displayed model, including cells virtualized out of
 // the DOM, but never filtered rows, hidden fields or the pinned totals.
-function rectangle(api: GridApi<VisualTableRow>, start: Cell, end: Cell): TableFormatSelection | undefined {
+function rectangle(api: GridApi, start: Cell, end: Cell): TableFormatSelection | undefined {
   if (sameCell(start, end)) return start;
   // Captions occupy the row before the data, with no synthetic data ID.
   const first = start.kind === "headerCell" ? -1 : api.getRowNode(start.rowId)?.rowIndex;
@@ -69,8 +93,8 @@ function rectangle(api: GridApi<VisualTableRow>, start: Cell, end: Cell): TableF
   const rowIds: string[] = [];
   for (let index = Math.max(0, Math.min(first, last)); index <= Math.max(first, last); index++) {
     const row = api.getDisplayedRowAtIndex(index);
-    if (!row?.data || row.rowPinned) return;
-    rowIds.push(row.data.id);
+    if (!row?.id || row.rowPinned) return;
+    rowIds.push(row.id);
   }
   return {
     kind: "range", rowIds, columnIds: columns.slice(Math.min(from, to), Math.max(from, to) + 1),
@@ -84,8 +108,8 @@ export function containsSequence(visible: { id: string }[], selected: string[], 
 }
 
 export type TableCellGesture = {
-  api: RefObject<GridApi<VisualTableRow> | undefined>;
-  select: (selection: TableFormatSelection | undefined) => void;
+  api: RefObject<GridApi | undefined>;
+  select: (selection: TableFormatSelection | undefined, anchor?: Cell) => void;
   dragging: boolean;
   suppressClick: boolean;
 };
@@ -176,7 +200,7 @@ export function useTableCellRange(grid: HTMLElement, gesture: RefObject<TableCel
         state.suppressClick = true;
         api.current?.clearFocusedCell();
         grid.focus({ preventScroll: true });
-        select(commit ? selection : undefined);
+        select(commit ? selection : undefined, anchor);
       };
       const move = (event: PointerEvent) => {
         if (event.pointerId !== down.pointerId) return;

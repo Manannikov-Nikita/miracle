@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowLeft,
@@ -37,7 +37,8 @@ import {
 import AgentExecutablePicker from "./AgentExecutablePicker";
 import { api, json, type ApiRequestError } from "../api";
 import { ErrorBox } from "../components/UI";
-import { useAgentPortalContainer } from "./useAgentPortalContainer";
+import { DeleteButton, useTimedDelete } from "../components/DeleteUndo";
+import { NotifyContext } from "../notifications";
 
 type Props = {
   profiles: AgentProfile[];
@@ -47,7 +48,37 @@ type Props = {
   onChanged: () => Promise<void>;
   onBusyChange?: (busy: boolean) => void;
   checks?: ReturnType<typeof useProfileChecks>;
+  deletion?: ReturnType<typeof useProfileDeletion>;
 };
+
+// A profile is a project setting. Closing its editor must not cancel the
+// countdown, interrupt another editor or send errors to a hidden form.
+export function useProfileDeletion(
+  profiles: AgentProfile[],
+  onChanged: () => Promise<void>,
+  checks: ReturnType<typeof useProfileChecks>,
+) {
+  const notify = useContext(NotifyContext);
+  const editor = useRef<{ id: string; execute: (action: () => Promise<void>) => void } | null>(null);
+  const timer = useTimedDelete<AgentProfile>("agent-profiles", target => {
+    const profile = profiles.find(item => item.id === target.id);
+    if (!profile) return;
+    if (profile.name !== target.name || profile.command !== target.command ||
+        profile.allowClaudeHooks !== target.allowClaudeHooks ||
+        JSON.stringify(profile.mcpSettings) !== JSON.stringify(target.mcpSettings)) {
+      notify("Профиль изменился. Удаление отменено.", "info");
+      return;
+    }
+    const remove = async () => {
+      await api(`/api/agent-profiles/${profile.id}`, { method: "DELETE" });
+      checks.update(profile);
+      await onChanged();
+    };
+    if (editor.current?.id === profile.id) editor.current.execute(remove);
+    else void remove().catch(reason => notify((reason as Error).message, "error"));
+  });
+  return { ...timer, editor };
+}
 
 const providers = { codex: "Codex CLI", claude: "Claude CLI" };
 const emptyMcp: AgentMcpSettings = { servers: [], disabled: [] };
@@ -97,9 +128,12 @@ export default function AgentProfiles({
   onChanged,
   onBusyChange,
   checks: sharedChecks,
+  deletion: sharedDeletion,
 }: Props) {
   const localChecks = useProfileChecks();
   const checks = sharedChecks ?? localChecks;
+  const localDeletion = useProfileDeletion(profiles, onChanged, checks);
+  const deletion = sharedDeletion ?? localDeletion;
   const [draftVersion, setDraftVersion] = useState(0);
   const current = profiles.find((p) => p.id === currentProfileId);
   const [view, setView] = useState<
@@ -125,6 +159,7 @@ export default function AgentProfiles({
         onChanged={onChanged}
         onBusyChange={onBusyChange}
         checks={checks}
+        deletion={deletion}
         onProfile={(profile) => setView({ page: "editor", profile })}
         onChooseAgain={() => setDraftVersion((version) => version + 1)}
         onBack={() =>
@@ -142,48 +177,51 @@ export default function AgentProfiles({
       <div className="agent-settings agent-profiles">
         {ordered.length > 0 && (
           <ul className="agent-profile-list">
-            {ordered.map((profile) => (
-              <li
-                key={profile.id}
-                aria-current={profile === current ? "true" : undefined}
-              >
-                <div>
-                  <strong>{profile.name}</strong>
-                  <code className="agent-profile-command">
-                    {profileLaunchPreview(profile.provider, profile.command)
-                      ?.profile ?? "Проверьте команду запуска"}
-                  </code>
-                  <div className="agent-profile-meta">
-                    <span>{providers[profile.provider]}</span>
-                    {profile === current && (
-                      <span className="agent-profile-current">
-                        <Check size={13} weight="bold" aria-hidden="true" />
-                        {marker}
-                      </span>
-                    )}
-                    {profile.trusted ? (
-                      <span>{profileCheckLabel(checks.get(profile))}</span>
-                    ) : (
-                      <span>
-                        {profile.provider === "claude"
-                          ? "Нужно подтверждение"
-                          : "Нужна настройка"}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="button small"
-                  autoFocus={view.focus === profile.id}
-                  aria-label={`Изменить профиль · ${profile.name}`}
-                  onClick={() => setView({ page: "editor", profile })}
+            {ordered.map((profile) => {
+              const pending = deletion.find(profile.id);
+              return (
+                <li
+                  key={profile.id}
+                  aria-current={profile === current ? "true" : undefined}
                 >
-                  <PencilSimple size={14} aria-hidden="true" />
-                  Изменить
-                </button>
-              </li>
-            ))}
+                  <div>
+                    <strong>{profile.name}</strong>
+                    <code className="agent-profile-command">
+                      {profileLaunchPreview(profile.provider, profile.command)
+                        ?.profile ?? "Проверьте команду запуска"}
+                    </code>
+                    <div className="agent-profile-meta">
+                      <span>{providers[profile.provider]}</span>
+                      {profile === current && (
+                        <span className="agent-profile-current">
+                          <Check size={13} weight="bold" aria-hidden="true" />
+                          {marker}
+                        </span>
+                      )}
+                      {profile.trusted ? (
+                        <span>{profileCheckLabel(checks.get(profile))}</span>
+                      ) : (
+                        <span>
+                          {profile.provider === "claude"
+                            ? "Нужно подтверждение"
+                            : "Нужна настройка"}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {pending ? <DeleteButton task={pending} /> : <button
+                    type="button"
+                    className="button small"
+                    autoFocus={view.focus === profile.id}
+                    aria-label={`Изменить профиль · ${profile.name}`}
+                    onClick={() => setView({ page: "editor", profile })}
+                  >
+                    <PencilSimple size={14} aria-hidden="true" />
+                    Изменить
+                  </button>}
+                </li>
+              );
+            })}
           </ul>
         )}
         <button
@@ -217,11 +255,13 @@ function ProfileEditor({
   onChanged,
   onBusyChange,
   checks,
+  deletion,
   onProfile,
   onChooseAgain,
   onBack,
 }: Pick<Props, "profiles" | "onChanged" | "onBusyChange" | "openMcp"> & {
   checks: ReturnType<typeof useProfileChecks>;
+  deletion: ReturnType<typeof useProfileDeletion>;
   onProfile: (profile: AgentProfile) => void;
   onChooseAgain: () => void;
   initial?: AgentProfile;
@@ -229,7 +269,6 @@ function ProfileEditor({
   marker: string;
   onBack: () => void;
 }) {
-  const portalContainer = useAgentPortalContainer();
   const [saved, setSaved] = useState(initial);
   const [custom, setCustom] = useState(!!openMcp);
   const quick = !saved && !custom;
@@ -291,14 +330,12 @@ function ProfileEditor({
   const [pending, setPending] = useState<"save" | "check" | "delete" | null>(
     null,
   );
-  const [deleting, setDeleting] = useState(false);
   const busy = pending !== null;
-  const deleteTrigger = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const commandInput = useRef<HTMLTextAreaElement>(null);
-  const cancelDelete = useRef<HTMLButtonElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   const id = saved?.id;
+  const pendingDelete = id && deletion.find(id);
   const savedProfile = profiles.find((p) => p.id === id) ?? saved;
   const check = checks.get(savedProfile);
   const validation = check && !check.failed ? check : undefined;
@@ -364,6 +401,16 @@ function ProfileEditor({
       onBusyChange?.(false);
     }
   };
+  useLayoutEffect(() => {
+    if (!id) return;
+    deletion.editor.current = {
+      id, execute: action => void run("delete", async () => {
+        await action();
+        onBack();
+      }),
+    };
+    return () => { deletion.editor.current = null; };
+  });
   const validate = async (profile: AgentProfile, justSaved: boolean) => {
     try {
       const validation = await api<{
@@ -642,7 +689,7 @@ function ProfileEditor({
             </p>
           )}
         </fieldset>
-        {error && !deleting && (
+        {error && (
           <div ref={feedback}>
             <ErrorBox>{error}</ErrorBox>
           </div>
@@ -687,9 +734,8 @@ function ProfileEditor({
           )}
       </div>
       <div className="agent-profile-actions" hidden={editingMcp}>
-        {id && (
+        {pendingDelete ? <DeleteButton task={pendingDelete} /> : id && (
           <button
-            ref={deleteTrigger}
             type="button"
             className="agent-icon-button agent-profile-delete"
             title="Удалить профиль"
@@ -698,7 +744,7 @@ function ProfileEditor({
             onClick={() => {
               setError("");
               setExecutablePaths(undefined);
-              setDeleting(true);
+              if (savedProfile) deletion.start(id, savedProfile.name, savedProfile);
             }}
           >
             <Trash size={18} aria-hidden="true" />
@@ -756,70 +802,6 @@ function ProfileEditor({
           </button>
         )}
       </div>
-      <Dialog.Root
-        open={deleting}
-        onOpenChange={(open) => {
-          if (!busy) setDeleting(open);
-        }}
-      >
-        <Dialog.Portal container={portalContainer}>
-          <Dialog.Overlay className="agent-dialog-overlay" />
-          <Dialog.Content
-            className="agent-dialog agent-profile-delete-dialog"
-            onEscapeKeyDown={(event) => {
-              event.stopPropagation();
-              if (busy) event.preventDefault();
-            }}
-            onPointerDownOutside={(event) => {
-              if (busy) event.preventDefault();
-            }}
-            onOpenAutoFocus={(event) => {
-              event.preventDefault();
-              cancelDelete.current?.focus();
-            }}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              (deleteTrigger.current || nameInput.current)?.focus();
-            }}
-          >
-            <Dialog.Title>Удалить профиль?</Dialog.Title>
-            <Dialog.Description>
-              «{savedProfile?.name || name}» исчезнет из списка агентов.
-            </Dialog.Description>
-            {error && <ErrorBox>{error}</ErrorBox>}
-            <div className="agent-actions">
-              <Dialog.Close asChild>
-                <button
-                  ref={cancelDelete}
-                  type="button"
-                  className="button"
-                  disabled={busy}
-                >
-                  Отмена
-                </button>
-              </Dialog.Close>
-              <button
-                type="button"
-                className="button danger"
-                disabled={busy}
-                onClick={() =>
-                  void run("delete", async () => {
-                    await api(`/api/agent-profiles/${id}`, {
-                      method: "DELETE",
-                    });
-                    checks.update(savedProfile);
-                    await onChanged();
-                    onBack();
-                    setDeleting(false);
-                  })
-                }
-              >
-                {pending === "delete" ? "Удаляем…" : "Удалить"}
-              </button>
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
     </>
   );
 }

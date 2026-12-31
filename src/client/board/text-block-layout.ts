@@ -1,10 +1,7 @@
 import type { CSSProperties } from "react";
 import { getNodeVisualBounds, rotatePoint } from "../../shared/board-geometry";
 import { paddingCss, paddingSides, type BoardPadding } from "../../shared/board-padding";
-import {
-  PRESENTATION_HEIGHT,
-  PRESENTATION_WIDTH,
-} from "../../shared/presentation";
+import { presentationSize } from "../../shared/presentation";
 import { expandCornerRadii, isRectangularShape, resolveShape } from "../../shared/shapes";
 import { textSegments } from "../../shared/text-runs";
 import {
@@ -263,7 +260,7 @@ export function shapeTextInset({ type, cornerRadius }: ReturnType<typeof resolve
   ].join(" ");
 }
 
-export function fitShapeText(node: BoardNode, sides?: ResizeSides): BoardNode {
+export function fitShapeText(node: BoardNode, sides?: ResizeSides, slideSize?: ReturnType<typeof presentationSize>): BoardNode {
   const { kind, text, shape } = node.data;
   if (kind !== "shape" || !text || shape?.type === "line") return node;
   const spec = resolveShape(shape);
@@ -309,14 +306,14 @@ export function fitShapeText(node: BoardNode, sides?: ResizeSides): BoardNode {
     spec.rotation,
   );
   const position = { x: node.position.x + shift.x - dx, y: node.position.y + shift.y - dy };
-  return keepTextOnSlide({ ...node, width: fittedWidth, height: fittedHeight, position });
+  return keepTextOnSlide({ ...node, width: fittedWidth, height: fittedHeight, position }, slideSize);
 }
 
-function keepTextOnSlide(node: BoardNode): BoardNode {
+function keepTextOnSlide(node: BoardNode, size = presentationSize()): BoardNode {
   if (!node.slideId) return node;
   const bounds = getNodeVisualBounds(node);
-  const dx = Math.max(-bounds.x, Math.min(0, PRESENTATION_WIDTH - bounds.right));
-  const dy = Math.max(-bounds.y, Math.min(0, PRESENTATION_HEIGHT - bounds.bottom));
+  const dx = Math.max(-bounds.x, Math.min(0, size.width - bounds.right));
+  const dy = Math.max(-bounds.y, Math.min(0, size.height - bounds.bottom));
   if (!dx && !dy) return node;
   return { ...node, position: { x: node.position.x + dx, y: node.position.y + dy } };
 }
@@ -333,10 +330,12 @@ export function textBlockMinimum({ textStyle, textRuns }: BoardNode["data"]) {
 // and text then enter history, frame layout and persistence in one change.
 export function fitTextBlock(
   node: BoardNode,
-  { center, anchorBottom }: { center?: BoardNode["position"]; anchorBottom?: boolean } = {},
+  { center, anchorBottom, slideSize }: {
+    center?: BoardNode["position"]; anchorBottom?: boolean; slideSize?: ReturnType<typeof presentationSize>;
+  } = {},
 ): BoardNode {
   const { textStyle, kind } = node.data;
-  if (kind === "shape") return fitShapeText(node);
+  if (kind === "shape") return fitShapeText(node, undefined, slideSize);
   if (kind !== "text") return node;
   const autoWidth = textStyle?.sizing === "auto";
   const spec = resolveTextStyle({
@@ -345,7 +344,7 @@ export function fitTextBlock(
   });
   const minimum = textBlockMinimum(node.data);
   const maxWidth = node.slideId
-    ? Math.max(minimum, PRESENTATION_WIDTH - node.position.x)
+    ? Math.max(minimum, (slideSize ?? presentationSize()).width - node.position.x)
     : 10000;
   const mirror = document.createElement("div");
   mirror.className = "board-text-content";
@@ -382,10 +381,10 @@ export function fitTextBlock(
   }
   const fitted = { ...node, width, height, position };
   // An insertion preview is still relative to the pointer, before placement.
-  return center ? fitted : keepTextOnSlide(fitted);
+  return center ? fitted : keepTextOnSlide(fitted, slideSize);
 }
 
-export function resizeTextBlock(node: BoardNode, sides: ResizeSides = {}): BoardNode {
+export function resizeTextBlock(node: BoardNode, sides: ResizeSides = {}, slideSize?: ReturnType<typeof presentationSize>): BoardNode {
   if (node.data.kind !== "text") return node;
   const sizing = sides.top || sides.bottom || node.data.textStyle?.sizing === "fixed"
     ? "fixed" : "height";
@@ -393,5 +392,5 @@ export function resizeTextBlock(node: BoardNode, sides: ResizeSides = {}): Board
     const textStyle = { ...node.data.textStyle, sizing } as const;
     node = { ...node, data: { ...node.data, textStyle } };
   }
-  return fitTextBlock(node, { anchorBottom: sides.top });
+  return fitTextBlock(node, { anchorBottom: sides.top, slideSize });
 }

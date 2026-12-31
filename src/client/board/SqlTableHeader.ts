@@ -9,17 +9,17 @@ import { bindScaledColumnResize } from "./table-column-resize";
 import { editTableColumnName } from "./table-column-rename";
 
 export type SqlTableHeaderOptions = {
-  definition: { id: string; name: string; width?: number };
+  definition: { id: string; name: string; width?: number; autoName?: boolean };
   editable: boolean;
   plain?: boolean;
   /** Manual first-row cells can be empty even when the column has a formula name. */
   manualCaption?: string;
+  emptyName?: () => string | undefined;
   sortable?: boolean;
   /** Slide selection toggles editing without changing the caption's line breaks. */
   reserveActions?: boolean;
   selected?: boolean;
   actionSelected?: boolean;
-  formulaDisabled?: boolean;
   referenced?: boolean;
   align?: "left" | "center" | "right";
   format?: TableFormatStyle;
@@ -56,11 +56,16 @@ export class SqlTableHeader {
     this.title.addEventListener("dblclick", (event) => {
       if (!this.params.plain || !this.params.rename || !(this.name instanceof HTMLButtonElement)) return;
       event.stopPropagation();
-      editTableColumnName(this.name, event, this.params.definition.name, this.params.rename, this.params.manualCaption);
+      this.editCaption(event);
     });
     this.buildTitle();
     this.sync();
     params.register?.(this);
+  }
+  private editCaption(event: MouseEvent | KeyboardEvent) {
+    const { definition, rename, manualCaption, emptyName } = this.params;
+    if (rename && this.name instanceof HTMLButtonElement)
+      editTableColumnName(this.name, event, definition.name, rename, manualCaption, emptyName?.());
   }
   private buildTitle() {
     const params = this.params;
@@ -76,14 +81,14 @@ export class SqlTableHeader {
       this.name.type = "button";
       const button = this.name;
       button.addEventListener("click", (event) => {
-        const { definition, rename, openEditor } = this.params;
+        const { rename, openEditor } = this.params;
         if (!rename || (event.altKey && openEditor)) {
           event.stopPropagation();
           openEditor?.();
         } else if (!this.params.plain || !event.detail) {
           // In a plain row, pointer clicks select the cell. Keyboard
           // activation and the explicit Rename command still edit directly.
-          editTableColumnName(button, event, definition.name, rename, this.params.manualCaption);
+          this.editCaption(event);
         }
       });
     }
@@ -125,6 +130,8 @@ export class SqlTableHeader {
     const column = this.params.definition;
     const caption = this.params.manualCaption ?? column.name;
     this.element.dataset.caption = caption;
+    if (!this.params.plain && column.autoName) this.caption.dataset.placeholder = column.name;
+    else delete this.caption.dataset.placeholder;
     this.element.toggleAttribute(
       "data-auto-width",
       column.width === undefined && !this.params.reserveActions,
@@ -188,10 +195,7 @@ export class SqlTableHeader {
         "aria-expanded",
         String(Boolean(this.params.actionSelected)),
       );
-      this.action.disabled = Boolean(this.params.formulaDisabled);
-      this.action.title = this.params.formulaDisabled
-        ? "Достигнут предел столбцов таблицы"
-        : label;
+      this.action.title = label;
     }
     if (this.sort) {
       const { order } = this.params;
@@ -212,20 +216,23 @@ export class SqlTableHeader {
   getGui() {
     return this.element;
   }
+  get nameButton() {
+    return this.name instanceof HTMLButtonElement ? this.name : undefined;
+  }
   startRename() {
-    if (this.name instanceof HTMLButtonElement && this.params.rename)
-      this.name.click();
+    if (this.params.rename) this.nameButton?.click();
   }
   handleKeyboard(event: KeyboardEvent) {
     if (!this.action && !this.sort && !this.params.plain) return false;
-    const { manualCaption, rename, eGridHeader, definition } = this.params;
-    if (manualCaption !== undefined && rename && this.name instanceof HTMLButtonElement &&
+    const { manualCaption, rename, eGridHeader } = this.params;
+    if ((manualCaption !== undefined || this.caption.hasAttribute("data-placeholder")) &&
+        rename && this.name instanceof HTMLButtonElement &&
         (event.target === eGridHeader || event.target === this.name) &&
         !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
         !event.ctrlKey && !event.metaKey && !event.altKey &&
         (event.key === "Enter" || event.key === "F2" || [...event.key].length === 1)) {
       event.preventDefault();
-      editTableColumnName(this.name, event, definition.name, rename, manualCaption);
+      this.editCaption(event);
       return true;
     }
     const buttons = Array.from(

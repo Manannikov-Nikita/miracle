@@ -103,8 +103,7 @@ describe("shape inspector", () => {
     return result!;
   }
 
-  async function input(label: string, value: string) {
-    const target = field(label);
+  async function setValue(target: HTMLInputElement | HTMLTextAreaElement, value: string) {
     const prototype =
       target instanceof HTMLTextAreaElement
         ? HTMLTextAreaElement.prototype
@@ -119,8 +118,27 @@ describe("shape inspector", () => {
     });
   }
 
+  function input(label: string, value: string) {
+    return setValue(field(label), value);
+  }
+
   async function click(label: string) {
     await act(async () => button(label).click());
+  }
+
+  async function openOpacity(label: "Заливка" | "Обводка") {
+    await click(`Цвет · ${label}`);
+    const picker = document.querySelector(".miracle-color-picker")!;
+    expect(picker.querySelector('[aria-label="Свой цвет"]')?.getAttribute("aria-expanded")).toBe("false");
+    const percent = picker.querySelector<HTMLInputElement>('input[type="number"][aria-label="Непрозрачность, %"]')!;
+    const slider = picker.querySelector<HTMLInputElement>('input[type="range"][aria-label="Непрозрачность"]')!;
+    expect(slider.min).toBe("0");
+    expect(slider.max).toBe("100");
+    return {
+      percent,
+      slider,
+      close: () => act(async () => picker.querySelector<HTMLButtonElement>('[aria-label="Закрыть выбор цвета"]')!.click()),
+    };
   }
 
   async function customColor(label: string, value: string) {
@@ -190,11 +208,16 @@ describe("shape inspector", () => {
       "arrow",
     ] as const) {
       await render(true, false, { ...styledShape, type });
-      await input("Непрозрачность, %", "50");
+      expect(host.querySelector('[aria-label="Непрозрачность, %"]')).toBeNull();
+      const fill = await openOpacity("Заливка");
+      expect(fill.percent.value).toBe("70");
+      await setValue(fill.slider, "50");
+      expect(fill.percent.value).toBe("50");
+      await fill.close();
       expect(current.data.shape).toEqual({
         ...styledShape,
         type,
-        opacity: 0.5,
+        fillOpacity: 0.5,
       });
       expect(current.data.title).toBe("План");
       expect(current.data.text).toBe("Первый шаг\nПродолжение");
@@ -262,7 +285,7 @@ describe("shape inspector", () => {
     expect(current.data.shape).toEqual({ ...shape, fill: "#abcdef" });
   });
 
-  it("updates fill, stroke, opacity and corners without losing other settings", async () => {
+  it("uses legacy opacity independently for fill and stroke until each is edited", async () => {
     await render();
     await clearFill();
     expect(current.data.shape).toEqual({ ...styledShape, fill: "transparent" });
@@ -270,8 +293,18 @@ describe("shape inspector", () => {
     await customColor("Обводка", "#102030");
     await input("Толщина обводки", "0");
     await choose("Стиль обводки", "Точечная");
-    await input("Непрозрачность, %", "45.5");
-    expect(field("Непрозрачность, %").value).toBe("45.5");
+    const stroke = await openOpacity("Обводка");
+    expect(stroke.percent.value).toBe("70");
+    await setValue(stroke.percent, "45.5");
+    expect(stroke.percent.value).toBe("45.5");
+    await stroke.close();
+    const fill = await openOpacity("Заливка");
+    expect(fill.percent.value).toBe("70");
+    await setValue(fill.slider, "25");
+    await fill.close();
+    const reopened = await openOpacity("Обводка");
+    expect(reopened.percent.value).toBe("45.5");
+    await reopened.close();
     await input("Скругление, %", "50");
     expect(current.data.shape).toEqual({
       ...styledShape,
@@ -279,9 +312,25 @@ describe("shape inspector", () => {
       stroke: "#102030",
       strokeWidth: 0,
       strokeStyle: "dotted",
-      opacity: 0.455,
+      strokeOpacity: 0.455,
+      fillOpacity: 0.25,
       cornerRadius: 50,
     });
+  });
+
+  it("keeps a zero fill opacity and never adds legacy opacity to a new slide shape", async () => {
+    const shape = { type: "ellipse", fillOpacity: 0, strokeOpacity: 0.9 } as const;
+    await render(true, true, shape);
+    const fill = await openOpacity("Заливка");
+    expect(fill.percent.value).toBe("0");
+    await fill.close();
+    const stroke = await openOpacity("Обводка");
+    expect(stroke.percent.value).toBe("90");
+    await setValue(stroke.percent, "60");
+    await stroke.close();
+    expect(current.data.shape).toEqual({ ...shape, strokeOpacity: 0.6 });
+    expect(current.data.shape).not.toHaveProperty("opacity");
+    expect(current.data.text).toBe("Первый шаг\nПродолжение");
   });
 
   it("keeps all three colors together and can remove only the outline", async () => {
@@ -331,6 +380,9 @@ describe("shape inspector", () => {
     });
     expect(current.data.title).toBe("План");
     expect(current.data.text).toBe("Первый шаг\nПродолжение");
+    const stroke = await openOpacity("Обводка");
+    await setValue(stroke.slider, "0");
+    expect(current.data.shape).toEqual({ ...lineShape, lineStart: "arrow", lineEnd: "none", strokeOpacity: 0 });
   });
 
   it("opens the shared color picker instead of a system color input", async () => {
@@ -339,6 +391,8 @@ describe("shape inspector", () => {
     await click("Цвет · Текст");
     const picker = document.querySelector('[role="dialog"]')!;
     expect(picker.querySelector('[aria-label="Палитра цветов"]')).toBeTruthy();
+    expect(picker.querySelector('[aria-label="Непрозрачность, %"]')).toBeNull();
+    expect(picker.querySelector('[aria-label="Непрозрачность"]')).toBeNull();
     expect(picker.textContent).toContain("Базовые цвета");
     expect(picker.textContent).not.toContain("Сохранённые цвета");
     expect(picker.querySelector('[aria-label="Свой цвет"]')?.getAttribute("aria-expanded")).toBe("false");
@@ -409,7 +463,9 @@ describe("shape inspector", () => {
     await render();
     await customColor("Заливка", "#zzzzzz");
     await input("Толщина обводки", "13");
-    await input("Непрозрачность, %", "101");
+    const fill = await openOpacity("Заливка");
+    await setValue(fill.percent, "101");
+    await fill.close();
     await input("Скругление, %", "51");
     await input("Размер текста", "7");
     await input("Размер текста", "");

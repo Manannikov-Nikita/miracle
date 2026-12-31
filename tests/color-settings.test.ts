@@ -450,7 +450,9 @@ describe("saved color settings", () => {
         .set!.call(fields[0], "10");
       fields[0].dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const show = panel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const options = panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    expect(options).toHaveLength(1);
+    const show = options[0];
     await act(async () => show.click());
     await click("Сохранить");
     expect(panel.textContent).toContain("Не удалось сохранить параметры сетки");

@@ -2,15 +2,17 @@ import { z } from "zod";
 import { textStyleSchema } from "./text-style.js";
 import type { VisualTableSpec } from "./visual-table.js";
 
-const id = z.string().min(1).max(200);
-const target = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("table") }),
-  z.strictObject({ kind: z.literal("row"), rowId: id }),
-  z.strictObject({ kind: z.literal("column"), columnId: id }),
-  z.strictObject({ kind: z.literal("cell"), rowId: id, columnId: id }),
-  z.strictObject({ kind: z.literal("header") }),
-  z.strictObject({ kind: z.literal("headerCell"), columnId: id }),
-]);
+function formatTarget(limit: number) {
+  const id = z.string().min(1).max(limit);
+  return z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("table") }),
+    z.strictObject({ kind: z.literal("row"), rowId: id }),
+    z.strictObject({ kind: z.literal("column"), columnId: id }),
+    z.strictObject({ kind: z.literal("cell"), rowId: id, columnId: id }),
+    z.strictObject({ kind: z.literal("header") }),
+    z.strictObject({ kind: z.literal("headerCell"), columnId: id }),
+  ]);
+}
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const style = z.strictObject({
   textColor: color.optional(),
@@ -28,20 +30,26 @@ const properties = style.keyof().options;
 export const tableFormatLimit = 10000;
 const limitMessage = "Слишком много правил оформления. Выберите меньший диапазон или оформите целые строки и столбцы за ручки.";
 export const tableFormatRuleSchema = z.strictObject({
-  target,
+  target: formatTarget(200),
   style: style.refine((value) => properties.some((key) => value[key] !== undefined)),
 });
+// A pivot uses the typed group key for rows and generated column IDs.
+export const outputFormatRuleSchema = tableFormatRuleSchema.extend({ target: formatTarget(10000) });
 
-export type TableFormatTarget = z.infer<typeof target>;
+export type TableFormatTarget = z.infer<typeof tableFormatRuleSchema>["target"];
 export type TableFormatStyle = z.infer<typeof style>;
 export type TableFormatRule = z.infer<typeof tableFormatRuleSchema>;
-/** A transient selection. Persist only the explicit cell styles by stable ID. */
+/** Ranges are transient. Persist only the individual targets by stable ID. */
 export type TableCellRange = { kind: "range"; rowIds: string[]; columnIds: string[]; includeHeader?: boolean };
-export type TableFormatSelection = TableFormatTarget | TableCellRange;
+export type TableAxisRange =
+  | { kind: "rows"; rowIds: string[]; includeHeader?: boolean }
+  | { kind: "columns"; columnIds: string[] };
+export type TableFormatSelection = TableFormatTarget | TableCellRange | TableAxisRange;
 type Cell = Extract<TableFormatTarget, { kind: "cell" | "headerCell" }>;
+type Axis = Exclude<TableFormatTarget, Cell>;
 
 // Column names have no row ID, matching createTableFormatLookup.
-function rangeRows(range: TableCellRange) {
+function rangeRows(range: TableCellRange | Extract<TableAxisRange, { kind: "rows" }>) {
   return range.includeHeader ? [undefined, ...range.rowIds] : range.rowIds;
 }
 
@@ -67,14 +75,42 @@ function sameTarget(a: TableFormatTarget, b: TableFormatTarget) {
   );
 }
 
+function selectedAxes(selection: TableAxisRange | Axis) {
+  if (selection.kind === "rows") {
+    const ids = new Set(rangeRows(selection));
+    return {
+      size: ids.size,
+      includes: (target: TableFormatTarget) => target.kind === "row"
+        ? ids.has(target.rowId) : target.kind === "header" && ids.has(undefined),
+      *targets(): Iterable<Axis> {
+        for (const rowId of ids) yield rowId === undefined ? { kind: "header" } : { kind: "row", rowId };
+      },
+    };
+  }
+  if (selection.kind === "columns") {
+    const ids = new Set(selection.columnIds);
+    return {
+      size: ids.size,
+      includes: (target: TableFormatTarget) => target.kind === "column" && ids.has(target.columnId),
+      *targets(): Iterable<Axis> {
+        for (const columnId of ids) yield { kind: "column", columnId };
+      },
+    };
+  }
+  return {
+    size: 1,
+    includes: (target: TableFormatTarget) => sameTarget(target, selection),
+    targets: () => [selection],
+  };
+}
+
 export function hasTableFormatting(
   formatting: VisualTableSpec["formatting"],
   target: TableFormatSelection,
 ) {
   if (!formatting?.length) return false;
-  if (target.kind !== "range")
-    return formatting.some((rule) => sameTarget(rule.target, target));
-  const { includes } = selectedCells(target);
+  const { includes } = target.kind === "range" || target.kind === "cell" || target.kind === "headerCell"
+    ? selectedCells(target) : selectedAxes(target);
   return formatting.some((rule) => includes(rule.target));
 }
 
@@ -119,40 +155,45 @@ function patchCells(
 
 /** Keep only the last write to each property of a target. The order of the
  * remaining writes matters where a row crosses a column. */
-export function patchTableFormatting(
-  spec: VisualTableSpec,
+export function patchTableFormatting<T extends { formatting?: TableFormatRule[] }>(
+  spec: T,
   target: TableFormatSelection,
   patch: TableFormatStyle | null,
-): VisualTableSpec {
+): T {
   const formatting = target.kind === "range" || target.kind === "cell" || target.kind === "headerCell"
     ? patchCells(spec.formatting ?? [], target, patch)
     : patchAxes(spec.formatting ?? [], target, patch);
   if (formatting.length > tableFormatLimit) throw new Error(limitMessage);
-  if (formatting.length) return { ...spec, formatting };
-  const { formatting: _removed, ...rest } = spec;
-  return rest;
+  const next = { ...spec };
+  if (formatting.length) next.formatting = formatting;
+  else delete next.formatting;
+  return next;
 }
 
 function patchAxes(
   rules: TableFormatRule[],
-  target: TableFormatTarget,
+  selection: TableAxisRange | Axis,
   patch: TableFormatStyle | null,
 ) {
+  const { includes, targets, size } = selectedAxes(selection);
   const formatting: TableFormatRule[] = [];
   for (const rule of rules) {
-    if (!sameTarget(rule.target, target)) {
+    if (!includes(rule.target)) {
       formatting.push(rule);
     } else if (patch) {
       const style = { ...rule.style };
       for (const key of properties) if (Object.hasOwn(patch, key)) delete style[key];
-      if (Object.keys(style).length) formatting.push({ target, style });
+      if (Object.keys(style).length) formatting.push({ target: rule.target, style });
     }
   }
   if (patch) {
     const style = Object.fromEntries(
       Object.entries(patch).filter(([, value]) => value !== undefined),
     );
-    if (Object.keys(style).length) formatting.push({ target, style });
+    if (Object.keys(style).length) {
+      if (formatting.length + size > tableFormatLimit) throw new Error(limitMessage);
+      for (const target of targets()) formatting.push({ target, style });
+    }
   }
   return formatting;
 }
@@ -212,30 +253,38 @@ export function createTableFormatLookup(formatting: VisualTableSpec["formatting"
   };
 }
 
+function* rangeTargets(range: TableCellRange | TableAxisRange): Iterable<TableFormatTarget> {
+  if (range.kind !== "range") {
+    yield* selectedAxes(range).targets();
+    return;
+  }
+  for (const rowId of rangeRows(range)) {
+    for (const columnId of range.columnIds) yield cellAt(rowId, columnId);
+  }
+}
+
 /** Mixed properties are unset in the toolbar. Toggling a mixed mark enables it. */
 export function commonRangeStyle(
-  range: TableCellRange,
+  range: TableCellRange | TableAxisRange,
   lookup: ReturnType<typeof createTableFormatLookup>,
   defaults: TableFormatStyle = {},
 ): TableFormatStyle {
   let common: TableFormatStyle | undefined;
   let keys: (keyof TableFormatStyle)[] = [];
-  for (const rowId of rangeRows(range)) {
-    for (const columnId of range.columnIds) {
-      const cell = lookup(cellAt(rowId, columnId));
-      if (!common) {
-        common = { ...defaults, ...cell };
-        keys = Object.keys(common) as (keyof TableFormatStyle)[];
-      } else {
-        for (let i = keys.length - 1; i >= 0; i--) {
-          const key = keys[i];
-          if ((cell[key] ?? defaults[key]) === common[key]) continue;
-          delete common[key];
-          keys.splice(i, 1);
-        }
+  for (const target of rangeTargets(range)) {
+    const local = lookup(target);
+    if (!common) {
+      common = { ...defaults, ...local };
+      keys = Object.keys(common) as (keyof TableFormatStyle)[];
+    } else {
+      for (let i = keys.length - 1; i >= 0; i--) {
+        const key = keys[i];
+        if ((local[key] ?? defaults[key]) === common[key]) continue;
+        delete common[key];
+        keys.splice(i, 1);
       }
-      if (!keys.length) return {};
     }
+    if (!keys.length) return {};
   }
   return common ?? {};
 }

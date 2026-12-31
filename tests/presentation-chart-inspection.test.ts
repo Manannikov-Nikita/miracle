@@ -135,6 +135,28 @@ it("fits the entire slide within a mismatched stage aspect ratio", () => {
   expect(Number.parseFloat(frame.style.height)).toBeCloseTo(320);
 });
 
+it("refits each slide when navigating a mixed portrait and legacy deck", async () => {
+  const [first, second] = board.document.slides!;
+  await act(async () => root.render(createElement(PresentationShow, {
+    board: {
+      ...board,
+      document: {
+        ...board.document,
+        slides: [first, { ...second, width: 720, height: 1280 }],
+      },
+    },
+    initialSlideId: first.id,
+    onClose,
+    trigger: host,
+  })));
+  const frame = () => dialog().querySelector<HTMLElement>(".presentation-show-frame")!;
+  await key(dialog(), "ArrowRight");
+  expect(frame().style.width).toBe("180px");
+  expect(frame().style.height).toBe("320px");
+  await key(dialog(), "ArrowLeft");
+  expect(Number.parseFloat(frame().style.width)).toBeCloseTo(568.89);
+});
+
 it("continues the projected slide gradient into the stage margins", () => {
   const stage = dialog().querySelector<HTMLElement>(
     ".presentation-show-stage",
@@ -167,6 +189,7 @@ it("allows scrolling tables without exposing editing controls in the show", () =
 
 it("keeps charts keyboard-inspectable while custom content stays inert", async () => {
   const plot = chart();
+  expect(plot.closest(".bk-chart")?.getAttribute("data-animate")).toBe("false");
   const buttons = [
     ...dialog().querySelectorAll<HTMLButtonElement>(".bk-legend button"),
   ];

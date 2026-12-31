@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useId, useRef, useState, type PointerEvent } from "react";
+import { NumberField } from "../components/NumberField";
 import { Select } from "../components/Select";
 import {
   clamp,
@@ -9,6 +10,43 @@ import {
   type ColorMode,
   type HSV,
 } from "./color-values";
+
+export function ColorOpacity({ value, color, disabled, onChange }: {
+  value: number | undefined;
+  color: string;
+  disabled: boolean;
+  onChange: (opacity: number) => void;
+}) {
+  const sliderId = useId();
+  const percent = value === undefined ? undefined : Number((value * 100).toFixed(6));
+  const change = (next: number) => {
+    if (!disabled && next !== percent) onChange(next / 100);
+  };
+  return (
+    <div className="miracle-color-palette-section">
+      <label className="miracle-color-section-label" htmlFor={sliderId}>Непрозрачность</label>
+      <div className="miracle-color-opacity">
+        <input
+          id={sliderId}
+          type="range"
+          className="miracle-color-alpha"
+          aria-label="Непрозрачность"
+          aria-valuetext={percent === undefined ? "Разные значения" : percent + " %"}
+          data-mixed={percent === undefined || undefined}
+          style={{ color }}
+          min={0}
+          max={100}
+          step={0.1}
+          value={percent ?? 50}
+          disabled={disabled}
+          onChange={event => change(event.currentTarget.valueAsNumber)}
+        />
+        <NumberField label="Непрозрачность, %" inlineUnit="%" value={percent}
+          min={0} max={100} step={0.1} disabled={disabled} onChange={change} />
+      </div>
+    </div>
+  );
+}
 
 export function ColorSurface({
   active,

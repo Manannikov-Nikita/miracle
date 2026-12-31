@@ -39,6 +39,8 @@ function SpacingGuide({
 export function AlignmentGuides({ guides }: { guides: AlignmentGuide[] }) {
   const { x, y, zoom } = useViewport();
   if (!guides.length) return null;
+  const centerX = guides.find(guide => guide.kind === "slide-center" && guide.axis === "x");
+  const centerY = guides.find(guide => guide.kind === "slide-center" && guide.axis === "y");
   return (
     <svg className="board-alignment-guides" aria-hidden="true">
       {guides.map((guide, index) =>
@@ -53,15 +55,22 @@ export function AlignmentGuides({ guides }: { guides: AlignmentGuide[] }) {
         ) : (
           <line
             key={`${guide.kind ?? "alignment"}-${guide.axis}-${guide.coordinate}-${index}`}
-            className={
-              guide.kind === "grid" ? "presentation-grid-snap" : undefined
-            }
+            className={guide.kind === "slide-center" ? "presentation-center-guide"
+              : guide.kind === "grid" ? "presentation-grid-snap" : undefined}
             x1={x + (guide.axis === "x" ? guide.coordinate : guide.from) * zoom}
             y1={y + (guide.axis === "y" ? guide.coordinate : guide.from) * zoom}
             x2={x + (guide.axis === "x" ? guide.coordinate : guide.to) * zoom}
             y2={y + (guide.axis === "y" ? guide.coordinate : guide.to) * zoom}
           />
         ),
+      )}
+      {centerX && centerY && (
+        <circle
+          className="presentation-center-point"
+          cx={x + centerX.coordinate * zoom}
+          cy={y + centerY.coordinate * zoom}
+          r={4}
+        />
       )}
     </svg>
   );

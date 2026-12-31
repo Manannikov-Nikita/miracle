@@ -1,10 +1,7 @@
-import { useEffect, useState, type ReactNode, type RefObject, type SyntheticEvent } from "react";
+import { useEffect, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import CanvasFormatBar from "./CanvasFormatBar";
 import { useTextFormatPosition } from "./useTextFormatPosition";
-import "./format-bar.css";
-import "./table-format-controls.css";
-
-const stop = (event: SyntheticEvent) => event.stopPropagation();
 
 export default function TextFormatBar({
   anchor, toolbar, label, onFinish, onReturnToEditor, children,
@@ -27,10 +24,9 @@ export default function TextFormatBar({
   if (!host) return null;
   return createPortal(
     <div className="canvas-format-layer">
-      <div
+      <CanvasFormatBar
         ref={toolbar}
-        className="canvas-format-bar board-text-format table-format-controls nodrag nopan nowheel nokey"
-        role="toolbar"
+        className="board-text-format"
         aria-label={label}
         onKeyDownCapture={(event) => {
           if (!event.currentTarget.contains(event.target as Node)) return;
@@ -47,10 +43,6 @@ export default function TextFormatBar({
             }
           }
         }}
-        onKeyDown={stop}
-        onKeyUp={stop}
-        onPointerDown={stop}
-        onPointerUp={stop}
         onMouseDown={(event) => {
           event.stopPropagation();
           // Keep the text selection while clicking controls. Popups manage their own focus.
@@ -60,16 +52,9 @@ export default function TextFormatBar({
           if (anchor.current?.contains(active) || target.closest('[aria-haspopup="dialog"]') || !target.closest("button"))
             event.preventDefault();
         }}
-        onClick={stop}
-        onDoubleClick={stop}
-        onContextMenu={stop}
-        onWheel={stop}
-        onCopy={stop}
-        onCut={stop}
-        onPaste={stop}
       >
         {children}
-      </div>
+      </CanvasFormatBar>
     </div>,
     host,
   );

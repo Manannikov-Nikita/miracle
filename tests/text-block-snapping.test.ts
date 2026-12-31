@@ -78,14 +78,14 @@ it("resizes the text frame to both table guides without moving the opposite corn
   expect(result.guides.map((guide) => guide.coordinate)).toEqual([500, 300]);
 });
 
-it("snaps a rotated text frame on first showing the grid and respects disabling snap", () => {
+it("snaps a rotated text frame only while the grid is visible, regardless of legacy snap", () => {
   // The 160×80 frame becomes 80×160 around the same center, shifting its origin by (40, -40).
   const original = { ...text(200, 200, 90), slideId: "slide" };
   const [moving] = applyBoardNodeChanges(
     [{ type: "position", id: original.id, position: { x: 102, y: 58 }, dragging: true }],
     [original],
   );
-  const grid = { ...slideGridSettings(), visible: true, marginX: 100, marginY: 60 };
+  const grid = { ...slideGridSettings(), visible: true, snap: false, marginX: 100, marginY: 60 };
   const result = snapBoardNodes([moving], new Set(["text"]), 1, undefined, grid);
   expect(result.nodes[0].position.x).toBeCloseTo(60);
   expect(result.nodes[0].position.y).toBeCloseTo(100);
@@ -95,8 +95,8 @@ it("snaps a rotated text frame on first showing the grid and respects disabling 
   expect(frame.position.y).toBeCloseTo(60);
   expect(result.guides.map((guide) => guide.coordinate)).toEqual([100, 60]);
 
-  const disabled = slideGridSettings({ ...grid, snap: false });
-  const free = snapBoardNodes([moving], new Set(["text"]), 1, undefined, disabled);
+  const hidden = { ...grid, visible: false, snap: true };
+  const free = snapBoardNodes([moving], new Set(["text"]), 1, undefined, hidden);
   expect(free.nodes[0].position).toEqual(moving.position);
   expect(free.guides).toEqual([]);
 });

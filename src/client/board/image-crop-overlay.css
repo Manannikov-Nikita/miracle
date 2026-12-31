@@ -1,0 +1,76 @@
+.image-crop-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+}
+
+.image-crop-overlay > img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  transform-origin: top left;
+  pointer-events: auto;
+}
+
+.image-crop-mask {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* The rotated canvas clips the finished overlay, not the unrotated SVG. */
+  overflow: visible;
+  pointer-events: none;
+  fill: rgb(0 0 0 / 60%);
+}
+
+.image-crop-frame {
+  position: absolute;
+  pointer-events: auto;
+  outline: 2px solid var(--image-crop-accent);
+  outline-offset: -1px;
+}
+
+/* Keep the image visible under the board's default button hover colour. */
+.board-workspace .image-crop-overlay .image-crop-frame > button[data-crop-handle] {
+  position: absolute;
+  display: block;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--image-crop-accent);
+  cursor: move;
+  touch-action: none;
+}
+
+.image-crop-move {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.image-crop-grip {
+  transform: translate(-50%, -50%);
+}
+
+.image-crop-grip > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.image-crop-grip:is(:hover, :focus-visible) > svg {
+  color: #075fbf;
+}

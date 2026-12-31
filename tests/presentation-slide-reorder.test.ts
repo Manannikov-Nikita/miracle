@@ -172,11 +172,40 @@ describe("live presentation slide reordering", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    localStorage.removeItem("miracle.presentation.compactSlides");
     host.remove();
     onReorder.mockReset();
     onSelect.mockReset();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("switches between pinned previews and the compact navigator without modifying slides", async () => {
+    const toggle = host.querySelector<HTMLButtonElement>('[aria-label="Компактная панель слайдов"]')!;
+    const strip = host.querySelector<HTMLElement>(".presentation-slides")!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => toggle.click());
+    expect(strip.hidden).toBe(true);
+    const rail = host.querySelector<HTMLElement>(".presentation-compact-rail")!;
+    const index = rail.querySelector<HTMLElement>(".presentation-compact-index")!;
+    expect(index.children).toHaveLength(4);
+    expect(index.children[1].hasAttribute("data-current")).toBe(true);
+    await act(async () => rail.querySelector<HTMLButtonElement>('[aria-label="Предыдущий слайд"]')!.click());
+    expect(onSelect).toHaveBeenLastCalledWith("a");
+    await act(async () => rail.querySelector<HTMLButtonElement>('[aria-label="Следующий слайд"]')!.click());
+    expect(onSelect).toHaveBeenLastCalledWith("c");
+    const enter = new MouseEvent("pointerover", { bubbles: true });
+    Object.defineProperty(enter, "pointerType", { value: "mouse" });
+    await act(async () => { index.dispatchEvent(enter); });
+    expect(strip.hidden).toBe(false);
+    await act(async () => button("D").click());
+    expect(onSelect).toHaveBeenLastCalledWith("d");
+    expect(strip.hidden).toBe(true);
+    await act(async () => toggle.click());
+    expect(strip.hidden).toBe(false);
+    expect(host.querySelector(".presentation-compact-rail")).toBeNull();
+    expect(deck).toEqual(initialDocument);
+    expect(onReorder).not.toHaveBeenCalled();
   });
 
   it("previews successive positions during the drag and commits once on release", async () => {

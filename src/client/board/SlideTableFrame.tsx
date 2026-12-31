@@ -51,6 +51,7 @@ type FrameProps = {
   zoom: number;
   height: number;
   top: number;
+  slideHeight?: number;
   style: SlideTableContextValue["style"];
   selected: boolean;
   editor: boolean;
@@ -64,6 +65,7 @@ export default function SlideTableFrame(props: FrameProps) {
   const {
     data,
     height,
+    slideHeight = PRESENTATION_HEIGHT,
     style,
     editor,
     playback,
@@ -81,7 +83,7 @@ export default function SlideTableFrame(props: FrameProps) {
   const report = useCallback((next?: SlideTableReport) => {
     setInfo((prev) => (sameReport(prev, next) ? prev : next));
   }, []);
-  const page = info && slideTableLayout(height, info, info.total, range, start, props.top);
+  const page = info && slideTableLayout(height, info, info.total, range, start, props.top, slideHeight);
   const paged = info?.scrollable === undefined && page?.overflow;
   const maxHeight = !selected && paged ? page.pageHeight : undefined;
   const limit =
@@ -178,7 +180,7 @@ export default function SlideTableFrame(props: FrameProps) {
               <Menu.Item
                 disabled={
                   !page.count ||
-                  page.fullHeight + props.top > PRESENTATION_HEIGHT ||
+                  page.fullHeight + props.top > slideHeight ||
                   page.fullHeight === height
                 }
                 onSelect={() => fit(page.fullHeight)}

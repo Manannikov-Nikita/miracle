@@ -41,6 +41,8 @@
 .presentation-grid-overlay {
   position: absolute;
   inset: 0;
+  /* Above the nodes, including a hovered table, inside the camera transform. */
+  z-index: 1002;
   pointer-events: none;
 }
 .presentation-grid-overlay rect {
@@ -58,6 +60,16 @@
   stroke-dasharray: none;
   animation: presentation-grid-snap 140ms ease-out;
 }
+.board-alignment-guides .presentation-center-guide {
+  stroke: #e53a78;
+  stroke-width: 1.25;
+  stroke-dasharray: none;
+}
+.presentation-center-point {
+  fill: #e53a78;
+  stroke: #fff;
+  stroke-width: 1.5;
+}
 @keyframes presentation-grid-snap {
   from {
     opacity: 0.45;
@@ -70,7 +82,4 @@
   .board-alignment-guides .presentation-grid-snap {
     animation: none;
   }
-}
-.presentation-slide-background {
-  position: relative;
 }

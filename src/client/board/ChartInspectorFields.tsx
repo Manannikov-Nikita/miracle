@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp, X } from "@phosphor-icons/react";
+import type { ReactNode } from "react";
 import type {
   ChartSpec,
   ChartMetricStyle,
@@ -86,7 +87,7 @@ export function CalendarFields({
       <p>
         {spec.countRows
           ? "В каждой ячейке календаря — число строк за день."
-          : "Для метрики нужна одна строка на день. Если их несколько, сгруппируйте данные по дням или выберите «Количество строк»."}{" "}
+          : "Выберите агрегатную функцию, если на один день приходится несколько значений."}{" "}
         Даты со временем учитываются по UTC.
       </p>
     </>
@@ -96,9 +97,10 @@ export function CalendarFields({
 export function MetricRows({
   spec,
   metrics,
+  renderAggregate,
   disabled,
   onChange,
-}: Props & { metrics: Column[] }) {
+}: Props & { metrics: Column[]; renderAggregate?: (metric: Column) => ReactNode }) {
   const composed = spec.kind === "composed";
   const metricStyles = Object.fromEntries(
     spec.y.map((id) => [id, composedMetricStyle(spec, id)]),
@@ -128,7 +130,8 @@ export function MetricRows({
   }
   return (
     <div className="chart-metric-list">
-      {metrics.map(({ id, name }) => {
+      {metrics.map(metric => {
+        const { id, name } = metric;
         const index = spec.y.indexOf(id);
         const key = chartSeriesColorKey(id, undefined, undefined);
         const style = spec.seriesStyles?.[key];
@@ -204,6 +207,7 @@ export function MetricRows({
                 <X size={14} aria-hidden="true" />
               </button>
             </div>
+            {renderAggregate?.(metric)}
             {composed && (
               <div className="chart-field-pair">
                 <Select

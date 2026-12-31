@@ -1,0 +1,17 @@
+.table-row-preview {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  width: 100%;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--board-text, currentColor);
+  stroke-width: 1;
+  stroke-dasharray: 1 4;
+  stroke-linecap: round;
+  opacity: 0.38;
+}
+.board-artifact:has(> .table-row-preview) .board-sql-table:not(.sql-table-expanded) > .sql-table-add-row {
+  visibility: hidden;
+}

@@ -67,6 +67,13 @@ describe("color picker", () => {
   async function click(label: string) {
     await act(async () => element<HTMLButtonElement>(label).click());
   }
+  async function pointerDown(target: Element) {
+    await act(async () => {
+      const event = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 });
+      Object.defineProperty(event, "pointerType", { value: "mouse" });
+      target.dispatchEvent(event);
+    });
+  }
   async function key(target: string | Element, key: string, shiftKey = false) {
     await act(async () =>
       (typeof target === "string" ? element(target) : target).dispatchEvent(
@@ -227,6 +234,10 @@ describe("color picker", () => {
         (el) => el.textContent,
       ),
     ).toEqual(["Моя палитра", "Встроенная палитра"]);
+    expect(menu.closest(".miracle-color-picker")).toBeNull();
+    await pointerDown(menu.querySelector('[role="option"]')!);
+    expect(menu.isConnected).toBe(true);
+    expect(select.isConnected).toBe(true);
     await key(menu, "Escape");
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -366,6 +377,33 @@ describe("color picker", () => {
       saved!.querySelector<HTMLButtonElement>("button")!.click(),
     );
     expect(current).toBe("#123456");
+  });
+
+  it("closes on an outside pointerdown even when the canvas stops propagation", async () => {
+    await render();
+    const canvas = host.appendChild(document.createElement("div"));
+    const handlePress = vi.fn((event: Event) => event.stopPropagation());
+    canvas.addEventListener("pointerdown", handlePress);
+    await click("Цвет");
+    await pointerDown(element("Свой цвет"));
+    expect(document.querySelector(".miracle-color-picker")).not.toBeNull();
+    await pointerDown(canvas);
+    expect(handlePress).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".miracle-color-picker")).toBeNull();
+    expect(element("Цвет").getAttribute("aria-expanded")).toBe("false");
+    expect(changes).toEqual([]);
+  });
+
+  it("commits a focused short HEX value before closing on the first outside press", async () => {
+    await render();
+    await click("Цвет");
+    await click("Свой цвет");
+    await act(async () => element("HEX").focus());
+    await input("HEX", "AbC");
+    expect(changes).toEqual([]);
+    await pointerDown(document.body);
+    expect(document.querySelector(".miracle-color-picker")).toBeNull();
+    expect(changes).toEqual(["#aabbcc"]);
   });
 
   it("restores trigger focus after Escape and isolates canvas shortcuts", async () => {

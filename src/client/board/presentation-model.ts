@@ -5,9 +5,9 @@ import type { BoardDocument, PresentationSlide } from "../../shared/types";
 import {
   DEFAULT_PRESENTATION_GRID,
   PRESENTATION_BACKGROUND,
-  PRESENTATION_HEIGHT,
   PRESENTATION_MAX_SLIDES,
-  PRESENTATION_WIDTH,
+  presentationSize,
+  presentationSlideDefaults,
 } from "../../shared/presentation";
 import { boardDocumentSchema } from "../../shared/board-schema";
 import { BOARD_EDGE_LIMIT, BOARD_NODE_LIMIT } from "../../shared/board-limits";
@@ -55,19 +55,23 @@ export function checkSlideCapacity(document: BoardDocument, additional = 1) {
 export function addPresentationSlide(
   document: BoardDocument,
   grid = DEFAULT_PRESENTATION_GRID,
+  afterId?: string,
 ) {
   checkSlideCapacity(document);
   const slides = document.slides ?? [];
+  const index = afterId ? slides.findIndex(item => item.id === afterId) : slides.length - 1;
+  if (afterId && index < 0) throw new Error("Слайд удалён.");
   const titles = new Set(slides.map((slide) => slide.title));
   let number = slides.length + 1;
   while (titles.has(`Слайд ${number}`)) number++;
   const slide: PresentationSlide = {
     id: crypto.randomUUID(),
     title: `Слайд ${number}`,
+    ...presentationSlideDefaults(slides[index]),
     background: PRESENTATION_BACKGROUND,
     grid: { ...grid },
   };
-  const next = { ...document, slides: [...slides, slide] };
+  const next = { ...document, slides: [...slides.slice(0, index + 1), slide, ...slides.slice(index + 1)] };
   return { slide, document: next };
 }
 
@@ -171,16 +175,22 @@ export function removePresentationSlide(
 export const slideSideGutter = 24;
 const slideToolbarGutter = 78;
 // React Flow constrains wheel, drag and pinch gestures in slide coordinates.
-export const slidePanExtent: CoordinateExtent = [
-  [-slideSideGutter, -slideToolbarGutter],
-  [PRESENTATION_WIDTH + slideSideGutter, PRESENTATION_HEIGHT + slideToolbarGutter],
-];
+type SlideSize = Pick<PresentationSlide, "width" | "height">;
+export function presentationPanExtent(slide?: SlideSize): CoordinateExtent {
+  const { width, height } = presentationSize(slide);
+  return [
+    [-slideSideGutter, -slideToolbarGutter],
+    [width + slideSideGutter, height + slideToolbarGutter],
+  ];
+}
+export const slidePanExtent = presentationPanExtent();
 
 // Programmatic viewport restoration and container resizes bypass translateExtent.
-export function constrainSlideViewport(view: Viewport, width: number, height: number): Viewport {
+export function constrainSlideViewport(view: Viewport, width: number, height: number, slide?: SlideSize): Viewport {
+  const extent = presentationPanExtent(slide);
   function constrainAxis(axis: 0 | 1, position: number, size: number) {
-    const min = size - slidePanExtent[1][axis] * view.zoom;
-    const max = -slidePanExtent[0][axis] * view.zoom;
+    const min = size - extent[1][axis] * view.zoom;
+    const max = -extent[0][axis] * view.zoom;
     return min > max ? (min + max) / 2 : Math.max(min, Math.min(max, position));
   }
   return {
@@ -190,21 +200,22 @@ export function constrainSlideViewport(view: Viewport, width: number, height: nu
   };
 }
 
-export function fitPresentationSlide(width: number, height: number, gutter = slideSideGutter) {
+export function fitPresentationSlide(width: number, height: number, gutter = slideSideGutter, slide?: SlideSize) {
+  const size = presentationSize(slide);
   const verticalGutter = gutter ? Math.min(slideToolbarGutter, height / 4) : 0;
   const zoom = Math.max(
     0.01,
     Math.min(
-      (width - gutter * 2) / PRESENTATION_WIDTH,
-      (height - verticalGutter * 2) / PRESENTATION_HEIGHT,
+      (width - gutter * 2) / size.width,
+      (height - verticalGutter * 2) / size.height,
       // Above 100% the pan margins scale too. Keep a fitted slide stationary.
-      width / (PRESENTATION_WIDTH + gutter * 2),
-      height / (PRESENTATION_HEIGHT + verticalGutter * 2),
+      width / (size.width + gutter * 2),
+      height / (size.height + verticalGutter * 2),
     ),
   );
   return {
-    x: (width - PRESENTATION_WIDTH * zoom) / 2,
-    y: (height - PRESENTATION_HEIGHT * zoom) / 2,
+    x: (width - size.width * zoom) / 2,
+    y: (height - size.height * zoom) / 2,
     zoom,
   };
 }

@@ -106,6 +106,7 @@ export default function BoardVisualTable({
           result={result}
           initialRows={snapshotRows}
           spec={table}
+          formattingActive={props.formattingActive}
           visibleColumns={visibleColumns}
           onChange={onTableChange}
           onEditSourceFormula={editFormula}
@@ -131,6 +132,7 @@ export default function BoardVisualTable({
         }}
         initialRows={emptyRows}
         spec={projection}
+        formattingActive={props.formattingActive}
         visualTable={spec}
         onEditSourceFormula={editFormula}
         boardGrid={!props.presentationBackground}
@@ -160,12 +162,14 @@ export default function BoardVisualTable({
       <Grid
         {...props}
         layout={layout}
-        onHideColumn={onTableChange && !transformed ? (id) => {
+        onColumnOptionsChange={onTableChange ? (id, patch) => {
           const columns = {
             ...layout.columns,
-            [id]: { ...layout.columns?.[id], hidden: true },
+            [id]: { ...layout.columns?.[id], ...patch },
           };
-          onTableChange(storedVisualTableLayout(spec, { ...layout, columns }));
+          // A SQL snapshot may still have only a transient grid. Persist the
+          // grid-owned sort, filters and widths alongside its first layout edit.
+          onTableChange(storedVisualTableLayout(spec, { ...layout, columns }), spec);
         } : undefined}
         initialFormulaColumn={editingRows ? formulaColumn : undefined}
       />

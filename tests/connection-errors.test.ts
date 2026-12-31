@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { expireDeletes, startDeleteClock } from "./delete-clock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -137,24 +138,25 @@ describe("connection error presentation", () => {
     expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("keeps deletion errors in the confirmation and allows a successful retry", async () => {
+  it("keeps deletion errors on the affected connection and allows a successful retry", async () => {
     fetchMock.mockImplementation(async () =>
       failure("Delete failed", "The connection is still referenced"),
     );
+    startDeleteClock();
     await click('[aria-label="Удалить Warehouse"]');
-    await clickText("Удалить");
-    const confirmation = [...document.querySelectorAll('[role="dialog"]')].find(
-      (dialog) => dialog.textContent?.includes("Удалить подключение?"),
-    )!;
-    expect(confirmation.querySelector('[role="alert"]')?.textContent).toContain(
+    expect(document.querySelector(".connection-item .delete-undo-fill")).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expireDeletes();
+    const row = document.querySelector(".connection-item")!;
+    expect(row.querySelector('[role="alert"]')?.textContent).toContain(
       "Не удалось удалить подключение.",
     );
-    expect(
-      confirmation.querySelector('[role="alert"] pre')?.textContent,
-    ).toContain("The connection is still referenced");
+    expect(row.querySelector('[role="alert"] pre')?.textContent)
+      .toContain("The connection is still referenced");
     expect(changed).not.toHaveBeenCalled();
     fetchMock.mockImplementationOnce(async () => success());
-    await clickText("Удалить");
+    await click('[aria-label="Удалить Warehouse"]');
+    await expireDeletes();
     expect(document.body.textContent).not.toContain("Удалить подключение?");
     expect(changed).toHaveBeenCalledWith("warehouse");
   });

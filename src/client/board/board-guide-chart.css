@@ -1,0 +1,41 @@
+.board-practice-scene.guide-chart {
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+  color: var(--board-text);
+}
+.guide-chart-metric {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.guide-chart-metric .select-trigger {
+  pointer-events: auto;
+  width: 124px;
+}
+.guide-chart-metric .select-chevron svg {
+  fill: currentColor;
+  stroke: none;
+}
+.guide-chart-hint {
+  position: absolute;
+  left: calc(100% + 6px);
+  width: clamp(26px, 8cqw, 62px);
+}
+.guide-chart-plot {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+@container board-guide (width < 340px) {
+  .guide-chart-hint { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .guide-chart-plot > g > path { transition: d 240ms ease-out, color 240ms ease-out; }
+  .guide-chart-plot > g > text { transition: transform 240ms ease-out; }
+  .guide-chart-answer { animation: guide-chart-reveal 180ms ease-out 200ms backwards; }
+}
+@keyframes guide-chart-reveal {
+  from { opacity: 0; transform: translateY(4px); }
+}

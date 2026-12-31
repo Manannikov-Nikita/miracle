@@ -193,6 +193,11 @@ describe("shape artifact rendering", () => {
       expect(shape).toHaveLength(2);
       expect(paths()[1].getAttribute("fill")).toBe("#000");
       expect(paths()[1].getAttribute("fill-opacity")).toBe("0.14");
+      await act(async () => change({ ...current, shape: { type, fillOpacity: 0, strokeOpacity: 0.6 } }));
+      for (const path of paths()) {
+        expect(path.getAttribute("fill-opacity")).toBe("0");
+        expect(path.getAttribute("stroke-opacity")).toBe("0.6");
+      }
       await act(async () => change({ ...current, shape: { type, fill: "transparent" } }));
       expect(paths()[1].getAttribute("fill")).toBe("none");
       await act(async () => root.render(createElement(ShapeGlyph, { type })));
@@ -403,7 +408,9 @@ describe("shape artifact rendering", () => {
     expect(outline.getAttribute("stroke-dasharray")).toBeTruthy();
     expect(outline.getAttribute("rx")).toBe("53");
     const content = host.querySelector<HTMLElement>(".board-shape-content")!;
-    expect(content.style.opacity).toBe("0.4");
+    expect(content.style.opacity).toBe("");
+    expect(outline.getAttribute("fill-opacity")).toBe("0.4");
+    expect(outline.getAttribute("stroke-opacity")).toBe("0.4");
     const text = host.querySelector<HTMLElement>(".board-shape-text-area")!;
     expect(text.style.fontSize).toBe("36px");
     expect(text.style.fontWeight).toBe("700");
@@ -459,6 +466,25 @@ describe("shape artifact rendering", () => {
     expect(host.querySelector(".board-shape-outline rect")?.getAttribute("rx")).toBe("0");
     await choose("Горизонтальный цилиндр");
     expect(current.shape?.type).toBe("horizontal-cylinder");
+  });
+
+  it("changes fill opacity from the toolbar without dimming the stroke or text", async () => {
+    const shape = { type: "rectangle", fill: "#fef3c7", stroke: "#74c59a", opacity: 0.8 } as const;
+    await render(shape, { selected: true, text: "Сводка" });
+    const toolbar = document.querySelector('[role="toolbar"][aria-label="Форматирование фигуры"]')!;
+    expect(toolbar.querySelector('[aria-label="Непрозрачность"]')).toBeNull();
+    await act(async () => toolbar.querySelector<HTMLButtonElement>('button[aria-label="Заливка"]')!.click());
+    const picker = document.querySelector(".miracle-color-picker")!;
+    expect(picker.querySelector<HTMLInputElement>('input[aria-label="Непрозрачность, %"]')?.value).toBe("80");
+    await setShapeNumber("Непрозрачность, %", "35");
+    expect(current.shape).toEqual({ ...shape, fillOpacity: 0.35 });
+    const surface = host.querySelector<HTMLElement>(".board-shape-content")!;
+    const rect = surface.querySelector(".board-shape-outline rect")!;
+    expect(rect.getAttribute("fill-opacity")).toBe("0.35");
+    expect(rect.getAttribute("stroke-opacity")).toBe("0.8");
+    expect(surface.style.opacity).toBe("");
+    expect(surface.querySelector<HTMLElement>(".board-shape-text-clip")!.style.opacity).toBe("");
+    expect(surface.textContent).toContain("Сводка");
   });
 
   it("shows the stroke color on the trigger and groups color, width and dash style in its popup", async () => {
@@ -595,6 +621,25 @@ describe("shape artifact rendering", () => {
     await act(async () => setEditable(false));
     expect(handle()).toBeNull();
     expect(host.querySelector(".shape-transform-controls")).toBeNull();
+  });
+
+  it.each([false, true])("shows the four image rotation handles only when editable (presentation=%s)", async (presentation) => {
+    await render({ type: "rectangle" }, { selected: true, presentation });
+    const data = {
+      kind: "image" as const, title: "Снимок",
+      image: { id: "c".repeat(64), name: "view.png", size: 125, mimeType: "image/png" as const },
+    };
+    await act(async () => change(data));
+    const handles = () => host.querySelectorAll('[aria-label="Повернуть изображение"]');
+    expect(handles()).toHaveLength(4);
+    expect(host.querySelector(".board-resize-handle")).toBeTruthy();
+    await act(async () => change({ ...data, rotation: 45 }));
+    expect(host.querySelector<HTMLElement>(".board-artifact-image")!.style.transform).toBe("rotate(45deg)");
+    expect(host.querySelector(".board-resize-handle")).toBeNull();
+    expect(host.querySelectorAll(".shape-transform-resize")).toHaveLength(8);
+    expect(handles()).toHaveLength(4);
+    await act(async () => setEditable(false));
+    expect(handles()).toHaveLength(0);
   });
 
   it.each(["chart", "table"] as const)(

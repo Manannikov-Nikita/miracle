@@ -25,17 +25,30 @@ function currentStandId() {
   return status.id;
 }
 
-function macInstaller(version, output, beta) {
-  const zip = `Miracle-${version}-macos-arm64.zip`;
-  const digest = createHash("sha256").update(readFileSync(join(output, zip))).digest("hex");
-  if (readFileSync(join(output, zip + ".sha256"), "utf8").trim() !== `${digest}  ${zip}`)
-    throw Error("macOS ZIP checksum mismatch");
-  const name = beta ? "install-macos-beta.sh" : "install-macos.sh";
-  const body = readFileSync(join(checkout, "release", "install-macos.sh.in"), "utf8")
-    .replaceAll("__PRODUCT__", beta ? "Miracle Beta" : "Miracle")
-    .replaceAll("__INSTALLER__", name)
+function desktopDigest(output, version, target) {
+  const zip = `Miracle-${version}-${target}.zip`;
+  const digest = createHash("sha256")
+    .update(readFileSync(join(output, zip)))
+    .digest("hex");
+  const checksum = readFileSync(join(output, zip + ".sha256"), "utf8").trim();
+  if (checksum !== `${digest}  ${zip}`) {
+    const os = target === "macos-arm64" ? "macOS" : "Windows";
+    throw Error(`${os} ZIP checksum mismatch`);
+  }
+  return digest;
+}
+
+function renderTemplate(name, version, digest) {
+  return readFileSync(join(checkout, "release", name + ".in"), "utf8")
     .replaceAll("__VERSION__", version)
     .replaceAll("__SHA256__", digest);
+}
+
+function macInstaller(version, output, beta, digest) {
+  const name = beta ? "install-macos-beta.sh" : "install-macos.sh";
+  const body = renderTemplate("install-macos.sh", version, digest)
+    .replaceAll("__PRODUCT__", beta ? "Miracle Beta" : "Miracle")
+    .replaceAll("__INSTALLER__", name);
   const path = join(output, name);
   writeFileSync(path, body);
   writeFileSync(path + ".sha256", createHash("sha256").update(body).digest("hex") + "  " + name + "\n");
@@ -69,7 +82,19 @@ function publish() {
   for (const file of files)
     if (!statSync(file).isFile())
       throw Error("Missing verified release artifact: " + file);
-  files.push(...macInstaller(version, output, beta));
+  const mac = desktopDigest(output, version, "macos-arm64");
+  const windows = desktopDigest(output, version, "windows-x64");
+  files.push(...macInstaller(version, output, beta, mac));
+  if (!beta) {
+    for (const [name, digest] of [
+      ["miracle.rb", mac],
+      ["miracle.json", windows],
+    ]) {
+      const path = join(output, name);
+      writeFileSync(path, renderTemplate(name, version, digest));
+      files.push(path);
+    }
+  }
   const notes = join(checkout, ".github/release-notes", version + ".md");
   let hasNotes = false;
   try {

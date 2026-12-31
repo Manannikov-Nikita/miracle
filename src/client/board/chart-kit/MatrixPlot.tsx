@@ -32,7 +32,7 @@ import "./compact-plots.css";
 
 function shorten(value: string, pixels: number) {
   const count = Math.max(1, Math.floor(pixels / 7));
-  return value.length <= count ? value : `${value.slice(0, count - 1)}…`;
+  return value.length <= count ? value : value.slice(0, count - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
 }
 
 export default function MatrixPlot(props: ChartPlotProps) {
@@ -202,9 +202,12 @@ function Heatmap({
               index,
               colors[source],
             );
+            const label = item.displayData?.[index]?.label;
             const text =
               value !== undefined && (style?.showLabel ?? spec.showLabels)
-                ? metricText(item, cell.bin.index, spec)
+                ? label === undefined
+                  ? metricText(item, index, spec)
+                  : shorten(label, cell.width - 6)
                 : "";
             const opacity = intensity * (style?.opacity ?? 1);
             const showDay =
@@ -220,7 +223,7 @@ function Heatmap({
               ),
               Math.floor(cell.height - (showDay ? 18 : 3)),
             );
-            const showValue = !!text && fontSize >= 10;
+            const showValue = !!text && fontSize >= 10 && (text !== "…" || label === text);
             const middle = cell.y + cell.height / 2;
             const ink =
               (showValue || showDay) && value !== undefined
@@ -279,6 +282,7 @@ function Heatmap({
                     fontSize={fontSize}
                   >
                     {text}
+                    {label !== undefined && label !== text && <title>{label}</title>}
                   </text>
                 )}
               </g>

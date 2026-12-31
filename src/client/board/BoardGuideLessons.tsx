@@ -35,7 +35,7 @@ export function SampleQuery({ active }: { active: boolean }) {
 }
 
 // The same little database and sales chart follow the reader from SQL to slides.
-function Database() {
+export function Database() {
   return (
     <g className="board-guide-data">
       <path fill="currentColor" fillOpacity=".08" d="M20 22C20 3 90 4 90 21L89 85C88 102 21 102 20 85Z" />
@@ -49,7 +49,7 @@ function Database() {
   );
 }
 
-function Plot() {
+export function Plot() {
   return (
     <g className="board-guide-chart">
       <path fill="currentColor" fillOpacity=".22" d="M12 77L13 51 31 50 31 77M41 76L41 40 59 41 60 77M70 77L70 19 89 18 88 77" />
@@ -59,7 +59,7 @@ function Plot() {
   );
 }
 
-function Slide() {
+export function Slide() {
   return (
     <g>
       <path d="M39 111L52 88M95 88L112 111M73 87V99M70 9V3M10 15L11 87Q72 89 134 87L135 15M5 8Q79 6 140 9L140 16Q80 13 5 16Z" />
@@ -69,7 +69,7 @@ function Slide() {
   );
 }
 
-function Grid() {
+export function Grid() {
   return (
     <g className="board-guide-data">
       <path d="M2 3Q44 1 124 3L123 85Q50 84 3 86ZM4 23L123 22M4 44L123 42M4 65L124 64M51 3L52 85M89 3L88 85" />
@@ -79,7 +79,7 @@ function Grid() {
   );
 }
 
-function Note() {
+export function Note() {
   return (
     <g className="board-guide-gold">
       <path fill="currentColor" fillOpacity=".16" d="M3 4L85 2 84 67 67 83 4 84Z" />
@@ -90,11 +90,11 @@ function Note() {
   );
 }
 
-function Pointer() {
+export function Pointer() {
   return <path className="board-guide-pointer" d="M0 0L6 25 12 18 20 30 25 26 17 15 27 13Z" />;
 }
 
-function Spark() {
+export function Spark() {
   return <path className="board-guide-gold" d="M0 -12Q1 -2 9 0Q1 1 0 12Q-1 2 -9 0Q-1 -1 0 -12Z" />;
 }
 

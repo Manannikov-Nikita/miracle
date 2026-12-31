@@ -145,9 +145,9 @@ export const ScatterCloud = memo(function ScatterCloud({
   const occupied = new Set<string>();
   const label = (p: ScatterDatum) => {
     if (!(p.style?.showLabel ?? spec.showLabels)) return null;
-    const raw =
-      series[p.series].displayData?.[p.index]?.value ??
-      formatAxisNumber(p.y, spec);
+    const display = series[p.series].displayData?.[p.index];
+    const raw = display?.label ?? display?.value ?? formatAxisNumber(p.y, spec);
+    if (!raw) return null;
     const text = truncateTick(raw, Math.min(120, (g.right - g.left) / 2));
     const half = text.length * 3.6 + 2;
     const x = Math.max(half, Math.min(width - half, p.cx)),

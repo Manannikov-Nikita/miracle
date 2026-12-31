@@ -76,6 +76,52 @@ describe("slide edge drag snapping", () => {
   });
 });
 
+describe("slide center drag snapping", () => {
+  const centerGuides = [
+    { kind: "slide-center", axis: "x", coordinate: 800, from: 0, to: 900 },
+    { kind: "slide-center", axis: "y", coordinate: 450, from: 0, to: 1600 },
+  ];
+
+  it.each([
+    [797, 454, 800, 450],
+    [704, 367, 700, 370],
+  ])(
+    "snaps the nearest corner of a block at (%i, %i) to the slide center",
+    (x, y, left, top) => {
+      const nodes = [node("a", x, y)];
+      const result = snapBoardNodes(nodes, new Set(["a"]), 1, slideFrame);
+      expect(result.nodes[0].position).toEqual({ x: left, y: top });
+      expect(result.guides).toEqual(centerGuides);
+    },
+  );
+
+  it("uses the outer edges of a group even when a member already touches the center line", () => {
+    const nodes = [node("a", 700, 250), node("b", 704, 373)];
+    const result = snapBoardNodes(nodes, new Set(["a", "b"]), 1, slideFrame);
+    expect(result.nodes.map((item) => item.position)).toEqual([
+      { x: 696, y: 247 },
+      { x: 700, y: 370 },
+    ]);
+    expect(result.guides).toEqual(centerGuides);
+  });
+
+  it.each([
+    [799, 800],
+    [797, 796],
+    [793, 792],
+    [798, 796],
+    [794, 796],
+  ])(
+    "chooses the nearest anchor at x=%i, preferring the block center on ties",
+    (x, left) => {
+      const nodes = [node("a", x, 120, 8)];
+      const result = snapBoardNodes(nodes, new Set(["a"]), 1, slideFrame);
+      expect(result.nodes[0].position.x).toBe(left);
+      expect(result.guides).toEqual([centerGuides[0]]);
+    },
+  );
+});
+
 function node(
   id: string,
   x: number,

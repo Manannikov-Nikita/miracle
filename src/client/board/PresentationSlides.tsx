@@ -8,22 +8,27 @@ import {
   useRef,
   useState,
 } from "react";
+import { DeleteUndo, useTimedDelete } from "../components/DeleteUndo";
 import { createPortal } from "react-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import {
   ArrowLeft,
   ArrowRight,
+  CaretDown,
+  CaretUp,
   Copy,
   Eye,
   EyeSlash,
   NotePencil,
+  SidebarSimple,
   X,
   PencilSimple,
 } from "@phosphor-icons/react";
 import type { BoardDocument, BoardSummary, PresentationSlide } from "../../shared/types";
 import {
   PRESENTATION_GRADIENT_ANGLE,
+  PRESENTATION_GRADIENT_END_COLOR as defaultEndColor,
   PRESENTATION_MAX_SLIDES,
   presentationBackground,
 } from "../../shared/presentation";
@@ -39,7 +44,11 @@ import { useLocalColorHistory } from "../colors/color-edit";
 import "./presentation-slides.css";
 
 const noSlides: PresentationSlide[] = [];
-const defaultEndColor = "#e0e7ff";
+const compactKey = "miracle.presentation.compactSlides";
+function readCompactSlides() {
+  try { return localStorage.getItem(compactKey) === "true"; }
+  catch { return false; }
+}
 const isHexColor = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
 
 function SlideColorField({
@@ -150,10 +159,13 @@ export default function PresentationSlides({
   onReorder,
 }: Props) {
   const slides = document.slides ?? noSlides;
-  const [dialog, setDialog] = useState<{
-    slide: PresentationSlide;
-    action: "edit" | "delete";
-  } | null>(null);
+  const [compact, setCompact] = useState(readCompactSlides);
+  const [expanded, setExpanded] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const indexButton = useRef<HTMLButtonElement>(null);
+  const activeIndex = slides.findIndex(slide => slide.id === selected.id);
+  const listId = useId();
+  const [dialog, setDialog] = useState<PresentationSlide | null>(null);
   const [title, setTitle] = useState("");
   const [notesOpen, setNotesOpen] = useState(false);
   const notesField = useRef<HTMLTextAreaElement>(null);
@@ -169,7 +181,7 @@ export default function PresentationSlides({
     field: keyof typeof colors;
     value: string;
   }>(
-    dialog?.action === "edit",
+    !!dialog,
     ({ field, value }, expected) => {
       if (colors[field] !== expected.value) return false;
       setColor[field](value);
@@ -222,6 +234,63 @@ export default function PresentationSlides({
   );
   const stripRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
+  const canAdd = structureEditable && slides.length < PRESENTATION_MAX_SLIDES;
+  const pinned = !!(menuSlide || dialog || adding || previewOrder);
+  const showList = !compact || expanded || pinned;
+
+  // A concurrent edit can remove a trigger while its portalled menu is open.
+  useEffect(() => {
+    if (adding && (!canAdd || !templates?.length || !onInsertTemplateSlide)) setAdding(false);
+    if (menuSlide && !slides.some(slide => slide.id === menuSlide)) {
+      openMenuRef.current = null;
+      setMenuSlide(null);
+    }
+  }, [adding, canAdd, templates, onInsertTemplateSlide, menuSlide, slides]);
+  useEffect(() => {
+    if (!expanded || pinned) return;
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !stripRef.current?.parentElement?.contains(event.target))
+        setExpanded(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (stripRef.current?.contains(window.document.activeElement))
+        indexButton.current?.focus({ preventScroll: true });
+      setExpanded(false);
+    };
+    window.addEventListener("pointerdown", dismiss, true);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss, true);
+      window.removeEventListener("keydown", escape);
+    };
+  }, [expanded, pinned]);
+  function closeList() {
+    if (!compact || pinned) return;
+    if (stripRef.current?.contains(window.document.activeElement))
+      indexButton.current?.focus({ preventScroll: true });
+    setExpanded(false);
+  }
+  function openList(focus = false) {
+    setExpanded(true);
+    if (focus) requestAnimationFrame(() => focusThumbnail());
+  }
+  function toggleCompact() {
+    setExpanded(false);
+    setCompact(!compact);
+    try { localStorage.setItem(compactKey, String(!compact)); }
+    catch { /* Still switch layouts when local storage is unavailable. */ }
+  }
+  // The floating filmstrip has its own scroll position. Never scroll the canvas.
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    if (!strip || !compact || !showList || previewOrder) return;
+    const item = strip.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!item) return;
+    const bounds = strip.getBoundingClientRect();
+    const rect = item.getBoundingClientRect();
+    strip.scrollTop += rect.top - bounds.top - (bounds.height - rect.height) / 2;
+  }, [showList, compact, selected.id, previewOrder]);
   useLayoutEffect(() => {
     const strip = stripRef.current;
     const list = listRef.current;
@@ -240,10 +309,10 @@ export default function PresentationSlides({
     fitThumbnails();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(fitThumbnails);
-    observer.observe(strip.parentElement!);
+    observer.observe(strip.closest(".board-body") ?? strip.parentElement!);
     if (list.previousElementSibling) observer.observe(list.previousElementSibling);
     return () => observer.disconnect();
-  }, [document.isTemplate]);
+  }, [document.isTemplate, compact]);
 
   const previousCount = useRef(slides.length);
   useLayoutEffect(() => {
@@ -344,7 +413,7 @@ export default function PresentationSlides({
   useEffect(() => {
     const list = listRef.current;
     const strip = stripRef.current;
-    if (!list || !strip) return;
+    if (!list || !strip || !showList) return;
     const items = new Map<Element, string>(
       Array.from(list.children, (item) => [
         item,
@@ -411,8 +480,12 @@ export default function PresentationSlides({
       window.removeEventListener("resize", scan);
       observer?.disconnect();
     };
-  }, [slideNumbers]);
+  }, [slideNumbers, showList]);
   function focusThumbnail(id?: string) {
+    if (stripRef.current?.hidden) {
+      indexButton.current?.focus({ preventScroll: true });
+      return;
+    }
     const list = listRef.current;
     const target =
       id &&
@@ -429,7 +502,7 @@ export default function PresentationSlides({
       );
     button?.focus({ preventScroll: true });
   }
-  const startDialog = (slide: PresentationSlide, action: "edit" | "delete") => {
+  const startDialog = (slide: PresentationSlide) => {
     menuFocus.current = "dialog";
     setTitle(slide.title);
     setBackground(slide.background);
@@ -438,17 +511,22 @@ export default function PresentationSlides({
     setGradientAngle(
       String(slide.backgroundGradient?.angle ?? PRESENTATION_GRADIENT_ANGLE),
     );
-    setDialog({ slide, action });
+    setDialog(slide);
   };
-  const canAdd = structureEditable && slides.length < PRESENTATION_MAX_SLIDES;
   const canDelete = (slide: PresentationSlide) =>
     deletionEditable && slides.length > 1 && selected.id === slide.id;
-  const canSubmitDialog = dialog?.action === "delete"
-    ? canDelete(dialog.slide)
-    : dialog?.slide.id === selected.id && metadataEditable && !!title.trim() && validBackground;
+  const canSubmitDialog = dialog?.id === selected.id && metadataEditable && !!title.trim() && validBackground;
+  const deletion = useTimedDelete<string>(boardId, id => {
+    if (slides.length > 1 && slides.some(slide => slide.id === id)) onRemove(id);
+    setMenuSlide(current => current === id ? null : current);
+  });
+  const pendingSlide = menuSlide ? deletion.find(menuSlide) : undefined;
+  const scheduleDelete = (slide: PresentationSlide) =>
+    deletion.start(slide.id, "Слайд «" + slide.title + "»", slide.id);
 
   const thumbnails = (
-    <nav className="presentation-slides" aria-label="Слайды презентации" ref={stripRef}>
+    <nav className="presentation-slides" aria-label="Слайды презентации" ref={stripRef}
+      id={listId} hidden={!showList}>
       {document.isTemplate && (
         <div className="presentation-template-label">
           Шаблон
@@ -515,7 +593,7 @@ export default function PresentationSlides({
                     ) return;
                     event.preventDefault();
                     event.stopPropagation();
-                    startDialog(slide, "delete");
+                    scheduleDelete(slide);
                     return;
                   }
                   if (
@@ -548,7 +626,10 @@ export default function PresentationSlides({
                       : slide.title
                   }
                   draggable={structureEditable}
-                  onClick={() => onSelect(slide.id)}
+                  onClick={() => {
+                    onSelect(slide.id);
+                    closeList();
+                  }}
                   onDragStart={(event) => {
                     if (!structureEditable) {
                       event.preventDefault();
@@ -608,7 +689,7 @@ export default function PresentationSlides({
                   >
                     <ContextMenu.Item
                       disabled={!metadataEditable || selected.id !== slide.id}
-                      onSelect={() => startDialog(slide, "edit")}
+                      onSelect={() => startDialog(slide)}
                     >
                       <PencilSimple size={16} aria-hidden="true" /> Название и
                       фон
@@ -663,10 +744,14 @@ export default function PresentationSlides({
                     <ContextMenu.Separator />
                     <ContextMenu.Item
                       className="board-menu-danger"
-                      disabled={!canDelete(slide)}
-                      onSelect={() => startDialog(slide, "delete")}
+                      disabled={!pendingSlide && !canDelete(slide)}
+                      onSelect={event => {
+                        event.preventDefault();
+                        if (pendingSlide) pendingSlide.cancel();
+                        else scheduleDelete(slide);
+                      }}
                     >
-                      Удалить слайд
+                      {pendingSlide ? <DeleteUndo task={pendingSlide} /> : "Удалить слайд"}
                     </ContextMenu.Item>
                   </ContextMenu.Content>
                 </ContextMenu.Portal>
@@ -676,13 +761,14 @@ export default function PresentationSlides({
               boardId={boardId}
               document={document}
               slide={slide}
-              visible={visible.has(slide.id) && slidesWithContent.has(slide.id)}
+              visible={showList && visible.has(slide.id) && slidesWithContent.has(slide.id)}
             />
           </li>
         ))}
       </ol>
       <AddSlideButton
         disabled={!canAdd}
+        onOpenChange={setAdding}
         onAdd={onAdd}
         templates={templates}
         onInsert={onInsertTemplateSlide}
@@ -708,8 +794,49 @@ export default function PresentationSlides({
           disabled={!metadataEditable}
           onChange={(grid) => onUpdate(selected.id, { grid })}
         />
+        <button type="button" className="board-tools-icon" aria-pressed={compact}
+          aria-label="Компактная панель слайдов"
+          title={compact ? "Закрепить миниатюры" : "Компактная панель слайдов"}
+          onClick={toggleCompact}>
+          <SidebarSimple size={18} aria-hidden="true" />
+        </button>
       </div>
-      {thumbnails}
+      <div className="presentation-slide-switcher" data-compact={compact || undefined}
+        onPointerLeave={event => {
+          if (event.pointerType !== "touch" && !stripRef.current?.querySelector(":focus-visible")) closeList();
+        }}
+        onBlur={event => {
+          if (!pinned && (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)))
+            setExpanded(false);
+        }}
+        onKeyDown={event => {
+          if (compact && expanded && !pinned && event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            closeList();
+          }
+        }}>
+        {compact && <div className="presentation-compact-rail" role="group" aria-label="Навигация по слайдам">
+          <button type="button" disabled={activeIndex <= 0} title="Предыдущий слайд" aria-label="Предыдущий слайд"
+            onClick={() => { closeList(); onSelect(slides[activeIndex - 1].id); }}>
+            <CaretUp size={14} aria-hidden="true" />
+          </button>
+          <button type="button" className="presentation-compact-index" ref={indexButton}
+            aria-controls={listId} aria-expanded={showList}
+            aria-label={`Слайд ${activeIndex + 1} из ${slides.length}. Показать миниатюры`}
+            onPointerEnter={event => { if (event.pointerType === "mouse") openList(); }}
+            onClick={() => openList(true)}>
+            {slides.map((slide, i) => <span key={slide.id} aria-hidden="true"
+              data-current={i === activeIndex || undefined} data-skipped={slide.skipped || undefined} />)}
+          </button>
+          <button type="button" disabled={activeIndex < 0 || activeIndex >= slides.length - 1}
+            title="Следующий слайд" aria-label="Следующий слайд"
+            onClick={() => { closeList(); onSelect(slides[activeIndex + 1].id); }}>
+            <CaretDown size={14} aria-hidden="true" />
+          </button>
+        </div>}
+        {thumbnails}
+      </div>
       {notesOpen &&
         listRef.current?.closest(".board-workspace") &&
         createPortal(
@@ -768,33 +895,23 @@ export default function PresentationSlides({
               if (!openMenuRef.current) focusThumbnail();
             }}
           >
-            <Dialog.Title>
-              {dialog?.action === "delete"
-                ? "Удалить слайд?"
-                : "Название и фон слайда"}
-            </Dialog.Title>
-            <Dialog.Description>
-              {dialog?.action === "delete"
-                ? `Слайд «${dialog.slide.title}» и его блоки будут удалены.`
-                : "Настройки применяются к выбранному слайду."}
-            </Dialog.Description>
+            <Dialog.Title>Название и фон слайда</Dialog.Title>
+            <Dialog.Description>Настройки применяются к выбранному слайду.</Dialog.Description>
             <form
               onSubmit={(event) => {
                 event.preventDefault();
                 if (!dialog || !canSubmitDialog) return;
-                if (dialog.action === "delete") onRemove(dialog.slide.id);
-                else
-                  onUpdate(dialog.slide.id, {
-                    title: title.trim(),
-                    background: backgroundColor,
-                    ...(gradient || dialog.slide.backgroundGradient
-                      ? { backgroundGradient: gradient }
-                      : {}),
-                  });
+                onUpdate(dialog.id, {
+                  title: title.trim(),
+                  background: backgroundColor,
+                  ...(gradient || dialog.backgroundGradient
+                    ? { backgroundGradient: gradient }
+                    : {}),
+                });
                 setDialog(null);
               }}
             >
-              {dialog?.action === "edit" && (
+              {dialog && (
                 <>
                   <label>
                     Название
@@ -809,7 +926,7 @@ export default function PresentationSlides({
                     label="Цвет фона"
                     hexLabel="Код цвета фона"
                     value={background}
-                    fallback={dialog.slide.background}
+                    fallback={dialog.background}
                     onChange={(value) => changeColor("background", value)}
                   />
                   <label className="presentation-gradient-toggle">
@@ -830,7 +947,7 @@ export default function PresentationSlides({
                         hexLabel="Код второго цвета"
                         value={gradientEnd}
                         fallback={
-                          dialog.slide.backgroundGradient?.endColor ??
+                          dialog.backgroundGradient?.endColor ??
                           defaultEndColor
                         }
                         onChange={(value) => changeColor("gradientEnd", value)}
@@ -861,7 +978,7 @@ export default function PresentationSlides({
                                   background: backgroundColor,
                                   backgroundGradient: gradient,
                                 })
-                              : presentationBackground(dialog.slide),
+                              : presentationBackground(dialog),
                           }}
                         />
                       </div>
@@ -875,14 +992,10 @@ export default function PresentationSlides({
                 </button>
                 <button
                   type="submit"
-                  className={
-                    dialog?.action === "delete"
-                      ? "board-danger"
-                      : "board-primary"
-                  }
+                  className="board-primary"
                   disabled={!canSubmitDialog}
                 >
-                  {dialog?.action === "delete" ? "Удалить" : "Сохранить"}
+                  Сохранить
                 </button>
               </div>
             </form>

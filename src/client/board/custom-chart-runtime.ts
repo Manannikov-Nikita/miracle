@@ -17,9 +17,11 @@ export interface ChartRuntimeStatus {
 }
 interface ChartMessage extends FrameIdentity {
   channel: string;
-  type: "ready" | "rendered" | "error" | "disposed";
+  type: "ready" | "rendered" | "error" | "disposed" | "scroll";
   stage?: string;
   message?: string;
+  scrollX?: boolean;
+  scrollY?: boolean;
 }
 
 /** Only bounded status envelopes cross back into the application. */
@@ -33,7 +35,7 @@ export function readChartMessage(
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const keys = Object.keys(value);
   if (
-    keys.length > 7 ||
+    keys.length > 6 ||
     keys.some(
       (key) =>
         ![
@@ -43,6 +45,8 @@ export function readChartMessage(
           "type",
           "stage",
           "message",
+          "scrollX",
+          "scrollY",
         ].includes(key),
     )
   )
@@ -53,8 +57,12 @@ export function readChartMessage(
     value.generation !== identity.generation
   )
     return null;
-  if (!["ready", "rendered", "error", "disposed"].includes(value.type))
+  if (!["ready", "rendered", "error", "disposed", "scroll"].includes(value.type))
     return null;
+  if (value.type === "scroll") {
+    if (typeof value.scrollX !== "boolean" || typeof value.scrollY !== "boolean")
+      return null;
+  } else if ("scrollX" in value || "scrollY" in value) return null;
   if (
     value.stage !== undefined &&
     (typeof value.stage !== "string" || value.stage.length > 64)
@@ -94,6 +102,48 @@ function sandboxBootstrap() {
     const message =
       error instanceof Error ? error.stack || error.message : String(error);
     send("error", { stage, message: message.slice(0, 4000) });
+  };
+  // Measure only the sandbox viewport. Keep nested widgets private and
+  // coalesce animated DOM updates before checking for a change of state.
+  const watchScroll = () => {
+    let timer: number | undefined;
+    let lastX: boolean | undefined;
+    let lastY: boolean | undefined;
+    const measure = () => {
+      timer = undefined;
+      const viewport = document.scrollingElement;
+      if (stopped || !document.body || !viewport?.clientWidth || !viewport.clientHeight) return;
+      const html = getComputedStyle(document.documentElement);
+      // When both axes of html are visible the body supplies viewport overflow.
+      const overflow = html.overflowX === "visible" && html.overflowY === "visible"
+        ? getComputedStyle(document.body) : html;
+      const scrollX = viewport.scrollWidth > viewport.clientWidth + 1 &&
+        overflow.overflowX !== "hidden" && overflow.overflowX !== "clip";
+      const scrollY = viewport.scrollHeight > viewport.clientHeight + 1 &&
+        overflow.overflowY !== "hidden" && overflow.overflowY !== "clip";
+      if (scrollX === lastX && scrollY === lastY) return;
+      lastX = scrollX;
+      lastY = scrollY;
+      send("scroll", { scrollX, scrollY });
+    };
+    const schedule = () => {
+      if (timer === undefined) timer = window.setTimeout(measure, 200);
+    };
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.documentElement, {
+      subtree: true, childList: true, attributes: true, characterData: true,
+    });
+    addEventListener("resize", schedule);
+    addEventListener("load", schedule, true);
+    const userCleanup = cleanup;
+    cleanup = () => {
+      observer.disconnect();
+      removeEventListener("resize", schedule);
+      removeEventListener("load", schedule, true);
+      clearTimeout(timer);
+      userCleanup?.();
+    };
+    measure();
   };
   const dispose = () => {
     if (stopped) return;
@@ -163,6 +213,7 @@ function sandboxBootstrap() {
         throw new Error("Инициализация графика должна быть синхронной.");
       if (typeof result === "function") cleanup = result;
       send("rendered");
+      watchScroll();
     } catch (error) {
       fail("init", error);
     }
@@ -185,6 +236,7 @@ type FrameOptions = {
   height: number;
   theme: "dark" | "light";
   onStatus: (status: ChartRuntimeStatus) => void;
+  onScrollability?: (x: boolean, y: boolean) => void;
 };
 
 export function mountCustomChartFrame(options: FrameOptions): () => void {
@@ -295,6 +347,8 @@ function createFrame(options: FrameOptions, restart: () => void) {
       rendered = true;
       owner.clearTimeout(timeout);
       onStatus({ status: "rendered" });
+    } else if (message.type === "scroll" && rendered) {
+      options.onScrollability?.(message.scrollX!, message.scrollY!);
     } else if (message.type === "error" && sent)
       fail(message.stage!, message.message!);
   };

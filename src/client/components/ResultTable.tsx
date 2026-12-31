@@ -37,6 +37,7 @@ import { ErrorBox, IconButton, Spinner } from "./UI";
 import { tableToMarkdown } from "../../shared/markdown-table";
 import { writeClipboardText } from "../clipboard-text";
 import { useMemoryPressure } from "../memory-pressure";
+import { bindTableScroll } from "../table-scroll";
 import { SQL_IDLE_MS } from "./sql-model-retention";
 export function cellText(value: Cell | undefined): string {
   if (value === null || value === undefined) return "NULL";
@@ -102,6 +103,9 @@ function ResultTable({
   const [compact, setCompact] = useState(true);
   const rowHeight = compact ? 24 : 30;
   const parent = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (parent.current) return bindTableScroll(parent.current);
+  }, []);
   const pressure = useMemoryPressure();
   const restorePosition = useRef<{ top: number; left: number } | null>(null);
   useLayoutEffect(() => {
@@ -365,7 +369,7 @@ function ResultTable({
             disabled={offset === 0 || busy}
             onClick={() => {
               setView({ resultId: result.id, offset: offset - limit, sorting });
-              parent.current?.scrollTo(0, 0);
+              if (parent.current) parent.current.scrollTop = 0;
             }}
           >
             <CaretLeft size={14} />
@@ -378,7 +382,7 @@ function ResultTable({
             disabled={offset + limit >= result.rowCount || busy}
             onClick={() => {
               setView({ resultId: result.id, offset: offset + limit, sorting });
-              parent.current?.scrollTo(0, 0);
+              if (parent.current) parent.current.scrollTop = 0;
             }}
           >
             <CaretRight size={14} />

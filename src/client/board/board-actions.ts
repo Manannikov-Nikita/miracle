@@ -1,3 +1,4 @@
+import type { PendingDelete } from "../components/deferred-delete";
 import { createContext, type MouseEvent, type PointerEvent, type RefObject } from "react";
 import type { ResizeParams } from "@xyflow/react";
 import type { AgentEntityWork } from "../../shared/agent-work";
@@ -50,9 +51,11 @@ export const BoardActions = createContext<{
   visible?: boolean;
   pendingTextEdit?: RefObject<string | null>;
   clearTableSelection?: RefObject<(() => void) | null>;
+  revealTableBottom?: (bounds: DOMRect) => void;
   presentation?: boolean;
   inspectPresentationCharts?: boolean;
   slideBackground?: string;
+  slideSize?: { width: number; height: number };
   canvasBackground?: string;
   canvasInk?: string;
   roleColors?: RoleColors;
@@ -70,7 +73,8 @@ export const BoardActions = createContext<{
     discard: () => void;
   } | null;
   textHistory?: (redo: boolean) => void;
-  remove: (id: string) => void;
+  remove: (id: string) => "pending" | void;
+  pendingRemoval?: (id: string) => PendingDelete | undefined;
   duplicate?: (id: string) => void;
   discuss?: (id: string) => void;
   openSource: (id: string) => void;
@@ -101,6 +105,7 @@ export const BoardActions = createContext<{
   startTableDivider?: (
     id: string, columnId: string, width: number, columns: readonly DisplayedTableColumn[],
   ) => TableDividerDrag | undefined;
+  fitTableWidth?: (id: string, width: number) => void;
   fitTableHeight?: (id: string, height: number) => void;
   splitTable?: (id: string, pages: SlideTablePage[]) => void;
   shapeTransformStart?: (id: string) => boolean;

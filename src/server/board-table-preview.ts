@@ -13,6 +13,7 @@ import {
   visualTableResultColumns,
 } from "../shared/board-table-layout.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
+import { chartFormula, hasChartAggregation, metricAggregate } from "../shared/chart-aggregates.js";
 import { isNumericColumn } from "../shared/column-types.js";
 import {
   formatTableCell,
@@ -64,24 +65,34 @@ function bindingWarnings(
     issues.push("Choose an existing X (numeric for scatter or histogram).");
   if (chart.series && !byId.has(chart.series))
     issues.push("Missing series column.");
-  if (
+  if (chart.labelColumn && !byId.has(chart.labelColumn) && !chartFormula(chart, chart.labelColumn))
+    issues.push("Missing data label column.");
+  if (chart.kind === "gantt") {
+    if (chart.y.length !== 2 || chart.y.some(id => !byId.has(id)))
+      issues.push("Choose existing start and end columns for Gantt.");
+    if (chart.ganttProgress && !byId.has(chart.ganttProgress))
+      issues.push("Missing Gantt progress column.");
+  } else if (
     chart.kind !== "histogram" &&
     (!chart.countRows || chart.kind === "scatter")
   ) {
     if (
       !chart.y.length ||
       chart.y.some((id) => {
+        if (chartFormula(chart, id)) return false;
         const col = byId.get(id);
-        return !col || !isNumericColumn(col);
+        return !col || (!isNumericColumn(col) && metricAggregate(chart, id) !== "count");
       })
     )
       issues.push("Choose existing numeric Y columns.");
-    if (rowCount * chart.y.length > CHART_POINT_LIMIT)
+    if (!chart.analysis?.filter && !hasChartAggregation(chart) &&
+      rowCount * chart.y.length > CHART_POINT_LIMIT)
       issues.push("Too many marks. Aggregate or filter the data.");
   }
   if (
     chart.markRules?.some(
-      ({ when }) => when.field === "column" && !byId.has(when.columnId),
+      ({ when }) => when.field === "column" && !byId.has(when.columnId) &&
+        !chartFormula(chart, when.columnId),
     )
   )
     issues.push("A mark rule refers to a missing column.");
@@ -95,11 +106,14 @@ async function visualRows(
   reshape: boolean,
   nested: boolean,
   slot: TableSlot,
+  includeOutputSourceIds: boolean,
 ) {
   const { evaluateVisualTable, evaluateVisualTableSnapshot } = await import("./visual-table.js");
   if ((reshape || nested) && !args.validateAll) {
-    // A subtotal can be outside the page. Only nesting retains source IDs.
-    const { rows, rowIds } = await evaluateVisualTableSnapshot({ table, source, slot, includeRowIds: nested });
+    // Nesting retains source IDs. Melt uses them to identify individual output cells.
+    const { rows, rowIds } = await evaluateVisualTableSnapshot({
+      table, source, slot, includeRowIds: nested || includeOutputSourceIds,
+    });
     return { rows, total: rows.length, rowIds };
   }
   // DuckDB sorts, filters and evaluates all formulas before paging. Pivot
@@ -126,7 +140,7 @@ async function visualRows(
       if (!page.rows.length && rows.length < total)
         throw problem(422, "Не удалось получить все строки таблицы.");
     }
-    if (!reshape) rowIds.push(...page.rows.map((row) => row.id));
+    if (!reshape || includeOutputSourceIds) rowIds.push(...page.rows.map((row) => row.id));
     for (const row of page.rows)
       rows.push(table.columns.map((column) => row.values[column.id] ?? null));
   } while (reshape && rows.length < total);
@@ -173,9 +187,11 @@ async function previewSource(
         ? selectedTableLayout(columns, data.table, data.visibleColumns)
         : data.table;
     const reshape = Boolean(layout?.pivot || layout?.reshape);
-    if (format === "styles" && reshape)
-      throw problem(422, "После преобразования таблицы у ячеек нет исходных ID.", "BOARD_TABLE_INVALID");
     const nested = !args.validateAll && !reshape && !!layout?.nesting;
+    const output = !grid || reshape || nested;
+    const formatting = output ? layout?.formatting : grid?.formatting;
+    const outputRowStyles = output && format === "styles" &&
+      !!formatting?.some(({ target }) => "rowId" in target);
     const allRows = reshape || nested || Boolean(layout?.sort || layout?.filters?.length);
     let rows: Cell[][] = [];
     let rowIds: string[] | undefined;
@@ -207,9 +223,11 @@ async function previewSource(
         reshape,
         nested,
         slot,
+        outputRowStyles && layout?.reshape?.kind === "melt",
       ));
     const table = prepareTableData(
       columns, rows, layout, data.visibleColumns, true, !!snapshot && !grid && allRows && !reshape,
+      outputRowStyles ? { rowIds, offset: allRows ? 0 : offset } : undefined,
     );
     if (allRows) total = table.rows.length;
     const selected = allRows
@@ -218,7 +236,11 @@ async function previewSource(
     if (rowIds && allRows) rowIds = rowIds.slice(offset, offset + limit);
     if (snapshot && !grid && !reshape)
       rowIds = selected.map((_, i) => `${snapshot.id}:${table.sourceRowIndexes?.[offset + i] ?? offset + i}`);
-    return { table, selected, total, rowIds, nested, reshape };
+    // Public rowIds address editable source rows. Computed keys are local to the output.
+    const styleRowIds = output
+      ? allRows ? table.rowIds?.slice(offset, offset + limit) : table.rowIds
+      : rowIds;
+    return { table, selected, total, rowIds, nested, reshape, formatting, styleRowIds };
   };
   return { snapshot, columns, grid, read };
 }
@@ -242,8 +264,7 @@ export async function checkChartData(
       checks: specs.map((spec) => {
         // projectChart checks the mark limit AFTER local filtering/grouping.
         // A flat chart can also be rejected from the exact total alone.
-        const reducesRows = spec.analysis?.filter || spec.analysis?.aggregate;
-        const warnings = bindingWarnings(spec, table.columns, reducesRows ? 0 : total);
+        const warnings = bindingWarnings(spec, table.columns, total);
         return checkChartProjection(source, spec, selected.length === total, warnings);
       }),
     };
@@ -282,7 +303,7 @@ export async function previewTableData(
     };
   }
   return withTableSlot(undefined, async (slot) => {
-    const { table, selected, total, nested, reshape, rowIds } = await read(slot, args);
+    const { table, selected, total, nested, reshape, rowIds, formatting, styleRowIds } = await read(slot, args);
     const parentOffsets = nested ? selected.map((): number | null => null) : undefined;
     if (parentOffsets) {
       for (const { root, children } of table.rowGroups ?? [])
@@ -309,10 +330,12 @@ export async function previewTableData(
     const displayColumns = new Map(
       displayGrid?.columns.map((column) => [column.id, column]),
     );
-    const styles = format === "styles" && createTableFormatLookup(grid?.formatting);
+    const styles = format === "styles" && createTableFormatLookup(formatting);
     const values = styles
       ? selected.map((_, i) => table.columns.map(({ id: columnId }) =>
-          styles({ kind: "cell", columnId, rowId: rowIds![i] })))
+          styles(styleRowIds
+            ? { kind: "cell", columnId, rowId: styleRowIds[i] }
+            : { kind: "column", columnId })))
       : format === "display"
         ? selected.map((row) =>
             row.map((cell, index) => {

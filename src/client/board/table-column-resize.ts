@@ -1,4 +1,5 @@
 import type { Column, GridApi, IHeaderParams } from "ag-grid-community";
+import { gridIdSelector, readGridId } from "./table-grid-id";
 
 export type TableDividerDrag = {
   minDelta: number;
@@ -164,14 +165,14 @@ function cellDivider(host: HTMLElement, api: GridApi, event: PointerEvent) {
   const left = event.clientX < box.left + box.width / 2;
   const edge = left ? box.left : box.right;
   if (!box.width || Math.abs(event.clientX - edge) > Math.min(dividerRadius, box.width / 4)) return;
-  const current = api.getColumn(cell.getAttribute("col-id")!);
+  const current = api.getColumn(readGridId(cell, "col-id")!);
   if (!current) return;
   const column = left ? api.getDisplayedColBefore(current) : current;
   if (!column?.isResizable() || !api.getDisplayedColAfter(column)) return;
   const rect = host.getBoundingClientRect();
   if (edge <= rect.left || edge >= rect.right) return;
   // A frozen column can hide a scrolled divider. Only use its visible boundary.
-  const header = host.querySelector(`.ag-header-cell[col-id="${CSS.escape(column.getColId())}"]`);
+  const header = host.querySelector(".ag-header-cell" + gridIdSelector("col-id", column.getColId()));
   const bounds = header?.getBoundingClientRect();
   if (!bounds?.width || Math.abs(bounds.right - edge) > 1) return;
   const scale = bounds.width / column.getActualWidth();

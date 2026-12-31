@@ -3,7 +3,10 @@ import { boardFrameSchema } from "../shared/board-frames.js";
 import { presentationGridSchema } from "../shared/board-schema.js";
 import {
   DEFAULT_PRESENTATION_GRID,
+  DEFAULT_PRESENTATION_SIZE,
   PRESENTATION_HEIGHT,
+  PRESENTATION_MAX_SIZE,
+  PRESENTATION_MIN_SIZE,
   PRESENTATION_WIDTH,
 } from "../shared/presentation.js";
 import { PRESENTATION_LAYOUTS } from "../shared/presentation-layouts.js";
@@ -46,8 +49,10 @@ export const presentationGuide = {
     verify: "Read the returned id and revision with read_board_scene. Insert returns the new slideId. Keep the template separate from the report.",
   },
   canvas: {
-    width: PRESENTATION_WIDTH,
-    height: PRESENTATION_HEIGHT,
+    ...DEFAULT_PRESENTATION_SIZE,
+    legacy: { width: PRESENTATION_WIDTH, height: PRESENTATION_HEIGHT },
+    dimensions:
+      `New decks start at ${DEFAULT_PRESENTATION_SIZE.width} × ${DEFAULT_PRESENTATION_SIZE.height} px. Read the actual width and height of each slide with read_board_scene. A saved slide without dimensions uses the legacy size. add_slide inherits the preceding slide's width, height and lockAspectRatio unless supplied. Use update_slide.patch with width and height in document pixels (${PRESENTATION_MIN_SIZE}–${PRESENTATION_MAX_SIZE}, fractions allowed) and optional lockAspectRatio for interactive resizing. Check outsideSlide after resizing. Other slides and existing node geometry are preserved.`,
     grid: DEFAULT_PRESENTATION_GRID,
     gridSource:
       "The grid shown here is the factory configuration. The workspace may have a different default. Omit slide.grid when adding a slide to inherit the workspace setting.",
@@ -69,9 +74,9 @@ export const presentationGuide = {
         nodeId: "revenue-by-region",
         newId: "regional-evidence",
         x: 96,
-        y: 220,
+        y: 152,
         width: 1056,
-        height: 620,
+        height: 480,
       },
     ],
     trace:
@@ -92,7 +97,7 @@ export const presentationGuide = {
       "Add nodes as {id,type:'artifact',position:{x,y},width,height,data:{kind,title,...}}. Presentations also require slideId on each node and edge. Omit slideId on ordinary boards. Batch related operations. Preserve a clear reading order and avoid placing unrelated objects over evidence.",
     text: "See text for headings, inline styles and Markdown, sticky for notes, shapes for labels and lines, typography for presets. A slide title is metadata. Add a visible title node.",
     images:
-      "Call add_board_image with {id,baseRevision,mutationId,nodeId,path,x,y,width,height} and slideId for a presentation. Use a project-relative PNG, JPEG, GIF or WebP path (maximum 5 MiB). Optional fields include alt and fit ('contain' or 'cover'). To reuse an existing image, copy the saved image node with copy_board_items. Never paste base64 into the document.",
+      "Call add_board_image with {id,baseRevision,mutationId,nodeId,path,x,y,width,height} and slideId for a presentation. Use a project-relative PNG, JPEG, GIF or WebP path (maximum 5 MiB). Optional fields include alt, fit ('contain' or 'cover') and rotation (0–360 degrees clockwise around the block center). To rotate a saved image, use update_node.patch.data.rotation. To reuse it, use copy_board_items. Never paste base64 into the document.",
     link: {
       type: "add_edge",
       edge: {
@@ -123,7 +128,7 @@ export const presentationGuide = {
   grid: {
     schema: z.toJSONSchema(presentationGridSchema),
     settings:
-      "Read the current slide grid before changing it. For an intentional override, send the complete object in update_slide.patch.grid. marginX and marginY are symmetric outer margins in slide pixels. gutter separates columns; rowStep spaces horizontal guides starting at marginY. visible controls the editor overlay. snap enables snapping while dragging and resizing. Neither changes existing geometry. The minimum column width is 8.",
+      "Read the current slide grid before changing it. For an intentional override, send the complete object in update_slide.patch.grid. marginX and marginY are symmetric outer margins in slide pixels. gutter separates columns. rowStep spaces horizontal guides starting at marginY. visible controls both the overlay and interactive grid snapping. Set the legacy snap field to match visible. Slide center guides work independently. Changing the grid preserves existing geometry. On small slides the editor reduces margins and gutters to fit the grid.",
     positioning:
       "Use board_spatial({id,baseRevision,mutationId,operations:[operation]}) with the current revision and a fresh UUID. Replace the sample IDs with distinct nodes on one slide. snap_to_grid snaps the group even if interactive snapping is disabled. Relative positions are preserved. For exact placement use {type:'place',id,x,y} with the node ID and the top-left corner of its painted bounds.",
     operation: { type: "snap_to_grid", nodeIds: ["heading-id", "detail-id"] },
@@ -148,7 +153,7 @@ export const presentationGuide = {
     edit:
       "Read the node with read_board_items, dataFields ['kind','text','rotation','textStyle','textRuns','shape','color']. update_node.patch.data merges top-level fields only. Merge changes into the complete textStyle or shape. For one plain edit send text alone to shift existing runs automatically. For a rewrite send the new text and final textRuns together.",
     rotation:
-      "For kind 'text' set data.rotation to 0–360 degrees clockwise around the block center. Default 0. For shapes use data.shape.rotation. Check painted bounds in read_board_scene.",
+      "For kind 'text' or 'image' set data.rotation to 0–360 degrees clockwise around the block center. Default 0. For shapes use data.shape.rotation. Check painted bounds in read_board_scene.",
     ranges:
       "textRuns work on text, notes and non-line shapes. Use sorted, nonempty, non-overlapping [start,end) UTF-16 ranges within text. Never split a surrogate pair. Each run overrides at least one property. Omit to inherit, use false to disable a flag. strikethrough is run-only. Sending textRuns replaces all ranges. Preserve unrelated overrides, remove overridden sizes when uniformly resizing and use [] to clear all.",
     markdown:
@@ -192,7 +197,7 @@ export const presentationGuide = {
     usage:
       "Use board_patch. On slides add node.slideId. Store plain text in data.text, label typography and alignment in data.shape, and inline emphasis in data.textRuns (section text). Read and merge the complete shape before update_node. Reserve room for the label. Interactive edits can grow the shape. MCP does not measure labels. Check textOverflow in inspect_board_view and saved bounds in read_board_scene.",
     geometry:
-      "Use a transparent fill and omit stroke for theme contrast unless a color was requested. Rotation is clockwise about the center. For rectangles cornerRadius is a percentage of the shorter side, either one number or all four corners. For circles set equal width and height. A line is an independent shape without fill, text or handles. Use add_edge for connected nodes.",
+      "Use a transparent fill and omit stroke for theme contrast unless a color was requested. Set fillOpacity and strokeOpacity independently from 0 (transparent) to 1 (opaque). Each defaults to legacy opacity or 1. Labels stay opaque. Rotation is clockwise about the center. For rectangles cornerRadius is a percentage of the shorter side, either one number or all four corners. For circles set equal width and height. A line is an independent shape without fill, text or handles. Use add_edge for connected nodes.",
     operation: {
       type: "add_node",
       node: {

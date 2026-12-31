@@ -45,6 +45,7 @@ function useFlowHandlers(props: FlowProps) {
       onConnect: (...args) => live.current.onConnect?.(...args),
       onNodeContextMenu: (...args) => live.current.onNodeContextMenu?.(...args),
       onNodeClick: (...args) => live.current.onNodeClick?.(...args),
+      onNodeDoubleClick: (...args) => live.current.onNodeDoubleClick?.(...args),
       onNodeDragStart: (...args) => live.current.onNodeDragStart?.(...args),
       onNodeDragStop: (...args) => live.current.onNodeDragStop?.(...args),
       onSelectionDragStart: (...args) => live.current.onSelectionDragStart?.(...args),

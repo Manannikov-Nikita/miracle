@@ -19,6 +19,7 @@ import StackedBarMarks from "./StackedBarMarks";
 import type { useChartPaint } from "./mark-paint";
 import { LinePath } from "./bklit/line-path";
 import { truncateTick } from "./cartesian-geometry";
+import { dataLabelLayout } from "./data-label-layout";
 
 export default memo(function CartesianMarks({
   geometry: g,
@@ -82,6 +83,7 @@ export default memo(function CartesianMarks({
         />
       );
     const crop = g.cropPaths ? `url(#${pathClip})` : undefined;
+    let reserve: ReturnType<typeof dataLabelLayout> | undefined;
     const separateLines =
       spec.kind === "composed" &&
       spec.surface?.mode === "auto" &&
@@ -192,6 +194,7 @@ export default memo(function CartesianMarks({
               return null;
             const hasLabels =
               !p.clipped &&
+              p.label !== "" &&
               (p.style?.showLabel ?? spec.showLabels) &&
               (labelRoom || p.style?.showLabel === true);
             const zero = p.basePx;
@@ -208,11 +211,8 @@ export default memo(function CartesianMarks({
             const length = Math.abs(v - zero);
             const color = p.color ?? m.color;
             const text = hasLabels
-              ? (p.display ?? formatAxisNumber(p.value, spec, m.side))
+              ? (p.label ?? p.display ?? formatAxisNumber(p.value, spec, m.side))
               : "";
-            const drawLabel =
-              hasLabels &&
-              (!inside || length >= (g.horizontal ? text.length * 7 : 14));
             const dx = p.value < 0 ? -1 : 1;
             const labelX = g.horizontal
               ? inside
@@ -226,6 +226,26 @@ export default memo(function CartesianMarks({
               : inside
                 ? (v + zero) / 2 + 4
                 : v + (p.value < 0 ? 12 : -5);
+            const anchor = g.horizontal && !inside
+              ? dx < 0 ? "end" : "start"
+              : "middle";
+            let room = g.horizontal
+              ? width * 0.14
+              : p.style?.showLabel ? Math.max(g.slot, 72) : g.slot;
+            if (p.label !== undefined) {
+              if (inside)
+                room = Math.min(room, (g.horizontal ? length : g.barWidth) - 3);
+              if (anchor === "middle")
+                room = Math.min(room, 2 * Math.min(labelX, width - labelX));
+            }
+            const caption = hasLabels ? truncateTick(text, room) : "";
+            const labelLength = p.label === undefined ? text.length : caption.length;
+            let drawLabel = hasLabels &&
+              (!inside || length >= (g.horizontal ? labelLength * 7 : 14));
+            if (drawLabel && p.label !== undefined) {
+              reserve ??= dataLabelLayout();
+              drawLabel = room >= 12 && reserve(caption, labelX, labelY, anchor);
+            }
             return (
               <Fragment key={i}>
                 {m.style === "bar" ? (
@@ -263,22 +283,10 @@ export default memo(function CartesianMarks({
                     }
                     x={labelX}
                     y={labelY}
-                    textAnchor={
-                      g.horizontal && !inside
-                        ? dx < 0
-                          ? "end"
-                          : "start"
-                        : "middle"
-                    }
+                    textAnchor={anchor}
                   >
-                    {truncateTick(
-                      text,
-                      g.horizontal
-                        ? width * 0.14
-                        : p.style?.showLabel
-                          ? Math.max(g.slot, 72)
-                          : g.slot,
-                    )}
+                    {caption}
+                    {p.label !== undefined && caption !== text && <title>{text}</title>}
                   </text>
                 )}
               </Fragment>

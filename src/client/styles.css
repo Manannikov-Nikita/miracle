@@ -1254,6 +1254,7 @@ svg {
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
   min-height: 0;
   background: var(--surface);
 }
@@ -1422,13 +1423,16 @@ kbd {
   display: flex;
   flex-direction: column;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   position: relative;
 }
 .result-table-scroll {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--menu-border) transparent;
 }

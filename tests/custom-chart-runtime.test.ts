@@ -37,6 +37,12 @@ describe("custom chart sandbox protocol", () => {
     expect(read({ ...envelope, generation: "old" })).toBeNull();
     expect(read({ ...envelope, html: "<img>" })).toBeNull();
     expect(read({ ...envelope, type: "request" })).toBeNull();
+    const scroll = { ...envelope, type: "scroll", scrollX: false, scrollY: true };
+    expect(read(scroll)).toEqual(scroll);
+    expect(read({ ...scroll, scrollX: "true" })).toBeNull();
+    expect(read({ ...scroll, scrollY: undefined })).toBeNull();
+    expect(read({ ...envelope, scrollX: true, scrollY: false })).toBeNull();
+    expect(read({ ...scroll, message: "extra" })).toBeNull();
     expect(
       read({
         ...envelope,
@@ -45,6 +51,42 @@ describe("custom chart sandbox protocol", () => {
         message: "x".repeat(4001),
       }),
     ).toBeNull();
+  });
+
+  it("reports only changed document scroll flags and ignores clipped overflow", async () => {
+    const reports: unknown[] = [];
+    const parent = { postMessage: (message: unknown) => reports.push(message) };
+    const dom = new JSDOM(customChartShell(), {
+      runScripts: "dangerously",
+      beforeParse(window) {
+        Object.defineProperty(window, "parent", { value: parent });
+      },
+    });
+    const { document, MessageEvent } = dom.window;
+    const send = (type: string, extra = {}) => dom.window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { channel: "miracle-custom-chart", ...identity, type, ...extra },
+        source: parent as any,
+      }),
+    );
+    const viewport = { clientWidth: 300, clientHeight: 200, scrollWidth: 320, scrollHeight: 201 };
+    Object.defineProperty(document, "scrollingElement", { value: viewport });
+    send("connect");
+    send("render", {
+      spec: { ...spec, css: "html{overflow-x:auto;overflow-y:auto}", javascript: "" },
+      data: { columns: [], rows: [] }, width: 300, height: 200, theme: "dark",
+    });
+    const envelope = { channel: "miracle-custom-chart", ...identity, type: "scroll" };
+    expect(reports.at(-1)).toEqual({ ...envelope, scrollX: true, scrollY: false });
+    viewport.scrollHeight = 250;
+    document.documentElement.style.overflowX = "hidden";
+    await vi.waitFor(() =>
+      expect(reports.at(-1)).toEqual({ ...envelope, scrollX: false, scrollY: true }));
+    document.body.style.color = "blue";
+    await new Promise<void>(resolve => dom.window.setTimeout(resolve, 250));
+    expect(reports).toHaveLength(4); // ready, rendered, two changes
+    send("dispose");
+    dom.window.close();
   });
 
   it("boots trusted code before receiving source and keeps closing-script cell strings inert", () => {
@@ -174,8 +216,9 @@ describe("custom chart sandbox protocol", () => {
     const mount = document.getElementById("mount")!;
     const host = document.getElementById("host")!;
     const onStatus = vi.fn();
+    const onScrollability = vi.fn();
     const dispose = mountCustomChartFrame({
-      host, spec, onStatus,
+      host, spec, onStatus, onScrollability,
       data: { columns: [], rows: [] },
       width: 300, height: 200, theme: "dark",
     });
@@ -197,9 +240,15 @@ describe("custom chart sandbox protocol", () => {
       new MessageEvent("message", { source: second.contentWindow, data: { ...identity, type } }),
     );
     reply(current, "ready");
+    const scroll = { ...current, scrollX: true, scrollY: false };
+    reply(scroll, "scroll");
+    expect(onScrollability).not.toHaveBeenCalled();
     reply(previous, "rendered");
     expect(onStatus).toHaveBeenLastCalledWith({ status: "rendering" });
     reply(current, "rendered");
+    reply({ ...scroll, generation: previous.generation }, "scroll");
+    reply(scroll, "scroll");
+    expect(onScrollability).toHaveBeenCalledExactlyOnceWith(true, false);
     expect(onStatus).toHaveBeenLastCalledWith({ status: "rendered" });
     moveWorkspaceMount(mount, document.body);
     expect(host.querySelector("iframe")).toBe(second);

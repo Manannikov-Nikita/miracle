@@ -7,6 +7,8 @@ import type { BoardNodeData } from "../../shared/types";
 import { readFonts } from "../font-preferences";
 import { CanvasCameraContext } from "./board-chart-overview";
 import ImageContent from "./ImageContent";
+import DrawingStroke from "./DrawingStroke";
+import FunctionPlot from "./FunctionPlot";
 import { LineSurface } from "./LineShapeContent";
 import { ShapeSurface } from "./ShapeContent";
 import { textBlockView } from "./TextBlockContent";
@@ -144,6 +146,10 @@ function outputText(output: StoredNotebookOutput) {
 export default memo(function BoardContentPreview(props: Props) {
   const { data, width, height, ink } = props;
   switch (data.kind) {
+    case "drawing":
+      return <DrawingStroke stroke={data.drawing} />;
+    case "function-plot":
+      return <FunctionPlot spec={data.functionPlot} width={width} height={height} ink={ink} />;
     case "shape": {
       const spec = resolveShape(data.shape, ink);
       if (spec.type === "line") return <LineSurface spec={spec} size={{ width, height }} />;
@@ -161,14 +167,14 @@ export default memo(function BoardContentPreview(props: Props) {
         {markdownText(data.text ?? "")}
       </div>;
     case "image":
-      return data.image ? <ImageContent key={data.image.id} image={data.image} title={data.title} lazy /> : null;
+      return data.image ? <ImageContent key={data.image.id} image={data.image} title={data.title} size={props} lazy /> : null;
     case "result":
     case "table":
       return <div className="board-output-preview">{excerpt(data.customChart?.description || data.title || "График")}</div>;
     case "notebook-output": {
       const first = data.outputs[0];
       if (first?.type === "image")
-        return <ImageContent key={first.image.id} image={first.image} title={data.title} lazy />;
+        return <ImageContent key={first.image.id} image={first.image} title={data.title} size={props} lazy />;
       const text = data.outputs.slice(0, 3).map(outputText).join("\n");
       return <div className="board-output-preview">{excerpt(text || data.title)}</div>;
     }

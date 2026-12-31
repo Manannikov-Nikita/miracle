@@ -70,7 +70,7 @@ export function ChartTickControls({
           />
         </label>
       )}
-      {axis === "X" && (
+      {axis === "X" && spec.kind !== "gantt" && (
         <>
           <label className="board-chart-field">
             Поворот
