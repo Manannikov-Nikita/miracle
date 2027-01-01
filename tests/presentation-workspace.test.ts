@@ -320,13 +320,18 @@ describe("presentation workspace routing", () => {
     pointerClick(target, x, y);
   };
 
+  const toolboxTools = [
+    { label: "Markdown", kind: "markdown", width: 360, height: 260 },
+    { label: "График функций", kind: "function-plot", width: 440, height: 280 },
+  ] as const;
+
   async function placementTool(label: string) {
-    if (label !== "Markdown") return boardTool(label);
+    if (!toolboxTools.some(tool => tool.label === label)) return boardTool(label);
     await act(async () => placeAt(boardTool("Ящик с инструментами"), 170, 450));
     const items = document.querySelectorAll<HTMLElement>('.board-toolbox [role="menuitem"]');
-    const markdown = Array.from(items).find(item => item.textContent?.trim() === label);
-    expect(markdown).toBeDefined();
-    return markdown!;
+    const option = Array.from(items).find(item => item.textContent?.trim() === label);
+    expect(option).toBeDefined();
+    return option!;
   }
 
   it.each(["board", "presentation"] as const)(
@@ -420,15 +425,10 @@ describe("presentation workspace routing", () => {
       boardKind: "presentation",
       centerX: 250,
     },
-    {
-      label: "Markdown",
-      kind: "markdown",
-      width: 360,
-      height: 260,
-      x: 750,
-      boardKind: "presentation",
-      centerX: 250,
-    },
+    ...toolboxTools.flatMap(tool => [
+      { ...tool, x: 350, boardKind: "board", centerX: -150 },
+      { ...tool, x: 750, boardKind: "presentation", centerX: 250 },
+    ]),
   ])(
     "drags the $kind tool once into the $boardKind canvas at the release point",
     async ({ label, kind, width, height, x, boardKind, centerX }) => {
@@ -453,7 +453,7 @@ describe("presentation workspace routing", () => {
           ".canvas-tool-preview",
         );
         expect(preview).not.toBeNull();
-        if (kind === "markdown") expect(document.querySelector(".board-toolbox")).toBeNull();
+        expect(document.querySelector(".board-toolbox")).toBeNull();
         expect(preview?.style.left).toBe(`${x}px`);
         expect(preview?.style.top).toBe(`${previewY}px`);
         expect(preview?.style.width).toBe(`${width}px`);
@@ -813,19 +813,19 @@ describe("presentation workspace routing", () => {
     ).toBeNull();
   });
 
-  it("picks Markdown from the toolbox and places one block on the next canvas click", async () => {
+  it.each(toolboxTools)("picks $label from the toolbox and places one block on the next canvas click", async ({ label, kind, width, height }) => {
     const toolbox = boardTool("Ящик с инструментами");
-    const markdown = await placementTool("Markdown");
+    const option = await placementTool(label);
     const canvas = host.querySelector(".board-canvas")!;
     vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
-    await act(async () => placeAt(markdown, 170, 380));
+    await act(async () => placeAt(option, 170, 380));
     expect(toolbox.getAttribute("aria-expanded")).toBe("false");
     expect(toolbox.getAttribute("aria-pressed")).toBe("true");
     expect(flow.board.nodes).toHaveLength(1);
     await act(async () => placeAt(canvas, 240, 275));
     expect(toolbox.getAttribute("aria-pressed")).toBe("false");
-    expect(flow.board.nodes?.filter(node => node.data.kind === "markdown")).toMatchObject([
-      { position: { x: -440, y: 145 }, width: 360, height: 260 },
+    expect(flow.board.nodes?.filter(node => node.data.kind === kind)).toMatchObject([
+      { position: { x: -260 - width / 2, y: 275 - height / 2 }, width, height },
     ]);
   });
 

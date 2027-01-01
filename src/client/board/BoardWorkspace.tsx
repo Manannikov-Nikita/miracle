@@ -5510,10 +5510,7 @@ function Workspace({
                       onCloseAutoFocus={event => event.preventDefault()}
                       onDragStart={event => event.preventDefault()}
                     >
-                      <DropdownMenu.Item
-                        disabled={!editable}
-                        onSelect={() => chooseTool({ kind: "function-plot" }, true)}
-                      >
+                      <DropdownMenu.Item disabled={!editable} {...toolHandlers("function-plot")}>
                         <WaveSine size={18} aria-hidden="true" />
                         График функций
                       </DropdownMenu.Item>
