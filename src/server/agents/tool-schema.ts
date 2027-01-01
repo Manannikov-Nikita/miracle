@@ -15,7 +15,7 @@ export function toolAnnotations(access: ToolAccess, openWorldHint: boolean) {
 export function toolInputSchema(
   schema: z.ZodType,
   options: {
-    compactEnums?: boolean;
+    compact?: boolean;
     target?: "draft-7";
     metadata?: z.core.$ZodRegistry<z.core.JSONSchemaMeta>;
   } = {},
@@ -27,10 +27,24 @@ export function toolInputSchema(
     override: ({ jsonSchema }) => {
       if (jsonSchema.format === "uuid") delete jsonSchema.pattern;
       // Large table and chart schemas must fit one discovery response.
-      // A string-only enum already rules out every other JSON type.
-      if (options.compactEnums && jsonSchema.type === "string" &&
-          Array.isArray(jsonSchema.enum) && jsonSchema.enum.every(value => typeof value === "string"))
+      // Both a literal and an enum of strings exclude every other type.
+      if (!options.compact) return;
+      if (jsonSchema.type === "string" &&
+          (typeof jsonSchema.const === "string" ||
+            (Array.isArray(jsonSchema.enum) && jsonSchema.enum.every(value => typeof value === "string"))))
         delete jsonSchema.type;
+      // On nullable scalars the length and numeric constraints apply only
+      // to the non-null type. Keep refs, enums and compound schemas intact.
+      if (jsonSchema.anyOf?.length === 2) {
+        const [value, empty] = jsonSchema.anyOf;
+        if (typeof value === "object" && typeof value.type === "string" &&
+            ["number", "integer", "boolean", "string"].includes(value.type) &&
+            typeof empty === "object" && empty.type === "null" && Object.keys(empty).length === 1 &&
+            Object.keys(value).every(key => ["type", "minLength", "maxLength", "minimum", "maximum"].includes(key))) {
+          delete jsonSchema.anyOf;
+          Object.assign(jsonSchema, value, { type: [value.type, "null"] });
+        }
+      }
     },
   });
 }

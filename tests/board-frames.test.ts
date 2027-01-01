@@ -6,11 +6,12 @@ import { toBoardFlow } from "../src/client/board/edge-flow";
 import { createToolNode } from "../src/client/board/canvas-tools";
 import {
   frameGestureIds,
-  resizeFrameContents,
   startFrameDrag,
   updateFrameNode,
   wrapInFrame,
 } from "../src/client/board/frame-tools";
+import { resizeFrameContents } from "../src/shared/frame-gestures";
+import { resizeGroup } from "../src/shared/board-groups";
 import { protectBoardChanges } from "../src/client/board/agent-work";
 
 import { mergeBoardDocuments } from "../src/shared/board-merge";
@@ -117,6 +118,8 @@ describe("board frame membership", () => {
       null,
       { width: 200 },
       { ...frame("a", []).data.frame, childIds: "external" },
+      { ...frame("a", []).data.frame, lockAspectRatio: "false" },
+      { ...frame("a", []).data.frame, lockAspectRatio: 1 },
     ]) {
       const node = note("a");
       expect(
@@ -128,6 +131,14 @@ describe("board frame membership", () => {
         }).success,
       ).toBe(false);
     }
+  });
+  it.each([true, false])("preserves lockAspectRatio=%s without rewriting legacy frames", locked => {
+    const root = frame("root", ["legacy"]);
+    root.data.frame!.lockAspectRatio = locked;
+    const input = doc(root, frame("legacy", []));
+    const saved = boardDocumentSchema.parse(JSON.parse(JSON.stringify(input)));
+    expect(saved).toStrictEqual(input);
+    expect(saved.nodes[1].data.frame).not.toHaveProperty("lockAspectRatio");
   });
   it("persists nested frames, ordered children and their background", () => {
     const input = doc(frame("a", ["b"]), frame("b", ["c"], "row"), note("c"));
@@ -189,7 +200,10 @@ describe("board frame membership", () => {
     );
     input.kind = "presentation";
     input.slides = [{ id: "s", title: "Slide", background: "#ffffff" }];
+    input.nodes[0].data.frame!.lockAspectRatio = true;
     const copy = duplicatePresentationSlide(input, "s");
+    const saved = boardDocumentSchema.parse(JSON.parse(JSON.stringify(copy.document)));
+    expect(saved.nodes[2].data.frame?.lockAspectRatio).toBe(true);
     expect(copy.document.nodes[2].data.frame?.childIds).toEqual([
       copy.document.nodes[3].id,
     ]);
@@ -197,6 +211,39 @@ describe("board frame membership", () => {
 });
 
 describe("free frame gestures", () => {
+  it("keeps nested children fixed on a top-left resize and on undo, even after reconciliation", () => {
+    const root = { ...frame("outer", ["inner"]), width: 400, height: 300 };
+    const before = [root, { ...frame("inner", ["child"]), position: { x: 100, y: 120 } }, note("child", 110, 125)];
+    const next = [{ ...root, width: 380, height: 270, position: { x: 40, y: 60 } }, ...before.slice(1)];
+    expect(reconcileFrameNodes(before, next)).toBe(next);
+    expect(reconcileFrameNodes(next, before)).toBe(before);
+  });
+
+  it("passes an inherited translation through a resized nested frame", () => {
+    const before = [frame("outer", ["inner"]), frame("inner", ["child"]), note("child")];
+    const next = [
+      { ...before[0], position: { x: 30, y: 40 } },
+      { ...before[1], width: 60 },
+      before[2],
+    ];
+    const result = reconcileFrameNodes(before, next);
+    expect(result[1].position).toEqual({ x: 30, y: 40 });
+    expect(result[2].position).toEqual({ x: 80, y: 100 });
+  });
+
+  it("scales the frame and its contents from the shared selection handles", () => {
+    const root = { ...frame("outer", ["linked"]), width: 400, height: 300 };
+    const source = doc(root, note("linked", 40, 50), note("enclosed", 200, 150), note("outside", 700, 500));
+    const selected = frameGestureIds(source.nodes, new Set(["outer", "linked"]));
+    const scaled = resizeGroup(source, selected, root.position, 2);
+    expect(reconcileFrameNodes(source.nodes, scaled.nodes)).toMatchObject([
+      { position: root.position, width: 800, height: 600 },
+      { position: { x: 60, y: 70 }, width: 160, height: 80 },
+      { position: { x: 380, y: 270 }, width: 160, height: 80 },
+      source.nodes[3],
+    ]);
+  });
+
   it("keeps the original set on mouseup and moves directly selected members only once", () => {
     const root = { ...frame("outer", []), width: 200, height: 120 };
     const nodes = [root, note("inside"), note("direct"), note("across", 250, 80)];
@@ -289,6 +336,15 @@ describe("free frame gestures", () => {
 });
 
 describe("frame geometry", () => {
+  it("keeps locked proportions when fitting new padding around explicit children", () => {
+    const root = frame("outer", ["a"]);
+    root.data.frame!.lockAspectRatio = true;
+    const next = structuredClone(root);
+    next.data.frame!.padding = 20;
+    const fitted = updateFrameNode([root, note("a")], next);
+    expect(fitted[0]).toMatchObject({ width: 160, height: 80, position: root.position });
+    expect(fitted[1].position).toEqual({ x: 40, y: 50 });
+  });
   it("wraps the visible table and keeps its viewport available for later rows", () => {
     const table = createToolNode({ kind: "table" }, { x: 300, y: 200 }, { id: "table" });
     table.height = 1000;

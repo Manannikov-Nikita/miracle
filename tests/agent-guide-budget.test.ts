@@ -103,7 +103,8 @@ it("reconstructs the full guide from bounded, parseable JSON text pages", () => 
   let json = "";
   for (;;) {
     const page = reader.read({ section: "all", offset, limit: 500 });
-    if (!("json" in page)) throw Error("missing text page");
+    if (!("json" in page) || typeof page.json !== "string" ||
+        !(page.nextOffset === null || typeof page.nextOffset === "number")) throw Error("missing text page");
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(8192);
     json += page.json;
     if (page.nextOffset === null) break;
@@ -129,7 +130,8 @@ it("caps 12000-character requests and reconstructs every custom chart guide sect
     let offset: number | undefined;
     for (;;) {
       const page = custom.read({ section, limit: 12_000, offset });
-      if (!("json" in page)) throw Error("missing text page");
+      if (!("json" in page) || typeof page.json !== "string" ||
+          !(page.nextOffset === null || typeof page.nextOffset === "number")) throw Error("missing text page");
       expect(page).toMatchObject({
         section,
         offset: json.length,
@@ -174,6 +176,12 @@ it("publishes the live guide topics so callers can skip the index request", () =
   ] as const) {
     const tool = miracleTools.find(tool => tool.name === name)!;
     expect(tool.inputSchema.properties!.section).toMatchObject({ enum: [...Object.keys(guide), "all"] });
+    const reader = createGuideReader(guide);
+    for (const [section, value] of Object.entries(guide)) {
+      const reply = reader.read({ section });
+      expect(reply, name + "." + section).toEqual({ [section]: value });
+      expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThanOrEqual(8192);
+    }
   }
   const toJSON = vi.fn(() => "x".repeat(12_000));
   const large = createGuideReader({ contract: { toJSON } });
@@ -345,4 +353,25 @@ it("advertises only the fields accepted by each board operation", () => {
     expect(check({ type: "update_edge", id: "edge", patch: { bend } })).toBe(true);
   expect(check({ type: "update_edge", id: "edge", patch: { bend: { x: 10 } } })).toBe(false);
   expect(check({ type: "remove_node" })).toBe(false);
+  expect(check({ type: "remove_node", id: "note", patch: {} })).toBe(false);
+  expect(check({ type: "add_node", node: note, id: "other" })).toBe(false);
+});
+
+it("keeps image, drawing and math examples valid for discovery and persistence", () => {
+  const ajv = new Ajv2020({ strict: false, validateFormats: false });
+  const input = ajv.compile(miracleTools.find(t => t.name === "add_board_image")!.inputSchema);
+  const image = {
+    id: "board", baseRevision: 1, mutationId: "uuid", nodeId: "logo", path: "logo.png",
+    x: 10, y: 20, width: 120, height: 120, ...presentationGuide.images.appearance,
+  };
+  expect(input(image)).toBe(true);
+  for (const patch of [
+    { borderColor: "#123" }, { cornerRadius: { percent: 51 } }, { borderWidth: 41 },
+    { crop: { x: 0, y: 0, width: 0, height: 1 } },
+  ]) expect(input({ ...image, ...patch })).toBe(false);
+  const drawing = presentationGuide.drawing.operation.node;
+  expect(ajv.compile(presentationGuide.drawing.schema)(drawing.data.drawing)).toBe(true);
+  const plot = { ...drawing, id: "curve", data: chartGuide.functionPlot.data };
+  const document = { schemaVersion: 1, nodes: [plot, drawing], edges: [] };
+  expect(boardDocumentSchema.parse(document)).toEqual(document);
 });

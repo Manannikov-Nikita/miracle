@@ -1,11 +1,11 @@
 import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { flushSync } from "react-dom";
-import { ReactFlow, useStoreApi, type ReactFlowProps } from "@xyflow/react";
+import { ReactFlow, useStore, useStoreApi, type ReactFlowProps } from "@xyflow/react";
 import { BoardEndpointDrag } from "./BoardEndpointDrag";
 import { isBoardTableCard } from "../../shared/board-card-heading";
 import { prepareBoardGrid } from "./BoardVisualTable";
 import { syncEdgeLabelScale, type BoardFlowEdge } from "./BoardEdgeView";
-import type { BoardCanvasNode, toBoardFlow } from "./edge-flow";
+import { hasDenseEdgeLayer, type BoardCanvasNode, type toBoardFlow } from "./edge-flow";
 import { createPanWindow, useWindowedBoard } from "./board-window";
 import BoardPanLayer from "./BoardPanLayer";
 import { BoardSelectionIds } from "./board-actions";
@@ -45,6 +45,7 @@ function useFlowHandlers(props: FlowProps) {
       onConnect: (...args) => live.current.onConnect?.(...args),
       onNodeContextMenu: (...args) => live.current.onNodeContextMenu?.(...args),
       onNodeClick: (...args) => live.current.onNodeClick?.(...args),
+      onNodeDoubleClick: (...args) => live.current.onNodeDoubleClick?.(...args),
       onNodeDragStart: (...args) => live.current.onNodeDragStart?.(...args),
       onNodeDragStop: (...args) => live.current.onNodeDragStop?.(...args),
       onSelectionDragStart: (...args) => live.current.onSelectionDragStart?.(...args),
@@ -69,28 +70,51 @@ function GroupMoveProvider({ scene, children }: { scene: Scene; children: ReactN
 // XYFlow controls transform. An independent translation moves the mounted
 // cards, internal paths and their portalled captions in one paint without
 // publishing a new graph on every pointer event. Rebind on window changes.
-function MovingGroup({ graph }: { graph: Scene["graph"] }) {
+function MovingGroup({ graph, complete }: { graph: Scene["graph"]; complete: boolean }) {
   const move = useContext(GroupMoveContext);
   const ids = move?.ids;
   const store = useStoreApi();
   const elements = useRef<(HTMLElement | SVGElement)[]>([]);
+  // When the whole board moves there are no crossing arrows, stationary
+  // objects or slide backgrounds. Translate the whole viewport once.
+  const all = useMemo(() => complete && !!ids && ids.size > 20 &&
+    graph.nodes.every(node => ids.has(node.id)), [complete, graph, ids]);
+  const scale = useStore(state => all ? state.transform[2] : 1);
   useLayoutEffect(() => {
     if (!ids) return;
     const root = store.getState().domNode;
     if (!root) return;
+    const viewport = all && root.querySelector<HTMLElement>(".react-flow__viewport");
+    if (viewport) {
+      viewport.classList.add("board-group-moving");
+      elements.current = [viewport];
+      return () => {
+        viewport.classList.remove("board-group-moving");
+        viewport.style.removeProperty("translate");
+        elements.current = [];
+      };
+    }
+    // On large groups move the outer SVG together with its marker. XYFlow
+    // gives each edge its own SVG. Never translate a shared container.
+    const artwork = Array.from(root.querySelectorAll<HTMLElement | SVGElement>("[data-board-group-edge]"),
+      item => ids.size > 20 && item instanceof SVGElement &&
+        item.ownerSVGElement?.parentElement?.classList.contains("react-flow__edges")
+        ? item.ownerSVGElement : item);
+    for (const layer of artwork) layer.classList.add("board-group-moving");
     elements.current = [
       ...Array.from(root.querySelectorAll<HTMLElement>(".react-flow__node"))
         .filter(node => node.dataset.id && ids.has(node.dataset.id)),
-      ...root.querySelectorAll<HTMLElement | SVGElement>("[data-board-group-edge]"),
+      ...artwork,
     ];
     return () => {
+      for (const layer of artwork) layer.classList.remove("board-group-moving");
       for (const element of elements.current) element.style.removeProperty("translate");
       elements.current = [];
     };
-  }, [store, graph, ids]);
+  }, [store, graph, ids, all]);
   useLayoutEffect(() => {
     if (!move) return;
-    const offset = `${move.dx}px ${move.dy}px`;
+    const offset = `${move.dx * scale}px ${move.dy * scale}px`;
     for (const element of elements.current) element.style.translate = offset;
   });
   return move && <AlignmentGuides guides={move.guides} />;
@@ -113,10 +137,16 @@ function WorkspaceFlow({ scene, ...props }: FlowProps & { scene: Scene; ref?: Re
     }
     return edge;
   }), [visible.edges, edgeCache, renderEdge]);
+  const denseEdges = useMemo(() => !!scope && hasDenseEdgeLayer(graph), [scope, graph]);
   const handlers = useFlowHandlers({
     ...props,
     onMoveStart(event, viewport) {
-      if (pan && event) pan.moving = true;
+      if (pan && event) {
+        pan.moving = true;
+        // XYFlow emits moveStart before changing scale for a pinch. Keep
+        // imperative viewport changes (fit, search, reveal) on the normal path.
+        pan.zooming = (event.type === "wheel" && event.ctrlKey) || event.type.startsWith("touch");
+      }
       props.onMoveStart?.(event, viewport);
     },
     onMoveEnd(event, viewport) {
@@ -168,9 +198,10 @@ function WorkspaceFlow({ scene, ...props }: FlowProps & { scene: Scene; ref?: Re
   return (
     <BoardSelectionIds.Provider value={scene.selection}>
       <GroupMoveProvider scene={scene}>
-        <ReactFlow {...props} {...handlers} nodes={visible.nodes} edges={edges}>
-          <MovingGroup graph={visible} />
-          {pan && <BoardPanLayer pan={pan} graph={graph} live={visible} />}
+        <ReactFlow {...props} {...handlers} nodes={visible.nodes} edges={edges}
+          data-board-dense-edges={denseEdges || undefined}>
+          <MovingGroup graph={visible} complete={!!scope && visible.nodes.length === graph.nodes.length} />
+          {pan && <BoardPanLayer pan={pan} graph={graph} />}
           {props.children}
         </ReactFlow>
       </GroupMoveProvider>

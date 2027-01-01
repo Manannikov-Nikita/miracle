@@ -10,6 +10,7 @@ export const boardFrameSchema = z
   .object({
     background: roleColorSchema,
     cornerRadius: z.number().min(0).max(200).optional(),
+    lockAspectRatio: z.boolean().optional(),
     layout: z.enum(["free", "row", "column"]),
     padding: paddingSchema(z.number().min(0).max(FRAME_SPACING_LIMIT)),
     gap: z.number().min(0).max(FRAME_SPACING_LIMIT),
@@ -186,7 +187,12 @@ export function reconcileFrameNodes(
     }
     const frame = getBoardFrame(node.data);
     if (!frame) return;
-    const old = before.get(id)?.position ?? initial;
+    const previous = before.get(id);
+    // Resizing from the top or left changes the frame's origin without moving
+    // its contents. Only inherit a translation introduced by an outer frame.
+    const resized = previous && ((previous.width ?? 480) !== (node.width ?? 480) ||
+      (previous.height ?? 300) !== (node.height ?? 300));
+    const old = previous && !resized ? previous.position : initial;
     const padding = paddingSides(frame.padding);
     let x = position.x + padding.left;
     let y = position.y + padding.top;

@@ -20,6 +20,7 @@ export const inspectBoardInput = z.strictObject({
   messageId: z.uuid().optional(),
 });
 const count = z.int().nonnegative();
+const chartScroll = z.strictObject({ horizontal: z.boolean(), vertical: z.boolean() });
 export const agentNodeObservation = z.discriminatedUnion("observed", [
   z.strictObject({ nodeId: node, observed: z.literal(false) }),
   z.strictObject({
@@ -35,12 +36,19 @@ export const agentNodeObservation = z.discriminatedUnion("observed", [
         renderedHeaders: count,
         clippedHeaders: count,
         horizontalOverflow: z.boolean(),
+        expandedWidth: count.optional(),
+        expandedHeight: count.optional(),
+        clippedCellSamples: count.optional(),
         lowContrastSamples: count.optional(),
       })
       .optional(),
     chart: z
       .strictObject({
+        status: z.enum(["rendered", "loading", "empty", "error", "preview", "not_visible", "initialized"]),
+        plotScroll: chartScroll.optional(),
+        legendScroll: chartScroll.nullable().optional(),
         axisNames: z.array(z.string().max(80)).max(3),
+        truncatedAxisNames: z.number().int().min(1).max(3).optional(),
         labelsChecked: count.optional(),
         overlappingLabels: count.optional(),
         truncatedLabels: count.optional(),

@@ -7,19 +7,19 @@ export type ResizeRectangle = {
   height: number;
 };
 
-/** Constrain a corner against the original opposite anchor, never a snapped frame. */
+/** Keep the original opposite anchor. A locked frame also accepts edge drags. */
 export function preserveResizeAspect(
   raw: ResizeRectangle,
   start: ResizeRectangle,
   sides: ResizeSides,
   minimum: { width: number; height: number } = { width: 280, height: 180 },
-  driver: "extent" | "movement" = "extent",
+  driver: "extent" | "movement" | "locked" = "extent",
 ): ResizeRectangle {
-  const corner =
-    Boolean(sides.left) !== Boolean(sides.right) &&
-    Boolean(sides.top) !== Boolean(sides.bottom);
+  const horizontal = Boolean(sides.left) !== Boolean(sides.right);
+  const vertical = Boolean(sides.top) !== Boolean(sides.bottom);
+  const validHandle = driver === "locked" ? horizontal || vertical : horizontal && vertical;
   if (
-    !corner ||
+    !validHandle ||
     ![
       start.x,
       start.y,
@@ -47,9 +47,9 @@ export function preserveResizeAspect(
   const sy = raw.height / start.height;
   // Sticky notes shrink even on a horizontal or vertical drag. Opposing
   // movements cancel smoothly instead of jumping between growth and shrinkage.
-  const requested = driver === "movement"
-    ? Math.min(1, sx, sy) + Math.max(0, sx - 1, sy - 1)
-    : Math.max(sx, sy);
+  const requested = !horizontal ? sy : !vertical ? sx : driver === "extent"
+    ? Math.max(sx, sy)
+    : Math.min(1, sx, sy) + Math.max(0, sx - 1, sy - 1);
   const scale = Math.min(maxScale, Math.max(minScale, requested));
   // Multiplication can overshoot a bound by one ULP (e.g. 10000.000000000002).
   const width = Math.min(10000, Math.max(minimum.width, start.width * scale));

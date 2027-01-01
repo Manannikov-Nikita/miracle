@@ -17,6 +17,10 @@
 .canvas-tool-preview[data-shape-preview="draw"] {
   opacity: 1;
 }
+.canvas-tool-preview[data-shape-preview="draw"] > .board-artifact-frame {
+  border: var(--xy-selection-border);
+  box-shadow: none;
+}
 .canvas-tool-preview,
 .canvas-tool-preview * {
   pointer-events: none !important;

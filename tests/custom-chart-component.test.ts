@@ -106,12 +106,16 @@ it("sizes from the content box, preserves the frame across zoom and rebuilds on 
   await resizeAndFlush(600, 400);
   const first = await waitForFrame();
   expect(first.title).toBe("Выручка по месяцам");
-  document.querySelector<HTMLElement>(".custom-chart")!.style.transform =
-    "scale(.5)";
+  const chart = document.querySelector<HTMLElement>(".custom-chart")!;
+  expect(chart.dataset).toMatchObject({ frameWidth: "600", frameHeight: "400" });
+  chart.style.transform = "scale(.5)";
   await resizeAndFlush(600, 400);
   expect(document.querySelector("iframe")).toBe(first);
-  await resizeAndFlush(700, 400);
+  await act(() => resize([{ contentRect: { width: 700, height: 400 } }]));
+  expect(chart.dataset.frameWidth).toBe("600");
+  await act(async () => { await vi.advanceTimersByTimeAsync(120); });
   const second = await waitForFrame(first);
+  expect(chart.dataset.frameWidth).toBe("700");
   await act(() => {
     document.documentElement.dataset.theme = "light";
   });

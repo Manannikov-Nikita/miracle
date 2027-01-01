@@ -1,9 +1,13 @@
-import { useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { createPortal, flushSync } from "react-dom";
 import type { TableFormatSelection, TableFormatStyle, TableFormatTarget } from "../../shared/visual-table-format";
-import { formatCellAt, useTableCellRange, type TableCellGesture, type Cell } from "./table-cell-selection";
+import {
+  formatCellAt, tableKeyCell, tableRowTarget, useTableCellRange,
+  type TableCellGesture, type Cell,
+} from "./table-cell-selection";
+import { columnShortcuts, rowShortcuts } from "./table-selection-shortcuts";
 import { selectionBounds } from "./table-range-bounds";
-import TableFormatControls, { type TableFormatOption } from "./TableFormatControls";
+import TableFormatControls, { tableFormatShortcut, toggleTableMark, type TableFormatOption } from "./TableFormatControls";
 import type { InsertPosition } from "./SqlTableGridFrame";
 import { startTableGripDrag, type MovableTarget } from "./table-grip-drag";
 import { placeFormatBar } from "./format-bar-position";
@@ -14,7 +18,9 @@ const labels = {
   table: "Форматирование таблицы",
   range: "Форматирование диапазона",
   column: "Форматирование столбца",
+  columns: "Форматирование столбцов",
   row: "Форматирование строки",
+  rows: "Форматирование строк",
   cell: "Форматирование ячейки",
   header: "Форматирование строки заголовков",
   headerCell: "Форматирование заголовка столбца",
@@ -25,18 +31,21 @@ type Props = {
   gesture: RefObject<TableCellGesture>;
   headerRow: boolean;
   target?: TableFormatSelection;
+  wholeTableSelected?: boolean;
   columnType?: ReactNode;
+  conditionalFormatting?: ReactNode;
   option?: TableFormatOption;
   style: TableFormatStyle;
   resolvedAlign: TableFormatStyle["textAlign"];
   canReset: boolean;
   sorted: boolean;
-  onMove: (source: MovableTarget, drop: InsertPosition) => void;
+  moveRows?: boolean;
+  onMove?: (source: MovableTarget, drop: InsertPosition) => void;
   onSelect: (target: TableFormatTarget | undefined) => void;
   onChange: (patch: TableFormatStyle | null) => void;
 };
 
-export default function TableFormatOverlay({ grid, gesture, headerRow, target: selected, columnType, option, style, resolvedAlign, canReset, sorted, onMove, onSelect, onChange }: Props) {
+export default function TableFormatOverlay({ grid, gesture, headerRow, target: selected, wholeTableSelected, columnType, conditionalFormatting, option, style, resolvedAlign, canReset, sorted, moveRows = true, onMove, onSelect, onChange }: Props) {
   const preview = useTableCellRange(grid, gesture);
   const target = preview ?? selected;
   const host = grid.closest<HTMLElement>(".board-table-surface-expanded, .board-canvas");
@@ -51,10 +60,37 @@ export default function TableFormatOverlay({ grid, gesture, headerRow, target: s
   const moveTarget = useRef(onMove);
   moveTarget.current = onMove;
 
+  const formatByKey = useEffectEvent((event: KeyboardEvent) => {
+    const command = tableFormatShortcut(event);
+    if (!command || !target || preview || gesture.current.dragging || drag.current) return;
+    const source = event.target;
+    if (!(source instanceof Element)) return;
+    // Selecting a card can leave focus on the canvas. Within the grid, let
+    // editors keep their own shortcuts even while a selection is visible.
+    const onCard = source === event.currentTarget || source === host ||
+      source === grid.closest(".react-flow__node") || source === grid.closest(".board-artifact");
+    const onGrid = source === grid || (grid.contains(source) && tableKeyCell(event));
+    const onControls = layer.current?.contains(source) && source.matches("button");
+    if (!onCard && !onGrid && !onControls) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    if (command !== "reset") onChange(toggleTableMark(style, command));
+    else if (canReset) onChange(null);
+  });
+
+  useLayoutEffect(() => {
+    if (!host) return;
+    const scope = host.classList.contains("board-table-surface-expanded")
+      ? host : host.closest<HTMLElement>(".board-workspace") ?? host;
+    scope.addEventListener("keydown", formatByKey, true);
+    return () => scope.removeEventListener("keydown", formatByKey, true);
+  }, [host]);
+
   const begin = (event: ReactPointerEvent<HTMLButtonElement>, source: MovableTarget) => {
-    if (event.button !== 0 || drag.current || !layer.current) return;
+    if (!onMove || event.button !== 0 || drag.current || !layer.current) return;
     moved.current = false;
-    if (source.kind === "row" && sorted) return;
+    if (source.kind === "row" && (sorted || !moveRows)) return;
     const box = selectionBounds(grid, source);
     if (!box) return;
     drag.current = startTableGripDrag(event.nativeEvent, {
@@ -67,7 +103,7 @@ export default function TableFormatOverlay({ grid, gesture, headerRow, target: s
         drag.current = undefined;
         moved.current = dragged;
         if (dragged) setHover(undefined);
-        if (drop) moveTarget.current(source, drop);
+        if (drop) moveTarget.current?.(source, drop);
       },
     });
   };
@@ -191,21 +227,25 @@ export default function TableFormatOverlay({ grid, gesture, headerRow, target: s
   }, [grid, host, target, hover]);
 
   if (!host) return null;
-  const row: TableFormatTarget | undefined = hover && (hover.kind === "cell"
-    ? { kind: "row", rowId: hover.rowId }
-    : { kind: "header" });
+  const row = hover && tableRowTarget(hover);
   const rowLabel = row?.kind === "header"
     ? headerRow ? "Форматировать строку заголовков" : "Форматировать строку"
     : undefined;
   const toolbarLabel = target && (!headerRow && target.kind === "headerCell" ? labels.cell
     : !headerRow && target.kind === "header" ? labels.row : labels[target.kind]);
-  // Grips live in a portal outside the card. Open the grid's menu only
-  // after its selection has switched to the axis under the pointer.
+  const columnSelected = !!hover && (target?.kind === "columns" ? target.columnIds.includes(hover.columnId)
+    : target?.kind === "column" && target.columnId === hover.columnId);
+  const rowSelected = !!row && (target?.kind === "rows"
+    ? (row.kind === "header" ? !!target.includeHeader : target.rowIds.includes(row.rowId))
+    : target?.kind === "row" && row.kind === "row"
+      ? target.rowId === row.rowId : target?.kind === "header" && row.kind === "header");
+  // Grips live outside the card. Keep an existing group when the grip
+  // belongs to it, otherwise select the new axis before opening the menu.
   const gripMenu = (event: ReactMouseEvent, axis: TableFormatTarget) => {
     if (!grid.closest("[data-board-card-menu]")) return;
     event.preventDefault();
     event.stopPropagation();
-    flushSync(() => onSelect(axis));
+    if (!(axis.kind === "column" ? columnSelected : rowSelected)) flushSync(() => onSelect(axis));
     grid.dispatchEvent(new MouseEvent("contextmenu", {
       bubbles: true, cancelable: true, button: 2, clientX: event.clientX, clientY: event.clientY,
     }));
@@ -227,7 +267,7 @@ export default function TableFormatOverlay({ grid, gesture, headerRow, target: s
         event.stopPropagation();
       }}
     >
-      {target && target.kind !== "table" && (
+      {target && (target.kind !== "table" || wholeTableSelected) && (
         <div ref={outline} className="table-format-outline" data-selection={target.kind} aria-hidden="true" />
       )}
       {hover && row && (
@@ -236,10 +276,12 @@ export default function TableFormatOverlay({ grid, gesture, headerRow, target: s
             ref={columnGrip}
             type="button"
             className="table-format-grip is-column"
-            title="Нажмите для форматирования. Потяните, чтобы переместить столбец."
+            title={onMove ? "Нажмите для форматирования. Потяните, чтобы переместить столбец." : "Форматировать столбец"}
             aria-label="Форматировать столбец"
-            data-movable=""
-            aria-pressed={target?.kind === "column" && target.columnId === hover.columnId}
+            data-shortcut="Mod+Shift+↑ / ↓"
+            aria-keyshortcuts={columnShortcuts}
+            data-movable={onMove ? "" : undefined}
+            aria-pressed={columnSelected}
             onContextMenu={(event) => gripMenu(event, { kind: "column", columnId: hover.columnId })}
             onPointerDown={(event) => begin(event, { kind: "column", columnId: hover.columnId })}
             onClick={(event) => {
@@ -250,14 +292,15 @@ export default function TableFormatOverlay({ grid, gesture, headerRow, target: s
             ref={rowGrip}
             type="button"
             className="table-format-grip is-row"
-            title={rowLabel ?? (sorted
+            title={rowLabel ?? (!onMove || !moveRows ? "Форматировать строку" : sorted
               ? "Нажмите для форматирования. Чтобы переместить строку, снимите сортировку."
               : "Нажмите для форматирования. Потяните, чтобы переместить строку.")}
-            data-movable={row.kind === "row" && !sorted ? "" : undefined}
+            data-movable={onMove && moveRows && row.kind === "row" && !sorted ? "" : undefined}
             aria-label={rowLabel ?? "Форматировать строку"}
+            data-shortcut="Mod+Shift+← / →"
+            aria-keyshortcuts={rowShortcuts}
             onContextMenu={(event) => gripMenu(event, row)}
-            aria-pressed={target?.kind === "row" && row.kind === "row"
-              ? target.rowId === row.rowId : target?.kind === "header" && row.kind === "header"}
+            aria-pressed={rowSelected}
             onPointerDown={(event) => {
               if (row.kind === "row") begin(event, row);
             }}
@@ -271,7 +314,7 @@ export default function TableFormatOverlay({ grid, gesture, headerRow, target: s
         <div className="table-format-bar canvas-format-bar" ref={toolbar} role="toolbar" aria-label={toolbarLabel}>
           {columnType}
           <TableFormatControls key={JSON.stringify(target)} option={option} style={style} resolvedAlign={resolvedAlign}
-            canReset={canReset} onChange={onChange} />
+            conditionalFormatting={conditionalFormatting} canReset={canReset} onChange={onChange} />
         </div>
       )}
     </div>,

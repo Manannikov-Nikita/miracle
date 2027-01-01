@@ -16,7 +16,7 @@ import BoardContentPreview from "./BoardContentPreview";
 import BoardTablePreview from "./BoardTablePreview";
 import { chartSurfaceColors } from "./chart-surface";
 import type { BoardCanvasNode } from "./edge-flow";
-import { getNodeRotation } from "./shape-geometry";
+import { getNodeRotation, supportsDataRotation } from "./shape-geometry";
 import { fontStack } from "./text-fonts";
 
 // Live cards and the inert pan layer must paint the same local rectangle,
@@ -31,6 +31,8 @@ export function boardCardPaint(data: ArtifactFlowNode["data"], presentation = fa
     data.kind === "shape" ||
     data.kind === "text" ||
     data.kind === "image" ||
+    data.kind === "drawing" ||
+    data.kind === "function-plot" ||
     data.kind === "frame";
   const markdownCard = !presentation && data.kind === "markdown";
   const headerless = freeform || data.kind === "note" ||
@@ -52,8 +54,9 @@ export function boardCardPaint(data: ArtifactFlowNode["data"], presentation = fa
   const markdownInk = markdownFill && markdownFill !== "transparent"
     ? chartSurfaceColors(markdownFill)
     : undefined;
-  const transformable = data.kind === "shape" || data.kind === "text";
-  const shapeFrame = transformable ? data.shapeFrame : undefined;
+  const transformKind = data.kind === "shape" || supportsDataRotation(data.kind)
+    ? data.kind : undefined;
+  const shapeFrame = transformKind ? data.shapeFrame : undefined;
   const rotation = getNodeRotation({ data });
   const style = {
     ...(noteFill && {
@@ -113,7 +116,7 @@ export function boardCardPaint(data: ArtifactFlowNode["data"], presentation = fa
     "data-chart-fill": chartFill,
   };
   return {
-    style, attributes, frame, shapeFrame, rotation, transformable, noteText,
+    style, attributes, frame, shapeFrame, rotation, transformKind, noteText,
     freeform, headerless, cardHeading, captionless, markdownCard, canvasChart, tableCard, tableNode,
   };
 }

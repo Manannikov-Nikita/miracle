@@ -52,3 +52,12 @@ export const boardTableGridOptions = {
   tooltipShowDelay: 300,
   localeText: { noRowsToShow: "Нет строк", loadingOoo: "Загрузка…" },
 } satisfies GridOptions;
+
+const fixedTableTheme = boardTableGridOptions.theme.withParams({ bodyScrollbarBorder: false });
+
+export function tableScrollOptions(scrollable?: boolean) {
+  return {
+    theme: scrollable === false ? fixedTableTheme : boardTableGridOptions.theme,
+    suppressHorizontalScroll: scrollable === false,
+  };
+}

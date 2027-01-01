@@ -36,6 +36,53 @@ it.each(["table", "grid"])("guards secondary %s sort keys on refresh of a linked
   })).toThrow(/Состав столбцов изменился/);
 });
 
+it("guards an independent column used only by the data labels of a linked chart", () => {
+  const columns = [
+    { id: "city", name: "City", type: "String" },
+    { id: "price", name: "Price", type: "Int64" },
+    { id: "region", name: "Region", type: "String" },
+  ];
+  const source = { sql: "select city, price, region", connectionId: LOCAL_DUCKDB_ID };
+  const owner: BoardNode = {
+    id: "owner", type: "artifact", position: { x: 0, y: 0 },
+    data: { kind: "result", title: "", resultSetId: randomUUID(), source },
+  };
+  const link: BoardNode = {
+    id: "link", type: "artifact", position: { x: 300, y: 0 },
+    data: { kind: "table", title: "", linkedTableId: owner.id, view: "chart",
+      chart: { kind: "bar", legend: false, x: "city", y: ["price"], labelColumn: "region" } },
+  };
+  const document = { schemaVersion: 1 as const, nodes: [owner, link], edges: [] };
+  expect(() => refreshedSqlCard(document, owner, columns, {
+    id: randomUUID(), source, columns: columns.slice(0, 2), rowCount: 2, byteCount: 128,
+  })).toThrow(/Состав столбцов изменился/);
+});
+
+it("protects the denominator of a calculated metric from SQL column ID reuse", () => {
+  const columns = [
+    { id: "x", name: "City", type: "String" },
+    { id: "a", name: "Revenue", type: "Float64" },
+    { id: "b", name: "Orders", type: "UInt64" },
+    { id: "c", name: "Other", type: "UInt64" },
+  ];
+  const source = { sql: "select city, revenue, orders, other", connectionId: LOCAL_DUCKDB_ID };
+  const owner: BoardNode = {
+    id: "owner", type: "artifact", position: { x: 0, y: 0 },
+    data: { kind: "result", title: "", resultSetId: randomUUID(), source, view: "chart",
+      chart: { kind: "bar", legend: false, x: "x", y: ["calc:ticket"], analysis: {
+        formulas: { "calc:ticket": { name: "Ticket", expression: "sum(Revenue) / sum(@[b])" } },
+      } },
+    },
+  };
+  const document = { schemaVersion: 1 as const, nodes: [owner], edges: [] };
+  const refresh = (id: string) => refreshedSqlCard(document, owner, columns, {
+    id: randomUUID(), source, rowCount: 2, byteCount: 128,
+    columns: columns.map(c => c.id === id ? { ...c, name: "Replacement" } : c),
+  });
+  expect(() => refresh("b")).toThrow(/Состав столбцов изменился/);
+  expect(() => refresh("c")).not.toThrow();
+});
+
 it("refreshes only the addressed card, preserving formulas, editor drafts and other copies", async () => {
   const projectRoot = mkdtempSync(join(tmpdir(), "miracle-board-source-"));
   const host = "127.0.0.1:5178", origin = `http://${host}`;

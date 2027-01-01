@@ -4,6 +4,7 @@ import { detachChart, resolveChart } from "../shared/linked-charts.js";
 import { basename, extname } from "node:path";
 import { readProjectImageBytes } from "./project-files.js";
 import { storeBoardImage } from "./board-image-routes.js";
+import { boardImageSchema } from "../shared/board-images.js";
 import { toolInputSchema } from "./agents/tool-schema.js";
 import {
   getNodeLineEndpoints,
@@ -21,17 +22,16 @@ import {
 } from "../shared/board-layout.js";
 import {
   boardKind,
-  PRESENTATION_HEIGHT,
-  PRESENTATION_WIDTH,
   DEFAULT_PRESENTATION_GRID,
   presentationInsertionOffset,
+  presentationSize,
 } from "../shared/presentation.js";
 import {
   copyFrameNode,
   reconcileFrameNodes,
   getBoardFrame,
 } from "../shared/board-frames.js";
-import { resolveShape } from "../shared/shapes.js";
+import { resolveShape, shapeSpecSchema } from "../shared/shapes.js";
 import {
   assignGroup,
   groupSelectionIds,
@@ -42,6 +42,7 @@ import {
 import { boardLayerStacks, moveBoardLayers, moveEdgeLayer } from "../shared/board-layers.js";
 import { frameGestureIds, resizeFrameContents } from "../shared/frame-gestures.js";
 import { savedBoardSqlTable } from "../shared/board-table-layout.js";
+import { BOARD_NODE_LIMIT } from "../shared/board-limits.js";
 import type { BoardDocument, BoardEdge, BoardNode } from "../shared/types.js";
 import { problem } from "./project-store.js";
 import type { WorkspaceOperations } from "./workspace-operations.js";
@@ -66,6 +67,12 @@ const page = {
 const sceneInput = z
   .strictObject({
     ...page,
+    area: z.strictObject({
+      x: z.number(), y: z.number(),
+      width: z.number().positive(), height: z.number().positive(),
+    }).optional().describe(
+      "Only visible nodes whose saved painted bounds intersect this rectangle in document pixels. No edges, hidden sources or focus IDs. Supply slideId on a presentation.",
+    ),
     slideId: id
       .optional()
       .describe(
@@ -164,6 +171,11 @@ const boardImageInput = z.strictObject({
   title: z.string().max(500).optional(),
   alt: z.string().max(2000).optional(),
   fit: z.enum(["contain", "cover"]).default("contain"),
+  crop: boardImageSchema.shape.crop,
+  cornerRadius: boardImageSchema.shape.cornerRadius,
+  borderWidth: boardImageSchema.shape.borderWidth,
+  borderColor: boardImageSchema.shape.borderColor,
+  rotation: shapeSpecSchema.shape.rotation.describe("Clockwise degrees around the image block center."),
 });
 const copyBoardInput = z.strictObject({
   id: page.id.describe("Destination board or presentation."),
@@ -431,7 +443,11 @@ export function addBoardImage(ops: WorkspaceOperations, input: unknown) {
       data: {
         kind: "image",
         title: args.title ?? image.name,
-        image: { ...image, fit: args.fit, alt: args.alt },
+        rotation: args.rotation,
+        image: {
+          ...image, fit: args.fit, alt: args.alt, crop: args.crop,
+          cornerRadius: args.cornerRadius, borderWidth: args.borderWidth, borderColor: args.borderColor,
+        },
       },
     };
     const saved = ops.patchBoard(id, {
@@ -749,6 +765,9 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
   const board = pagedBoard(ops, args);
   const document = board.document;
   const kind = boardKind(document);
+  const { area } = args;
+  if (area && (args.nodeIds || args.edgeIds || args.includeContents || (kind === "presentation" && !args.slideId)))
+    throw problem(400, "Для area укажите один холст без фокуса на объектах. На презентации нужен slideId.", "INVALID_SCENE_AREA");
   const boardNodes = byId(document.nodes);
   const parents = new Map(
     document.nodes.flatMap((node) =>
@@ -762,6 +781,7 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
   const focusEdges = selectedItems(boardEdges, args.edgeIds);
   const slideId = args.slideId ?? focus[0]?.slideId ?? focusEdges[0]?.slideId;
   const slide = document.slides?.find((slide) => slide.id === slideId);
+  const size = presentationSize(slide ?? document.slides?.[0]);
   if (
     (slideId !== undefined && !slide) ||
     [...focus, ...focusEdges].some((item) => item.slideId !== slideId)
@@ -829,7 +849,7 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
       shape: shape?.type,
       bounds: box,
       outsideSlide: (slide && (box.x < -1e-9 || box.y < -1e-9 ||
-        box.right > PRESENTATION_WIDTH + 1e-9 || box.bottom > PRESENTATION_HEIGHT + 1e-9)) || undefined,
+        box.right > size.width + 1e-9 || box.bottom > size.height + 1e-9)) || undefined,
       rotation: getNodeRotation(node),
       // Patterned strokes may end before the nominal path endpoint.
       line: getNodeLineEndpoints(node),
@@ -844,12 +864,23 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
     type: "slide" as const,
     id: item.id,
     title: truncated(item.title, 100),
+    ...presentationSize(item),
+    lockAspectRatio: item.lockAspectRatio ?? false,
   });
   type SceneItem = ReturnType<
     typeof compactNode | typeof compactEdge | typeof toSlide
   >;
   let candidateItems: (() => SceneItem)[];
-  if (kind === "presentation" && !slide) {
+  if (area) {
+    // Keep original layer numbers and pagination order. Touching a boundary
+    // without covering the interior does not occupy space in the rectangle.
+    const right = area.x + area.width, bottom = area.y + area.height;
+    candidateItems = nodes.filter(node => {
+      if (node.data.sourceOnly) return false;
+      const box = nodeBounds(node);
+      return box.x < right && box.right > area.x && box.y < bottom && box.bottom > area.y;
+    }).map(node => () => compactNode(node));
+  } else if (kind === "presentation" && !slide) {
     candidateItems = (document.slides ?? []).map((item) => () => toSlide(item));
   } else {
     if (focus.length || focusEdges.length) {
@@ -909,19 +940,26 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
     revision: board.revision,
     kind,
     name: truncated(board.name, 100),
+    remainingNodes: BOARD_NODE_LIMIT - document.nodes.length,
+    ...(area && { area, edgesNotChecked: edges.length }),
     slideId,
     ...(slide && {
       design: {
+        ...size,
+        lockAspectRatio: slide.lockAspectRatio ?? false,
         skipped: slide.skipped ?? false,
         hasSpeakerNotes: Boolean(slide.speakerNotes),
         background: slide.background,
         backgroundGradient: slide.backgroundGradient,
-        grid: slide.grid ?? { ...DEFAULT_PRESENTATION_GRID, snap: false },
+        grid: slide.grid ?? DEFAULT_PRESENTATION_GRID,
       },
     }),
     frame:
-      kind === "presentation"
-        ? { x: 0, y: 0, right: PRESENTATION_WIDTH, bottom: PRESENTATION_HEIGHT }
+      kind === "presentation" && (slide || document.slides?.every(item => {
+        const other = presentationSize(item);
+        return other.width === size.width && other.height === size.height;
+      }))
+        ? { x: 0, y: 0, right: size.width, bottom: size.height }
         : undefined,
     offset: args.offset,
     totalItems,
@@ -1096,10 +1134,13 @@ function spatialStep(
     case "snap_to_grid": {
       const slide = document.slides?.find((item) => item.id === selected[0].slideId);
       if (!slide) throw problem(400, "Для привязки к сетке выберите блоки слайда");
-      const delta = presentationInsertionOffset(unionBounds(selected.map(getNodeVisualBounds)), {
-        ...(slide.grid ?? DEFAULT_PRESENTATION_GRID),
-        snap: true,
-      });
+      // An explicit snap_to_grid operation also works on a hidden grid.
+      const delta = presentationInsertionOffset(
+        unionBounds(selected.map(getNodeVisualBounds)),
+        slide.grid ?? DEFAULT_PRESENTATION_GRID,
+        true,
+        slide,
+      );
       transformed = selected.map((node) => translateBoardNode(node, delta.x, delta.y));
       break;
     }

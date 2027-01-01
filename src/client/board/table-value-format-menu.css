@@ -1,0 +1,33 @@
+.table-value-format-fields {
+  width: min(226px, calc(var(--radix-dropdown-menu-content-available-width) - 16px));
+  max-height: calc(var(--radix-dropdown-menu-content-available-height) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 6px;
+}
+.table-value-format-fields [role="group"]:not(:last-child) {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--board-border);
+}
+.table-value-format-fields button[role="menuitemradio"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  font: inherit;
+  color: inherit;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  scroll-margin: 0;
+}
+.table-value-format-fields button[role="menuitemradio"][data-highlighted] {
+  color: var(--menu-highlight-text);
+  background: var(--menu-highlight);
+}
+.table-value-format-fields [role="menuitemradio"] > span {
+  display: inline-flex;
+  color: var(--board-accent);
+}

@@ -110,7 +110,8 @@ async function openChartCategoryAxis() {
     'summary[aria-label="Ось X"]',
   );
   expect(summary).not.toBeNull();
-  await act(async () => summary!.click());
+  if (!summary!.closest("details")!.open)
+    await act(async () => summary!.click());
 }
 
 describe("calendar heatmap settings", () => {
@@ -132,22 +133,23 @@ describe("calendar heatmap settings", () => {
     await act(async () => render());
   }
 
+  const months = (value?: number) => host.querySelector<HTMLInputElement>(
+    `[role="radiogroup"][aria-label="Месяцев в ряду"] input${value ? `[value="${value}"]` : ":checked"}`,
+  );
+  const checkbox = (text: string) => host.querySelector<HTMLInputElement>(
+    `.board-chart-visibility input[aria-label="${text}"]`,
+  );
+
   it("keeps day numbers, values and months per row independent across layouts", async () => {
-    const months = () =>
-      host.querySelector<HTMLSelectElement>('[aria-label="Месяцев в ряду"]');
-    const checkbox = (text: string) =>
-      Array.from(host.querySelectorAll(".board-chart-visibility label"))
-        .find((label) => label.textContent === text)
-        ?.querySelector("input");
     const tab = (name: string) =>
       act(async () => {
         host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!.click();
       });
     await renderSettings({ ...chart, kind: "heatmap", heatmapLayout: "month" });
     expect(months()?.value).toBe("1");
-    await choose("Месяцев в ряду", "2");
+    await act(async () => months(2)!.click());
     expect(spec.calendarMonths).toBe(2);
-    await choose("Месяцев в ряду", "3");
+    await act(async () => months(3)!.click());
     await tab("Оформление");
     expect(checkbox("Номера дней")?.checked).toBe(true);
     expect(checkbox("Значения")?.checked).toBe(false);
@@ -162,7 +164,7 @@ describe("calendar heatmap settings", () => {
     expect(checkbox("Номера дней")?.checked).toBe(false);
     await choose(layout, "matrix");
     expect(months()).toBeNull();
-    expect(checkbox("Номера дней")).toBeUndefined();
+    expect(checkbox("Номера дней")).toBeNull();
     await choose(layout, "month");
     expect(months()?.value).toBe("3");
     expect(checkbox("Номера дней")?.checked).toBe(false);
@@ -184,12 +186,12 @@ describe("calendar heatmap settings", () => {
     await choose(layout, "year");
     expect(field(layout)?.selectedOptions[0].textContent).toBe("Весь год");
     expect(spec).toEqual({ ...original, heatmapLayout: "year" });
-    expect(field("Месяцев в ряду")).toBeNull();
+    expect(months()).toBeNull();
     expect(field("Дата календаря")?.value).toBe("date");
     expect(field("Значение календаря")?.value).toBe("metric:value");
-    expect(host.textContent).toContain("Номера дней");
+    expect(checkbox("Номера дней")).not.toBeNull();
     await choose(layout, "month");
-    expect(field("Месяцев в ряду")?.value).toBe("2");
+    expect(months()?.value).toBe("2");
     expect(spec).toEqual(original);
   });
 
@@ -202,7 +204,7 @@ describe("calendar heatmap settings", () => {
     };
     await renderSettings(original);
     const field = (label: string) =>
-      host.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`);
+      host.querySelector<HTMLSelectElement>(`:not(summary)[aria-label="${label}"]`);
     expect(field(layout)?.value).toBe("matrix");
     await choose(layout, "week");
     expect(spec).toEqual({ ...original, heatmapLayout: "week" });

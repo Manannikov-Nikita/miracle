@@ -1,3 +1,4 @@
+import { DeleteButton, type PendingDelete } from "./DeleteUndo";
 import {
   FileText,
   Notebook,
@@ -43,6 +44,7 @@ export function WorkspaceFileTab({
   chat,
   chatId,
   chatStatus,
+  pendingClose,
   canvasKind,
   dirty,
   busy,
@@ -62,6 +64,7 @@ export function WorkspaceFileTab({
   chat?: boolean;
   chatId?: string;
   chatStatus?: TabStatus;
+  pendingClose?: PendingDelete;
   canvasKind?: "board" | "presentation";
   dirty: boolean;
   busy?: boolean;
@@ -162,14 +165,14 @@ export function WorkspaceFileTab({
             : <i className="unsaved-dot" />}
         </button>
       )}
-      <IconButton
+      {pendingClose ? <DeleteButton task={pendingClose} /> : <IconButton
         data-close-tab
         label={`Закрыть вкладку ${name}`}
         disabled={busy}
         onClick={onClose}
       >
         <X size={12} />
-      </IconButton>
+      </IconButton>}
     </div>
   );
 }

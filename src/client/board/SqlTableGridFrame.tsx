@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { Plus } from "@phosphor-icons/react";
+import { readGridId } from "./table-grid-id";
 
 export type InsertPosition = { id: string; side: "before" | "after" };
 type Divider = InsertPosition & {
@@ -63,7 +64,7 @@ export default function SqlTableGridFrame({
     const axis = header ? "column" : "row";
     if (divider?.axis === axis && Math.abs(divider.percent - percent) < 0.01)
       return;
-    const id = item.getAttribute(header ? "col-id" : "row-id");
+    const id = readGridId(item, header ? "col-id" : "row-id");
     if (!id) return clear();
     setDivider({
       axis,

@@ -226,6 +226,7 @@ export default function Explorer({
   return (
     <aside
       className={`explorer ${onClose ? "explorer-drawer" : ""}${kind === "sources" && fullNames ? " explorer-full-names" : ""}${files ? " explorer-files" : ""}`}
+      data-explorer-section={kind}
       aria-label={title}
       onKeyDown={(event) => {
         if (!files || event.defaultPrevented || event.nativeEvent.isComposing)

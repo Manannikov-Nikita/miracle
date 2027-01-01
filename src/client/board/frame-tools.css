@@ -1,0 +1,15 @@
+.shape-field-controls input.frame-title-input {
+  width: 220px;
+  padding-inline: 10px;
+}
+.shape-field-controls .board-padding-sides {
+  width: 278px;
+}
+.shape-field-controls .board-padding-sides label {
+  position: relative;
+  min-width: 0;
+}
+.shape-field-controls .board-padding-sides input {
+  padding-inline: 22px 6px;
+  text-align: right;
+}

@@ -19,75 +19,51 @@ import type { ChartSpec } from "../shared/types.js";
 // Use the persistence schema for discovery too; avoid a second list of fields.
 const { $schema: _dialect, ...generatedChartSchema } = toolInputSchema(
   chartSpecSchema,
-  { target: "draft-7", compactEnums: true },
+  { target: "draft-7", compact: true },
 );
 const propertySchema = (key: string) => {
   const property = generatedChartSchema.properties?.[key];
   return typeof property === "object" && property !== null ? property : {};
 };
+// Keep the full schema in one guide response. Both sides use composedAxis,
+// and mark rules use the same markStyleSchema as seriesStyles. Reuse those
+// definitions by reference and leave detailed field descriptions in controls.
+const axes = propertySchema("composedAxes").properties;
+if (axes?.left && axes.right)
+  axes.right = { $ref: "#/properties/composedAxes/properties/left" };
+const rule = propertySchema("markRules").items;
+if (typeof rule === "object" && !Array.isArray(rule) && rule.properties?.style)
+  rule.properties.style = { $ref: "#/properties/seriesStyles/additionalProperties" };
+
 export const chartInputSchema = {
   ...generatedChartSchema,
   description:
     "Replace data.chart in full. Read current settings first. Bind column IDs.",
   properties: {
     ...generatedChartSchema.properties,
-    axisSettings: {
-      ...propertySchema("axisSettings"),
-      description: "Source units, min < max.",
-    },
-    surface: {
-      ...propertySchema("surface"),
-      description: "Default: inherit canvas.",
-    },
-    binCount: {
-      ...propertySchema("binCount"),
-      description: "Omit for auto.",
-    },
-    showTotals: {
-      ...propertySchema("showTotals"),
-      description: "Absolute stacks only.",
+    metricNames: {
+      ...propertySchema("metricNames"),
+      maxProperties: CHART_METRIC_LIMIT,
+      description: "Chart-only names keyed by Y ID.",
     },
     metricStyles: {
       ...propertySchema("metricStyles"),
       maxProperties: CHART_METRIC_LIMIT,
-      description:
-        "Composed marks by metric ID.",
     },
     metricAxes: {
       ...propertySchema("metricAxes"),
       maxProperties: CHART_METRIC_LIMIT,
-      description:
-        "Composed axes by metric ID.",
     },
     seriesColors: {
       ...propertySchema("seriesColors"),
       maxProperties: CHART_SERIES_COLOR_LIMIT,
-      description:
-        "Active palette HEX. See chart_guide seriesColors for keys.",
     },
     seriesStyles: {
       ...propertySchema("seriesStyles"),
       maxProperties: CHART_SERIES_COLOR_LIMIT,
-      description:
-        "Keys as seriesColors. Palette colors only. Borders accept any HEX.",
     },
-    markRules: {
-      ...propertySchema("markRules"),
-      description:
-        "Ordered rules. See chart_guide markAppearance.",
-    },
-    xLabel: {
-      ...propertySchema("xLabel"),
-      deprecated: true,
-      description:
-        "Legacy. Axis names come from selected columns.",
-    },
-    yLabel: {
-      ...propertySchema("yLabel"),
-      deprecated: true,
-      description:
-        "Legacy. Axis names come from selected columns.",
-    },
+    xLabel: { ...propertySchema("xLabel"), deprecated: true },
+    yLabel: { ...propertySchema("yLabel"), deprecated: true },
   },
 };
 
@@ -112,13 +88,34 @@ const example: ChartSpec = {
 
 export const chartGuide = {
   version: 1,
+  rendering:
+    "After creating or editing a chart check rendering.nodes, or call inspect_board_view({id,nodeIds}) on up to four visible blocks in the requesting browser. No navigation. Only chart.status rendered confirms a native SVG in view. loading, preview, empty, error, not_visible and observed:false do not. For custom charts initialized only means startup succeeded. Check partlyOutside, overlappingLabels, truncatedLabels and truncatedAxisNames. For an abbreviated value axis shorten metricNames or increase its available length. plotScroll and legendScroll give horizontal and vertical booleans independently, even without scrollbars. null legendScroll means no visible legend. Omitted fields are unknown. Never infer rendering or scroll from saved data.",
   contract:
-    "Use type:'artifact', data.view:'chart' and data.chart. On boards, share an existing table or result via data.kind:'table', linkedTableId:ownerNodeId and chart.analysis:{} without copying source, resultSetId, visualTable or table. Never chain links. Switch data.view between 'table' and 'chart'. Use board_table_patch on the link for local filters or pivot and on the owner for cells or formulas. For standalone SQL keep data.kind:'result', a completed resultSetId and the exact source. For manual or notebook tables keep data.kind:'table' and visualTable. Use preview_board_table({id,nodeId}) to verify projected column IDs and values after filters, formulas or pivot. Preserve the sheet and data.table. Do not rerun SQL for styling or resizing. For programmable view:'custom', edit customChart source using custom_chart_guide.",
+    "Use type:'artifact', data.view:'chart' and data.chart. On boards, share an existing table or result via data.kind:'table', linkedTableId:ownerNodeId and chart.analysis:{} without copying source, resultSetId, visualTable or table. Never chain links. Switch data.view between 'table' and 'chart'. Use board_table_patch on the link for local filters or pivot and on the owner for cells or formulas. For standalone SQL board_patch add_node use data.kind:'result' and a completed resultSetId. Omit source and table.sourceSchema for a new snapshot without visualTable. Preserve source on existing cards. For manual or notebook tables keep data.kind:'table' and visualTable. Use preview_board_table({id,nodeId}) to verify projected column IDs and values after filters, formulas or pivot. Preserve the sheet and data.table. Do not rerun SQL for styling or resizing. For programmable view:'custom', edit customChart source using custom_chart_guide.",
   linked: {
     usage:
       "Add this node on the same board as the conversion card from table_guide section example. Replace the owner and column IDs for other data. Omit visibleColumns and slideTable as well as source data. Use copy_board_items to transfer a standalone copy to a slide.",
     projection:
-      "preview_board_table returns the transformed table before chart.analysis. Read result.columns and result.bindingWarnings. The chart applies analysis.filter by exact string value, then optionally groups dates by month on X and aggregates each metric by X and series. Use aggregate avg, sum, min, max or median. Without aggregate or countRows, month changes X but keeps individual observations. Histogram ignores month and aggregate. Scatter ignores month.",
+      "preview_board_table returns the transformed table before chart.analysis. Read result.columns and result.bindingWarnings. Apply analysis.filter by exact string value, optionally group dates by month on X, then aggregate by X and series. analysis.metricAggregates maps each Y column ID to sum, avg, min, max, median or count (all rows). analysis.aggregate remains the default for all metrics. Once grouped, unspecified methods default to sum. Without aggregation or countRows, month changes X but keeps individual observations. Histogram ignores month and aggregate. Scatter ignores month.",
+    repeatedMetrics:
+      "For two aggregates of the same column, keep its ID in y and add a unique metric: ID for the second series. Map the extra ID directly to the input column in analysis.metricSources. Example: y:['sales','metric:mean'], analysis:{metricSources:{'metric:mean':'sales'},metricAggregates:{sales:'sum','metric:mean':'avg'}}. Use the separate IDs for styles and axes.",
+    formulas:
+      "Put each calculated metric ID in y and define it in analysis.formulas. Use a unique calc: ID and a name. Expressions allow sum, avg, min, max, median, count, + - * / and parentheses. Use @[id] for stable references or [name] for unique input names. count(*) counts all rows, count(field) skips nulls. Division by zero returns null. Do not bind a formula to X or series. Example: y:['orders','calc:ticket'], analysis:{metricAggregates:{orders:'sum'},formulas:{'calc:ticket':{name:'Average order',expression:'sum(@[revenue]) / sum(@[orders])'}}}.",
+    change:
+      "Use sum for a new grouped metric unless asked otherwise. Keep raw observations on existing charts unless aggregation is requested. To switch between a field and a formula replace its Y ID, move its metricNames, metricAxes, metricStyles and labelColumn references, and remove obsolete definitions. Never set metricAggregates for a formula.",
+    mixedMarks:
+      "Use kind:'composed' for columns plus a line or two Y scales. In create_linked_charts use this spec as charts[i].chart. Check the returned kind, Y IDs and scales against the request.",
+    composed: {
+      kind: "composed", x: "region", y: ["orders", "calc:rate"], legend: true,
+      analysis: {
+        metricAggregates: { orders: "sum" },
+        formulas: { "calc:rate": { name: "Conversion", expression: "sum(@[orders]) / sum(@[visits])" } },
+      },
+      metricNames: { orders: "Purchases" },
+      metricStyles: { orders: "bar", "calc:rate": "line" },
+      metricAxes: { orders: "left", "calc:rate": "right" },
+      axisSettings: { right: { numberFormat: "percent" } },
+    } satisfies ChartSpec,
     operation: {
       type: "add_node",
       node: {
@@ -134,6 +131,28 @@ export const chartGuide = {
         },
       },
     },
+  },
+  labels: {
+    source:
+      "Use projected column IDs from preview_board_table. labelColumn supplies formatted text without changing the measure or grouping. Omit it to restore metric labels (progress or dates for Gantt). Blank and conflicting grouped captions are omitted. KPI mode hides point labels.",
+    display:
+      "Enable showLabels for all marks or preserve selective showLabel rules in seriesStyles and markRules. labelPosition controls bar placement. Check rendering for truncation and overlap. In the editor choose the column under Data → Labels and adjust appearance separately.",
+    legend:
+      "metricNames maps Y IDs to chart-only names for legends, tooltips and axis titles. Leave the source headings alone. Set legendPriority:false to scroll a crowded legend without scrollbars. Check legendScroll separately from plotScroll.",
+    example: {
+      kind: "bar", x: "region", y: ["orders"], legend: true,
+      analysis: { aggregate: "sum" }, metricNames: { orders: "Purchases" },
+      labelColumn: "region", showLabels: true, labelPosition: "outside",
+      legendPriority: false, animate: false,
+    } satisfies ChartSpec,
+  },
+  inference: {
+    design:
+      "Follow the study protocol. Check randomization and analysis units, eligibility, exposure window endpoints, duplicates and missing outcomes. When one assignment per unit is required, check unique non-null IDs and start times. Verify each weighted stratum exists in each arm before joining weights. Surface invalid inputs in reusable queries. Keep denominators explicit. Separate crude from standardized rates. Use a prespecified contrast and describe its direction.",
+    uncertainty:
+      "For an independent linear contrast sum(c_i * estimate_i), propagate variances with squared coefficients, including fixed standardization weights. Account for covariance or pairing when present. Match the planned test and interval. Keep full precision in SQL and round only for display. Verify tail functions exist in the selected database.",
+    reporting:
+      "State the null, uncertainty level, multiplicity family and adjustment. Keep nominal intervals and adjusted test decisions distinct. A nonsignificant difference does not establish equivalence. For interactions show conditional effects. For interval plots see custom_chart_guide section intervals.",
   },
   research: {
     selection:
@@ -184,6 +203,17 @@ export const chartGuide = {
     check:
       "Composed and sparkline examples assume one row per day and conversion as a fraction. For 12 meaning 12% use percent100 and bounds in 0–100 units. Shares use one row per day and channel. Replace illustrative IDs and units, check bindingWarnings and verify metric values against the saved rows. A successful patch alone cannot verify a rendered chart.",
   },
+  functionPlot: {
+    usage: "Add a node with type:'artifact', position, width, height and the data below. On slides set node.slideId. Provide real bounds with min < max. Each expression is the right hand side only. Variable x gives y=f(x), variable y gives x=f(y). Up to 12 curves, 256 characters each. Use arithmetic, ^, sin, cos, tan, exp, ln, sqrt, abs, pi and e.",
+    data: {
+      kind: "function-plot", title: "Graph",
+      functionPlot: {
+        xMin: -10, xMax: 10, yMin: -5, yMax: 5,
+        showX: true, showY: true, showGrid: true,
+        functions: [{ id: "f1", variable: "x", expression: "2sin(x)", color: "#518df2", visible: true }],
+      },
+    },
+  },
   schema: chartInputSchema,
   cardHeading: {
     fields:
@@ -193,7 +223,10 @@ export const chartGuide = {
   workflow:
     "Read the target with read_board_items using the selected nodeIds and dataFields:['chart'] for a style edit. Include resultSetId when you need to verify bindings. Pin the revision and follow nextOffset to reconstruct the selected content. Read saved columns or rows only when the change depends on their IDs or values. board_patch update_node.patch merges node fields and data only one level deep: data.chart is REPLACED, not recursively merged. Spread all current chart fields, then apply requested changes; send a complete chart with kind,x,y,legend. Preserve unrelated settings/source/snapshot. Use current baseRevision and a fresh UUID mutationId for each intended mutation. Reuse mutationId only for an identical retry; reread after REVISION_CONFLICT. The compact receipt confirms the resulting revision. Read the item back when verifying specific saved fields. Successful persistence is not browser visual verification.",
   controls: {
-    kind: "bar, line, area, scatter, composed, sparkline, heatmap or histogram. orientation vertical/horizontal applies only to bar. Sparkline displays compact trends without axes. Heatmap encodes values by color intensity.",
+    kind: "bar, line, area, scatter, composed, sparkline, heatmap, gantt or histogram. orientation vertical/horizontal applies only to bar. Sparkline displays compact trends without axes. Heatmap encodes values by color intensity.",
+    gantt:
+      "Set kind:'gantt', x:taskId, y:[startId,endId], legend:true. Each filtered row is one task (up to 5000). Use ISO dates or timestamps. Calendar end dates are inclusive. Timestamps are exact UTC instants, equal times are milestones. Missing endpoints skip a row. Do not aggregate. series colors task groups. showXAxis controls the timeline, showYAxis task names. labelColumn overrides progress or dates when showLabels is on. Check plotScroll.vertical for long schedules.",
+    ganttProgress: "Optional numeric column ID, percent complete from 0 to 100. Blank progress is allowed.",
     heatmapLayout:
       "matrix (default) uses one row per category X and group, with metrics or groups on Y. For week, month or year use dates on X, one metric or countRows:true, no series. See heatmap.",
     showDayNumbers:
@@ -201,23 +234,25 @@ export const chartGuide = {
     calendarMonths:
       "Month view only. Show 1 (default), 2 or 3 months side by side.",
     binCount:
-      "For a histogram, bind x to the numeric observation column and send y: []. Frequencies count non-null observations after table transformations. A series breakdown uses common bin edges for all groups. Groups overlap by default; set stacked:true to accumulate counts. Omit binCount for automatic binning or set an integer from 1 to 100. sort does not affect interval order.",
+      "For histograms use numeric x and y: []. Count non-null observations after table transforms. Groups share bin edges and overlap unless stacked:true. Choose 1–100 bins or omit for auto. sort leaves bins in order.",
+    metricNames:
+      "Set metricNames:{sales:'Revenue','metric:mean':'Average'} by Y ID for chart-only legends, tooltips and axis titles. Omit a key to reset it. Keep table columns unchanged.",
     metricStyles:
-      "For composed charts, use metric column IDs as keys with bar, line or area values. The first metric defaults to bar and others to line.",
+      "Composed marks by Y ID. Use bar, line or area. Defaults to bar for the first metric, line for others.",
     metricAxes:
-      "Assign each composed metric to left or right Y by column ID. All breakdowns of the metric use that scale.",
+      "Composed Y ID to left or right, shared across breakdowns.",
     composedAxes:
-      "Use left/right.visible to override showYAxis per side. The older left/right.numberFormat is a fallback. Only sides with visible metrics are drawn.",
+      "left/right.visible overrides showYAxis. left/right.numberFormat is a fallback. Only visible metrics draw axes.",
     x: "Category column ID; scatter and histogram require a numeric X column. On horizontal bars this category is placed on physical Y.",
-    y: "Array of numeric metric column IDs, up to 20. Use [] for histograms or countRows:true. Other charts need at least one metric.",
+    y: "Use 1–20 numeric metric IDs, [startId,endId] for gantt or [] for histograms and countRows:true.",
     bindings:
       "Use distinct numeric fields for X and Y in a scatter plot. Preserve saved bindings when a column disappears. Restore the field or confirm a replacement before changing the metric.",
     countRows:
-      "Set true and y:[] to count rows per X and optional series category, including repeated observations. Not for scatter or histogram.",
+      "Set true and y:[] to count rows per X and optional series category, including repeated observations. Not for scatter, histogram or gantt.",
     series:
       "Optional breakdown column ID. Omit to remove breakdown; do not send null.",
     stacked:
-      "Stack breakdown groups within each metric. Set series to the breakdown column. Stacked bars sum repeated values per category and group, ignoring nulls. Stacked lines and areas require one row per category and group. Stacked histograms add group counts per bin. Unstacked categorical charts keep repeated observations, which can overlap.",
+      "Stack series within each metric. Bars sum non-null values per category and group. Lines and areas need one row per category and group. Histograms add counts per bin. Unstacked repeats may overlap.",
     stackMode:
       "With stacked:true and series, use absolute (default) or percent for bar, line, area and histogram. Percent computes shares per metric and category or bin across visible groups. Positive and negative values have separate totals. An all-zero stack has no defined share. Only decimals applies to the share axis. Tooltips include source values. Rules compare values before normalization.",
     showXAxis:
@@ -236,22 +271,26 @@ export const chartGuide = {
       "Boolean, default true. Controls auxiliary grid lines on numeric axes; false hides them while leaving visible axes intact.",
     showLabels:
       "Boolean, default false. Values on bars, points or heatmap cells. Sparkline labels its latest value. Uses numberFormat, hides overlaps and omits nulls. Stacked labels show each segment's value, not cumulative totals.",
+    labelColumn:
+      "With showLabels:true use a formatted projected column for labels only. Grouped marks omit blank or conflicting labels. Omit to restore metric labels.",
+    animate:
+      "Optional entry animation. Defaults off on slides and on elsewhere. Reduced motion takes precedence.",
     showTotals:
-      "Boolean, default true for absolute stacked bars with a series breakdown. Controls totals independently of showLabels. Other views, including percent stacks, retain this preference without drawing totals.",
+      "Totals on absolute stacked bars with series. Default true, independent of showLabels. Retained but hidden elsewhere.",
     labelPosition:
       "auto (default), outside or inside for bars. Auto places stacked bar values inside and other bars outside. Line/area/scatter labels sit above points. Long labels may truncate in narrow blocks; tooltip retains full value.",
     legend:
-      "Required boolean. legendPosition is top (default), bottom, left or right and legendAlign is start, center (default) or end. One metric without a breakdown has no legend. With a breakdown, captions show the group, adding metric names for multiple metrics on the same axis. One metric on each side uses left/right qualifiers. Hiding a series recomputes percent shares and preserves captions.",
+      "Required boolean. legendPosition top (default), bottom, left or right. legendAlign start, center (default) or end. Show metric then group for named or multiple metrics. One unnamed metric shows groups only, if any. Hiding series updates shares and keeps captions.",
     legendPriority:
-      "Default true. Resizing reveals clipped side captions or wrapped legend rows above/below before growing the plot. Use false for a compact, scrollable legend.",
+      "Default true prioritizes legend space. Set false for compact scrolling without scrollbars. Check legendScroll for overflow.",
     numberFormat:
-      "compact (default), auto, integer, decimal (up to 2 decimals), percent (0.12 → 12%) or percent100 (12 → 12%). Formatting preserves stored values. Use axisSettings[side].numberFormat to override inherited table formatting explicitly. A shared axis cannot reconcile fractions and percentage points. Normalize the source or use separate composed axes.",
+      "compact (default), auto, integer, decimal (up to 2 decimals), percent (0.12 → 12%) or percent100 (12 → 12%). axisSettings[side].numberFormat overrides table formatting. Normalize mixed percentage units or use separate composed axes.",
     axisSettings:
-      "Use left for metrics even on horizontal bars, right for a second composed scale, x for scatter coordinates or histogram observations and frequency for histogram counts. Set numberFormat, decimals (0–8), unit (suffix) and scale (none, thousand, million, billion). Percent formats ignore scale. For numeric axes min, max and positive step use source units. Set min below max. Bounds clip the view. A step producing over 100 intervals falls back to automatic. Use nonnegative integer frequency bounds, a positive maximum and integer steps. Sparkline and heatmap use left formatting only. See research for examples.",
+      "Use left for metrics even on horizontal bars, right for a second composed scale, x for scatter or histogram observations, frequency for histogram counts. Set numberFormat, decimals (0–8), unit suffix and scale (none, thousand, million, billion). Percent ignores scale. Bounds in source units clip the view. Use min < max and positive step (auto above 100 intervals). Frequency requires nonnegative integers, max > 0. Sparkline and heatmap use left formatting only.",
     surface:
       "Default or mode:'transparent' inherits the background. Preserve explicit fills. Auto may add contrast on gradients or low contrast. For mode:'solid' use color:'#RRGGBB'. padding and radius are 0–64 px. For independent insets use padding:{top:8,right:12,bottom:8,left:16}. Check contrast after styling.",
-    kpi: "For sparkline set enabled:true to show the latest value and optional change. comparison is previous (default), first or none. delta is relative (default), absolute or both. Absolute changes of percentages use percentage points. direction is up (default), down or neutral for favorable movement. Supply one value per category and group. Missing or duplicate observations cannot be used for comparison. A zero baseline has no relative change.",
-    sort: "none(default: SQL row order), asc or desc by category/X.",
+    kpi: "Sparkline enabled:true shows latest and optional change. comparison previous (default), first or none. delta relative (default), absolute or both. Percent differences use percentage points. direction up (default), down or neutral for favorable movement. Comparisons need one value per category and group. Zero baselines omit relative change.",
+    sort: "none(default: SQL row order), asc or desc by category/X or by start time for gantt.",
     palette:
       "Built-ins are default, cool, warm and vivid. Base series colors come only from the active palette and repeat in order. When switching palettes, clear seriesColors and remove only color from each seriesStyles entry. Keep other styles, markRules and surface.",
     customPalette:
@@ -269,9 +308,9 @@ export const chartGuide = {
     precedence:
       "Paint starts with the active palette or an in-palette seriesColors assignment and any table cell color. Apply seriesStyles (color must match the palette), then matching markRules (any #RRGGBB). The last matching explicit value for a property wins. Hide/show of a series keeps its identity.",
     position:
-      "first/last on categorical charts selects the first/last displayed X category across breakdowns after sorting. Sparkline uses the first/last slot of each row; scatter selects all points tied at its series' minimum/maximum numeric X. Histogram uses the first/last bin. Missing marks are never created. Rules are reevaluated on refresh.",
+      "first/last on categorical charts selects the first/last displayed X category across breakdowns after sorting. Gantt selects the first/last task in each series after sorting, including repeated task names. Sparkline uses the first/last slot of each row; scatter selects all points tied at its series' minimum/maximum numeric X. Histogram uses the first/last bin. Missing marks are never created. Rules are reevaluated on refresh.",
     conditions:
-      "field:'value' compares the plotted metric (before stacking) or histogram frequency. For a stacked bar segment with multiple source rows, value compares their sum and a column rule matches only if the contributing rows agree on that column. field:'x' compares raw X or a histogram bin's lower edge. field:'column' requires the columnId of a field in the transformed chart input, for example a status flag from SQL. A histogram bin aggregates observations and therefore supports position, x and value. Unknown columns and non-scalar cells do not match. Compare numeric columns as decimals, dates as dates, text and booleans with their native types. Use eq/ne and null for missing fields in an existing observation.",
+      "field:'value' compares the plotted metric (before stacking), histogram frequency or Gantt duration in milliseconds. For a stacked bar segment with multiple source rows, value compares their sum and a column rule matches only if the contributing rows agree on that column. field:'x' compares raw X or a histogram bin's lower edge. field:'column' requires the columnId of a field in the transformed chart input, for example a status flag from SQL. A histogram bin aggregates observations and therefore supports position, x and value. Unknown columns and non-scalar cells do not match. Compare numeric columns as decimals, dates as dates, text and booleans with their native types. Use eq/ne and null for missing fields in an existing observation.",
     lines:
       "On lines, sparklines and area charts a conditional point style also paints the incoming segment, up to the matching point. A series style covers the entire line. Gaps stay open.",
     labels:

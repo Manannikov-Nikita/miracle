@@ -220,7 +220,28 @@ it("does not replace an empty folder created at the move destination during pref
   expect(readFileSync(original, "utf8")).toBe("keep");
 });
 
-it("rejects a deletion if the file or folder in the confirmation has changed kind", async () => {
+it("rejects deletion if the file was changed during the undo window", async () => {
+  const name = "recent.md";
+  const path = file(name, "new content");
+  const earlier = new Date(statSync(path).mtimeMs - 1000).toISOString();
+  const app = Fastify();
+  registerProjectRoutes(app, routeStore(app), () => {});
+  try {
+    const response = await app.inject({
+      method: "DELETE",
+      url: "/api/project/entry?" + new URLSearchParams({
+        path: name, expectedKind: "file", expectedUpdatedAt: earlier,
+      }),
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().code).toBe("FILE_ENTRY_CHANGED");
+    expect(readFileSync(path, "utf8")).toBe("new content");
+  } finally {
+    await app.close();
+  }
+});
+
+it("rejects a deletion if the file or folder changed kind during the undo window", async () => {
   const replacement = file("notes/keep.md", "preserve");
   const single = file("reports", "preserve");
   const app = Fastify();

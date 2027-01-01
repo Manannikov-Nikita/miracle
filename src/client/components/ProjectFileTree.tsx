@@ -1,3 +1,4 @@
+import { useTimedDelete } from "./DeleteUndo";
 import { fileRowLabel, ModifiedTime, ProjectSortContext, ProjectSortHeader, sortEntries, useModifiedTime, useProjectSort } from "./ProjectFileSort";
 import {
   useCallback,
@@ -289,6 +290,29 @@ export default function ProjectFileTree({
     (target || treeRef.current)?.focus();
     if (target || !selected) pendingTreeFocus.current = false;
   }
+  const deletionKey = (entries: ProjectTreeEntry[]) =>
+    JSON.stringify(topLevelEntries(entries).map(entry => entry.path).sort());
+  // Timers run independently, but the file editor can only reconcile one
+  // filesystem mutation at a time. Re-read locks when a queued job starts.
+  const removals = useMemo<{ tail: Promise<void>; run?: typeof mutateEntries }>(
+    () => ({ tail: Promise.resolve() }), [workspaceId],
+  );
+  useLayoutEffect(() => {
+    removals.run = mutateEntries;
+    return () => { removals.run = undefined; };
+  });
+  const deletion = useTimedDelete<{ entries: ProjectTreeEntry[]; selection: number }>(
+    workspaceId,
+    ({ entries, selection }) => {
+      removals.tail = removals.tail.then(async () => {
+        try {
+          await removals.run?.(entries, "delete", undefined, undefined, selection);
+        } catch (reason) {
+          onNotify((reason as Error).message, "error");
+        }
+      });
+    },
+  );
   function beginOperation(entry: ProjectTreeEntry, action: ProjectFileAction) {
     const entries = topLevelEntries(selectionFor(entry));
     if (
@@ -312,6 +336,11 @@ export default function ProjectFileTree({
       setRenameName(entry.name);
       setRenameError("");
       setRenaming(entry);
+    } else if (action === "delete") {
+      const label = entries.length === 1
+        ? (entry.kind === "directory" ? "Папка с содержимым · " : "") + entry.path
+        : "Удаление объектов · " + entries.length;
+      deletion.start(deletionKey(entries), label, { entries, selection: selectionRevision.current });
     } else {
       setRenaming(null);
       setOperation({ entry: entries[0], entries, action });
@@ -1520,6 +1549,7 @@ export default function ProjectFileTree({
     action: "move" | "copy" | "delete",
     directory?: string,
     name?: string,
+    originalSelection?: number,
   ) {
     if (
       movingRef.current ||
@@ -1554,12 +1584,14 @@ export default function ProjectFileTree({
       operations.some((entry) => within(directory, entry.path))
     )
       throw new Error("Нельзя переместить папку внутрь себя.");
-    const selectionAtStart = selectionRevision.current;
+    const selectionAtStart = originalSelection ?? selectionRevision.current;
     movingRef.current = true;
     setMoving(operations[0].path);
-    openRequest.current?.abort();
-    setOpening("");
-    cancelCreate();
+    if (action !== "delete") {
+      openRequest.current?.abort();
+      setOpening("");
+      cancelCreate();
+    }
     const done: Array<{
       from: string;
       path: string;
@@ -1578,7 +1610,10 @@ export default function ProjectFileTree({
         const destination = directory ?? parentPath(path);
         let result;
         if (action === "delete") {
-          await onDeleteFile!({ path, expectedKind: entry.kind });
+          await onDeleteFile!({
+            path, expectedKind: entry.kind,
+            ...(entry.updatedAt ? { expectedUpdatedAt: entry.updatedAt } : {}),
+          });
           result = { path: parentPath(path), name: entry.name };
           nextExpanded = new Set(
             [...nextExpanded].filter((folder) => !within(folder, path)),
@@ -1651,6 +1686,7 @@ export default function ProjectFileTree({
     const last = done.at(-1)!;
     if (
       selectionAtStart === selectionRevision.current &&
+      (action !== "delete" || treeRef.current?.contains(document.activeElement)) &&
       search === latestSearch.current
     ) {
       onClearFilter?.();
@@ -1710,13 +1746,15 @@ export default function ProjectFileTree({
     await mutateEntries(
       current.entries ?? [current.entry],
       current.action,
-      current.action === "move" ? value : undefined,
+      value,
     );
   }
 
   function isTreeBackground(target: EventTarget) {
     return (
       target instanceof Element &&
+      // React also bubbles clicks from the remote file menu's portal.
+      !!treeRef.current?.contains(target) &&
       !target.closest(
         '[role="treeitem"], .project-create-file, .jupyter-directory, button, input',
       )
@@ -2261,6 +2299,7 @@ export default function ProjectFileTree({
         }
         canPaste={clipboard && allowPaste(menuTarget)}
         canDelete={!!onDeleteFile && movable}
+        pendingDelete={deletion.find(deletionKey(menuEntries))}
         canOpenBeside={
           !!onOpenFileBeside && !/\.parquet$/i.test(menuEntry?.path ?? "")
         }

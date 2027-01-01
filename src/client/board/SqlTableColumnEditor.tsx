@@ -22,6 +22,7 @@ import { columnTypes } from "./sql-column-types";
 import type { TableSpec } from "../../shared/tableTypes";
 import {
   nextColumnName,
+  visualTableColumnPlaceholder,
   visualTableErrorMessage,
   VISUAL_TABLE_LIMITS,
   type VisualTableColumn,
@@ -205,10 +206,8 @@ export default function SqlTableColumnEditor({
   const [name, setName] = useState(
     () =>
       draft?.name ??
-      initial.current?.name ??
-      (sourceColumn
-        ? derivedColumnName(spec, sourceColumn.name)
-        : nextColumnName(spec)),
+      (initial.current?.autoName ? "" : initial.current?.name) ??
+      (sourceColumn ? derivedColumnName(spec, sourceColumn.name) : ""),
   );
   const [formula, setFormula] = useState(
     () =>
@@ -297,13 +296,20 @@ export default function SqlTableColumnEditor({
     };
   }, [activeIndex, optionCount, suggestionListId, suggestionsOpen]);
   const currentColumn = spec.columns.find((c) => c.id === id);
+  // Keep the draft empty until the author types. A suspended draft can
+  // then pick up the next available name when another column is added.
+  const placeholder = currentColumn ? visualTableColumnPlaceholder(spec, currentColumn)
+    : !columnId && !sourceColumn ? nextColumnName(spec) : undefined;
+  const autoName = expressionOnly && currentColumn ? currentColumn.autoName
+    : !name.trim() && placeholder ? true : undefined;
   const effectiveName =
-    expressionOnly && currentColumn ? currentColumn.name : name.trim();
+    expressionOnly && currentColumn ? currentColumn.name : name.trim() || placeholder || "";
   const draftColumn = useMemo<VisualTableColumn>(
     () => ({
       ...currentColumn,
       id,
       name: effectiveName,
+      autoName,
       formula,
       type,
       summary:
@@ -314,7 +320,7 @@ export default function SqlTableColumnEditor({
             : currentColumn.summary
           : summary,
     }),
-    [currentColumn, effectiveName, expressionOnly, formula, id, summary, type],
+    [currentColumn, effectiveName, autoName, expressionOnly, formula, id, summary, type],
   );
   const formulaReferences = useMemo(
     () =>
@@ -735,6 +741,7 @@ export default function SqlTableColumnEditor({
       <input
         ref={nameInput}
         aria-label="Название столбца"
+        placeholder={placeholder}
         value={name}
         maxLength={columnNameLimit}
         onChange={(event) => {

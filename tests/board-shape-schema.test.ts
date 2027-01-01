@@ -168,6 +168,12 @@ describe("saved shapes", () => {
     { opacity: -0.01 },
     { opacity: 1.01 },
     { opacity: NaN },
+    { fillOpacity: -0.01 },
+    { fillOpacity: 1.01 },
+    { fillOpacity: "0.5" },
+    { strokeOpacity: -0.01 },
+    { strokeOpacity: 1.01 },
+    { strokeOpacity: Infinity },
     { cornerRadius: -1 },
     { cornerRadius: 51 },
     { cornerRadius: { topLeft: 15, topRight: 10, bottomLeft: 5 } },
@@ -201,6 +207,8 @@ describe("saved shapes", () => {
       fill: "#aAbBcC",
       strokeWidth: 0,
       opacity: 0,
+      fillOpacity: 0,
+      strokeOpacity: 1,
       cornerRadius: 0,
       fontSize: 8,
     });
@@ -259,7 +267,8 @@ describe("shape presentation defaults", () => {
       lineDirection: "horizontal",
       lineStart: "none",
       lineEnd: "none",
-      opacity: 1,
+      fillOpacity: 1,
+      strokeOpacity: 1,
       cornerRadius: 0,
       textColor: "#172033",
       fontSize: 24,
@@ -274,6 +283,16 @@ describe("shape presentation defaults", () => {
     const saved = shapeSpecSchema.parse({ type: "rectangle" });
     expect(resolveShape(saved)).toEqual(defaults);
     expect(saved).toEqual({ type: "rectangle" });
+  });
+
+  it("uses legacy opacity only for paints without an explicit value", () => {
+    const shape = { type: "rectangle" as const, opacity: 0.65 };
+    expect(resolveShape(shape)).toMatchObject({ fillOpacity: 0.65, strokeOpacity: 0.65 });
+    expect(resolveShape({ ...shape, fillOpacity: 0 })).toMatchObject({ fillOpacity: 0, strokeOpacity: 0.65 });
+    expect(resolveShape({ ...shape, strokeOpacity: 0 })).toMatchObject({ fillOpacity: 0.65, strokeOpacity: 0 });
+    expect(resolveShape({ ...shape, fillOpacity: 0.3, strokeOpacity: 1 })).toMatchObject({
+      fillOpacity: 0.3, strokeOpacity: 1,
+    });
   });
 
   it("defaults rounded corners only for a rounded rectangle", () => {
@@ -293,8 +312,11 @@ describe("shape presentation defaults", () => {
       italic: false,
       underline: false,
     };
+    const { opacity, ...appearance } = settings;
     expect(resolveShape(settings)).toEqual({
-      ...settings,
+      ...appearance,
+      fillOpacity: opacity,
+      strokeOpacity: opacity,
       rotation: 0,
       lineDirection: "horizontal",
       lineStart: "none",
@@ -404,6 +426,8 @@ describe("shape persistence and copy", () => {
         ...styledShape,
         type: "triangle",
         fill: "#ff0000",
+        fillOpacity: 0.25,
+        strokeOpacity: 0.8,
       };
       changed.nodes[0].data.text = "Изменённый текст";
       const saved = operations.updateBoard(created.id, {

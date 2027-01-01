@@ -44,7 +44,7 @@ export function rotatedResize(
   sides: ResizeSides,
   delta: Point,
   minimum = 40,
-  keepAspect: boolean | "circle" = false,
+  keepAspect: boolean | "circle" | "movement" = false,
 ): ResizeRectangle {
   if (
     ![
@@ -89,6 +89,7 @@ export function rotatedResize(
       start,
       sides,
       { width: minimum, height: minimum },
+      keepAspect === "movement" ? "movement" : "extent",
     );
     width = constrained.width;
     height = constrained.height;

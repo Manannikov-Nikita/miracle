@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { isInsidePopover } from "../components/popover";
 
 /** Place the editor in screen coordinates, outside the scaled and clipped grid. */
 export default function SqlTableFormulaPopover({
@@ -91,17 +92,7 @@ export default function SqlTableFormulaPopover({
     const header = anchor.closest(".ag-header");
     if (header) movement.observe(header, { childList: true, subtree: true });
     const dismissOutside = (event: PointerEvent) => {
-      const path = event.composedPath();
-      if (path.includes(anchor) || path.includes(element)) return;
-      // Radix portals the menu or option list outside the editor's scroll area.
-      for (const trigger of element.querySelectorAll(
-        '[aria-expanded="true"][aria-controls]',
-      )) {
-        const id = trigger.getAttribute("aria-controls");
-        const popup = id && doc.getElementById(id);
-        if (popup && path.includes(popup)) return;
-      }
-      onDismiss(anchor);
+      if (!isInsidePopover(event, element, anchor)) onDismiss(anchor);
     };
     doc.addEventListener("pointerdown", dismissOutside, true);
     view.addEventListener("resize", schedulePosition);

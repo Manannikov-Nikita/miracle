@@ -5,6 +5,8 @@ import { join } from "node:path";
 import Ajv2020 from "ajv/dist/2020";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { searchTools } from "../src/server/agents/tool-search";
+import { createLinkedCharts } from "../src/server/agents/board-charts";
+import { chartGuide } from "../src/server/chart-guide";
 import { miracleTools } from "../src/server/agents/tools";
 import { patchBoardTable, previewBoardTable, tableGuide } from "../src/server/board-agent";
 import { formatBoardTable } from "../src/server/board-table-patch";
@@ -13,6 +15,7 @@ import { ProjectStore } from "../src/server/project-store";
 import { SecretBox } from "../src/server/secrets";
 import { WorkspaceOperations } from "../src/server/workspace-operations";
 import { tableSourceSchema } from "../src/shared/tableModel";
+import { resolveBoardSqlTable } from "../src/shared/board-table-layout";
 
 let root: string, db: Database, store: ProjectStore, ops: WorkspaceOperations;
 beforeEach(() => {
@@ -41,6 +44,86 @@ const example = () => ops.createBoard({
 });
 const request = ({ id, revision }: { id: string; revision: number }, changes: object) => ({
   id, nodeId: node.id, baseRevision: revision, mutationId: randomUUID(), ...changes,
+});
+
+it("advertises scroll control, validates nullable fields and resets the manual sheet without rewriting cells", async () => {
+  const found = searchTools(miracleTools, { query: "board_table_patch", schema: true });
+  if (!("inputSchema" in found) || !found.inputSchema) throw Error("Missing table tool");
+  expect(Buffer.byteLength(JSON.stringify(found))).toBeLessThan(8192);
+  const validate = new Ajv2020({ strict: false, validateFormats: false }).compile(found.inputSchema);
+  const board = example();
+  for (const change of [
+    { scrollable: "false" }, { columns: [{ id: "orders", width: 47 }] },
+    { columns: [{ id: "orders", formula: 1 }] }, { columns: [{ id: "orders", align: "bad" }] },
+  ]) {
+    const invalid = request(board, change);
+    expect(validate(invalid)).toBe(false);
+    await expect(patchBoardTable(ops, noSql, invalid)).rejects.toThrow();
+  }
+  let latest = { id: board.id, revision: board.revision };
+  for (const scrollable of [true, false, null]) {
+    const input = request(latest, { scrollable, columns: [{ id: "orders", width: null }] });
+    expect(validate(input)).toBe(true);
+    latest = await patchBoardTable(ops, noSql, input);
+    const sheet = ops.board(board.id).document.nodes[0].data.visualTable!;
+    expect(sheet.scrollable).toBe(scrollable ?? undefined);
+    expect(sheet.rows).toEqual(node.data.visualTable.rows);
+  }
+});
+
+it.each([
+  { pivot: { row: "visits", column: "region", value: "orders", aggregate: "sum" } },
+  { reshape: { kind: "pivot", rows: ["visits"], column: "region", value: "orders" } },
+  { reshape: { kind: "melt", columns: ["orders", "visits"] } },
+])("formats generated columns by preview ID without editing their source — %j", async transform => {
+  const board = example();
+  const changed = await patchBoardTable(ops, noSql, request(board, transform));
+  const preview = await previewBoardTable(ops, noSql, {
+    id: board.id, nodeId: node.id, revision: changed.revision, columnOffset: 1,
+  });
+  if (!("rows" in preview)) throw Error("missing projected rows");
+  const id = preview.result.columns.at(-1)!.id;
+  expect(node.data.visualTable.columns.some(c => c.id === id)).toBe(false);
+  const options = {
+    id, display: "color-background", thresholds: [{ op: "lt", value: "75", color: "#518DF2" }],
+    width: 144, hidden: true,
+  };
+  const input = request(changed, { columns: [options], order: [id], scrollable: false });
+  const saved = await patchBoardTable(ops, noSql, input);
+  expect(await patchBoardTable(ops, noSql, input)).toEqual(saved);
+  const restored = await patchBoardTable(ops, noSql, request(saved, { columns: [{ id, hidden: false }] }));
+  const current = ops.board(board.id);
+  const data = current.document.nodes[0].data;
+  expect(data.table?.order?.[0]).toBe(id);
+  expect(data.table?.scrollable).toBe(false);
+  expect(data.visualTable?.scrollable).toBeUndefined();
+  expect(data.visualTable?.columns).toEqual(node.data.visualTable.columns);
+  expect(data.table?.columns?.[id]).toEqual({
+    display: options.display, thresholds: options.thresholds, width: 144, hidden: false,
+  });
+  await expect(patchBoardTable(ops, noSql, request(restored, {
+    order: [id, id + "missing"], columns: [{ id, width: 180 }],
+  }))).rejects.toThrow("preview_board_table");
+  expect(ops.board(board.id)).toEqual(current);
+  for (const bad of [{ id: id + "missing", width: 88 }, { id, type: "text" }, { id, formula: null }]) {
+    await expect(patchBoardTable(ops, noSql, request(restored, {
+      columns: [{ id, width: 180 }, bad],
+    }))).rejects.toThrow();
+    expect(ops.board(board.id)).toEqual(current);
+  }
+});
+
+it("executes the mixed chart recipe against the guide sheet with no source edits", async () => {
+  const board = example();
+  const chart = chartGuide.linked.composed;
+  const result = await createLinkedCharts(ops, noSql, {
+    id: board.id, sourceId: node.id, baseRevision: board.revision, mutationId: randomUUID(),
+    charts: [{ id: "combined", title: "Orders", x: 80, y: 340, width: 640, height: 320, chart }],
+  });
+  expect(result.charts[0]).toMatchObject({ rows: 2, checkedRows: 2, warnings: [], chart });
+  const [source, linked] = ops.board(board.id).document.nodes;
+  expect(source).toEqual(board.document.nodes[0]);
+  expect(linked.data).toMatchObject({ linkedTableId: node.id, chart });
 });
 
 it("publishes a bounded schema and a runnable style example with stable row and column IDs", async () => {
@@ -178,12 +261,17 @@ it.each(["order", "visibleColumns"])("keeps unlisted SQL columns in their previo
   const saved = await formatBoardTable(ops, services, request(board, { order: ["b"] }));
   expect(ops.board(board.id).document.nodes[0].data.visualTable).toBeUndefined();
   expect(await preview()).toMatchObject({ rows: [[2, 3, 1]] });
-  const reordered = await patchBoardTable(ops, services, request(saved, { order: ["c"] }));
+  const reordered = await patchBoardTable(ops, services, request(saved, { order: ["c"], scrollable: false }));
+  const snapshot = ops.board(board.id).document.nodes[0].data;
+  expect(snapshot.visualTable).toBeUndefined();
+  expect(resolveBoardSqlTable(await services.result(), undefined, snapshot.table)?.scrollable).toBe(false);
   expect(await preview()).toMatchObject({ rows: [[3, 2, 1]] });
   await formatBoardTable(ops, services, request(reordered, {
     order: ["a"], formatting: [{ target: { kind: "header" }, style: { bold: true } }],
   }));
-  expect(ops.board(board.id).document.nodes[0].data.visualTableEnabled).toBe(true);
+  expect(ops.board(board.id).document.nodes[0].data).toMatchObject({
+    visualTableEnabled: true, visualTable: { scrollable: false, sourceResultSetId: resultSetId },
+  });
   expect(await preview()).toMatchObject({ rows: [["1", "3", "2"]] });
 });
 

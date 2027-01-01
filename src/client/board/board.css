@@ -128,13 +128,18 @@
   color: var(--board-text);
 }
 /* Composite the dense overview at its current scale across successive pans.
-   The Z offset has no perspective and leaves XYFlow's inline transform intact. */
-:root:not([data-miracle-macos]) [data-board-camera-overview] .react-flow__viewport {
+   The Z offset has no perspective and leaves XYFlow's inline transform intact.
+   With many curved or highlighted arrows a promoted surface can rasterise their
+   strokes at full size even at 15%. Keep those at the actual display scale. */
+:root:not([data-miracle-macos]) [data-board-camera-overview]:not([data-board-dense-edges]) .react-flow__viewport {
   translate: 0 0 1px;
 }
-/* Caching at a different raster scale makes text flash on press/release.
-   Only cache while zooming. WKWebView can retain blurry grids even afterwards. */
-:root:not([data-miracle-macos]) .react-flow__viewport.board-camera-zooming {
+/* Composite fractional pans of a zoomed-out board as one layer too.
+   At reading size keep text at its current raster scale during pans.
+   WKWebView can retain blurry grids even after the gesture. */
+:root:not([data-miracle-macos]) .react-flow:not([data-board-dense-edges]) .board-group-moving,
+:root:not([data-miracle-macos]) [data-board-camera-overview]:not([data-board-dense-edges]) .react-flow__viewport.board-camera-moving,
+:root:not([data-miracle-macos]) .react-flow:not([data-board-dense-edges]) .react-flow__viewport.board-camera-zooming {
   will-change: transform;
 }
 /* Keep the canvas background and toolbars steady when a document is revealed. */
@@ -164,41 +169,23 @@
 .board-alignment-guides .board-spacing-guide line {
   stroke-dasharray: none;
 }
-.board-alignment-toolbar {
-  position: absolute;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 6;
+.board-group-tools-layer {
   display: flex;
-  align-items: center;
-  gap: 2px;
-  max-width: calc(100% - 24px);
-  padding: 4px;
-  overflow-x: auto;
-  background: var(--board-surface);
-  border: 1px solid var(--board-border);
-  border-radius: 6px;
-  box-shadow: 0 3px 12px #0002;
+  justify-content: center;
 }
-.board-selection-count {
+.board-alignment-toolbar {
+  top: 12px;
+}
+.board-selection-status {
   padding: 0 6px;
   color: var(--board-muted);
   font-size: 12px;
   white-space: nowrap;
 }
-.board-workspace .board-alignment-toolbar button {
+.board-alignment-toolbar.table-format-controls button.board-alignment-trigger {
   display: inline-flex;
   justify-content: center;
-  align-items: center;
-  width: 30px;
-  min-width: 30px;
-  height: 30px;
-  padding: 4px;
-}
-.board-workspace .board-alignment-toolbar .board-alignment-trigger {
-  width: 44px;
-  min-width: 44px;
+  width: 38px;
   gap: 3px;
 }
 .dropdown-menu.board-alignment-menu {
@@ -218,11 +205,6 @@
   width: 1px;
   height: 20px;
   margin: 0 3px;
-}
-.board-workspace .board-alignment-toolbar button[data-state="open"],
-.board-workspace .board-alignment-toolbar button[aria-pressed="true"] {
-  background: var(--board-border);
-  color: var(--board-accent);
 }
 .board-canvas-empty {
   position: absolute;
@@ -581,6 +563,22 @@
   padding: 0;
   cursor: pointer;
 }
+.board-toolbox [role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  user-select: none;
+  touch-action: none;
+}
+.function-plot-fields {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.board-artifact-function-plot > .board-node-body {
+  border-radius: inherit;
+}
 .board-node-body {
   flex: 1;
   min-height: 0;
@@ -906,6 +904,51 @@
   color: var(--board-muted);
   font-size: 12px;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .board-inspector {
+    animation: inspector-in var(--motion-panel) var(--motion-ease-out);
+  }
+  @keyframes inspector-in {
+    from { opacity: 0; translate: 8px 0; }
+  }
+  .board-inspector-section > summary svg {
+    transition: transform var(--motion-enter) var(--motion-ease-out);
+  }
+  .board-inspector-section[open] > .board-inspector-section-fields,
+  .chart-section:not([hidden]),
+  .table-settings-tabs ~ :not([hidden]) {
+    animation: section-in var(--motion-enter) var(--motion-ease-out);
+  }
+  /* Only the inspector's small disclosures interpolate height. Leave the
+     surrounding workspace and the canvas at their actual layout size. */
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    :root:not([data-no-animations]) .board-inspector-section::details-content {
+      interpolate-size: allow-keywords;
+      block-size: 0;
+      overflow: clip;
+      transition: block-size var(--motion-enter) var(--motion-ease-out),
+                  content-visibility var(--motion-enter) allow-discrete;
+    }
+    :root:not([data-no-animations]) .board-inspector-section[open]::details-content {
+      block-size: auto;
+    }
+  }
+  .canvas-format-bar,
+  .board-edge-toolbar,
+  .drawing-tray {
+    animation: surface-in var(--motion-enter) var(--motion-ease-out);
+  }
+  :where(
+    .board-tools-icon, .canvas-format-bar button, .board-edge-toolbar button,
+    .board-view-tabs button, .chart-sections button, .table-settings-tabs button,
+    .table-segments button, .shape-settings-segments button, .board-inspector-section > summary,
+    .presentation-compact-rail button, .presentation-slide-thumbnail
+  ) {
+    transition-property: background-color, border-color, color, box-shadow;
+    transition-duration: var(--motion-fast);
+    transition-timing-function: var(--motion-ease-out);
+  }
+}
 .board-inspector {
   --board-inspector-top: 16px;
   --board-inspector-bottom: 80px;
@@ -957,6 +1000,18 @@
   flex-direction: column;
   gap: 14px;
 }
+.board-inspector[data-chart] > header {
+  padding-block: 5px;
+}
+.board-inspector[data-chart] .board-inspector-body {
+  padding-block: 10px;
+  gap: 8px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.board-inspector[data-chart] .board-card-heading-fields {
+  row-gap: 6px;
+}
 .board-card-heading-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 66px 28px;
@@ -1000,12 +1055,18 @@
   color: var(--board-muted);
   padding-right: 8px;
 }
-.board-chart-settings {
+fieldset.board-chart-settings {
+  --chart-label: min(36%, 112px);
+  --chart-gap: 6px;
+  --chart-row: 28px;
+  container: chart-settings / inline-size;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  padding: 8px 0 0;
+  border: 0;
 }
-.board-chart-settings > legend {
+fieldset.board-chart-settings > legend {
   width: 100%;
   padding: 0;
 }
@@ -1021,9 +1082,11 @@
   line-height: 1.45;
 }
 .board-chart-types {
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--chart-label, 36%) minmax(0, 1fr);
+  grid-auto-flow: column;
   align-items: center;
-  gap: 5px;
+  gap: var(--chart-gap, 6px);
   font-size: 13px;
   color: var(--board-muted);
 }
@@ -1031,7 +1094,8 @@
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 3px;
+  gap: 1px;
+  white-space: nowrap;
   margin-right: auto;
 }
 :is(.board-workspace, .md-result-settings) .board-chart-type-trigger {
@@ -1041,11 +1105,13 @@
 }
 .board-chart-type-trigger .board-chart-type-preview {
   flex: none;
-  width: 25px;
-  height: 22px;
+  width: 22px;
+  height: 18px;
 }
 .board-chart-type-name {
+  flex: 1;
   min-width: 0;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1055,8 +1121,8 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 33px;
-  height: 33px;
+  width: var(--chart-row, 28px);
+  height: var(--chart-row, 28px);
   border: 1px solid var(--board-border);
   border-radius: 6px;
   background: var(--board-control);
@@ -1087,7 +1153,7 @@
 .board-chart-type-menu {
   width: 248px;
   max-width: calc(100vw - 16px);
-  max-height: min(360px, var(--radix-dropdown-menu-content-available-height));
+  max-height: min(400px, var(--radix-dropdown-menu-content-available-height));
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -1155,7 +1221,7 @@
   line-height: 1.3;
   font-size: 11px;
 }
-:is(.chart-sections, .table-settings-tabs, .table-segments) {
+:is(.board-view-tabs, .chart-sections, .table-settings-tabs, .table-segments) {
   display: grid;
   padding: 3px;
   border-radius: 8px;
@@ -1163,14 +1229,14 @@
   gap: 2px;
 }
 :is(.board-workspace, .md-result-settings)
-  :is(.chart-sections, .table-settings-tabs, .table-segments)
+  :is(.board-view-tabs, .chart-sections, .table-settings-tabs, .table-segments)
   button[aria-pressed] {
   font-size: 12px;
   color: var(--board-muted);
   padding: 3px;
 }
 :is(.board-workspace, .md-result-settings)
-  :is(.chart-sections, .table-settings-tabs, .table-segments)
+  :is(.board-view-tabs, .chart-sections, .table-settings-tabs, .table-segments)
   button[aria-pressed="true"] {
   background: var(--board-raised);
   color: var(--board-text);
@@ -1238,12 +1304,14 @@
   min-width: 0;
   padding: 3px 5px 9px;
 }
-.board-chart-settings label.board-chart-field,
+.board-chart-settings .board-chart-field,
 .board-chart-settings .board-inspector-section-fields > label:not(:has(input[type="checkbox"])) {
   display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+  grid-template-columns: var(--chart-label) minmax(0, 1fr);
   align-items: center;
-  gap: 6px;
+  font-size: 13px;
+  color: var(--board-muted);
+  gap: var(--chart-gap);
   min-width: 0;
 }
 .board-y-fields {
@@ -1252,31 +1320,35 @@
   min-width: 0;
   color: var(--board-muted);
 }
-.board-chart-legend {
-  display: grid;
-  gap: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--board-border-subtle);
-}
 .board-inspector .board-column-option,
 .board-chart-settings label:has(input[type="checkbox"]) {
   flex-direction: row;
   align-items: center;
   gap: 6px;
 }
-.board-chart-appearance,
 .board-source-details {
   border-top: 1px solid var(--board-border-subtle);
   padding-top: 12px;
 }
-.board-chart-appearance > summary,
 .board-source-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
   cursor: pointer;
   color: var(--board-text);
   font-size: 13px;
   min-height: 24px;
 }
-.board-chart-appearance-fields,
+.board-source-details > summary::-webkit-details-marker {
+  display: none;
+}
+.board-source-details > summary svg {
+  color: var(--board-muted);
+}
+.board-source-details[open] > summary svg {
+  transform: rotate(90deg);
+}
 .board-source-content {
   display: flex;
   flex-direction: column;
@@ -1290,39 +1362,35 @@
   line-height: 1.6;
   margin: 0;
 }
-.board-chart-visibility {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 6px;
-}
 .board-chart-colors,
 .board-chart-series-fields {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--chart-gap, 6px);
   min-width: 0;
 }
-.board-legend-picker {
-  display: grid;
-  gap: 6px;
-  color: var(--board-muted);
-  font-size: 13px;
-}
+/* Each radio represents its actual location around the chart. The middle
+   cell is decorative, so arrow keys still visit just the eight placements. */
 .board-legend-positions {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 24px);
+  align-items: stretch;
+  width: 96px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--board-bg);
+}
+.board-legend-positions > svg {
+  grid-area: 2 / 2;
+  place-self: center;
+  color: var(--board-muted);
 }
 .board-legend-positions .board-legend-option {
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  aspect-ratio: 1;
-  min-width: 0;
-  border: 1px solid var(--board-border);
-  border-radius: 3px;
-  background: var(--board-bg);
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
   cursor: pointer;
 }
 .board-legend-option > input {
@@ -1334,27 +1402,21 @@
   opacity: 0;
   cursor: inherit;
 }
-.board-legend-option > svg {
-  width: 24px;
-  max-width: 100%;
-  height: auto;
-  pointer-events: none;
-}
-.board-legend-dot {
-  stroke: var(--board-muted);
-  stroke-width: 1;
-  opacity: 0.65;
-}
-.board-legend-dot-active {
-  stroke: var(--board-accent);
-  fill: var(--board-accent);
+.board-legend-option::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--board-muted);
+  border-radius: 50%;
+  opacity: .8;
 }
 .board-legend-option:has(input:checked) {
-  border-color: var(--board-accent);
-  background: var(--board-hover);
+  background: color-mix(in srgb, var(--board-accent) 15%, transparent);
 }
-.board-legend-option:has(input:focus-visible) {
-  box-shadow: var(--control-focus);
+.board-legend-option:has(input:checked)::before {
+  background: var(--board-accent);
+  border-color: var(--board-accent);
+  opacity: 1;
 }
 .board-legend-option:has(input:enabled):hover {
   background: var(--board-hover);
@@ -1531,29 +1593,19 @@
 .select-item[data-highlighted] .linked-chart-option > * {
   color: inherit;
 }
-.board-inspector-section-fields label.linked-chart-month {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 7px;
-}
-.board-inspector-section-fields label.linked-chart-month input {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-}
 .board-workspace .linked-chart-row .board-inspector-section-fields button {
   justify-content: flex-start;
   min-width: 0;
 }
 .board-view-tabs {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
+  container: result-views / inline-size;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
 }
-.board-view-tabs button {
-  flex: 1;
-  border: 1px solid var(--board-border);
+@container result-views (width < 300px) {
+  .board-view-tabs:has(> :nth-child(3)) svg {
+    display: none;
+  }
 }
 .board-custom-details {
   display: flex;
@@ -1577,11 +1629,6 @@
 .board-custom-table-preview > .board-table {
   flex: 1;
   min-height: 0;
-}
-.board-view-tabs button[aria-pressed="true"] {
-  color: var(--board-accent);
-  border-color: var(--board-accent);
-  background: color-mix(in srgb, var(--board-accent) 12%, var(--board-surface));
 }
 .board-conflict {
   background: color-mix(in srgb, var(--board-warning) 9%, var(--board-surface));
@@ -1720,12 +1767,28 @@
 .board-artifact[data-chart-fill][data-show-resizer]::before {
   border-radius: inherit;
 }
+/* The grid draws its own square selection. Keep the card border in the
+   layout without painting a second accent outline through corner cells. */
+.board-artifact[data-canvas-table]:has(.board-sql-table[data-format-selection]) {
+  border-color: var(--board-border);
+  border-radius: 0;
+}
+/* The top corners already belong to the heading (or inherit on a
+   captionless table). Only the table's own body follows its bottom edge. */
+.board-artifact[data-board-table-card] > .board-node-body {
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
+}
+.board-artifact[data-canvas-table]:has(.board-sql-table[data-format-selection])::before {
+  content: none;
+}
 .board-artifact:is(.board-artifact-text, .board-artifact-note, .board-artifact-shape)[data-show-resizer]::before,
 .board-artifact.board-artifact-text[data-text-draft]::before,
 :is(.board-artifact-text, .board-artifact-shape) .shape-transform-frame {
   border-radius: 0;
 }
-.react-flow__node.board-flow-rotated-text > .board-artifact-text {
+.react-flow__node.board-flow-rotated-text > .board-artifact-text,
+.react-flow__node.board-flow-rotated-image > .board-artifact-image {
   pointer-events: auto;
 }
 .board-workspace .board-resize-line.left,
@@ -1900,10 +1963,11 @@
 }
 .presentation-workspace .react-flow__viewport-portal {
   pointer-events: none;
-  /* Keep the slide behind nested frame backgrounds as well as regular blocks. */
-  z-index: -2147483647;
 }
 .presentation-slide-background {
+  position: relative;
+  /* Keep the slide behind nested frame backgrounds as well as regular blocks. */
+  z-index: -2147483647;
   background: #fff;
   outline: 1px solid var(--board-border);
   box-shadow: 0 0 0 1px #0002;
@@ -2033,9 +2097,48 @@
   color: var(--board-muted);
   font-size: 13px;
 }
-.board-frame-members {
+.board-frame-caption[data-editable],
+input.board-frame-caption {
+  /* The resize hit area extends above the selected frame. */
+  z-index: 6;
+  cursor: text;
+}
+input.board-frame-caption {
+  field-sizing: content;
+  min-width: min(100%, 10ch);
   margin: 0;
   padding: 0;
+  border: 0;
+  border-radius: 2px;
+  color: var(--board-text);
+  background: var(--board-surface);
+  user-select: text;
+  text-overflow: clip;
+}
+input.board-frame-caption:focus {
+  box-shadow: 0 0 0 2px var(--board-surface), 0 0 0 3px var(--board-accent);
+}
+.board-frame-members-menu {
+  display: flex;
+  flex-direction: column;
+  width: min(288px, calc(100vw - 32px));
+  max-height: min(360px, calc(var(--radix-dropdown-menu-content-available-height, 60vh) - 16px));
+}
+.board-frame-gap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 8px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.board-frame-gap > .board-number-with-unit {
+  width: 72px;
+}
+.board-frame-members {
+  margin: 0;
+  padding: 0 0 0 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   list-style: none;
 }
 .board-frame-members li {
@@ -2051,9 +2154,7 @@
   white-space: nowrap;
 }
 .board-frame-members li > button {
-  display: grid;
-  place-items: center;
-  padding: 4px;
+  flex: none;
 }
 
 /* Keep the preview draggable until the editor takes over text gestures. */

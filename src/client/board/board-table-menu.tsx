@@ -1,3 +1,4 @@
+import { DeleteUndo, type PendingDelete } from "../components/DeleteUndo";
 import {
   createContext,
   useContext,
@@ -16,6 +17,8 @@ export type BoardTableMenuItem = {
   disabled?: boolean;
   checked?: boolean;
   onSelect?: () => void;
+  onMenuSelect?: (event: Event) => void;
+  pendingDelete?: PendingDelete;
   children?: BoardTableMenuItem[];
 };
 export type BoardColumnMenu = {
@@ -25,6 +28,7 @@ export type BoardColumnMenu = {
 };
 export type BoardTableMenuTarget = {
   columnMenu?: BoardColumnMenu;
+  copySelection?: () => void;
   removals?: BoardTableMenuItem[];
 };
 type MenuTargetProvider = (target: Element) => BoardTableMenuTarget | undefined;
@@ -156,11 +160,10 @@ export function TableMenuItems({ items }: { items: BoardTableMenuItem[] }) {
       <ContextMenu.Item
         key={item.label}
         className={item.danger ? "board-menu-danger" : undefined}
-        disabled={item.disabled}
-        onSelect={item.onSelect}
+        disabled={!item.pendingDelete && item.disabled}
+        onSelect={item.pendingDelete?.cancel ?? item.onMenuSelect ?? item.onSelect}
       >
-        {icon}
-        {item.label}
+        {item.pendingDelete ? <DeleteUndo task={item.pendingDelete} /> : <>{icon}{item.label}</>}
       </ContextMenu.Item>
     );
   });

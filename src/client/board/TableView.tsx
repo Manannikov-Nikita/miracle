@@ -1,6 +1,7 @@
 import {
   lazy,
   Suspense,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -17,13 +18,18 @@ import {
   Square,
 } from "@phosphor-icons/react";
 import type { Cell, ResultSet } from "../../shared/types";
-import { visualTableErrorMessage, type VisualTableSpec } from "../../shared/visual-table";
+import { VISUAL_TABLE_LIMITS, visualTableCalculationKey, visualTableErrorMessage, type VisualTableSpec } from "../../shared/visual-table";
+import { createTableFormatLookup, type TableFormatStyle } from "../../shared/visual-table-format";
+import { bindTableScroll } from "../table-scroll";
+import { formatInk } from "./table-format-view";
+import { fontStack } from "./text-fonts";
 import type { TableSpec, TableViewColumn } from "../../shared/tableTypes";
-import { tableColumnWidths } from "../../shared/tableTypes";
+import { resolveTableColor, tableColumnWidths, tablePalette } from "../../shared/tableTypes";
 import { cycleSort, sortPriorities } from "../../shared/table-sort";
 import { ariaSort, sortArrow, sortDescription } from "./table-sort-display";
 import { getResultRows } from "../api";
 import { ErrorBox } from "../components/UI";
+import { NotifyContext } from "../notifications";
 import { cellText, isNumericColumn } from "./model";
 import { tableCellDisplay, tableSummaryDisplay } from "./table-cell-display";
 import { branchColumns, branchLabel, branchWidthEm, nestedRows } from "./table-nesting";
@@ -35,7 +41,6 @@ import {
   snapshotTableSpec,
   formatTableCell,
   summaryNames,
-  tablePalette,
   tableBarPercent,
   tableCellBackground,
 } from "./tableModel";
@@ -46,7 +51,7 @@ import {
 } from "./tableSnapshot";
 import { tableToMarkdown } from "../../shared/markdown-table";
 import { writeClipboardText } from "../clipboard-text";
-import { useBoardTableMenu } from "./board-table-menu";
+import { BoardTableMenuContext, useBoardTableMenu } from "./board-table-menu";
 import { htmlTableHeight, measureHtmlTableContent, observeBoardTableHeight } from "./table-content-size";
 import { tableAppearanceProps, tableRowHeight } from "./table-appearance";
 import { useRoleColors } from "../colors/role-colors";
@@ -112,12 +117,14 @@ export default function TableView({
   visibleColumns,
   onChange,
   boardGrid = false,
+  formattingActive = false,
   visualTable,
   onEditSourceFormula,
 }: {
-  result: Pick<ResultSet, "id" | "columns" | "rowCount">;
+  result: Pick<ResultSet, "id" | "columns" | "rowCount"> & Partial<Pick<ResultSet, "byteCount">>;
   initialRows: Cell[][];
   boardGrid?: boolean;
+  formattingActive?: boolean;
   visualTable?: VisualTableSpec;
   onEditSourceFormula?: (id: string) => void;
   spec?: TableSpec;
@@ -133,9 +140,12 @@ export default function TableView({
       ),
     [savedSpec, result.columns, visibleColumns],
   );
+  // Changing a width must not replace the grid that owns pointer capture.
+  // Pivot rows already have group keys. Other outputs need the input row IDs.
+  const includeRowIds = !!visualTable && !authoredSpec.pivot && authoredSpec.reshape?.kind !== "pivot";
   const sourceKey = useMemo(
-    () => (visualTable ? JSON.stringify(visualTable) : result.id),
-    [result.id, visualTable],
+    () => visualTable ? String(includeRowIds) + visualTableCalculationKey(visualTable) : result.id,
+    [result.id, visualTable, includeRowIds],
   );
   const currentGrid = useRef(visualTable);
   currentGrid.current = visualTable;
@@ -161,8 +171,8 @@ export default function TableView({
     setLocalSort(null);
   }, [sortScope]);
   // Identical server echoes must not reset the reader's page or scroll.
-  const pageKey = contentKey([result.id, spec]);
-  const full = !!visualTable || needsFullTableSnapshot(spec);
+  const pageKey = contentKey([result.id, spec.sort, spec.filters, spec.nesting, spec.pivot, spec.reshape]);
+  const layoutKey = useMemo(() => boardGrid ? undefined : contentKey(spec), [boardGrid, spec]);
   const [expanded, setExpanded] = useState(false);
   const [gridOffset, setOffset] = useState(0);
   const frame = useSlideTable();
@@ -170,13 +180,25 @@ export default function TableView({
   // Pivot and snapshot tables keep the sort gutter when the slide loses focus.
   const separateSort = Boolean(slide?.editor || onChange);
   const priorities = useMemo(() => sortPriorities(spec.sort), [spec.sort]);
-  const offset = slide?.start ?? gridOffset;
+  const cardMenu = useContext(BoardTableMenuContext);
+  const canvas = boardGrid && !expanded && !!cardMenu;
+  const scrollSetting = spec.scrollable ?? visualTable?.scrollable;
+  const manual = !!visualTable && !visualTable.sourceResultSetId;
+  const fitAll = canvas && (scrollSetting === false || (manual && scrollSetting === undefined));
+  // Keep the existing page limit for results too large for a full snapshot.
+  const canLoadAll = result.rowCount <= VISUAL_TABLE_LIMITS.sourceRows &&
+    result.rowCount * result.columns.length <= VISUAL_TABLE_LIMITS.sourceCells &&
+    (result.byteCount ?? 0) <= VISUAL_TABLE_LIMITS.sourceBytes;
+  const full = !!visualTable || needsFullTableSnapshot(spec) ||
+    (fitAll && result.rowCount > initialRows.length && canLoadAll);
+  const allRows = fitAll && (full || result.rowCount <= initialRows.length);
+  const offset = slide?.start ?? (allRows ? 0 : gridOffset);
   const [rows, setRows] = useState<Cell[][]>(initialRows);
+  const [sourceRowIds, setSourceRowIds] = useState<string[]>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [retry, setRetry] = useState(0);
-  const [copyStatus, setCopyStatus] = useState("");
-  const [renameError, setRenameError] = useState("");
+  const notify = useContext(NotifyContext);
   const [copying, setCopying] = useState(false);
   const [visible, setVisible] = useState(false);
   const [loadedFull, setLoadedFull] = useState(false);
@@ -184,6 +206,12 @@ export default function TableView({
   const [loadedId, setLoadedId] = useState(sourceKey);
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  const pageScrollLeft = useRef<number | undefined>(undefined);
+  const changePage = (next: number) => {
+    const viewport = scroll.current ?? host?.querySelector<HTMLElement>(".ag-grid-viewport");
+    pageScrollLeft.current = viewport?.scrollLeft ?? 0;
+    setOffset(next);
+  };
   useEffect(() => {
     const card = host?.closest("[data-board-card-menu]");
     if (!card || !onEditSourceFormula) return;
@@ -211,6 +239,7 @@ export default function TableView({
     return () => observer.disconnect();
   }, [host, boardGrid, expanded, full, !!frame]);
   useEffect(() => {
+    pageScrollLeft.current = undefined;
     setOffset(0);
     scroll.current?.scrollTo(0, 0);
   }, [pageKey]);
@@ -224,11 +253,11 @@ export default function TableView({
     }
     setBusy(true);
     const read = currentGrid.current
-      ? acquireVisualTableSnapshot(currentGrid.current)
+      ? acquireVisualTableSnapshot(currentGrid.current, { includeRowIds })
       : full
         ? acquireTableSnapshot(result.id)
         : undefined;
-    const pending =
+    const pending: Promise<{ rows: Cell[][]; rowIds?: string[] }> =
       read?.promise ??
       (offset === 0
         ? Promise.resolve({ rows: initialRows })
@@ -237,6 +266,7 @@ export default function TableView({
       .then((data) => {
         if (!live) return;
         setRows(data.rows);
+        setSourceRowIds(data.rowIds);
         setLoadedFull(full);
         setLoadedOffset(full ? 0 : offset);
         setLoadedId(sourceKey);
@@ -254,12 +284,22 @@ export default function TableView({
   }, [
     result.id,
     sourceKey,
+    includeRowIds,
     full,
     full ? 0 : offset,
     initialRows,
     retry,
     full ? visible : true,
   ]);
+  // Output styles and widths change on every drag frame. Only data settings
+  // (including the sort and conditional ranges) require rebuilding a pivot.
+  const projectionKey = useMemo(() => {
+    const { formatting, scrollable, columns, ...rest } = spec;
+    return contentKey({ ...rest, columns: Object.fromEntries(
+      Object.entries(columns ?? {}).flatMap(([id, { width, ...options }]) =>
+        Object.keys(options).length ? [[id, options]] : []),
+    ) });
+  }, [spec]);
   const prepared = useMemo(() => {
     if (
       sourceKey !== loadedId ||
@@ -268,27 +308,50 @@ export default function TableView({
     )
       return null;
     try {
-      return { data: buildTable(result.columns, rows, spec) };
+      return { data: buildTable(result.columns, rows, spec, true, false, {
+        rowIds: sourceRowIds, offset: full ? 0 : loadedOffset,
+      }) };
     } catch (e) {
       return { error: (e as Error).message };
     }
   }, [
-    result.columns,
+    spec.sourceSchema,
     sourceKey,
     loadedId,
     rows,
-    spec,
+    sourceRowIds,
+    projectionKey,
     full,
     loadedFull,
-    offset,
+    full ? 0 : offset,
     loadedOffset,
   ]);
-  const data = prepared?.data;
+  const data = useMemo(() => {
+    const projection = prepared?.data;
+    if (!projection) return;
+    return {
+      ...projection,
+      columns: projection.columns.map(column => ({
+        ...column,
+        options: {
+          ...column.options,
+          width: spec.columns?.[column.id]?.width ?? spec.columns?.[column.sourceId]?.width,
+        },
+      })),
+    };
+  }, [prepared, spec.columns]);
+  const rowIds = useMemo(() => {
+    const ids = new Map<Cell[], string>();
+    const output = prepared?.data;
+    output?.rows.forEach((row, i) => ids.set(row, output.rowIds![i]));
+    return ids;
+  }, [prepared]);
+  const format = useMemo(() => createTableFormatLookup(spec.formatting), [spec.formatting]);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const nestingKey = contentKey([result.id, spec.nesting]);
   useEffect(() => setCollapsed(previous => previous.size ? new Set() : previous), [nestingKey]);
-  const nested = useMemo(() => data?.rowGroups?.length ? nestedRows(data, collapsed) : undefined,
-    [data, collapsed]);
+  const nested = useMemo(() => prepared?.data?.rowGroups?.length ? nestedRows(prepared.data, collapsed) : undefined,
+    [prepared, collapsed]);
   const visibleRows = nested?.rows ?? data?.rows;
   const toggleGroup = (key: string) => setCollapsed(previous => {
     const next = new Set(previous);
@@ -296,16 +359,28 @@ export default function TableView({
     return next;
   });
   const total = full ? (visibleRows?.length ?? 0) : result.rowCount;
+  const scrollable = canvas ? scrollSetting ?? (!manual && total > 20) : undefined;
   const safeOffset = slide ? offset : Math.min(
     offset,
     Math.max(0, Math.floor((total - 1) / pageSize) * pageSize),
   );
   const pageRows = useMemo(() => {
+    if (allRows) return visibleRows ?? [];
     const limit = Math.min(slide?.limit ?? pageSize, pageSize);
     if (full) return visibleRows?.slice(safeOffset, safeOffset + limit) ?? [];
     return (slide?.limit !== undefined ? visibleRows?.slice(0, limit) : visibleRows) ?? [];
-  }, [visibleRows, full, safeOffset, slide?.limit]);
+  }, [visibleRows, full, safeOffset, slide?.limit, allRows]);
   const columns = data?.columns ?? [];
+  // Full pivots reuse their grid between pages. Paged snapshots mount a new
+  // viewport after loading. Both should start at the top in the same column.
+  useLayoutEffect(() => {
+    if (!data || pageScrollLeft.current === undefined) return;
+    const viewport = scroll.current ?? host?.querySelector<HTMLElement>(".ag-grid-viewport");
+    if (!viewport) return;
+    viewport.scrollTop = 0;
+    viewport.scrollLeft = pageScrollLeft.current;
+    pageScrollLeft.current = undefined;
+  }, [data, host, safeOffset]);
   const branchIndexes = useMemo(
     () => branchColumns(columns, spec.nesting),
     [columns, spec.nesting],
@@ -344,6 +419,10 @@ export default function TableView({
         {
           name: column.options.label || column.name,
           controlsWidth: separateSort || priorities.has(column.id) ? 24 : 0,
+          headerFormat: spec.formatting?.length ? format({ kind: "headerCell", columnId: column.id }) : undefined,
+          cellFormat: spec.formatting?.length
+            ? (index: number) => format({ kind: "cell", columnId: column.id, rowId: rowIds.get(pageRows[index])! })
+            : undefined,
           extraWidthEm: nested && i === branchIndexes[0]
             ? (index: number) => branchWidthEm(nested.branches.get(pageRows[index]))
             : undefined,
@@ -429,7 +508,10 @@ export default function TableView({
       observer?.disconnect();
       fonts?.removeEventListener?.("loadingdone", measure);
     };
-  }, [measureCard, rows, pageKey, safeOffset, collapsed, rowFont, headerFont, slide?.limit, separateSort]);
+  }, [measureCard, rows, layoutKey, safeOffset, collapsed, rowFont, headerFont, slide?.limit, separateSort]);
+  useEffect(() => {
+    if (scroll.current) return bindTableScroll(scroll.current);
+  }, [boardGrid, !!data, !!columns.length]);
   const widths = columns.map(
     (column, i) =>
       (htmlCard ? fit?.widths[i] : undefined) ?? column.options.width ?? 160,
@@ -488,10 +570,9 @@ export default function TableView({
     columns[id] = { ...columns[id], label };
     try {
       onChange({ ...authoredSpec, columns });
-      setRenameError("");
       return true;
     } catch (error) {
-      setRenameError(visualTableErrorMessage(error));
+      notify(visualTableErrorMessage(error), "error");
       return false;
     }
   });
@@ -520,7 +601,6 @@ export default function TableView({
   async function copyMarkdown() {
     if (copying || !data) return;
     setCopying(true);
-    setCopyStatus("");
     const snapshot = full ? undefined : acquireTableSnapshot(result.id);
     try {
       const exported = snapshot
@@ -541,9 +621,9 @@ export default function TableView({
           ),
         ),
       );
-      if (!inTableCard) setCopyStatus("Скопировано в Markdown");
+      if (!inTableCard) notify("Скопировано в Markdown", "success");
     } catch {
-      setCopyStatus("Не удалось скопировать таблицу");
+      notify("Не удалось скопировать таблицу", "error");
     } finally {
       snapshot?.release();
       setCopying(false);
@@ -570,7 +650,7 @@ export default function TableView({
   );
   const inlineControls = !inTableCard || expanded;
   const showRowCount = !boardGrid || inlineControls;
-  const hasPages = total > pageSize || safeOffset > 0;
+  const hasPages = !allRows && (total > pageSize || safeOffset > 0);
   const content = (
     <div
       className={
@@ -638,6 +718,14 @@ export default function TableView({
               <SnapshotTableGrid
                 data={data}
                 rows={pageRows}
+                rowIds={rowIds}
+                formattingActive={formattingActive || expanded}
+                scrollable={scrollable}
+                onChange={onChange}
+                onToggleScroll={onChange && canvas ? () => {
+                  setOffset(0);
+                  onChange({ ...authoredSpec, scrollable: !scrollable });
+                } : undefined}
                 branches={nested?.branches}
                 branchIndexes={branchIndexes}
                 onToggle={toggleGroup}
@@ -685,6 +773,9 @@ export default function TableView({
                     {columns.map((column, index) => {
                       const order = priorities.get(column.id);
                       const label = column.options.label || column.name;
+                      const override = spec.formatting?.length
+                        ? htmlCellFormat(format({ kind: "headerCell", columnId: column.id }))
+                        : undefined;
                       const indicator = (
                         <span className={order ? "table-sort-indicator is-sorted" : "table-sort-indicator"} aria-hidden="true">
                           {sortArrow(order)}
@@ -698,6 +789,7 @@ export default function TableView({
                           ...cellStyle(column, index, "header"),
                           color: displayed.appearance?.headerColor,
                           backgroundColor: displayed.appearance?.headerBackground,
+                          ...override,
                           zIndex: index < frozen ? 4 : 3,
                         }}
                         aria-sort={ariaSort(order)}
@@ -705,6 +797,11 @@ export default function TableView({
                         <button
                           type="button"
                           className="table-header-sort"
+                          style={override && {
+                            color: override.color,
+                            fontWeight: override.fontWeight,
+                            textDecoration: override.textDecoration,
+                          }}
                           aria-label={rename ? `Переименовать столбец ${label}` : undefined}
                           aria-description={rename ? undefined : sortDescription(order)}
                           title={rename ? "Переименовать столбец" : `${label} · ${sortDescription(order)}`}
@@ -762,11 +859,12 @@ export default function TableView({
                         const value = row[index];
                         const branch = index === branchIndexes[0] ? nested?.branches.get(row) : undefined;
                         const display = tableCellDisplay(value, column);
-                        const color = display.color
-                          ? tablePalette[display.color]
-                          : undefined;
+                        const color = resolveTableColor(display.color);
                         const mode = column.options.display;
                         const range = data.ranges[column.id];
+                        const override = spec.formatting?.length
+                          ? htmlCellFormat(format({ kind: "cell", columnId: column.id, rowId: rowIds.get(row)! }))
+                          : undefined;
                         return (
                           <td
                             key={column.id}
@@ -777,11 +875,12 @@ export default function TableView({
                                 ? { color }
                                 : {}),
                               backgroundColor: tableCellBackground(value, column.options, range, color),
+                              ...override,
                             }}
                             className={`${value === null ? "board-null " : ""}${index < frozen ? "table-cell-frozen" : ""}`}
                             title={cellText(value)}
                           >
-                            {mode === "bar" && range && value !== null && (
+                            {mode === "bar" && range && value !== null && !override?.backgroundColor && (
                               <span
                                 aria-hidden="true"
                                 className="table-cell-bar"
@@ -827,7 +926,10 @@ export default function TableView({
                   <tfoot>
                     <tr>
                       {columns.map((column, index) => (
-                        <td key={column.id} style={cellStyle(column, index)}>
+                        <td key={column.id} style={{
+                          ...cellStyle(column, index),
+                          ...(spec.formatting?.length && htmlCellFormat(format({ kind: "table" }))),
+                        }}>
                           {Object.hasOwn(data.summaries, column.id) && (
                             <>
                               <small>
@@ -856,8 +958,7 @@ export default function TableView({
               )}
             </div>
           )}
-          {renameError && <p role="alert">{renameError}</p>}
-          {(showRowCount || hasPages || copyStatus) && (
+          {(showRowCount || hasPages) && (
             <div
               className={boardGrid ? "sql-table-footer" : "board-table-footer"}
             >
@@ -889,9 +990,6 @@ export default function TableView({
                   )}
                 </span>
               )}
-              <span className="table-copy-status" role="status">
-                {copyStatus}
-              </span>
               {inlineControls && (
                 <button
                   type="button"
@@ -913,10 +1011,7 @@ export default function TableView({
                     disabled={safeOffset === 0 || busy}
                     aria-label="Предыдущая страница"
                     title="Предыдущая страница"
-                    onClick={() => {
-                      setOffset(Math.max(0, safeOffset - pageSize));
-                      scroll.current?.scrollTo(0, 0);
-                    }}
+                    onClick={() => changePage(Math.max(0, safeOffset - pageSize))}
                   >
                     <CaretLeft size={16} aria-hidden="true" />
                   </button>
@@ -929,10 +1024,7 @@ export default function TableView({
                     disabled={safeOffset + pageSize >= total || busy}
                     aria-label="Следующая страница"
                     title="Следующая страница"
-                    onClick={() => {
-                      setOffset(safeOffset + pageSize);
-                      scroll.current?.scrollTo(0, 0);
-                    }}
+                    onClick={() => changePage(safeOffset + pageSize)}
                   >
                     <CaretRight size={16} aria-hidden="true" />
                   </button>
@@ -951,4 +1043,20 @@ export default function TableView({
   ) : (
     content
   );
+}
+
+/** Leave unset properties to the slide theme and conditional formatting. */
+function htmlCellFormat(style: TableFormatStyle): CSSProperties {
+  const css: CSSProperties = {};
+  if (style.textColor || style.background) css.color = formatInk(style);
+  if (style.background) css.backgroundColor = style.background;
+  if (style.fontFamily) css.fontFamily = fontStack(style.fontFamily);
+  if (style.fontSize) css.fontSize = style.fontSize;
+  if (style.bold) css.fontWeight = 700;
+  if (style.italic) css.fontStyle = "italic";
+  if (style.underline) css.textDecoration = "underline";
+  if (style.textAlign) css.textAlign = style.textAlign;
+  if (style.verticalAlign) css.verticalAlign = style.verticalAlign;
+  if (style.lineHeight) css.lineHeight = style.lineHeight;
+  return css;
 }

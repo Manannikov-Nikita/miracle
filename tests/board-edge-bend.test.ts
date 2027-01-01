@@ -16,6 +16,20 @@ const geometry = {
   targetPosition: Position.Left,
 };
 describe("manual arrow bends", () => {
+  it("only simplifies automatic cubics with aligned, inward-facing handles", () => {
+    const horizontal = { ...geometry, targetY: 0 };
+    const vertical = { ...geometry, targetX: 0, sourcePosition: Position.Bottom, targetPosition: Position.Top };
+    for (const props of [horizontal, vertical]) {
+      const back = { ...props, sourcePosition: props.targetPosition, targetPosition: props.sourcePosition };
+      const reversed = { ...back, sourceX: props.targetX, sourceY: props.targetY, targetX: 0, targetY: 0 };
+      for (const line of [props, reversed])
+        expect(edgeGeometry(line, { path: "bezier" })).toEqual(edgeGeometry(line, { path: "straight" }));
+      expect(edgeGeometry(back, { path: "bezier" })[0]).toContain("C");
+      expect(edgeGeometry(props, { path: "bezier" }, { x: 30, y: 30 })[0]).toContain("C");
+    }
+    expect(edgeGeometry(geometry, { path: "bezier" })[0]).toContain("C");
+  });
+
   it("moves the central segment between facing blocks without extra corners", () => {
     const wide = { ...geometry, targetX: 600 };
     expect(edgeBendPoint(wide)).toEqual({ x: 300, y: 50 });

@@ -139,6 +139,31 @@ describe("saved table settings contract", () => {
       boardDocumentSchema.parse(document(valid)).nodes[0].data.table,
     ).toEqual(valid);
   });
+  it("round-trips named colors for mappings and thresholds, and six-digit hex colors for thresholds", () => {
+    const names = ["green", "yellow", "red", "blue", "purple"];
+    const column = {
+      thresholds: [...names, "#000000", "#aB2f91", "#FFFFFF"].map((color, i) => ({ value: String(i), color })),
+      mappings: names.map((color, i) => ({ value: String(i), text: color, color })),
+    };
+    const table = { ...valid, columns: { "0": column } };
+    expect(boardDocumentSchema.parse(document(table)).nodes[0].data.table).toEqual(table);
+  });
+  it("preserves all threshold operators without adding one to legacy rules", () => {
+    const thresholds = [
+      { value: "10", color: "red" },
+      ...["gt", "lt", "eq", "gte", "lte", "neq"].map(op => ({ op, value: "1.250", color: "#12aBcF" })),
+    ];
+    const table = { ...valid, columns: { "0": { thresholds } } };
+    const saved = boardDocumentSchema.parse(document(table)).nodes[0].data.table;
+    expect(saved?.columns?.["0"]?.thresholds).toStrictEqual(thresholds);
+  });
+  it.each(["orange", "#abc", "#11223344", "12ABef", "#12GG56", "#123456 ", "var(--warning)", "url(x)"])(
+    "rejects an invalid threshold color %j",
+    color => {
+      const table = { ...valid, columns: { "0": { thresholds: [{ value: "10", color }] } } };
+      expect(boardDocumentSchema.safeParse(document(table)).success).toBe(false);
+    },
+  );
   it.each([
     { ...valid, version: 2 },
     { ...valid, appearance: { headerColor: "var(--text)" } },
@@ -162,12 +187,14 @@ describe("saved table settings contract", () => {
       ...valid,
       columns: { "0": { thresholds: [{ value: "bad", color: "red" }] } },
     },
+    { ...valid, columns: { "0": { thresholds: [{ value: "1", op: "contains", color: "red" }] } } },
     {
       ...valid,
       columns: {
         "0": { mappings: [{ value: null, text: "x", color: "url(x)" }] },
       },
     },
+    { ...valid, columns: { "0": { mappings: [{ value: "1", text: "x", color: "#12aBcF" }] } } },
     {
       ...valid,
       filters: Array.from({ length: 21 }, () => ({

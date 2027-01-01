@@ -3,6 +3,7 @@ import { Fragment, type CSSProperties, type ReactNode } from "react";
 import type { ChartSpec } from "../../../shared/types";
 import { formatAxisNumber } from "../chart-number";
 import { truncateTick } from "./cartesian-geometry";
+import { dataLabelLayout, type Anchor } from "./data-label-layout";
 import { barRect, type Geometry, type Sample } from "./cartesian-focus";
 
 /** A flat join at the base of the end segment. Only the exposed tip is rounded. */
@@ -19,58 +20,6 @@ function roundedTip(
   const far = start + width;
   const shoulder = end + Math.sign(base - end) * radius;
   return `M${xy(start, base)} L${xy(start, shoulder)} Q${xy(start, end)} ${xy(start + radius, end)} L${xy(far - radius, end)} Q${xy(far, end)} ${xy(far, shoulder)} L${xy(far, base)} Z`;
-}
-
-type Anchor = "start" | "middle" | "end";
-interface Box {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}
-
-/** Check nearby labels only, even with thousands of segments. The text in this
- * chart is 10px system-ui, with a little extra padding for bold totals. */
-function stackLabelLayout() {
-  const buckets = new Map<number, Box[]>();
-  const context =
-    typeof CanvasRenderingContext2D === "undefined"
-      ? null
-      : document.createElement("canvas").getContext("2d");
-  return (text: string, x: number, y: number, anchor: Anchor, bold = false) => {
-    if (context) context.font = `${bold ? 650 : 400} 10px system-ui`;
-    const width = context?.measureText(text).width ?? text.length * 6.2;
-    const left =
-      x - (anchor === "end" ? width : anchor === "middle" ? width / 2 : 0);
-    const box = {
-      left: left - 1.5,
-      right: left + width + 1.5,
-      top: y - 6,
-      bottom: y + 6,
-    };
-    const start = Math.floor(box.left / 32),
-      end = Math.floor(box.right / 32);
-    for (let k = start; k <= end; k++) {
-      if (
-        buckets
-          .get(k)
-          ?.some(
-            (other) =>
-              box.left < other.right &&
-              box.right > other.left &&
-              box.top < other.bottom &&
-              box.bottom > other.top,
-          )
-      )
-        return false;
-    }
-    for (let k = start; k <= end; k++) {
-      const list = buckets.get(k);
-      if (list) list.push(box);
-      else buckets.set(k, [box]);
-    }
-    return true;
-  };
 }
 
 export default function StackedBarMarks({
@@ -91,7 +40,7 @@ export default function StackedBarMarks({
   const groups = g.categories.map((): ReactNode[] => []);
   const inside = spec.labelPosition !== "outside";
   const totalGroups = g.categories.map((): ReactNode[] => []);
-  const reserve = stackLabelLayout();
+  const reserve = dataLabelLayout();
   const offsets = [...new Set(g.marks.map((mark) => mark.offset))].sort(
     (a, b) => a - b,
   );
@@ -148,8 +97,8 @@ export default function StackedBarMarks({
       const tip = p.outer && length > 0 && rect.rx > 0;
       const direction = value < 0 ? -1 : 1;
       let label: ReactNode;
-      if (!p.clipped && (p.style?.showLabel ?? spec.showLabels)) {
-        const text = p.display ?? formatAxisNumber(value, spec);
+      if (!p.clipped && p.label !== "" && (p.style?.showLabel ?? spec.showLabels)) {
+        const text = p.label ?? p.display ?? formatAxisNumber(value, spec);
         const room = inside
           ? (g.horizontal ? length : g.barWidth) - 4
           : labelRoom;

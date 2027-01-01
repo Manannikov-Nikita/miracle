@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import AgentAssistant from "../src/client/agents/AgentAssistant";
+import { CommentProvider, draftAddress, useComments } from "../src/client/comments/Comments";
+import type { AgentComment } from "../src/shared/agent-comments";
 import {
   ProjectSync,
   ProjectSyncContext,
@@ -12,6 +14,12 @@ vi.mock("../src/client/api", () => ({ api: vi.fn(), json: JSON.stringify }));
 import { api } from "../src/client/api";
 
 let root: Root, host: HTMLDivElement, project: ProjectSync;
+let comments: NonNullable<ReturnType<typeof useComments>>;
+const commentKey = draftAddress("default");
+function Chat() {
+  comments = useComments()!;
+  return createElement(AgentAssistant);
+}
 let context: AgentTargetContext, finish: (() => void) | undefined;
 let hold: boolean;
 let failSend: boolean;
@@ -27,6 +35,7 @@ const chat = {
   provider: "codex",
 };
 beforeEach(async () => {
+  localStorage.removeItem("miracle:comments:v1:agent-reference");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   project = new ProjectSync();
   context = {
@@ -93,7 +102,9 @@ beforeEach(async () => {
       createElement(
         ProjectSyncContext.Provider,
         { value: project },
-        createElement(AgentAssistant),
+        createElement(CommentProvider, {
+          workspaceId: "agent-reference", activeDraft: () => commentKey, children: createElement(Chat),
+        }),
       ),
     ),
   );
@@ -123,6 +134,45 @@ async function type(value: string) {
   });
   return field;
 }
+
+it("pairs each comment with its own element, keeps failed drafts and waits for an explicit send", async () => {
+  const box = { x: 15, y: 8, width: 0, height: 0 };
+  const boardId = crypto.randomUUID();
+  const first: AgentComment = {
+    id: crypto.randomUUID(), text: "Сделай заголовок крупнее",
+    target: { kind: "board", boardId, name: "План", box,
+      nodes: [{ id: "title", kind: "text", label: "Итоги" }], edges: [] },
+  };
+  const second: AgentComment = {
+    id: crypto.randomUUID(), text: "Добавь график сюда",
+    target: { kind: "presentation", boardId: crypto.randomUUID(), name: "Отчёт",
+      slideId: "intro", slideTitle: "Продажи", box: { ...box, width: 120, height: 80 }, nodes: [], edges: [] },
+  };
+  await act(async () => {
+    comments.actions.save(first, commentKey, true);
+    comments.actions.save(second, commentKey, true);
+    comments.actions.save({ ...first, id: crypto.randomUUID(), text: "Личная заметка" }, commentKey, false);
+  });
+  const chip = () => host.querySelector(".agent-composer .comment-chip");
+  expect(chip()?.textContent).toContain("+1");
+  expect(sent).toHaveLength(0);
+  const submit = () => act(async () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="Отправить сообщение"]')!.click(),
+  );
+  await submit();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ content: "", context: { comments: [first, second] } });
+  expect(chip()?.textContent).toContain(first.text);
+  failSend = false;
+  await submit();
+  expect(sent).toHaveLength(2);
+  expect(sent[1].clientRequestId).toBe(sent[0].clientRequestId);
+  expect(sent[1].context.comments).toEqual([first, second]);
+  expect(chip()).toBeNull();
+  expect(host.querySelector(".agent-log .comment-chip")?.textContent).toContain(first.text);
+  expect(comments.entries).toHaveLength(3);
+  expect(comments.entries.every(item => !item.drafts.length)).toBe(true);
+});
 
 it("keeps dismissed target and idempotency token when a new-chat message is retried", async () => {
   await type("Explain");

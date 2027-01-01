@@ -247,7 +247,7 @@ it("prevents a malformed threshold from detaching the Markdown snapshot", async 
   const { open, onChange } = await markdownEditor("table");
   const { dialog, click } = await open();
   await click("Порог");
-  const field = dialog.querySelector<HTMLInputElement>('[aria-label="Порог 1 · от"]')!;
+  const field = dialog.querySelector<HTMLInputElement>('[aria-label="Значение порога 1"]')!;
   const setThreshold = async (value: string) => {
     await act(async () => {
       field.focus();
@@ -773,7 +773,7 @@ it.each([undefined, "#ffffff"])("opens an unsaved SQL snapshot in the editable g
   expect(save).not.toHaveBeenCalled();
   expect(capability).toHaveBeenCalledWith(result.id, true);
   expect(host.querySelector('[data-column-name="jan"]')?.tagName).toBe("BUTTON");
-  expect(host.querySelector('[data-column-formula="jan"]')).not.toBeNull();
+  expect(host.querySelector(".sql-table-column-formula")).toBeNull();
   const grid = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
   await act(async () => grid.setFocusedCell(0, "jan"));
   const paste = new Event("paste", { bubbles: true, cancelable: true });

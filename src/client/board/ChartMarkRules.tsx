@@ -4,6 +4,8 @@ import {
   ArrowUp,
   CaretDown,
   CaretRight,
+  CalendarCheck,
+  Plus,
   X,
 } from "@phosphor-icons/react";
 import type {
@@ -114,7 +116,7 @@ function ConditionEditor({
   const nullOp = when.field !== "position" && when.value === null;
   return (
     <>
-      <label>
+      <label className="board-chart-field">
         Поле условия
         <Select
           aria-label="Поле условия"
@@ -156,8 +158,8 @@ function ConditionEditor({
         />
       </label>
       {when.field === "column" && !histogram && (
-        <label>
-          Столбец таблицы
+        <label className="board-chart-field">
+          Столбец
           <Select
             aria-label="Столбец условия"
             disabled={disabled}
@@ -169,8 +171,8 @@ function ConditionEditor({
         </label>
       )}
       {when.field === "date" ? (
-        <label>
-          Дата на оси X (UTC)
+        <label className="board-chart-field">
+          Дата (UTC)
           <input
             type="date"
             aria-label="Дата на оси X"
@@ -183,10 +185,8 @@ function ConditionEditor({
           />
         </label>
       ) : when.field === "position" ? (
-        <label>
-          {spec.kind === "scatter"
-            ? "Положение по координате X"
-            : positionLabel}
+        <label className="board-chart-field">
+          Положение
           <Select
             aria-label={
               spec.kind === "scatter"
@@ -202,20 +202,30 @@ function ConditionEditor({
           />
         </label>
       ) : (
-        <>
-          <label>
-            Сравнение
+        <div className="board-chart-field">
+          Сравнение
+          <div className="chart-mark-comparison">
             <Select
               aria-label="Сравнение"
               disabled={disabled}
               value={nullOp ? (when.op === "ne" ? "notNull" : "null") : when.op}
               options={[
-                ...operators.filter(
-                  (op) =>
-                    inputType !== "boolean" ||
-                    op.value === "eq" ||
-                    op.value === "ne",
-                ),
+                ...operators
+                  .filter(
+                    (op) =>
+                      inputType !== "boolean" ||
+                      op.value === "eq" ||
+                      op.value === "ne",
+                  )
+                  .map((op) => ({
+                    ...op,
+                    content: (
+                      <span className="chart-operator">
+                        {op.sign}
+                        <span>{op.label}</span>
+                      </span>
+                    ),
+                  })),
                 ...(when.field === "column" || when.field === "x" || nullOp
                   ? [
                       { value: "null", label: "Пусто (NULL)" },
@@ -244,11 +254,8 @@ function ConditionEditor({
                   });
               }}
             />
-          </label>
-          {!nullOp &&
-            (inputType === "boolean" ? (
-              <label>
-                С чем сравнить
+            {!nullOp &&
+              (inputType === "boolean" ? (
                 <Select
                   aria-label="С чем сравнить"
                   disabled={disabled}
@@ -261,10 +268,7 @@ function ConditionEditor({
                     onChange({ ...when, value: value === "true" })
                   }
                 />
-              </label>
-            ) : (
-              <label>
-                С чем сравнить
+              ) : (
                 <ComparisonValue
                   key={`${when.field}-${when.field === "column" ? when.columnId : ""}-${inputType}`}
                   type={inputType === "number" ? "number" : "text"}
@@ -272,9 +276,9 @@ function ConditionEditor({
                   value={String(when.value)}
                   onChange={(value) => onChange({ ...when, value })}
                 />
-              </label>
-            ))}
-        </>
+              ))}
+          </div>
+        </div>
       )}
     </>
   );
@@ -363,20 +367,17 @@ export default function ChartMarkRules({
   };
   return (
     <div className="chart-mark-rules">
-      <label>
+      <label className="chart-switch">
+        <input
+          type="checkbox"
+          aria-label="Подписи без правила"
+          checked={!!spec.showLabels}
+          disabled={disabled}
+          onChange={(event) => onDefaultLabelsChange(event.target.checked)}
+        />
         {spec.kind === "sparkline"
           ? "Последняя подпись без правила"
           : "Подписи без правила"}
-        <Select
-          aria-label="Подписи без правила"
-          value={String(!!spec.showLabels)}
-          disabled={disabled}
-          options={[
-            { value: "false", label: "Скрывать" },
-            { value: "true", label: "Показывать" },
-          ]}
-          onValueChange={(value) => onDefaultLabelsChange(value === "true")}
-        />
       </label>
       {rules.length > 1 && (
         <p>Если совпало несколько правил, последнее задаёт общие свойства.</p>
@@ -453,7 +454,7 @@ export default function ChartMarkRules({
                     onChange={(e) => setFilter(e.target.value)}
                   />
                 )}
-                <label>
+                <label className="board-chart-field">
                   Применить к
                   <Select
                     aria-label="Серия для правила"
@@ -512,10 +513,12 @@ export default function ChartMarkRules({
             })
           }
         >
-          Добавить правило
+          <Plus size={15} aria-hidden />
+          Правило
         </button>
         <button
           type="button"
+          aria-label="Добавить подпись"
           title="Подписать последнее значение каждой серии без смены цвета"
           disabled={disabled || rules.length >= CHART_MARK_RULE_LIMIT}
           onClick={() =>
@@ -525,7 +528,8 @@ export default function ChartMarkRules({
             })
           }
         >
-          Добавить подпись
+          <Plus size={15} aria-hidden />
+          Подпись
         </button>
         <button
           type="button"
@@ -534,6 +538,7 @@ export default function ChartMarkRules({
           disabled={disabled || rules.length >= CHART_MARK_RULE_LIMIT}
           onClick={() => add(unfinishedPeriodRule)}
         >
+          <CalendarCheck size={15} aria-hidden />
           Выделить последний период
         </button>
       </div>

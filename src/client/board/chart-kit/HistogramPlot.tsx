@@ -95,9 +95,13 @@ export default function HistogramPlot(props: ChartPlotProps) {
                 col.index,
                 colors[j],
               );
-              const text = formatAxisNumber(count, spec, "frequency");
+              const label = series[j].displayData?.[col.index]?.label;
+              const text = label === undefined
+                ? formatAxisNumber(count, spec, "frequency")
+                : truncateTick(label, w - 4);
               const labelY = g.stacked ? (g.y(from) + y) / 2 : y - 4;
               const fits =
+                !!text &&
                 end <= g.y.domain()[1] &&
                 h > 0 &&
                 (style?.showLabel ?? spec.showLabels) &&
@@ -138,6 +142,7 @@ export default function HistogramPlot(props: ChartPlotProps) {
                       dominantBaseline={g.stacked ? "central" : "auto"}
                     >
                       {text}
+                      {label !== undefined && label !== text && <title>{label}</title>}
                     </text>
                   )}
                 </g>

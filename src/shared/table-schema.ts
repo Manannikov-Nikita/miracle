@@ -1,14 +1,16 @@
 import { z } from "zod";
 import { roleColorSchema } from "./color-roles.js";
-import { tableColumnWidths, tableFontSize } from "./tableTypes.js";
+import {
+  tableColumnWidths, tableComparisonOps, tableFontSize, tableHexColorPattern, tablePalette, type TableColor,
+} from "./tableTypes.js";
 import { textStyleSchema } from "./text-style.js";
 import { uniqueSortColumns } from "./table-sort.js";
+import { outputFormatRuleSchema, tableFormatLimit } from "./visual-table-format.js";
 
 const field = z.string().min(1).max(10000);
 const sortKey = z.object({ column: field, direction: z.enum(["asc", "desc"]) });
-const color = z.enum(["green", "yellow", "red", "blue", "purple"]);
-// JSON Schema patterns omit RegExp flags, so spell out both cases for MCP.
-const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+const color = z.enum(Object.keys(tablePalette) as TableColor[]);
+const hexColor = z.string().regex(tableHexColorPattern);
 const fontSize = z
   .number()
   .min(tableFontSize.min)
@@ -115,7 +117,11 @@ const column = z.object({
     .optional(),
   colorScale: z.strictObject({ min: hexColor, max: hexColor }).optional(),
   thresholds: z
-    .array(z.object({ value: numeric, color }))
+    .array(z.object({
+      op: z.enum(tableComparisonOps).optional(),
+      value: numeric,
+      color: z.union([color, hexColor]),
+    }))
     .max(12)
     .optional(),
   mappings: z
@@ -134,6 +140,8 @@ export const tableSpecSchema = z
   .object({
     version: z.literal(1),
     sourceSchema: z.string().max(1000000),
+    formatting: z.array(outputFormatRuleSchema).max(tableFormatLimit).optional(),
+    scrollable: z.boolean().optional(),
     nesting: z.strictObject({
       groupBy: uniqueFields,
       column: field,
@@ -154,17 +162,7 @@ export const tableSpecSchema = z
       .array(
         z.object({
           column: field,
-          op: z.enum([
-            "contains",
-            "eq",
-            "neq",
-            "gt",
-            "gte",
-            "lt",
-            "lte",
-            "isNull",
-            "notNull",
-          ]),
+          op: z.enum(["contains", ...tableComparisonOps, "isNull", "notNull"]),
           value: z.string().max(2000).optional(),
         }),
       )

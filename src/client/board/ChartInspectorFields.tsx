@@ -1,8 +1,8 @@
-import { ArrowDown, ArrowUp, X } from "@phosphor-icons/react";
+import {
+  ArrowDown, ArrowLineLeft, ArrowLineRight, ArrowUp, Minus, TrendDown, TrendUp, X,
+} from "@phosphor-icons/react";
 import type {
   ChartSpec,
-  ChartMetricStyle,
-  ChartAxisSide,
   Column,
 } from "../../shared/types";
 import {
@@ -15,9 +15,14 @@ import {
 } from "../../shared/chart-appearance";
 import { useAppearance } from "../appearance";
 import { Select } from "../components/Select";
+import ChartChoices from "./ChartChoices";
+import InspectorSection from "./InspectorSection";
 import SurfaceColorPicker from "./SurfaceColorPicker";
 import ChartPaletteColorPicker from "./ChartPaletteColorPicker";
 import { focusMetricAxis } from "./ChartYColumnPicker";
+import { metricSource } from "../../shared/chart-aggregates";
+import { MetricNameField, MetricSourceField } from "./ChartMetricControls";
+import { ChartTypePreview } from "./ChartTypePicker";
 import { NumberField, SurfaceIcon, SurfacePaddingField } from "./ShapeSettings";
 import { resolveChartSurface, type SeriesInk } from "./chart-surface";
 import { useRoleColors } from "../colors/role-colors";
@@ -28,6 +33,60 @@ type Props = {
   disabled: boolean;
   onChange: (patch: Partial<ChartSpec>) => void;
 };
+
+export function chartColumnOptions(columns: Column[]) {
+  // Select mounts large grouped lists only while the menu is open.
+  const group = columns.length > 40 ? "Столбцы" : undefined;
+  return columns.map(({ id, name }) => ({ value: id, label: name, group }));
+}
+
+export function ChartLabelSource({
+  spec,
+  columns,
+  disabled,
+  onChange,
+}: Props & { columns: Column[] }) {
+  const column = columns.find(({ id }) => id === spec.labelColumn);
+  const unavailable = spec.labelColumn !== undefined && !column;
+  const kpi = spec.kind === "sparkline" && spec.kpi?.enabled;
+  // Keep a missing binding repairable even when the KPI hides the labels.
+  if (kpi && !unavailable) return null;
+  const fallback =
+    spec.kind === "gantt" ? "Прогресс или даты" : "Значение метрики";
+  return (
+    <InspectorSection
+      name="Подписи"
+      value={unavailable ? "Столбец недоступен" : column?.name ?? fallback}
+      defaultOpen
+    >
+      <label className="board-chart-field">
+        Столбец
+        <Select
+          aria-label="Столбец для подписей данных"
+          disabled={disabled}
+          value={spec.labelColumn ?? ""}
+          placeholder="Столбец недоступен"
+          onValueChange={(value) => {
+            // A custom source should be visible immediately without turning
+            // selective labels into labels on every point.
+            const enableLabels =
+              value && !kpi && !spec.showLabels &&
+              !spec.markRules?.some(({ style }) => style.showLabel) &&
+              !Object.values(spec.seriesStyles ?? {}).some((style) => style.showLabel);
+            onChange({
+              labelColumn: value || undefined,
+              ...(enableLabels && { showLabels: true }),
+            });
+          }}
+          options={[
+            { value: "", label: fallback },
+            ...chartColumnOptions(columns),
+          ]}
+        />
+      </label>
+    </InspectorSection>
+  );
+}
 
 export function CalendarFields({
   spec,
@@ -45,7 +104,7 @@ export function CalendarFields({
           aria-label="Дата календаря"
           disabled={disabled || !columns.length}
           value={spec.x}
-          options={columns.map(({ id, name }) => ({ value: id, label: name }))}
+          options={chartColumnOptions(columns)}
           onValueChange={(x) => onChange({ x })}
         />
       </label>
@@ -83,29 +142,37 @@ export function CalendarFields({
           Убрать разбивку
         </button>
       )}
-      <p>
-        {spec.countRows
-          ? "В каждой ячейке календаря — число строк за день."
-          : "Для метрики нужна одна строка на день. Если их несколько, сгруппируйте данные по дням или выберите «Количество строк»."}{" "}
-        Даты со временем учитываются по UTC.
-      </p>
     </>
   );
 }
 
+const seriesKinds = [
+  { value: "bar", label: "Столбцы", icon: <ChartTypePreview kind="bar" /> },
+  { value: "line", label: "Линия", icon: <ChartTypePreview kind="line" /> },
+  { value: "area", label: "Область", icon: <ChartTypePreview kind="area" /> },
+] as const;
+const axisSides = [
+  { value: "left", label: "Левая ось Y", icon: <ArrowLineLeft size={16} aria-hidden /> },
+  { value: "right", label: "Правая ось Y", icon: <ArrowLineRight size={16} aria-hidden /> },
+] as const;
+
 export function MetricRows({
   spec,
   metrics,
+  columns,
+  allColumns,
   disabled,
   onChange,
-}: Props & { metrics: Column[] }) {
+}: Props & { metrics: Column[]; columns: Column[]; allColumns: Column[] }) {
   const composed = spec.kind === "composed";
+  const options = chartColumnOptions(columns);
   const metricStyles = Object.fromEntries(
     spec.y.map((id) => [id, composedMetricStyle(spec, id)]),
   );
   const metricAxes = Object.fromEntries(
     spec.y.map((id) => [id, metricAxis(spec, id)]),
   );
+  const styled = composed ? { ...spec, metricAxes, metricStyles } : spec;
   function move(index: number, offset: number) {
     const y = [...spec.y];
     const dest = index + offset;
@@ -128,8 +195,11 @@ export function MetricRows({
   }
   return (
     <div className="chart-metric-list">
-      {metrics.map(({ id, name }) => {
+      {metrics.map((metric, row) => {
+        const { id } = metric;
         const index = spec.y.indexOf(id);
+        const repeated = metricSource(spec, id) !== id || metrics.findIndex(m => m.name === metric.name) !== row;
+        const name = repeated ? metric.name + " · " + (index + 1) : metric.name;
         const key = chartSeriesColorKey(id, undefined, undefined);
         const style = spec.seriesStyles?.[key];
         const full =
@@ -168,7 +238,7 @@ export function MetricRows({
                   }
                 />
               )}
-              <span title={name}>{name}</span>
+              <MetricNameField spec={spec} metric={metric} label={name} disabled={disabled} onChange={onChange} />
               {metrics.length > 1 &&
                 ([-1, 1] as const).map((offset) => {
                   const Icon = offset < 0 ? ArrowUp : ArrowDown;
@@ -204,45 +274,27 @@ export function MetricRows({
                 <X size={14} aria-hidden="true" />
               </button>
             </div>
-            {composed && (
-              <div className="chart-field-pair">
-                <Select
-                  aria-label={"Вид метрики · " + name}
-                  disabled={disabled}
-                  value={metricStyles[id]}
-                  options={[
-                    { value: "bar", label: "Столбцы" },
-                    { value: "line", label: "Линия" },
-                    { value: "area", label: "Область" },
-                  ]}
-                  onValueChange={(value) =>
-                    onChange({
-                      metricStyles: {
-                        ...metricStyles,
-                        [id]: value as ChartMetricStyle,
-                      },
-                    })
-                  }
-                />
-                <Select
-                  aria-label={"Ось метрики · " + name}
-                  disabled={disabled}
-                  value={metricAxes[id]}
-                  options={[
-                    { value: "left", label: "Слева" },
-                    { value: "right", label: "Справа" },
-                  ]}
-                  onValueChange={(value) =>
-                    onChange({
-                      metricAxes: {
-                        ...metricAxes,
-                        [id]: value as ChartAxisSide,
-                      },
-                    })
-                  }
-                />
-              </div>
-            )}
+            <MetricSourceField spec={styled} metric={metric} columns={allColumns} options={options}
+              label={name} disabled={disabled} onChange={onChange}>
+              {composed && (
+                <>
+                  <ChartChoices
+                    label={"Вид метрики · " + name}
+                    disabled={disabled}
+                    value={metricStyles[id]}
+                    options={seriesKinds}
+                    onChange={value => onChange({ metricStyles: { ...metricStyles, [id]: value } })}
+                  />
+                  <ChartChoices
+                    label={"Ось метрики · " + name}
+                    disabled={disabled}
+                    value={metricAxes[id]}
+                    options={axisSides}
+                    onChange={value => onChange({ metricAxes: { ...metricAxes, [id]: value } })}
+                  />
+                </>
+              )}
+            </MetricSourceField>
           </div>
         );
       })}
@@ -360,7 +412,10 @@ export function KpiFields({ spec, disabled, onChange }: Props) {
     onChange({ kpi: { ...kpi, ...patch } });
   return (
     <>
-      <label>
+      <label
+        className="chart-switch"
+        data-tooltip="Одна точка соответствует одной категории. Для сравнения по месяцам подготовьте месячные значения в SQL."
+      >
         <input
           type="checkbox"
           checked={kpi.enabled}
@@ -378,7 +433,7 @@ export function KpiFields({ spec, disabled, onChange }: Props) {
               aria-label="Сравнение KPI"
               value={kpi.comparison ?? "previous"}
               options={[
-                { value: "previous", label: "С предыдущей точкой" },
+                { value: "previous", label: "С прошлой точкой" },
                 { value: "first", label: "С первой точкой" },
                 { value: "none", label: "Нет" },
               ]}
@@ -405,28 +460,22 @@ export function KpiFields({ spec, disabled, onChange }: Props) {
                   }
                 />
               </label>
-              <label className="board-chart-field">
+              <div className="board-chart-field">
                 Лучше, когда
-                <Select
+                <ChartChoices
                   disabled={disabled}
-                  aria-label="Хорошая динамика KPI"
+                  label="Хорошая динамика KPI"
                   value={kpi.direction ?? "up"}
                   options={[
-                    { value: "up", label: "Растёт" },
-                    { value: "down", label: "Снижается" },
-                    { value: "neutral", label: "Без оценки" },
+                    { value: "up", label: "Растёт", icon: <TrendUp size={17} aria-hidden /> },
+                    { value: "down", label: "Снижается", icon: <TrendDown size={17} aria-hidden /> },
+                    { value: "neutral", label: "Без оценки", icon: <Minus size={17} aria-hidden /> },
                   ]}
-                  onValueChange={(value) =>
-                    update({ direction: value as KPI["direction"] })
-                  }
+                  onChange={direction => update({ direction })}
                 />
-              </label>
+              </div>
             </>
           )}
-          <p>
-            Одна точка соответствует одной категории. Для сравнения по месяцам
-            подготовьте месячные значения в SQL.
-          </p>
         </>
       )}
     </>

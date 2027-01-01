@@ -27,7 +27,7 @@ export type ShapeTransformPatch = {
 type Props = {
   rotation: number;
   ellipse?: boolean;
-  text?: boolean;
+  kind?: "shape" | "text" | "image";
   minimum?: number;
   zoom: number;
   rectangle: ResizeRectangle;
@@ -111,7 +111,7 @@ function rotationCursor(angle: number) {
 export default function ShapeTransformControls({
   rotation,
   ellipse,
-  text = false,
+  kind = "shape",
   minimum = 40,
   zoom,
   rectangle,
@@ -163,7 +163,7 @@ export default function ShapeTransformControls({
               y: (latestPointer.y - startPointer.y) / scale,
             },
             minimum,
-            shift && ellipse ? "circle" : shift,
+            kind === "image" ? !shift && "movement" : shift && ellipse ? "circle" : shift,
           ),
         });
       } else if (
@@ -305,7 +305,7 @@ export default function ShapeTransformControls({
         <button
           key={position}
           type="button"
-          className={`${text ? "text" : "shape"}-rotation-handle nodrag nopan nokey`}
+          className={`${kind}-rotation-handle nodrag nopan nokey`}
           data-corner={position}
           tabIndex={position === "bottom-left" ? 0 : -1}
           style={{
@@ -314,7 +314,7 @@ export default function ShapeTransformControls({
             "--corner-turn": `${turn}deg`,
             cursor: rotationCursor(angle + turn),
           } as CSSProperties}
-          aria-label={text ? "Повернуть текст" : "Повернуть фигуру"}
+          aria-label={kind === "image" ? "Повернуть изображение" : kind === "text" ? "Повернуть текст" : "Повернуть фигуру"}
           aria-description="Перетащите для поворота. Shift — шаг 15°. Стрелки — шаг 1°, Home — сброс."
           data-tooltip=""
           title=""

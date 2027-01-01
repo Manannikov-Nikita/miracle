@@ -35,7 +35,7 @@ export function Geometry({
             d={curvePath(curve.face)}
             {...appearance}
             fill={shaded ? "#000" : "none"}
-            fillOpacity={CYLINDER_FACE_OPACITY}
+            fillOpacity={CYLINDER_FACE_OPACITY * Number(appearance.fillOpacity ?? 1)}
           />
         )}
       </>

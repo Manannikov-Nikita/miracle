@@ -104,7 +104,7 @@ export const tableGuide = {
     placement:
       "order lists column IDs first, leaving others in relative order. moveRows uses stable IDs across filters and pages. Sorting resets manual row order and prevents moves unless you send sort:null. resetRowOrder:true restores original order before moves. Manual tables wrap by default and can grow to the slide bottom. SQL defaults to compact rows. tableFillHeight:true spreads extra height. Reserve room and inspect_board_view after text, size or width changes.",
     verify:
-      "preview_board_table({id,nodeId,revision,format:'styles'}) returns header[] and rows[][] of merged overrides in result.columns order. {} inherits table defaults. For truncatedCells (header row -1), reduce limit or read_board_items with dataFields:['visualTable']. Use format:'display' for formatted values.",
+      "preview_board_table({id,nodeId,revision,format:'styles'}) returns header[] and rows[][] of merged overrides in result.columns order. {} inherits table defaults. Pivot, melt, nested and snapshot-only tables use output styles from data.table.formatting. For truncatedCells (header row -1), reduce limit or read_board_items with dataFields:['table','visualTable']. Use format:'display' for formatted values.",
     exampleChanges: {
       formatting: [
         {
@@ -118,11 +118,11 @@ export const tableGuide = {
     },
   },
   sources: {
-    sql: "Use type:'artifact', data:{kind:'result',title:'',view:'table',resultSetId,source:{connectionId,sql}}. Use the actual completed result and exact query source. For new calculations on SQL, set visualTableEnabled:true and visualTable:{version:1,sourceResultSetId:resultSetId,sourceSchema,columns,edits:[]}. Copy all source columns with id, sourceColumnId (same ID), unique name and type number, boolean or text. Match native column types. New formula columns have no sourceColumnId. Do not copy SQL rows into visualTable.rows.",
+    sql: "For board_patch add_node use type:'artifact', data:{kind:'result',title:'',view:'table',resultSetId}. For a new snapshot without visualTable omit source and table.sourceSchema to bind them by resultSetId. For new calculations on SQL, set visualTableEnabled:true and visualTable:{version:1,sourceResultSetId:resultSetId,sourceSchema,columns,edits:[]}. Copy all source columns with id, sourceColumnId (same ID), unique name and type number, boolean or text. Match native column types. New formula columns have no sourceColumnId. Do not copy SQL rows into visualTable.rows.",
     manual:
       "Use kind:'table' and visualTable:{version:1,columns,rows,edits:[]}. Each row has a stable id and values keyed by column ID. Supports text, number, boolean and null. Use exact decimal strings for large numbers. In format:'rows', numeric cells can be decimal strings. Read the column type before calculating. Omit sourceResultSetId and sourceSchema inside a manual visualTable. An editable table pinned from a notebook uses the same fields.",
     schema:
-      "data.table always needs version:1 and sourceSchema. Copy preview result.sourceSchema, or JSON.stringify the source columns as [[id,name,type],...] in original order before projection. For manual and computed columns the corresponding types are String, Decimal, Bool. SQL columns retain their native types. data.visualTable.sourceSchema covers only the original SQL columns. Do not substitute displayed aliases or pivot labels.",
+      "Use data.table.version:1 and a string sourceSchema. For new SQL snapshot cards add_node fills either field when omitted. Copy preview result.sourceSchema, or JSON.stringify the source columns as [[id,name,type],...] in original order before projection. For manual and computed columns the corresponding types are String, Decimal, Bool. SQL columns retain their native types. data.visualTable.sourceSchema covers only the original SQL columns. Do not substitute displayed aliases or pivot labels.",
     chart:
       "Both saved SQL and manual sheets support view:'chart'. Use previewed column IDs and chart_guide. Preserve the sheet and layout to keep formulas, filters and reshaping in the chart. Custom charts require kind:'result'.",
   },
@@ -148,7 +148,7 @@ export const tableGuide = {
   appearance: {
     fonts: fontGuide,
     board:
-      "Use board_spatial resize to change card width. Spare room is distributed proportionally across visible columns, including fixed and frozen columns. Keep authored widths, rows and padding intact. The default card surface contrasts with the board in each theme. Preserve custom colors and avoid hardcoded backgrounds unless requested.",
+      "Use board_spatial resize to change card width. Spare room is distributed proportionally across visible columns, including fixed and frozen columns. Use board_table_patch scrollable:false to fit all rows, true for internal scrolling, null for automatic behavior. Keep large results scrollable unless asked. For a pivot this changes the output only. Check overflow with inspect_board_view. Keep custom colors, authored widths and padding intact.",
     heading:
       `Set title:'' by default. Optional data.subtitle, titleFontSize and subtitleFontSize (${BOARD_CARD_HEADING_SIZES.min}–${BOARD_CARD_HEADING_SIZES.max} px), titleColor and subtitleColor (#RRGGBB, match savedColors by name in get_color_palette). For board tables set data.tablePadding to 0–64 px or {top:8,right:12,bottom:8,left:16}. Slide tables support the same values in slideTable.surface.padding. Set tableFillHeight:true to distribute surplus height across rows.`,
     controls:
@@ -171,12 +171,16 @@ export const tableGuide = {
     },
   },
   columns: {
+    output:
+      "After pivot or reshape, preview the current revision. Pass an exact generated result.columns[].id to board_table_patch in columns. Use nextColumnOffset for more fields. Never guess an ID from its heading or use a truncated ID. Type and formula changes belong on the editable input.",
     colorScale:
       "Set display:'color-scale' on a numeric column and colorScale:{min:'#E54D4D',max:'#16AE78'} to tint cells at both extremes of the filtered range. The midpoint, NULLs and constant columns stay neutral. Reverse the colors when lower is better.",
     layout:
       "data.table.columns is keyed by stable column ID. Set hidden, label, align, width, summary and formatting. Set density, wrap and frozenColumns on table. On visual sheets set names, widths, summary and order directly on visualTable.columns. Keep formatting on table.columns.",
     formats:
-      "Use dataType:'date' for date semantics on an existing field. Use percent for fractions, percent100 for values already in percent. Set currency to RUB, USD or EUR for currency. decimals is 0–12. Mapping values are strings or null. A mapping takes precedence over formatting and thresholds. Threshold values are decimal strings, largest matching lower bound wins.",
+      "Use dataType:'date' for date semantics on an existing field. Use percent for fractions, percent100 for values already in percent. Set currency to RUB, USD or EUR for currency. decimals is 0–12. Mapping values are strings or null. A mapping takes precedence over formatting and thresholds.",
+    thresholds:
+      "Use display:'color-text' or 'color-background'. Each threshold takes a decimal string value, color (#RRGGBB or a named mapping color) and optional op (gt, lt, eq, gte, lte, neq). Default gte. Only numbers match. Equality wins, then the tightest matching lower and upper bounds, then neq. The later rule wins ties and overlaps between the two bounds. Use thresholds:[] to clear.",
     display:
       "Editable sheets show empty cells for null by default and checkboxes for booleans. preview_board_table with format:'display' returns text (Да/Нет for plain booleans), with format:'rows' returns raw booleans and null. Use nullText or mappings for explicit labels. Omit width for automatic sizing by heading and cell content.",
     example: {
@@ -184,7 +188,7 @@ export const tableGuide = {
         format: "percent",
         decimals: 1,
         display: "color-background",
-        thresholds: [{ value: "0.1", color: "green" }],
+        thresholds: [{ op: "gte", value: "0.1", color: "#16AE78" }],
         mappings: [{ value: null, text: "No visits" }],
       },
     },
@@ -195,7 +199,7 @@ export const tableGuide = {
     pivot:
       "Use table.pivot:{row,column,value,aggregate} to aggregate repeated keys by sum, avg, min, max or count. For unique coordinates use table.reshape:{kind:'pivot',rows:['date'],column:'platform',value:'dau',includeValueName:true} with actual column IDs. This yields one row per date with headings like 'dau iOS'. Omit includeValueName for bare platform headings. For long form use {kind:'melt',columns:[...],keyName,valueName}. Never set both pivot and reshape. Preview again after reshaping to learn generated IDs.",
   },
-  layoutSchema: toolInputSchema(tableSpecSchema),
+  layoutSchema: toolInputSchema(tableSpecSchema, { compact: true }),
   nesting:
     "Set nesting:{multilevel:true,groupBy:['date','country'],column:'platform',root:'total'} in board_table_patch or data.table. Use distinct source IDs in hierarchy order, ending with column. A shared raw marker identifies subtotals by trailing fields. Use root:null for SQL NULL or an exact string. Rows nest under the nearest unique subtotal with the same prefix. For one level omit multilevel and group by the exact groupBy tuple ([] for one group). Nesting adds no aggregates and pauses during pivot or melt. preview_board_table keeps flat rows with result.parentOffsets per row (zero-based global row offset after filtering and sorting, null for top level). Send nesting:null to disable.",
   visualSchema: toolInputSchema(visualTableSpecSchema),

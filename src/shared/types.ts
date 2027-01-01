@@ -1,5 +1,7 @@
 import type { StoredNotebookOutput } from "./notebook-output.js";
 import type { BoardFrame } from "./board-frames.js";
+import type { Drawing } from "./drawing.js";
+import type { FunctionPlotSpec } from "./function-plot.js";
 import type { BoardPadding } from "./board-padding.js";
 import type { BoardImage } from "./board-images.js";
 import type { ChartMarkStyle, ChartMarkRule } from "./chart-mark-style.js";
@@ -12,7 +14,7 @@ export type {
   DateBatchItem,
   DateBatchProgress,
 } from "./date-batch.js";
-import type { SlideTableSpec, TableSpec } from "./tableTypes.js";
+import type { SlideTableSpec, TableAggregate, TableSpec } from "./tableTypes.js";
 import type { CustomChartSpec } from "./custom-charts.js";
 import type { ShapeSpec } from "./shapes.js";
 import type { TextStyleRun, TextStyleSpec } from "./text-style.js";
@@ -178,6 +180,7 @@ export type ChartKind =
   | "scatter"
   | "composed"
   | "sparkline"
+  | "gantt"
   | "heatmap"
   | "histogram";
 export type {
@@ -190,9 +193,20 @@ export interface CustomChartPalette {
   name: string;
   colors: string[];
 }
+export type ChartAggregate = TableAggregate | "median";
+export interface ChartFormula {
+  name: string;
+  expression: string;
+}
 export interface ChartSpec {
   analysis?: {
     aggregate?: "avg" | "sum" | "min" | "max" | "median";
+    /** Per-Y overrides. Unspecified metrics use aggregate or sum when grouping. */
+    metricAggregates?: Record<string, ChartAggregate>;
+    /** Independent Y slots for additional aggregations of the same input column. */
+    metricSources?: Record<string, string>;
+    /** Virtual Y columns keyed by calc:<id>, evaluated per X and series group. */
+    formulas?: Record<string, ChartFormula>;
     month?: boolean;
     filter?: { column: string; value: string };
   };
@@ -221,6 +235,8 @@ export interface ChartSpec {
   countRows?: boolean;
   /** Number of equal-width histogram intervals; omit for automatic binning. */
   binCount?: number;
+  /** Chart-only display names keyed by Y metric ID, independent of source column names. */
+  metricNames?: Record<string, string>;
   /** A composed chart uses the same mark for all breakdowns of a metric. */
   metricStyles?: Record<string, ChartMetricStyle>;
   metricAxes?: Record<string, ChartAxisSide>;
@@ -256,6 +272,12 @@ export interface ChartSpec {
   xLabelStep?: (typeof CHART_LABEL_STEPS)[number];
   showGrid?: boolean;
   showLabels?: boolean;
+  /** Optional source column for point captions. Does not change the plotted metric. */
+  labelColumn?: string;
+  /** Gantt uses x for the task, y for [start, end] and optional progress in percent. */
+  ganttProgress?: string;
+  /** Entry animation. Defaults to off on slides and on elsewhere. */
+  animate?: boolean;
   showTotals?: boolean;
   labelPosition?: "auto" | "outside" | "inside";
   palette?: "default" | "cool" | "warm" | "vivid";
@@ -276,6 +298,8 @@ type ArtifactKind =
 export type BoardNodeData = BoardArtifactFields &
   (
     | { kind: "frame"; frame: BoardFrame }
+    | { kind: "drawing"; drawing: Drawing }
+    | { kind: "function-plot"; functionPlot: FunctionPlotSpec }
     | { kind: "notebook-output"; outputs: StoredNotebookOutput[] }
     | { kind: ArtifactKind }
   );
@@ -298,7 +322,7 @@ interface BoardArtifactFields {
   slideTable?: SlideTableSpec;
   image?: BoardImage;
   text?: string;
-  /** Clockwise degrees about the center of a free text block. Shapes use shape.rotation. */
+  /** Clockwise degrees about the center of a free text or image block. Shapes use shape.rotation. */
   rotation?: number;
   textStyle?: TextStyleSpec;
   textRuns?: TextStyleRun[];
@@ -367,11 +391,16 @@ export interface PresentationGrid {
   gutter: number;
   rowStep: number;
   visible: boolean;
+  /** Kept for older readers. The editor uses visible for both display and snapping. */
   snap: boolean;
 }
 export interface PresentationSlide {
   id: string;
   title: string;
+  /** Document pixels. Slides saved before per-slide sizing have a 1600 × 900 canvas. */
+  width?: number;
+  height?: number;
+  lockAspectRatio?: boolean;
   background: string;
   backgroundGradient?: { endColor: string; angle?: number } | null;
   grid?: PresentationGrid;

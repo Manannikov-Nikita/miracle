@@ -3,38 +3,99 @@
 .chart-mark-rules,
 .chart-mark-series-editor {
   display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-.chart-mark-fields {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.chart-mark-fields > *,
-.chart-mark-rule-editor label {
-  min-width: 0;
-}
-.chart-mark-fields .select-trigger,
-.chart-mark-fields input {
-  width: 100%;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--chart-gap);
   min-width: 0;
 }
 .chart-mark-color {
-  grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: var(--board-muted);
+  justify-content: space-between;
+  min-width: 0;
+  gap: 4px;
+  font-size: 12px;
+}
+.chart-mark-fields input[type="number"] {
+  width: 100%;
+  text-align: right;
+}
+.chart-mark-fields .board-number-with-unit > svg {
+  position: absolute;
+  top: 50%;
+  left: 7px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.chart-mark-fields .board-number-with-unit:has(svg) input {
+  padding-left: 26px;
+}
+.chart-mark-border,
+.chart-mark-comparison {
+  display: grid;
+  gap: var(--chart-gap);
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.chart-mark-comparison {
+  grid-template-columns: 54px minmax(0, 1fr);
+}
+.chart-mark-comparison > :only-child {
+  grid-column: 1 / -1;
+}
+.chart-operator,
+.chart-line-option,
+.chart-pattern-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  vertical-align: middle;
+}
+.chart-operator {
+  font-size: 15px;
+  line-height: 1;
+}
+.chart-operator span {
   font-size: 13px;
 }
-.chart-mark-color > span {
-  margin-right: auto;
+.chart-line-option::before {
+  content: "";
+  width: 36px;
+  border-top: 2px solid currentColor;
 }
-.chart-mark-color .miracle-color-trigger {
-  white-space: nowrap;
+.chart-line-option[data-line="dashed"]::before {
+  border-top-style: dashed;
+}
+.chart-line-option[data-line="dotted"]::before {
+  border-top-style: dotted;
+}
+.select-trigger :is(.chart-line-option, .chart-operator) > span {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.chart-pattern-option::before {
+  --lines: repeating-linear-gradient(135deg, transparent 0 3px, currentColor 3px 4px);
+  content: "";
+  width: 16px;
+  height: 14px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  opacity: .8;
+}
+.chart-pattern-option[data-pattern="diagonal"]::before {
+  background: var(--lines);
+}
+.chart-pattern-option[data-pattern="crosshatch"]::before {
+  background: var(--lines), repeating-linear-gradient(45deg, transparent 0 3px, currentColor 3px 4px);
+}
+.chart-pattern-option[data-pattern="dots"]::before {
+  background: radial-gradient(currentColor 1px, transparent 1px) 0 0 / 4px 4px;
 }
 .chart-mark-series-editor,
 .chart-mark-rule-editor {
-  padding: 8px 2px 10px;
+  padding: 6px 0 8px;
 }
 .chart-mark-series-editor > button {
   justify-self: start;
@@ -60,7 +121,7 @@
   background: transparent;
   color: var(--board-muted);
 }
-:is(.board-workspace, .md-result-settings) .chart-mark-disclosure {
+:is(.board-workspace, .md-result-settings) .board-chart-settings .chart-mark-disclosure {
   gap: 4px;
   justify-content: start;
   text-align: left;
@@ -83,9 +144,22 @@
   color: var(--board-text);
 }
 .chart-mark-add {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--chart-gap);
+}
+:is(.board-workspace, .md-result-settings) .board-chart-settings .chart-mark-add button {
+  min-height: var(--chart-row);
+  border-radius: 6px;
+  border: 1px dashed var(--board-border);
+  color: var(--board-accent);
+}
+:is(.board-workspace, .md-result-settings) .board-chart-settings .chart-mark-add button:last-child {
+  grid-column: 1 / -1;
+  border-color: transparent;
+  color: var(--board-muted);
+  font-size: 12px;
+  white-space: normal;
 }
 
 .chart-mark-series {
@@ -118,8 +192,4 @@
   width: 26px;
   height: 26px;
   min-width: 0;
-}
-
-.chart-mark-label-control {
-  grid-column: 1 / -1;
 }

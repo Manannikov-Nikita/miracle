@@ -187,7 +187,9 @@ it("rasterizes just the selected slide with its own fonts for PNG", async () => 
     drawImage: vi.fn(),
     getImageData: () => ({ data: [0, 0, 0, 255] }),
   } as unknown as CanvasRenderingContext2D);
-  await captureSlide(board, slides[1]);
+  const canvas = await captureSlide(board, { ...slides[1], width: 720, height: 1280 });
+  expect(canvas.width).toBe(720);
+  expect(canvas.height).toBe(1280);
   expect(fetchAsset).toHaveBeenCalledTimes(1);
   expect(fetchAsset.mock.calls[0][0].href).toBe(
     new URL(onest, document.baseURI).href,

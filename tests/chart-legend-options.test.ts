@@ -72,6 +72,40 @@ it("labels ungrouped metrics on one axis only when there are several", async () 
   await expectNames(["Значение", "План · год"]);
 });
 
+it("uses a chart-only name in the legend and tooltip even for a single metric", async () => {
+  const named = { ...spec, metricNames: { value: "Покупки" } };
+  await render(measures, { ...named, series: undefined, stacked: false });
+  await expectNames(["Покупки"]);
+  await render(measures, named);
+  await expectNames(["Покупки · Север · B2B"]);
+  await render(measures, { ...named, y: ["value", "plan"] });
+  await expectNames(["Покупки · Север · B2B", "План · год · Север · B2B"]);
+  await render(measures, { ...named, legend: false });
+  expect(chart.host.querySelector(".bk-legend")).toBeNull();
+  await render(measures, spec);
+  await expectNames(["Север · B2B"]);
+  expect(columns[1].name).toBe("Значение");
+});
+
+it("keeps the keys and values of independent aggregates when renaming them", () => {
+  const repeated = [...columns, { ...columns[1], id: "metric:mean", name: "Среднее · Значение" }];
+  const rows = [["A", 10, "Север", 15, 80, 5]];
+  const saved = {
+    ...spec, y: ["value", "metric:mean"],
+    analysis: {
+      metricSources: { "metric:mean": "value" },
+      metricAggregates: { value: "sum", "metric:mean": "avg" },
+    },
+  } satisfies ChartSpec;
+  const original = chartSeries(repeated, rows, saved);
+  const renamed = chartSeries(repeated, rows, {
+    ...saved, metricNames: { value: "Итого", "metric:mean": "На заказ" },
+  });
+  expect(renamed.map(s => s.name)).toEqual(["Итого · Север", "На заказ · Север"]);
+  const values = ({ colorKey, data }: (typeof original)[number]) => ({ colorKey, data });
+  expect(renamed.map(values)).toEqual(original.map(values));
+});
+
 it("keeps separators inside group and metric names, even after hiding a metric", async () => {
   await render(measures, { ...spec, y: ["plan"] });
   await expectNames(["Север · B2B"]);

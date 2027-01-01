@@ -174,6 +174,82 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
   ).toBe(true);
 });
 
+it("preserves widescreen dimensions with independent legacy and current pixel scales", async () => {
+  const render = async (size: { width?: number; height?: number }) => {
+    const slide = { ...board.document.slides![0], ...size };
+    const deck = await buildPresentationPowerPoint({
+      ...board,
+      document: { ...board.document, slides: [slide], nodes: [board.document.nodes[0]] },
+    });
+    const zip = await JSZip.loadAsync(await deck.write({ outputType: "nodebuffer" }));
+    const xml = await zip.file("ppt/presentation.xml")!.async("string");
+    expect(xml).toContain('<p:sldSz cx="12192000" cy="6858000"/>');
+    return zip.file("ppt/slides/slide1.xml")!.async("string");
+  };
+  const [legacy, current] = await Promise.all([
+    render({}),
+    render({ width: 1280, height: 720 }),
+  ]);
+  expect(legacy).toContain('<a:off x="914400" y="1828800"');
+  expect(current).toContain('<a:off x="1143000" y="2286000"');
+  expect(legacy).toContain('sz="2400"');
+  expect(current).toContain('sz="3000"');
+});
+
+it("exports portrait page geometry and explains incompatible mixed page sizes", async () => {
+  const [first, skipped] = board.document.slides!;
+  const portrait = { ...first, width: 720, height: 1280 };
+  const document = { ...board.document, slides: [portrait, skipped], nodes: [] };
+  const deck = await buildPresentationPowerPoint({ ...board, document });
+  const zip = await JSZip.loadAsync(await deck.write({ outputType: "nodebuffer" }));
+  const xml = await zip.file("ppt/presentation.xml")!.async("string");
+  expect(xml).toContain('<p:sldSz cx="6858000" cy="12192000"/>');
+  await expect(buildPresentationPowerPoint({
+    ...board,
+    document: { ...document, slides: [portrait, { ...skipped, skipped: false }] },
+  })).rejects.toThrow("HTML или PDF");
+});
+
+it("rotates the native PowerPoint picture around the original cropped frame", async () => {
+  const picture = node("photo", {
+    kind: "image",
+    title: "Лес",
+    rotation: 37.5,
+    image: {
+      id: "a".repeat(64),
+      name: "forest.png",
+      mimeType: "image/png",
+      size: 42,
+      crop: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
+    },
+  });
+  const drawImage = vi.fn();
+  vi.stubGlobal("Image", class {
+    naturalWidth = 720;
+    naturalHeight = 360;
+    async decode() {}
+  });
+  vi.stubGlobal("document", {
+    createElement: () => ({
+      getContext: () => ({ scale: vi.fn(), drawImage }),
+      toDataURL: () => "data:image/png;base64,AAAA",
+    }),
+  });
+  const deck = await buildPresentationPowerPoint({
+    ...board,
+    document: { ...board.document, nodes: [picture] },
+  });
+  expect(drawImage).toHaveBeenCalledWith(
+    expect.anything(), 180, 90, 360, 180, 0, 0, 360, 180,
+  );
+  const zip = await JSZip.loadAsync(await deck.write({ outputType: "nodebuffer" }));
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  expect(xml).toContain("<p:pic>");
+  expect(xml).toContain('rot="2250000"');
+  expect(xml).toContain('<a:off x="914400" y="1828800"');
+  expect(xml).toContain('<a:ext cx="2743200" cy="1371600"');
+});
+
 const emuPerPixel = 914400 / 120;
 it.each([
   { count: 2, heights: [28, 76, 76] },
@@ -503,6 +579,56 @@ it.each([
   }
 });
 
+it("exports transformed header and cell styles independently of the source sheet", async () => {
+  const columns = [
+    { id: "city", name: "Город", type: "text" as const },
+    { id: "count", name: "Всего", type: "number" as const },
+  ];
+  const rows = [
+    { id: "first", values: { city: "Омск", count: 2 } },
+    { id: "second", values: { city: "Тула", count: 3 } },
+  ];
+  vi.stubGlobal("fetch", async (_path: string, init: RequestInit) => {
+    expect(JSON.parse(String(init.body)).snapshot).toBeUndefined();
+    return Response.json({ offset: 0, rows, totalRowCount: rows.length });
+  });
+  const table = node("melt-styles", {
+    kind: "table",
+    title: "По городам",
+    slideTable: { offset: 1, limit: 1 },
+    visualTable: {
+      version: 1, columns, rows, edits: [],
+      formatting: [{ target: { kind: "table" }, style: { background: "#AAAAAA" } }],
+    },
+    table: {
+      ...createTableSpec(columns),
+      reshape: { kind: "melt", columns: ["count"] },
+      formatting: [
+        { target: { kind: "headerCell", columnId: "reshape:melt:value" }, style: { background: "#102030" } },
+        {
+          target: {
+            kind: "cell", columnId: "reshape:melt:value", rowId: JSON.stringify(["melt", "second", "count"]),
+          },
+          style: { background: "#ABCDEF" },
+        },
+      ],
+    },
+  });
+  const deck = await buildPresentationPowerPoint({ ...board, document: { ...board.document, nodes: [table] } });
+  const zip = await JSZip.loadAsync(await deck.write({ outputType: "nodebuffer" }));
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const dom = new JSDOM(xml, { contentType: "text/xml" });
+  try {
+    const output = [...dom.window.document.getElementsByTagNameNS("*", "tr")];
+    expect(output.map(row => row.querySelector("t")?.textContent)).toEqual(["Город", "Тула"]);
+    expect(output.map(row => row.querySelectorAll("tc")[2]
+      .querySelector("tcPr > solidFill > srgbClr")?.getAttribute("val"))).toEqual(["102030", "ABCDEF"]);
+    expect(output[1].outerHTML).not.toContain('val="AAAAAA"');
+  } finally {
+    dom.window.close();
+  }
+});
+
 it.each([undefined, 1.15] as const)("keeps local cell and axis styles across slide slices at spacing %s", async lineHeight => {
   const rows = [
     { id: "a", values: { city: "Омск", count: 3 } },
@@ -583,6 +709,40 @@ it.each([undefined, 1.15] as const)("keeps local cell and axis styles across sli
     expect(largest.getElementsByTagNameNS("*", "rPr")[0].getAttribute("sz")).toBe("8640");
     expect(output[1].outerHTML.match(/val="123456"/g)).toHaveLength(2);
     expect(output[2].outerHTML).not.toContain('val="123456"');
+  } finally {
+    dom.window.close();
+  }
+});
+
+it("preserves palette colors for threshold text and background fills in native tables", async () => {
+  const columns = [
+    { id: "a", name: "Текст", type: "Int32" },
+    { id: "b", name: "Фон", type: "Int32" },
+  ];
+  const id = "threshold-colors";
+  vi.stubGlobal("fetch", async (path: string) =>
+    Response.json(path.endsWith("/table") ? { rows: [[5, 5], [4, 4]] } : { id, columns }));
+  const table = node(id, {
+    kind: "result", title: "Таблица", view: "table", resultSetId: id,
+    table: {
+      ...createTableSpec(columns),
+      appearance: { striped: false, rowBackground: "#ffffff" },
+      columns: {
+        a: { display: "color-text", thresholds: [{ value: "5", color: "#216ABC" }] },
+        b: { display: "color-background", thresholds: [{ value: "5", color: "#ff0000" }] },
+      },
+    },
+  });
+  const deck = await buildPresentationPowerPoint({ ...board, document: { ...board.document, nodes: [table] } });
+  const zip = await JSZip.loadAsync(await deck.write({ outputType: "nodebuffer" }));
+  const slide = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const dom = new JSDOM(slide, { contentType: "text/xml" });
+  try {
+    const [, hit, miss] = dom.window.document.getElementsByTagNameNS("*", "tr");
+    const [text, background] = hit.getElementsByTagNameNS("*", "tc");
+    expect(text.outerHTML).toContain('val="216ABC"');
+    expect(background.outerHTML).toContain('val="FFCCCC"');
+    expect(miss.outerHTML).not.toMatch(/216ABC|FFCCCC/);
   } finally {
     dom.window.close();
   }
@@ -965,6 +1125,93 @@ it("preserves every native shape kind and the endpoint orientation of a line", a
     expect(xml).toContain('prst="' + name + '"');
   }
   expect(xml).toContain('type="triangle"');
+});
+
+it("exports independent fill and stroke alpha for every shape, including cylinder caps and lines", async () => {
+  const nodes = SHAPE_OPTIONS.map(({ type }) => node(type, {
+    kind: "shape", title: type,
+    shape: {
+      type, fillOpacity: 0.25, strokeOpacity: 0.6, lineStart: "arrow", lineEnd: "arrow",
+      ...(type === "rectangle" && {
+        cornerRadius: { topLeft: 10, topRight: 20, bottomLeft: 0, bottomRight: 0 },
+      }),
+    },
+  }));
+  const deck = await buildPresentationPowerPoint({ ...board, document: { ...board.document, nodes } });
+  const zip = await JSZip.loadAsync(await deck.write({ outputType: "nodebuffer" }));
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const dom = new JSDOM(xml, { contentType: "text/xml" });
+  try {
+    const shapes = Array.from(dom.window.document.getElementsByTagNameNS("*", "sp"));
+    expect(shapes).toHaveLength(nodes.length + 2);
+    for (const shape of shapes) {
+      const name = shape.getElementsByTagNameNS("*", "cNvPr")[0].getAttribute("name")!;
+      const [props] = shape.getElementsByTagNameNS("*", "spPr");
+      const [stroke] = props.getElementsByTagNameNS("*", "ln");
+      expect(stroke.getElementsByTagNameNS("*", "alpha")[0].getAttribute("val")).toBe("60000");
+      const fill = Array.from(props.children).find(child => child.localName === "solidFill");
+      if (name === "line") {
+        expect(fill).toBeUndefined();
+        for (const end of ["headEnd", "tailEnd"])
+          expect(stroke.getElementsByTagNameNS("*", end)[0].getAttribute("type")).toBe("triangle");
+      } else {
+        expect(fill?.getElementsByTagNameNS("*", "alpha")[0].getAttribute("val"))
+          .toBe(name.endsWith(" · торец") ? "3500" : "25000");
+      }
+    }
+  } finally {
+    dom.window.close();
+  }
+});
+
+it("keeps labels opaque, respects legacy opacity and leaves disabled paints invisible", async () => {
+  const nodes = [
+    node("legacy", { kind: "shape", title: "", shape: { type: "ellipse", opacity: 0.4 } }),
+    node("stroke", {
+      kind: "shape", title: "",
+      shape: { type: "triangle", opacity: 0.65, strokeOpacity: 0.9 },
+    }),
+    node("label", {
+      kind: "shape", title: "", text: "Подпись",
+      textRuns: [{ start: 0, end: 3, textColor: "#112233" }],
+      shape: { type: "diamond", opacity: 0.4, fillOpacity: 0, strokeOpacity: 0, textColor: "#334455" },
+    }),
+    node("frame", {
+      kind: "shape", title: "",
+      shape: { type: "rectangle", opacity: 0.3, fillOpacity: 0.8, strokeWidth: 0 },
+    }),
+    node("outline", {
+      kind: "shape", title: "",
+      shape: { type: "document", fill: "transparent", stroke: "transparent", strokeOpacity: 0.8 },
+    }),
+  ];
+  const deck = await buildPresentationPowerPoint({ ...board, document: { ...board.document, nodes } });
+  const zip = await JSZip.loadAsync(await deck.write({ outputType: "nodebuffer" }));
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const dom = new JSDOM(xml, { contentType: "text/xml" });
+  try {
+    const doc = dom.window.document;
+    const runs = Array.from(doc.getElementsByTagNameNS("*", "r"));
+    expect(runs.map(run => run.textContent).join("")).toBe("Подпись");
+    expect(runs.map(run => run.getElementsByTagNameNS("*", "srgbClr")[0].getAttribute("val")))
+      .toEqual(["112233", "334455"]);
+    for (const run of runs) expect(run.getElementsByTagNameNS("*", "alpha")).toHaveLength(0);
+    const shapes = Array.from(doc.getElementsByTagNameNS("*", "sp"));
+    function paints(name: string) {
+      const shape = shapes.find(item =>
+        item.getElementsByTagNameNS("*", "cNvPr")[0].getAttribute("name") === name,
+      )!;
+      const [props] = shape.getElementsByTagNameNS("*", "spPr");
+      return Array.from(props.getElementsByTagNameNS("*", "alpha"), alpha => alpha.getAttribute("val"));
+    }
+    expect(paints("legacy")).toEqual(["40000", "40000"]);
+    expect(paints("stroke")).toEqual(["65000", "90000"]);
+    expect(paints("label")).toEqual(["0", "0"]);
+    expect(paints("frame")).toEqual(["80000", "0"]);
+    expect(paints("outline")).toEqual(["0"]);
+  } finally {
+    dom.window.close();
+  }
 });
 
 it.each(["cloud", "document", "person", "cylinder", "horizontal-cylinder"] as const)(

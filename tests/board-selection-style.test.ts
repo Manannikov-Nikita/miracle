@@ -79,12 +79,66 @@ it("edits line and shape strokes without changing other settings or non-shape bl
   expect(applySelectionStyle(shape, { kind: "shape", patch: { cornerRadius: 3 } }, ink)).toBe(shape);
 });
 
+it("edits fill and stroke opacity independently and skips fill edits on lines", () => {
+  const legacy = node({ ...shape.data, text: "Сводка", shape: { ...shape.data.shape!, opacity: 0.7 } });
+  const fill = (n: BoardNode) => applySelectionStyle(n, { kind: "shape", patch: { fillOpacity: 0 } }, ink);
+  const stroke = (n: BoardNode) => applySelectionStyle(n, { kind: "shape", patch: { strokeOpacity: 0.2 } }, ink);
+  expect(fill(line)).toBe(line);
+  expect(stroke(line).data.shape).toEqual({ ...line.data.shape, strokeOpacity: 0.2 });
+  expect(resolveShape(fill(legacy).data.shape)).toMatchObject({ fillOpacity: 0, strokeOpacity: 0.7 });
+  expect(stroke(fill(legacy)).data).toEqual({
+    ...legacy.data,
+    shape: { ...legacy.data.shape, fillOpacity: 0, strokeOpacity: 0.2 },
+  });
+  expect(stroke(text)).toBe(text);
+});
+
 it("restores inherited ink for selected text without losing other inline marks", () => {
   const painted = { ...text, data: { ...text.data, textStyle: { ...text.data.textStyle, textColor: "#112233" } } };
   const reset = applySelectionStyle(painted, { kind: "text", patch: { textColor: undefined } }, ink);
   expect(reset.data.textStyle).not.toHaveProperty("textColor");
   expect(reset.data.textRuns).toEqual([{ start: 0, end: 2, underline: true }]);
   expect(selectionText(reset, ink, fonts)?.textColor).toBe(ink);
+});
+
+it("applies a shared pixel radius to differently sized objects without overwriting other corners", () => {
+  const round = (n: BoardNode) => applySelectionStyle(n, { kind: "radius", pixels: 10 }, ink);
+  const box = { ...node({ kind: "shape", title: "", shape: { type: "rectangle" } }), width: 120, height: 100 };
+  expect(round(box).data.shape?.cornerRadius).toBe(10);
+  expect(round({ ...box, height: 50 }).data.shape?.cornerRadius).toBe(20);
+  const single = applySelectionStyle(round(box), { kind: "radius", pixels: 15, corner: "topLeft" }, ink);
+  expect(single.data.shape?.cornerRadius).toEqual({ topLeft: 15, topRight: 10, bottomLeft: 10, bottomRight: 10 });
+  expect(round(line)).toBe(line);
+  expect(round(shape)).toBe(shape);
+});
+
+it("keeps image crops and individual border widths across shared appearance edits", () => {
+  const image = {
+    id: "c".repeat(64), name: "sea.png", mimeType: "image/png" as const, size: 130,
+    crop: { x: 0.1, y: 0, width: 0.9, height: 1 }, cornerRadius: { percent: 40 },
+  };
+  const photo = node({ kind: "image", title: "Sea", image, rotation: 30 });
+  const paint = (n: BoardNode) => applySelectionStyle(n, { kind: "border", color: "#224466" }, ink);
+  expect(paint(photo).data).toEqual({
+    ...photo.data, image: { ...image, borderColor: "#224466", borderWidth: 1 },
+  });
+  const wide = applySelectionStyle(photo, { kind: "image", patch: { borderWidth: 4 } }, ink);
+  expect(paint(wide).data.image?.borderWidth).toBe(4);
+  expect(paint(shape).data.shape).toEqual({ ...shape.data.shape, stroke: "#224466" });
+  expect(applySelectionStyle(photo, { kind: "radius", pixels: 8 }, ink).data.image)
+    .toEqual({ ...image, cornerRadius: 8 });
+});
+
+it("changes shape presets while keeping custom titles and unrelated properties", () => {
+  const box = node({
+    kind: "shape", title: "Прямоугольник", shape: { type: "rectangle", rotation: 20, cornerRadius: 3 },
+  });
+  const rounded = (source: BoardNode) =>
+    applySelectionStyle(source, { kind: "shape", patch: { type: "rounded-rectangle" } }, ink);
+  expect(rounded(box).data.title).toBe("Скруглённый прямоугольник");
+  expect(rounded(box).data.shape).toEqual({ type: "rounded-rectangle", rotation: 20 });
+  expect(rounded(node({ ...box.data, title: "План" })).data.title).toBe("План");
+  expect(rounded(line)).toBe(line);
 });
 
 it("keeps the contents, layout and membership of frames when changing their background", () => {

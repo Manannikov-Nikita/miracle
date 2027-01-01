@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tableAppearanceProps } from "../src/client/board/table-appearance";
-import { act, createElement } from "react";
+import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { getGridApi } from "ag-grid-community";
 
@@ -12,6 +12,7 @@ import * as columnWidths from "../src/client/board/table-column-widths";
 import { BoardTableMenuContext, createTableMenuRegistry } from "../src/client/board/board-table-menu";
 import { createTableSpec } from "../src/client/board/tableModel";
 import { api, getResultRows } from "../src/client/api";
+import { NotifyContext } from "../src/client/notifications";
 
 it("selects legible ink for each custom fill and preserves explicit colors", () => {
   const colors = {
@@ -79,6 +80,10 @@ describe("table snapshot rendering", () => {
   let container: HTMLDivElement;
   let root: Root;
   let uncaught: unknown[];
+  const notify = vi.fn();
+  function notifiedTable(props: ComponentProps<typeof TableView>) {
+    return createElement(NotifyContext.Provider, { value: notify }, createElement(TableView, props));
+  }
   beforeEach(() => {
     vi.clearAllMocks();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -113,7 +118,7 @@ describe("table snapshot rendering", () => {
           "main",
           null,
           createElement("h1", null, "Доска"),
-          createElement(TableView, { result, initialRows, spec }),
+          notifiedTable({ result, initialRows, spec }),
         ),
       );
     });
@@ -301,7 +306,7 @@ describe("table snapshot rendering", () => {
       await import("../src/client/board/SnapshotTableGrid");
       root.render(createElement(BoardTableMenuContext.Provider, { value: menu },
         createElement("article", { "data-board-table-card": true },
-          createElement(TableView, { result, initialRows: rows, spec, boardGrid: true }))));
+          notifiedTable({ result, initialRows: rows, spec, boardGrid: true }))));
     });
     expect(container.querySelector(".ag-root-wrapper")).not.toBeNull();
     expect(container.querySelector(".sql-table-footer")).toBeNull();
@@ -315,6 +320,10 @@ describe("table snapshot rendering", () => {
     );
     await act(async () => copy!.onSelect!());
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("| A |"));
+    expect(notify).not.toHaveBeenCalled();
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    await act(async () => copy!.onSelect!());
+    expect(notify.mock.calls).toEqual([["Не удалось скопировать таблицу", "error"]]);
     expect(container.querySelector(".sql-table-footer")).toBeNull();
     // Only the card observes the canvas. A second observer would clear its rows,
     // destroy the grid and lose its native scroll position when it moves offscreen.
@@ -437,7 +446,8 @@ describe("table snapshot rendering", () => {
     expect(button).not.toBeNull();
     await act(async () => button!.click());
     expect(writeText).toHaveBeenCalledOnce();
-    expect(container.textContent).toContain("Скопировано в Markdown");
+    expect(notify.mock.calls).toEqual([["Скопировано в Markdown", "success"]]);
+    expect(container.textContent).not.toContain("Скопировано в Markdown");
     const copied = writeText.mock.calls[0][0] as string;
     expect(copied.startsWith("| Имя |\n| --- |\n| A0 |")).toBe(true);
     expect(copied.endsWith("| A204 |")).toBe(true);
@@ -510,7 +520,26 @@ describe("table snapshot rendering", () => {
     );
     expect(button).not.toBeNull();
     await act(async () => button!.click());
-    expect(container.textContent).toContain("Не удалось скопировать");
+    expect(notify.mock.calls).toEqual([["Не удалось скопировать таблицу", "error"]]);
+    expect(container.textContent).not.toContain("Не удалось скопировать");
+  });
+
+  it("reports a rejected column rename without inserting an alert below the table", async () => {
+    const result = resultSet(1);
+    const onChange = () => { throw new Error("Название уже занято"); };
+    await act(async () => root.render(notifiedTable({
+      result, initialRows: [["А", "1"]], spec: createTableSpec(result.columns), onChange,
+    })));
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Переименовать столбец Значение"]')!.click());
+    const editor = container.querySelector<HTMLSpanElement>(".table-column-rename")!;
+    await act(async () => {
+      editor.textContent = "Название";
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(notify.mock.calls).toEqual([["Название уже занято", "error"]]);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(document.activeElement).toBe(editor);
+    expect(editor.getAttribute("aria-invalid")).toBe("true");
   });
 
   it.each([false, true])("renames a snapshot column in place preserving its id and format (boardGrid=%s)", async (boardGrid) => {

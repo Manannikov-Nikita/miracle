@@ -2,6 +2,7 @@ import type { BoardNode, ResultSet } from "../../shared/types";
 import { firstChartFrame } from "../../shared/chart-size";
 import { CHART_POINT_LIMIT } from "../../shared/chart-appearance";
 import { defaultChart } from "./model";
+import { withMetricSelection } from "./chart-metrics";
 import {
   savedBoardSqlTable,
   visualTableResultColumns,
@@ -23,6 +24,7 @@ export function withBoardResultView(
   view: "chart" | "table",
   result?: ResultSet,
   presentation = Boolean(node.slideId),
+  slideSize?: { width: number; height: number },
 ): BoardNode {
   if ((node.data.view ?? "table") === view) return node;
   if (view === "table") return { ...node, data: { ...node.data, view } };
@@ -58,7 +60,7 @@ export function withBoardResultView(
 
   return {
     ...node,
-    ...firstChartFrame(node),
+    ...firstChartFrame(node, slideSize),
     data: {
       ...node.data,
       view,
@@ -69,7 +71,7 @@ export function withBoardResultView(
           ? undefined
           : useHistogram
             ? { ...chart, kind: "histogram", x: observation, y: [] }
-            : chart,
+            : node.data.chart ?? withMetricSelection({ ...chart, y: [] }, chart, visible),
     },
   };
 }

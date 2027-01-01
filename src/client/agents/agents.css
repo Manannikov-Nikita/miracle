@@ -1317,22 +1317,16 @@
     animation: spin 1s linear infinite;
     transform-origin: center;
   }
-  .agent-panel {
-    animation: agent-appear 180ms ease-out;
+  .agent-panel:not(.agent-panel-docked) {
+    transform-origin: bottom right;
+    animation: agent-panel-in var(--motion-panel) var(--motion-ease-out);
+  }
+  @keyframes agent-panel-in {
+    from { opacity: 0; transform: translateY(6px) scale(.98); }
   }
   .agent-dialog,
   .agent-activity-dialog {
-    animation: agent-appear 140ms ease-out;
-  }
-  @keyframes agent-appear {
-    from {
-      opacity: 0;
-      transform: translateY(6px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
+    animation: surface-in var(--motion-enter) var(--motion-ease-out);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1873,6 +1867,7 @@
 .agent-profile-actions .button {
   min-height: 36px;
 }
+.agent-profile-actions > .delete-button,
 .agent-profile-delete {
   margin-right: auto;
 }
@@ -1896,27 +1891,6 @@
   margin-top: 1px;
   color: var(--mint);
 }
-.agent-profile-delete-dialog {
-  padding: 20px;
-  gap: 12px;
-}
-.agent-profile-delete-dialog h2 {
-  margin: 0;
-  font-size: 15px;
-}
-.agent-profile-delete-dialog p {
-  margin: 0;
-  color: var(--agent-muted);
-  font-size: 13px;
-  line-height: 1.6;
-}
-.agent-profile-delete-dialog .agent-actions {
-  justify-content: flex-end;
-}
-.agent-profile-delete-dialog .button.danger {
-  color: var(--danger);
-}
-
 .agent-context-chip .agent-chip-count {
   display: inline-flex;
   gap: 6px;

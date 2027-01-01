@@ -55,16 +55,21 @@ export function checkChartProjection(
     return invalid(projection.message);
   const rows = projection.rows;
   check.plottedRows = rows.length;
+  // projectChart checks Gantt dates and progress after filtering and drops
+  // incomplete intervals. A sampled prefix alone cannot prove all are empty.
+  const gantt = spec.kind === "gantt";
+  if (gantt && complete && !rows.length && projection.filteredRowCount)
+    return invalid("No Gantt intervals with both start and end dates.");
   if (!rows.length)
     return complete ? invalid("No rows remain after filtering.") : check;
 
   const index = (id: string) =>
-    projection.indexes!.findIndex((i) => table.columns[i].id === id);
+    projection.indexes!.findIndex((i) => projection.columns[i].id === id);
   const x = index(spec.x);
   const series = spec.series ? index(spec.series) : -1;
   const histogram = spec.kind === "histogram";
   const count = spec.countRows && spec.kind !== "scatter";
-  const metrics = histogram || count ? [] : spec.y.map(index);
+  const metrics = histogram || count || gantt ? [] : spec.y.map(index);
   const numeric =
     histogram || spec.kind === "scatter" ? [x, ...metrics] : metrics;
   for (const i of numeric) {

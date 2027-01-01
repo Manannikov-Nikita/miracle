@@ -6,7 +6,13 @@
 
 Нужна macOS 13.5 или новее. Приложение включает Node.js, веб-интерфейс и сервер с DuckDB. Отдельно устанавливать CLI не нужно.
 
-Выполните эту команду в Терминале, чтобы установить приложение в `~/Applications/Miracle.app`.
+**Homebrew.** По умолчанию Homebrew устанавливает стабильный выпуск в `/Applications`. Если переходите с ручной установки, сначала [остановите проекты и сохраните копии](#обновление-desktop). Переместите прежнюю `Miracle.app` из `/Applications` или `~/Applications` в отдельную папку, чтобы не запускать старую версию по ошибке.
+
+```sh
+brew install --cask Manannikov-Nikita/tap/miracle
+```
+
+**Ручная установка.** Выполните эту команду в Терминале, чтобы установить приложение в `~/Applications/Miracle.app`.
 
 ```sh
 curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/latest/download/install-macos.sh | sh
@@ -14,18 +20,26 @@ curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/latest/download
 
 Установщик проверяет SHA-256 архива, подпись и версию приложения. Если путь занят, установка останавливается и прежняя копия сохраняется. Можно также распаковать архив `Miracle-X.Y.Z-macos-arm64.zip` нужной версии в отдельную папку.
 
-Откройте `Miracle.app` и выберите папку проекта. Приложение подписано локально и не проходило нотариальное заверение Apple. Если macOS блокирует запуск, можно открыть проект в браузере через [CLI](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/local-installation.md#macos-и-linux).
+**Первый запуск.** Откройте `Miracle.app` и выберите папку проекта. Приложение подписано локально и не проходило нотариальное заверение Apple. Если macOS не может проверить разработчика, следуйте [инструкции Apple](https://support.apple.com/ru-ru/102445) только при доверии к источнику. При предупреждении о повреждении или вредоносном ПО остановитесь. Проект также можно открыть в браузере через [CLI](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/local-installation.md#macos-и-linux).
 
 ## Windows x64 с WSL 2
 
 Установите [WSL 2](https://learn.microsoft.com/windows/wsl/install) с дистрибутивом Linux и [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), если его ещё нет. Графическая среда Linux не нужна.
 
-Версию рабочей области определяет сервер в WSL. Выполняйте команды в терминале выбранного дистрибутива WSL. Пример рассчитан на архив `Miracle-0.29.0-windows-x64.zip`. Если вы скачали другой выпуск, подставьте его номер вместо `0.29.0`.
+**Scoop.** Понадобятся [Scoop](https://scoop.sh/) и Git. В PowerShell один раз подключите [репозиторий стабильных выпусков](https://github.com/Manannikov-Nikita/homebrew-tap), затем установите приложение и посмотрите его версию.
+
+```powershell
+scoop bucket add miracle https://github.com/Manannikov-Nikita/homebrew-tap.git
+scoop install miracle
+scoop list miracle
+```
+
+**Сервер в WSL 2.** Scoop устанавливает только приложение Windows. Версию рабочей области определяет CLI в выбранном дистрибутиве WSL. Выполняйте следующие команды в его терминале. Вместо `0.30.0` подставьте версию из `scoop list miracle` или имени скачанного архива, например `Miracle-0.30.0-windows-x64.zip`.
 
 Если CLI ещё не установлен, скачайте установщик из того же выпуска.
 
 ```sh
-curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/download/v0.29.0/install.sh | sh
+curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/download/v0.30.0/install.sh | sh
 ```
 
 Проверьте версию сервера.
@@ -34,14 +48,17 @@ curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/download/v0.29.
 ~/.local/bin/miracle --version
 ```
 
-Если версия CLI новее, скачайте ZIP для Windows той же версии, что и CLI. Если версия CLI ниже, сначала [остановите проекты и сделайте резервные копии](#обновление-desktop), затем выполните команды.
+Если версия CLI новее, [обновите приложение через Scoop](#обновление-desktop) или скачайте ZIP для Windows той же версии, что и CLI. Если версия CLI ниже, сначала [остановите проекты и сделайте резервные копии](#обновление-desktop), затем выполните команды.
 
 ```sh
-~/.local/bin/miracle update --to 0.29.0
+~/.local/bin/miracle update --to 0.30.0
 ~/.local/bin/miracle --version
 ```
 
-Когда версии совпадут, распакуйте в Windows весь ZIP в отдельную папку. Если в нём есть `WebView2Loader.dll`, оставьте её рядом с `Miracle.exe`. Запустите `Miracle.exe` и выберите папку проекта.
+Когда версии совпадут, откройте Miracle и выберите папку проекта.
+
+- **Scoop.** Используйте ярлык **Miracle** в меню «Пуск» или команду `miracle-desktop` в PowerShell.
+- **ZIP.** Распакуйте в Windows весь ZIP в отдельную папку. Если в нём есть `WebView2Loader.dll`, оставьте её рядом с `Miracle.exe`. Запустите `Miracle.exe`.
 
 Для папки на диске Windows используется дистрибутив по умолчанию. Путь преобразуется через `wslpath`. Можно выбрать папку Linux через `\\wsl.localhost\Ubuntu\home\user\project` или `\\wsl$\Ubuntu\home\user\project`. В таком случае Miracle запустит CLI в указанном дистрибутиве. Терминал, SSH, агенты и сервер работают в Linux. Окно подключается через [localhost](https://learn.microsoft.com/windows/wsl/networking#accessing-linux-networking-apps-from-windows-localhost).
 
@@ -49,10 +66,35 @@ curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/download/v0.29.
 
 Сохраните изменения, завершите запросы и задачи агентов, затем закройте приложение. Сервер проекта может продолжать работу даже после закрытия окна. Проверьте [список серверов](#работа-с-папками), остановите их и [сделайте резервную копию](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/local-installation.md#резервное-копирование-и-восстановление). Скопируйте также обычные файлы проекта и внешний каталог данных, если используете `--data-dir`.
 
+Обновляйте приложение тем же способом, которым его установили.
+
+**Homebrew** обновляет приложение вместе со встроенным сервером.
+
+```sh
+brew update
+brew upgrade --cask Manannikov-Nikita/tap/miracle
+```
+
+**Scoop.** В PowerShell обновите список пакетов и приложение, затем посмотрите установленную версию.
+
+```powershell
+scoop update
+scoop update miracle
+scoop list miracle
+```
+
+До открытия проекта [обновите CLI в WSL 2](#windows-x64-с-wsl-2) до версии из `scoop list miracle`. Повторите это в каждом дистрибутиве, где работаете с Miracle.
+
+**Ручная установка.**
+
 - **На Mac** переместите прежнюю `Miracle.app` из `~/Applications` в отдельную папку и [установите новую версию](#macos-на-apple-silicon). Установщик остановится, если прежнее приложение осталось на месте. Для отдельно установленного CLI выполните [обновление в терминале](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/local-installation.md#обновление).
 - **На Windows** сначала [обновите CLI в WSL 2](#windows-x64-с-wsl-2), затем распакуйте новый архив для Windows в отдельную папку.
 
 Откройте проект в новом приложении и сравните версию в настройках с номером выпуска. Если видна прежняя версия, проверьте, остался ли запущен старый сервер проекта.
+
+### Переход с 0.29.0 на 0.30.0
+
+Схема SQLite осталась на версии 13. Сохраните копию проекта перед обновлением. В предыдущей версии нет рисования, графиков функций и новых настроек графиков. Для возврата к ней используйте копию проекта, сделанную до перехода.
 
 ### Переход с 0.28.2 на 0.29.0
 
@@ -70,7 +112,7 @@ curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/download/v0.29.
 
 При повторном открытии Miracle подключается к работающему серверу проекта. Закрытие окна освобождает его интерфейс. Сервер продолжает работать, чтобы выполняющиеся запросы и агенты могли завершиться. Перед закрытием сохраните изменения в редакторах.
 
-Проверить список серверов можно командой `miracle list`. Для остановки конкретного проекта после завершения задач используйте `miracle stop --id ID`. На Windows выполняйте эти команды в нужном дистрибутиве WSL. На Mac при отсутствии отдельного CLI можно вызвать встроенный, указав путь к приложению.
+Проверить список серверов можно командой `miracle list`. Для остановки конкретного проекта после завершения задач используйте `miracle stop --id ID`. На Windows выполняйте эти команды в нужном дистрибутиве WSL. На Mac при отсутствии отдельного CLI можно вызвать встроенный, указав путь к приложению. Для Homebrew замените `$HOME/Applications` на `/Applications` в примере ниже.
 
 ```sh
 runtime="$HOME/Applications/Miracle.app/Contents/Resources/runtime"

@@ -201,6 +201,8 @@ export default function TableReshapeSettings({
           )
         : undefined,
       order: spec.order?.filter((id) => sourceIds.has(id)),
+      formatting: spec.formatting?.filter(({ target }) =>
+        !("rowId" in target) && (!("columnId" in target) || sourceIds.has(target.columnId))),
     });
   const chooseMode = (next: string) => {
     if (next === mode) return;

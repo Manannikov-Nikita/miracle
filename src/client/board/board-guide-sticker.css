@@ -1,0 +1,123 @@
+.board-sticker-practice {
+  container-type: size;
+}
+.practice-sticker-target {
+  width: min(41cqw, 82cqh);
+  aspect-ratio: 1;
+  position: relative;
+  transform: translateX(20%);
+}
+.practice-sticker-target > svg,
+.practice-sticker-paper,
+.practice-sticker-paper > svg {
+  position: absolute;
+  pointer-events: none;
+}
+.practice-sticker-plot {
+  top: 14%;
+  right: 104%;
+  width: 85%;
+  color: var(--board-text);
+}
+.practice-sticker-outline,
+.practice-sticker-paper > svg {
+  inset: 0;
+  width: 100%;
+}
+.practice-sticker-outline {
+  opacity: .8;
+}
+.practice-sticker-paper {
+  position: absolute;
+  top: 0;
+  left: 0;
+  aspect-ratio: 1;
+  container-type: inline-size;
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.board-guide .practice-sticker-paper > svg {
+  stroke-width: 1.1;
+}
+.practice-sticker-paper[data-selected] {
+  outline: 1px solid var(--board-accent);
+}
+.board-workspace .board-guide .practice-sticker-paper > :is(span, button, textarea) {
+  position: relative;
+  box-sizing: border-box;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: 600 max(12px, var(--sticker-font))/1.08 "Caveat Variable", cursive;
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.practice-sticker-paper :is(button, textarea) {
+  pointer-events: auto;
+  cursor: text;
+}
+.board-workspace .board-guide .practice-sticker-paper button.practice-sticker-open {
+  display: grid;
+  place-content: safe center;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  padding: 8%;
+  overflow: hidden;
+}
+.practice-sticker-paper textarea {
+  field-sizing: content;
+  width: 86%;
+  max-height: 84%;
+  resize: none;
+  user-select: text;
+  scrollbar-width: thin;
+  outline: none;
+}
+.practice-sticker-paper:has(textarea) {
+  outline: 2px solid var(--board-accent);
+}
+.practice-sticker-handle {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  right: -18px;
+  bottom: -18px;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  pointer-events: auto;
+  cursor: nwse-resize;
+  color: var(--board-accent);
+}
+.practice-sticker-handle::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background: var(--board-control);
+  border: 2px solid currentColor;
+  border-radius: 2px;
+  box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 15%, transparent);
+}
+.practice-sticker-handle:is(:hover, :focus-visible)::before {
+  background: currentColor;
+}
+.practice-sticker-handle:focus-visible::after {
+  content: "→";
+  position: absolute;
+  left: 102%;
+  font-size: 24px;
+}
+.practice-sticker-cursor {
+  width: 18%;
+  transform: translate(-4%, -4%);
+}
+.practice-sticker-sparks {
+  left: 103%;
+  top: -4%;
+  width: 29%;
+}

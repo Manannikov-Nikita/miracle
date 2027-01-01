@@ -27,6 +27,7 @@ describe("standalone line shapes", () => {
                 stroke: "#123456",
                 strokeWidth: 3,
                 strokeStyle: "dashed",
+                strokeOpacity: 0.35,
               },
             },
           },
@@ -48,8 +49,15 @@ describe("standalone line shapes", () => {
       lineStart: "none",
       lineEnd: "none",
       strokeWidth: 2,
+      strokeOpacity: 1,
     });
     expect(resolveShape({ ...line, lineEnd: "arrow" }).lineStart).toBe("none");
+  });
+
+  it("lets a line override legacy opacity independently of the fill", () => {
+    const line = shapeSpecSchema.parse({ type: "line", lineEnd: "arrow", opacity: 0.4 });
+    expect(resolveShape(line).strokeOpacity).toBe(0.4);
+    expect(resolveShape({ ...line, fillOpacity: 1, strokeOpacity: 0 }).strokeOpacity).toBe(0);
   });
 
   it.each([

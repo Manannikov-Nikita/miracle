@@ -29,8 +29,8 @@ export function tableSelectionAlignment(
   format: ReturnType<typeof createTableFormatLookup>,
   headerRow = true,
 ): TableFormatStyle["textAlign"] {
-  const columnIds = selection.kind === "range" ? new Set(selection.columnIds) : undefined;
-  const rowIds = selection.kind === "range" ? new Set(selection.rowIds) : undefined;
+  const columnIds = "columnIds" in selection ? new Set(selection.columnIds) : undefined;
+  const rowIds = "rowIds" in selection ? new Set(selection.rowIds) : undefined;
   const selectedRows = "rowId" in selection ? rows.filter(row => row.id === selection.rowId)
     : rowIds ? rows.filter(row => rowIds.has(row.id)) : rows;
   let common: TableFormatStyle["textAlign"];
@@ -40,17 +40,20 @@ export function tableSelectionAlignment(
     if (options.hidden || (columnIds && !columnIds.has(columnId)) ||
         ("columnId" in selection && selection.columnId !== columnId)) continue;
     if (selection.kind === "header" || selection.kind === "headerCell" ||
-        (selection.kind === "range" && selection.includeHeader)) {
+        ("includeHeader" in selection && selection.includeHeader)) {
       const align = format({ kind: "headerCell", columnId }).textAlign ??
         (headerRow ? layout?.appearance?.headerAlign ?? options.align
           : options.align ?? layout?.appearance?.rowAlign) ?? "left";
       if (common && common !== align) return;
       common = align;
-      if (selection.kind !== "range") continue;
+      if (!rowIds) continue;
     }
     const bodyAlign = options.align ?? layout?.appearance?.rowAlign;
-    if (!selectedRows.length && selection.kind === "column")
-      return column.type === "boolean" ? "center" : bodyAlign ?? (column.type === "number" ? "right" : "left");
+    if (!selectedRows.length && (selection.kind === "column" || selection.kind === "columns")) {
+      const align = column.type === "boolean" ? "center" : bodyAlign ?? (column.type === "number" ? "right" : "left");
+      if (common && common !== align) return;
+      common = align;
+    }
     for (const row of selectedRows) {
       const value = row.values[columnId] ?? null;
       const checkbox = column.type === "boolean" && showsTableCheckbox(value, options);

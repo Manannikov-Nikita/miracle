@@ -1,12 +1,14 @@
 import {
   nearestPresentationGuide,
-  presentationGridLines,
   PRESENTATION_SNAP_RADIUS,
 } from "../../shared/presentation";
+import { slideSnapLines } from "./presentation-grid";
 import type { BoardNode, PresentationGrid } from "../../shared/types";
 import {
   presentationSnapOffset,
+  slideCenterSnap,
   type AlignmentGuide,
+  type SnapAnchor,
   type SnapFrame,
 } from "./alignment";
 import { getNodeVisualBounds } from "./shape-geometry";
@@ -83,15 +85,7 @@ export function limitTableResize(
 }
 
 type Axis = "x" | "y";
-type Snap = {
-  coordinate: number;
-  delta: number;
-  target: SnapFrame;
-  id: string;
-  frame?: boolean;
-  grid?: boolean;
-  locked?: boolean;
-};
+type Snap = SnapAnchor & { locked?: boolean };
 
 function size(node: BoardNode, axis: Axis): number {
   return axis === "x" ? (node.width ?? 480) : (node.height ?? 300);
@@ -106,12 +100,16 @@ function nearestSnap(
   limits: { minimum: number; maximum: number },
   threshold: number,
   frame?: SnapFrame,
-  grid?: ReturnType<typeof presentationGridLines>,
+  grid?: ReturnType<typeof slideSnapLines>,
 ): Snap | undefined {
   const canSnapTo = (coordinate: number) => {
     const nextSize = isStart ? opposite - coordinate : coordinate - opposite;
     return nextSize >= limits.minimum && nextSize <= limits.maximum;
   };
+  if (frame) {
+    const center = slideCenterSnap(frame, axis, threshold, edge);
+    if (center && canSnapTo(center.coordinate)) return center;
+  }
   let best: Snap | undefined;
   for (const target of stationary) {
     const box = getNodeVisualBounds(target);
@@ -172,7 +170,7 @@ function nearestSnap(
           target: grid.frame,
           id: "",
           frame: true,
-          grid: true,
+          kind: "grid",
           locked: offset === guide.delta,
         };
     }
@@ -195,7 +193,7 @@ export function snapResizedNode(
 ): { nodes: BoardNode[]; guides: AlignmentGuide[] } {
   const moving = nodes.find((node) => node.id === nodeId);
   const stationary = nodes.filter((node) => node.id !== nodeId);
-  const layout = grid?.snap ? presentationGridLines(grid) : undefined;
+  const layout = slideSnapLines(grid, frame);
   if (!moving || (!stationary.length && !frame && !layout))
     return { nodes, guides: [] };
 
@@ -309,7 +307,7 @@ export function snapResizedNode(
   const guides: AlignmentGuide[] = [];
   if (snapX && snapX.locked !== false) {
     guides.push({
-      ...(snapX.grid ? { kind: "grid" as const } : {}),
+      kind: snapX.kind,
       axis: "x",
       coordinate: snapX.coordinate,
       from: snapX.frame
@@ -322,7 +320,7 @@ export function snapResizedNode(
   }
   if (snapY && snapY.locked !== false) {
     guides.push({
-      ...(snapY.grid ? { kind: "grid" as const } : {}),
+      kind: snapY.kind,
       axis: "y",
       coordinate: snapY.coordinate,
       from: snapY.frame

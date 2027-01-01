@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Cell, Column } from "../src/shared/types";
+import type { TableColumnOptions } from "../src/shared/tableTypes";
 import {
   buildTable,
   createTableSpec,
@@ -8,6 +9,7 @@ import {
   tableBarPercent,
   tableScaleTint,
   tableGridCellStyle,
+  tablePalette,
   tableSourceSchema,
 } from "../src/client/board/tableModel";
 
@@ -288,6 +290,10 @@ describe("table transformation", () => {
     { pivot: { row: "r", column: "k", value: "r", aggregate: "sum" } },
     { columns: { v: { decimals: 13 } } },
     { columns: { v: { thresholds: [{ value: "no", color: "red" }] } } },
+    { columns: { v: { thresholds: [{ value: "1", op: "contains", color: "red" }] } } },
+    { columns: { v: { thresholds: [{ value: "1", color: "#abc" }] } } },
+    { columns: { v: { thresholds: [{ value: "1", color: "orange" }] } } },
+    { columns: { v: { mappings: [{ value: "1", text: "OK", color: "#12aBcF" }] } } },
     { filters: [{ column: "v", op: "gt", value: "NaN" }] },
   ])("rejects invalid settings visibly: %j", (invalid) =>
     expect(() =>
@@ -408,7 +414,7 @@ describe("table presentation", () => {
       fmt("1.00", {
         prefix: "~",
         mappings: [{ value: "1.00", text: "OK", color: "blue" }],
-        thresholds: [{ value: "0", color: "red" }],
+        thresholds: [{ value: "0", color: "red" }, { value: "1", op: "eq", color: "#123456" }],
       }),
     ).toEqual({ text: "OK", color: "blue" });
     expect(
@@ -426,6 +432,60 @@ describe("table presentation", () => {
         ],
       }).color,
     ).toBe("red"));
+  it.each([
+    ["gt",  [false, false, true]],
+    ["lt",  [true, false, false]],
+    ["eq",  [false, true, false]],
+    ["gte", [false, true, true]],
+    ["lte", [true, true, false]],
+    ["neq", [true, false, true]],
+    [undefined, [false, true, true]],
+  ] as const)("compares exact decimals below, at and above a %s threshold", (op, matches) => {
+    const rule = { value: "9007199254740993.1250", color: "#12aBcF", ...(op ? { op } : {}) };
+    const values = ["9007199254740993.1249", "9007199254740993.125", "9007199254740993.1251"];
+    expect(values.map(value => fmt(value, { thresholds: [rule] }).color))
+      .toEqual(matches.map(match => match ? rule.color : undefined));
+  });
+  it("skips nulls and nonnumeric cells even for a not-equal threshold", () => {
+    for (const value of [null, "", "не число", "NaN"])
+      expect(fmt(value, { thresholds: [{ op: "neq", value: "0", color: "red" }] }).color).toBeUndefined();
+  });
+  it("compares the nearest matching lower and upper bounds in rule order, behind equality and ahead of neq", () => {
+    const atTen = (thresholds: TableColumnOptions["thresholds"]) => fmt("10", { thresholds }).color;
+    const lower = { op: "gt", value: "9", color: "green" } as const;
+    const upper = { op: "lt", value: "11", color: "yellow" } as const;
+    const fallback = { op: "neq", value: "0", color: "purple" } as const;
+    const equal = { op: "eq", value: "10.0", color: "#12aBcF" } as const;
+    expect(atTen([lower, upper, { op: "gte", value: "1", color: "red" }, fallback])).toBe(upper.color);
+    expect(atTen([upper, lower, { op: "lte", value: "20", color: "red" }, fallback])).toBe(lower.color);
+    expect(atTen([equal, lower, upper, fallback])).toBe(equal.color);
+    expect(atTen([fallback, { op: "gt", value: "10", color: "red" }])).toBe(fallback.color);
+  });
+  it("uses the last matching rule when priorities are tied", () => {
+    for (const [first, last, value] of [
+      ["gt", "gte", "9"], ["lt", "lte", "11"], ["eq", "eq", "10"], ["neq", "neq", "0"],
+    ] as const) {
+      expect(fmt("10", { thresholds: [
+        { op: first, value, color: "blue" },
+        { op: last, value: value + ".00", color: "red" },
+      ] }).color).toBe("red");
+    }
+  });
+  it("keeps a custom threshold color through formatting, text, backgrounds and value bars", () => {
+    const hex = "#12aBcF";
+    const thresholds: TableColumnOptions["thresholds"] = [
+      { value: "0", color: "purple" },
+      { value: "50", color: hex },
+    ];
+    const style = (display: TableColumnOptions["display"], value = "50") =>
+      tableGridCellStyle(value, columns[2], { display, thresholds }, true, { min: "0", max: "100" });
+    expect(fmt("50", { thresholds }).color).toBe(hex);
+    expect(style("color-text").color).toBe(hex);
+    expect(style("color-background").backgroundColor).toContain(hex);
+    expect(style("bar").backgroundImage).toContain(hex);
+    expect(style("color-text", "49").color).toBe(tablePalette.purple);
+    expect(style("color-text", "-1").color).toBe("");
+  });
   it("formats ISO dates and datetimes explicitly in UTC", () => {
     expect(fmt("2026-10-23T00:30:00+03:00", { format: "date" }).text).toBe(
       "2026-10-22",

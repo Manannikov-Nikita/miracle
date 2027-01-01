@@ -1,6 +1,7 @@
 import type { ChartSpec, Column } from "../../shared/types";
 import { jsonValuesEqual } from "../../shared/json-values";
-import type { TableColor, TableViewData } from "../../shared/tableTypes";
+import { chartFormula, metricAggregate, metricSource } from "../../shared/chart-aggregates";
+import { resolveTableColor, type TableViewData } from "../../shared/tableTypes";
 import {
   decimal,
   formatTableCell,
@@ -13,6 +14,7 @@ import {
   isNumericColumn,
 } from "./model";
 import { isCalendarHeatmap, metricAxis } from "../../shared/chart-appearance";
+import { ganttBindings } from "./gantt-bindings";
 import {
   configuredChartFormat,
   formatAxisNumber,
@@ -23,22 +25,17 @@ import {
 
 export const chartTableData = prepareTableData;
 
-const tableColors: Record<TableColor, string> = {
-  green: "#91cbb3",
-  yellow: "#e7bd7e",
-  red: "#ef9c9c",
-  blue: "#91b5ff",
-  purple: "#c5a4eb",
-};
-
 /** A saved chart must never adopt the first visible metric without consent. */
 export function missingChartFields(columns: Column[], spec: ChartSpec) {
   const visible = new Set(columns.map((column) => column.id));
   const required = [
     spec.x,
-    ...(spec.kind === "histogram" || spec.countRows ? [] : spec.y),
+    ...(spec.kind === "histogram" || (spec.countRows && spec.kind !== "gantt")
+      ? [] : spec.y.filter(id => !chartFormula(spec, id)).map(id => metricSource(spec, id))),
   ];
   if (spec.series) required.push(spec.series);
+  if (spec.labelColumn && !chartFormula(spec, spec.labelColumn)) required.push(metricSource(spec, spec.labelColumn));
+  if (spec.kind === "gantt" && spec.ganttProgress) required.push(spec.ganttProgress);
   return [...new Set(required.filter((id) => !visible.has(id)))];
 }
 
@@ -48,6 +45,8 @@ export function chartBindingError(
   source?: readonly Pick<Column, "id" | "name">[],
 ) {
   if (!spec) return;
+  if (spec.kind === "gantt" && spec.y.length !== 2)
+    return "Для диаграммы Ганта выберите начало и окончание задачи.";
   const missing = missingChartFields(columns, spec);
   if (missing.length) {
     return (
@@ -70,8 +69,10 @@ export function chartBindingError(
   if (
     !spec.countRows &&
     spec.kind !== "histogram" &&
+    spec.kind !== "gantt" &&
     spec.y.length &&
-    columns.some((c) => spec.y.includes(c.id) && !isNumericColumn(c))
+    spec.y.some(id => !chartFormula(spec, id) && metricAggregate(spec, id) !== "count" &&
+      columns.some(c => c.id === metricSource(spec, id) && !isNumericColumn(c)))
   ) {
     return "Для метрики нужен числовой столбец. Проверьте тип данных или замените поле в свойствах блока.";
   }
@@ -84,9 +85,26 @@ export function normalizeChartSpec(
 ): ChartSpec {
   const defaults = defaultChart(columns);
   if (!saved) return defaults;
-  const exists = (id: string) => columns.some((column) => column.id === id);
+  const original = saved;
+  const exists = (id: string) => !!chartFormula(original, id) ||
+    columns.some(column => column.id === metricSource(original, id));
+  if (saved.labelColumn && !exists(saved.labelColumn)) saved = { ...saved, labelColumn: undefined };
+  if (saved.kind === "gantt") {
+    const suggested = ganttBindings(columns);
+    return {
+      ...saved,
+      countRows: undefined,
+      x: exists(saved.x) ? saved.x : suggested.x,
+      y: suggested.y.length
+        ? suggested.y.map((fallback, i) => exists(original.y[i]) ? original.y[i] : fallback)
+        : saved.y.slice(0, 2).filter(exists),
+      ganttProgress: saved.ganttProgress && exists(saved.ganttProgress) ? saved.ganttProgress : undefined,
+      series: saved.series && exists(saved.series) ? saved.series : undefined,
+    };
+  }
   if (
     defaults.countRows &&
+    !saved.y.some(id => chartFormula(original, id) || metricAggregate(original, id) === "count") &&
     saved.kind !== "histogram" &&
     saved.kind !== "scatter"
   )
@@ -152,7 +170,7 @@ export function tableChartSeries(
   }
   // Calendar days may contain multiple timestamp groups. Sum their original
   // row counts after normalizing the timestamps, not as separate daily marks.
-  if (table.groupCounts && spec.countRows && !isCalendarHeatmap(spec)) {
+  if (table.groupCounts && spec.countRows && spec.kind !== "gantt" && !isCalendarHeatmap(spec)) {
     let metricId = "chart:count";
     while (table.columns.some((c) => c.id === metricId)) metricId += ":";
     const counts = table.groupCounts;
@@ -185,13 +203,10 @@ export function tableChartSeries(
   };
   // Decimal averages can have repeating fractions. Round only derived
   // fractions for the chart's precision, preserving exact data and integers.
-  const method = spec.analysis?.aggregate;
-  const metricIndexes =
-    !spec.countRows &&
-    spec.kind !== "histogram" &&
-    (method === "avg" || method === "median")
-      ? table.columns.flatMap((c, i) => (spec.y.includes(c.id) ? [i] : []))
-      : [];
+  const metricIndexes = table.columns.flatMap((c, i) => {
+    const method = metricAggregate(spec, c.id);
+    return method === "avg" || method === "median" || chartFormula(spec, c.id) ? [i] : [];
+  });
   const rows = metricIndexes.length
     ? table.rows.map((row) => {
         let display = row;
@@ -251,8 +266,7 @@ export function tableChartSeries(
           (style && value !== null && !mapped
             ? withAxisUnit(display.text, spec, axis)
             : display.text),
-        color:
-          display.color && showColor ? tableColors[display.color] : undefined,
+        color: showColor ? resolveTableColor(display.color) : undefined,
       };
     },
     table.groupCounts,

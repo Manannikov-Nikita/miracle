@@ -1854,6 +1854,95 @@ it("creates and verifies two linked charts in two gateway calls without repeatin
   }
 });
 
+it("binds aggregates, aliases, a calculated metric, labels and Gantt to one saved DuckDB snapshot", async () => {
+  const s = await open();
+  const agent = await s.start();
+  const read = (name: string, args: object) => agent.mcp("read_tool", { name, arguments: args });
+  const write = (name: string, args: object) =>
+    agent.mcp("call_tool", { name, arguments: { ...args, mutationId: randomUUID() } });
+  try {
+    const source = {
+      connectionId: LOCAL_DUCKDB_ID,
+      sql: `SELECT * FROM (VALUES
+        ('A', 'Design', '2026-01-01', '2026-01-04', 100, 120, 3),
+        ('A', 'Build', '2026-01-04', '2026-01-06', 50, 180, 2),
+        ('B', 'Review', '2026-01-06', '2026-01-07', 0, 40, 2)
+      ) AS t(team, task, starts, ends, progress, revenue, orders)`,
+    };
+    const { resultSetId } = await write("run_query", { ...source, waitMs: 10000 });
+    const table = {
+      id: "plan", type: "artifact", position: { x: 0, y: 0 }, width: 900, height: 240,
+      data: { kind: "result", title: "Plan", view: "table", resultSetId, source },
+    };
+    const { id } = await write("create_board", {
+      name: "Schedule", document: { schemaVersion: 1, nodes: [table], edges: [] },
+    });
+    const context = await read("inspect_board_charts", { id });
+    const column = (name: string) => context.preview.columns.find((c: { name: string }) => c.name === name).id;
+    const sales = column("revenue");
+    const chart = {
+      kind: "composed", x: column("team"), y: [sales, "metric:avg", "calc:ticket"], legend: true,
+      analysis: {
+        metricSources: { "metric:avg": sales },
+        metricAggregates: { [sales]: "sum", "metric:avg": "avg" },
+        formulas: { "calc:ticket": { name: "Средний чек", expression: "sum(@[" + sales + "]) / sum(@[" + column("orders") + "])" } },
+      },
+      metricNames: { [sales]: "Выручка", "metric:avg": "В среднем" },
+      metricStyles: { [sales]: "bar", "calc:ticket": "line" }, metricAxes: { "calc:ticket": "right" },
+      labelColumn: column("team"), showLabels: true, legendPriority: false, animate: false,
+    };
+    const gantt = {
+      kind: "gantt", x: column("task"), y: [column("starts"), column("ends")], series: column("team"),
+      ganttProgress: column("progress"), showLabels: true, labelColumn: column("task"), legend: true,
+    };
+    const charts = [chart, gantt].map((spec, i) => ({
+      id: spec.kind, title: spec.kind, x: i * 660, y: 280, width: 640, height: 360, chart: spec,
+    }));
+    const args = { id, sourceId: context.source.id, baseRevision: context.revision, charts };
+    const invalid = await agent.mcpResponse("call_tool", {
+      name: "create_linked_charts", arguments: {
+        ...args, mutationId: randomUUID(), charts: [charts[0], {
+          ...charts[1], chart: { ...gantt, ganttProgress: sales },
+        }],
+      },
+    });
+    expect((await invalid.json()).result.isError).toBe(true);
+    for (const overrides of [{ metricAxes: undefined }, { metricStyles: undefined }]) {
+      const mixed = await agent.mcpResponse("call_tool", {
+        name: "create_linked_charts", arguments: {
+          ...args, mutationId: randomUUID(), charts: [charts[1], {
+            ...charts[0], chart: { ...chart, kind: "bar", ...overrides },
+          }],
+        },
+      });
+      const { result } = await mixed.json();
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("composed");
+    }
+    const receipt = await write("create_linked_charts", args);
+    expect(receipt).toMatchObject({
+      rendering: "not_checked", revision: context.revision + 1,
+      charts: [
+        { chart, complete: true, checkedRows: 3, plottedRows: 2, warnings: [] },
+        { chart: gantt, complete: true, plottedRows: 3, groupCount: 2, warnings: [] },
+      ],
+    });
+    const saved = await read("read_board_items", {
+      id, nodeIds: ["composed", "gantt"], revision: receipt.revision, dataFields: ["chart"],
+    });
+    const specs = JSON.parse(saved.jsonChunk).nodes.map((node: any) => node.data.chart);
+    expect(specs).toEqual([chart, gantt]);
+    const projected = await s.request("POST", "/api/chart-data", { resultSetId, query: specs[0] });
+    expect(projected.rows.map(([team, ...values]: [string, ...unknown[]]) => [team, ...values.map(Number)]))
+      .toEqual([["A", 300, 150, 60], ["B", 40, 40, 20]]);
+    const after = await read("inspect_board_charts", { id, sourceId: table.id });
+    expect(after.preview.columns).toEqual(context.preview.columns);
+    expect(after.preview.resultSetId).toBe(resultSetId);
+  } finally {
+    s.release();
+  }
+});
+
 it("rejects a bad binding or stale revision without partially writing a linked chart batch", async () => {
   const s = await open();
   const agent = await s.start();
@@ -2291,6 +2380,131 @@ it("discovers and edits a typed sheet through the MCP gateways using the publish
   expect(styles.header[3]).toMatchObject({ italic: true });
   expect(styles.rows[0][1]).toMatchObject({ background: "#F1F6FA", bold: true, textAlign: "right" });
   expect((await preview(changed.revision, "display")).rows).toEqual([["100"], ["240"]]);
+  const pivot = await write("board_table_patch", {
+    ...target, baseRevision: changed.revision,
+    pivot: { row: "visits", column: "region", value: "orders", aggregate: "sum" },
+  });
+  const projection = await read("preview_board_table", { ...target, revision: pivot.revision });
+  const output = projection.result.columns.find((c: { name: string }) => c.name === "North");
+  const thresholds = [{ op: "lte", value: "120", color: "#518DF2" }];
+  const formatted = await write("board_table_patch", {
+    ...target, baseRevision: pivot.revision,
+    columns: [{ id: output.id, display: "color-background", thresholds }],
+  });
+  const stored = await read("read_board_items", {
+    id: target.id, revision: formatted.revision, nodeIds: [target.nodeId], dataFields: ["table"],
+  });
+  expect(JSON.parse(stored.jsonChunk).nodes[0].data.table.columns[output.id])
+    .toMatchObject({ display: "color-background", thresholds });
+  s.release();
+});
+
+it("applies guide examples for math plots, drawings and independent shape opacity on an inherited slide", async () => {
+  const s = await open();
+  const agent = await s.start();
+  const read = (name: string, args: object) => agent.mcp("read_tool", { name, arguments: args });
+  const write = (name: string, args: object) =>
+    agent.mcp("call_tool", { name, arguments: { ...args, mutationId: randomUUID() } });
+  try {
+    const [{ canvas }, { drawing }, { shapes }, { functionPlot }] = await Promise.all([
+      read("presentation_guide", { section: "canvas" }),
+      read("presentation_guide", { section: "drawing" }),
+      read("presentation_guide", { section: "shapes" }),
+      read("chart_guide", { section: "functionPlot" }),
+    ]);
+    const { id, revision } = await write("create_board", { name: "Sketch", kind: "presentation" });
+    const first = (await read("read_board_scene", { id })).items[0].id;
+    const size = { width: 960, height: 720, lockAspectRatio: true };
+    const grid = { ...canvas.grid, visible: true, snap: true };
+    const slideId = "next";
+    const plot = {
+      id: "curve", type: "artifact", slideId, position: { x: 40, y: 180 }, width: 280, height: 220,
+      data: functionPlot.data,
+    };
+    const shape = shapes.operation.node;
+    const shapeStyle = { ...shape.data.shape, fill: "#ffd540", fillOpacity: 0.3, strokeOpacity: 0.7 };
+    const receipt = await write("board_patch", {
+      id, baseRevision: revision,
+      operations: [
+        { type: "update_slide", id: first, patch: { ...size, grid, background: "#243148" } },
+        { type: "add_slide", slide: { id: slideId, title: "Next", background: "#ffffff" } },
+        { type: "add_node", node: { ...drawing.operation.node, slideId } },
+        { type: "add_node", node: { ...shape, slideId, data: { ...shape.data, shape: shapeStyle } } },
+        { type: "add_node", node: plot },
+      ],
+    });
+    const updated = { id, revision: receipt.revision };
+    const scene = await read("read_board_scene", { ...updated, slideId });
+    expect(scene.design).toMatchObject(size);
+    expect(scene.items).toHaveLength(3);
+    expect(scene.items.some((item: any) => item.outsideSlide)).toBe(false);
+    const curve = plot.data.functionPlot;
+    const invalid = await agent.mcpResponse("call_tool", {
+      name: "board_patch", arguments: {
+        id, baseRevision: updated.revision, mutationId: randomUUID(),
+        operations: [
+          { type: "remove_node", id: shape.id },
+          { type: "update_node", id: plot.id, patch: { data: {
+            functionPlot: { ...curve, functions: [{ ...curve.functions[0], expression: "sin(" }] },
+          } } },
+        ],
+      },
+    });
+    expect((await invalid.json()).result.isError).toBe(true);
+    const result = await read("read_board_items", {
+      ...updated, slideIds: [first], nodeIds: [drawing.operation.node.id, shape.id, plot.id],
+      dataFields: ["drawing", "shape", "text", "textRuns", "functionPlot"],
+    });
+    expect(JSON.parse(result.jsonChunk)).toMatchObject({
+      slides: [{ ...size, grid, background: "#243148" }],
+      nodes: [
+        { data: { drawing: drawing.operation.node.data.drawing } },
+        { data: { shape: shapeStyle, text: shape.data.text, textRuns: shape.data.textRuns } },
+        { data: { functionPlot: curve } },
+      ],
+    });
+  } finally {
+    s.release();
+  }
+});
+
+it("imports a rotated slide image through MCP and updates its angle independently of its pixels", async () => {
+  const s = await open();
+  writeFileSync(join(s.project, "logo.png"), Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6mQAAAAASUVORK5CYII=",
+    "base64",
+  ));
+  const agent = await s.start();
+  const read = (name: string, args: object) =>
+    agent.mcp("read_tool", { name, arguments: args });
+  const write = (name: string, args: object) =>
+    agent.mcp("call_tool", { name, arguments: { ...args, mutationId: randomUUID() } });
+  const tool = await agent.mcp("search_tools", { query: "add_board_image", schema: true });
+  expect(tool.inputSchema.properties.rotation).toMatchObject({ minimum: 0, maximum: 360 });
+  const { images } = await read("presentation_guide", { section: "images" });
+  for (const field of Object.keys(images.appearance))
+    expect(tool.inputSchema.properties).toHaveProperty(field);
+  const { id, revision } = await write("create_board", { name: "Brand", kind: "presentation" });
+  const slideId = (await read("read_board_scene", { id })).items[0].id;
+  const added = await write("add_board_image", {
+    id, slideId, baseRevision: revision, nodeId: "logo", path: "logo.png",
+    x: 10, y: 20, width: 200, height: 60, rotation: 90, fit: "cover", ...images.appearance,
+  });
+  const scene = await read("read_board_scene", { id, slideId, revision: added.revision });
+  expect(scene.items[0]).toMatchObject({
+    id: "logo", rotation: 90, outsideSlide: true,
+    bounds: { x: 80, y: -50, right: 140, bottom: 150 },
+  });
+  const edited = await write("board_patch", {
+    id, baseRevision: added.revision,
+    operations: [{ type: "update_node", id: "logo", patch: { data: { rotation: 22.5 } } }],
+  });
+  const saved = await read("read_board_items", {
+    id, revision: edited.revision, nodeIds: ["logo"], dataFields: ["rotation", "image"],
+  });
+  expect(JSON.parse(saved.jsonChunk).nodes[0].data).toMatchObject({
+    rotation: 22.5, image: { id: added.imageId, fit: "cover", ...images.appearance },
+  });
   s.release();
 });
 

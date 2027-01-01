@@ -13,7 +13,7 @@
   pointer-events: none;
 }
 
-.board-artifact .shape-transform-controls :is(.text-rotation-handle, .shape-rotation-handle),
+.board-artifact .shape-transform-controls [data-corner],
 .board-artifact .shape-transform-controls .shape-transform-resize {
   position: absolute;
   box-sizing: border-box;
@@ -31,7 +31,7 @@
 }
 
 /* Keep the inner corner of the rotation target free for resizing. */
-.board-artifact .shape-transform-controls :is(.text-rotation-handle, .shape-rotation-handle) {
+.board-artifact .shape-transform-controls [data-corner] {
   transform: translate(-50%, -50%) rotate(var(--corner-turn))
     translate(calc(-10 * var(--board-resize-unit)), calc(10 * var(--board-resize-unit)));
   z-index: 2;
@@ -39,7 +39,7 @@
   height: calc(30 * var(--board-resize-unit));
   clip-path: polygon(0 0, 65% 0, 65% 35%, 100% 35%, 100% 100%, 0 100%);
 }
-.board-artifact :is(.text-rotation-handle, .shape-rotation-handle) svg {
+.board-artifact .shape-transform-controls [data-corner] svg {
   display: block;
   width: 75%;
   height: 75%;
@@ -47,7 +47,7 @@
   opacity: 0;
   pointer-events: none;
 }
-.board-artifact :is(.text-rotation-handle, .shape-rotation-handle):focus-visible:not(:hover) svg {
+.board-artifact .shape-transform-controls [data-corner]:focus-visible:not(:hover) svg {
   opacity: 1;
 }
 
@@ -109,7 +109,7 @@
 }
 
 /* Board toolbar button rules must not enlarge or paint the invisible targets. */
-.board-artifact .shape-transform-controls :is(.text-rotation-handle, .shape-rotation-handle):is(:hover, :active, :focus-visible),
+.board-artifact .shape-transform-controls [data-corner]:is(:hover, :active, :focus-visible),
 .board-artifact .shape-transform-controls .shape-transform-resize:hover,
 .board-artifact .shape-transform-controls .shape-transform-resize:active,
 .board-artifact

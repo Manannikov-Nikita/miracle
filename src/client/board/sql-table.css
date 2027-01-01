@@ -104,6 +104,9 @@
   transform-origin: 0 0;
   transform: scale(0.5);
 }
+.sql-table-grid:not([data-table-scrollable="false"]) .ag-grid-viewport {
+  overscroll-behavior-x: contain;
+}
 /* The canvas grows to fit all rows and columns. */
 .sql-table-grid[data-table-scrollable="false"] .ag-grid-viewport {
   overflow: hidden;
@@ -127,7 +130,7 @@
   display: none;
 }
 /* The outer half of the last resize grip must not extend the scroll area. */
-.sql-table-grid[data-table-scrollable="false"] .ag-header-cell.ag-column-last {
+.sql-table-grid[data-table-scrollable] .ag-header-cell.ag-column-last {
   overflow: clip;
 }
 .board-sql-table .ag-root-wrapper {
@@ -215,7 +218,7 @@
 }
 /* The formatting overlay draws one outline around the whole selection.
    Keep the grid dividers in place without outlining the focused cell twice. */
-.board-sql-table[data-format-selection="headerCell"] .ag-header-cell:focus-visible {
+.board-sql-table[data-format-selection] .ag-header-cell:focus-visible {
   box-shadow: none;
 }
 .board-sql-table[data-format-selection] .ag-cell-last-left-pinned {
@@ -461,6 +464,17 @@
   color: var(--table-header-color, var(--sql-table-text));
   background: transparent;
 }
+.sql-column-name-field > input::placeholder,
+.sql-table-column-name > [data-placeholder]:not([contenteditable]),
+.sql-table-column-name > [data-empty-name]:empty::after {
+  color: color-mix(in srgb, currentColor 50%, #888);
+  opacity: 0.72;
+}
+.sql-table-column-name > [data-empty-name]:empty::after {
+  content: attr(data-empty-name);
+  pointer-events: none;
+  user-select: none;
+}
 .board-sql-table .sql-table-column-title > .sql-table-column-action {
   width: 22px;
   flex-shrink: 0;
@@ -551,14 +565,6 @@
   .sql-table-column-title:has(.sql-table-column-formula) .sql-table-column-name {
     margin-inline-end: 18px;
   }
-}
-.board-sql-table
-  .ag-header-cell:is(:hover, :focus-within)
-  button.sql-table-column-action:disabled,
-.board-sql-table
-  .sql-table-column-header.is-editing
-  button.sql-table-column-action:disabled {
-  opacity: 0.4;
 }
 .board-sql-table
   .sql-table-column-title
@@ -936,17 +942,4 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.sql-table-row-notice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  font-size: 11px;
-  color: var(--sql-table-muted);
-  border-top: 1px solid var(--sql-table-border);
-}
-.sql-table-row-notice span {
-  flex: 1;
 }

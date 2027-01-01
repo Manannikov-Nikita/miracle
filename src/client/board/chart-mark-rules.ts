@@ -78,6 +78,9 @@ export function applyChartMarkRules(
 ) {
   if (!spec.seriesStyles && !spec.markRules?.length) return series;
   const histogram = spec.kind === "histogram";
+  // Tasks can share a caption even within a series. Use the actual slots
+  // after sorting and skipping incomplete intervals, as for sparkline rows.
+  const byIndex = spec.kind === "sparkline" || spec.kind === "gantt";
   const rules = spec.markRules
     ?.filter(({ style }) => Object.keys(style).length > 0)
     .map(({ seriesKey, style, when }) => {
@@ -126,17 +129,14 @@ export function applyChartMarkRules(
         if (typeof firstX !== "number" || x < firstX) firstX = x;
         if (typeof lastX !== "number" || x > lastX) lastX = x;
       }
-    } else if (spec.kind !== "sparkline") {
+    } else if (!byIndex) {
       firstX = item.xCategories?.[0] ?? item.data[0]?.[0];
       lastX = item.xCategories?.at(-1) ?? item.data.at(-1)?.[0];
     }
     item.data.forEach((datum, i) => {
       if (datum[1] === null) return;
-      const first = spec.kind === "sparkline" ? i === 0 : datum[0] === firstX;
-      const last =
-        spec.kind === "sparkline"
-          ? i === item.data.length - 1
-          : datum[0] === lastX;
+      const first = byIndex ? i === 0 : datum[0] === firstX;
+      const last = byIndex ? i === item.data.length - 1 : datum[0] === lastX;
       let style: ChartMarkStyle | undefined;
       for (const rule of selected) {
         if (rule.matches(datum, first, last)) {

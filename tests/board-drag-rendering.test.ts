@@ -20,6 +20,7 @@ import {
 // XYFlow change boundary and editor renders; only browser layout and HTTP are fake.
 const probe = vi.hoisted(() => ({
   flow: {} as ReactFlowProps,
+  renderEdge: undefined as unknown,
   renders: new Map<string, number>(),
 }));
 vi.mock("../src/client/board/BoardFlow", async (load) => {
@@ -28,6 +29,7 @@ vi.mock("../src/client/board/BoardFlow", async (load) => {
   return {
     default: (props: Parameters<typeof BoardFlow>[0]) => {
       probe.flow = props as ReactFlowProps;
+      probe.renderEdge = props.scene?.renderEdge;
       return createElement(BoardFlow, { ...props, width: 1000, height: 800 });
     },
   };
@@ -468,6 +470,38 @@ it("snaps a group, translates its internal arrows and only reroutes the external
   expect(outer()).toBe(preview);
   for (const el of shifted) expect(el.style.translate).toBe("");
   expect(probe.flow.nodes!.map(n => n.position.x)).toEqual([80, 680, 80]);
+});
+
+it("translates a fully selected board once in screen pixels and releases the viewport on drop", async () => {
+  board.document.nodes = Array.from({ length: 24 }, (_, i) => ({
+    ...board.document.nodes[0], id: String(i), width: 120, height: 80,
+    position: { x: i % 6 * 130, y: Math.floor(i / 6) * 90 },
+    data: { kind: "shape" as const, title: "", shape: { type: "rectangle" as const } },
+  }));
+  const nodes = board.document.nodes;
+  board.document.edges = nodes.slice(1).map(({ id }, i) => ({
+    id: "arrow-" + i, source: nodes[i].id, target: id,
+  }));
+  board.document.viewport = { x: 0, y: 0, zoom: 0.5 };
+  await open(false, 0);
+  await act(async () => probe.flow.onNodesChange!(nodes.map(({ id }) => ({ type: "select", id, selected: true }))));
+  const renderer = probe.renderEdge;
+  expect(host.querySelector(".react-flow[data-board-dense-edges]")).toBeTruthy();
+  await act(async () => probe.flow.onNodeDragStart!(new MouseEvent("mousedown"), probe.flow.nodes![0], probe.flow.nodes!));
+  expect(probe.renderEdge).toBe(renderer);
+  const drag = (dragging: boolean) => act(async () => probe.flow.onNodesChange!(
+    nodes.map(({ id, position: { x, y } }) => ({
+      type: "position", id, position: { x: x + 60, y: y + 40 }, dragging,
+    })),
+  ));
+  await drag(true);
+  const viewport = host.querySelector<HTMLElement>(".react-flow__viewport")!;
+  expect(viewport.style.translate).toBe("30px 20px");
+  expect(host.querySelector<HTMLElement>(".react-flow__node.selected")!.style.translate).toBe("");
+  await drag(false);
+  expect(viewport.style.translate).toBe("");
+  expect(viewport.classList.contains("board-group-moving")).toBe(false);
+  expect(probe.flow.nodes!.map(n => n.position)).toEqual(nodes.map(({ position: { x, y } }) => ({ x: x + 60, y: y + 40 })));
 });
 
 it.each(["Escape", "blur", "pointercancel"])("discards a group preview on %s including late mouseup", async event => {
@@ -1506,6 +1540,55 @@ it.each(["line", "toolbar", "endpoint", "bend", "label editor"])(
   },
 );
 
+it("selects an image on click and starts cropping on double-click unless the card is locked", async () => {
+  board.document.nodes.push({
+    id: "photo", type: "artifact", position: { x: 200, y: 400 },
+    width: 320, height: 160,
+    data: {
+      kind: "image", title: "Лес",
+      image: { id: "a".repeat(64), name: "forest.png", mimeType: "image/png", size: 125 },
+    },
+  });
+  await open(false);
+  const picture = () => host.querySelector<HTMLImageElement>(".board-image-content img")!;
+  const doubleClick = () => act(async () => {
+    picture().dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, detail: 2 }));
+  });
+  await act(async () => probe.flow.onNodesChange!([{ type: "select", id: "photo", selected: true }]));
+  await click(picture(), "click");
+  const crop = host.querySelector<HTMLButtonElement>('.image-tools button[aria-label="Обрезать изображение"]')!;
+  expect(crop.getAttribute("aria-pressed")).toBe("false");
+  expect(host.querySelector(".image-crop-overlay, .board-inspector")).toBeNull();
+
+  // The second click can arrive before the newly mounted thumbnail has loaded.
+  await doubleClick();
+  const thumb = host.querySelector<HTMLImageElement>(".image-tools-thumbnail img")!;
+  Object.defineProperties(thumb, {
+    naturalWidth: { value: 640 }, naturalHeight: { value: 320 },
+  });
+  await act(async () => { thumb.dispatchEvent(new Event("load")); });
+  expect(crop.getAttribute("aria-pressed")).toBe("true");
+  expect(host.querySelectorAll(".image-crop-grip")).toHaveLength(8);
+  expect((await pressFocusedKey("Escape")).defaultPrevented).toBe(true);
+  expect(crop.getAttribute("aria-pressed")).toBe("false");
+  expect(host.querySelector(".image-crop-overlay")).toBeNull();
+
+  // Slide content lets its surrounding article receive pointer events.
+  await click(picture().closest("article")!, "dblclick");
+  expect(crop.getAttribute("aria-pressed")).toBe("true");
+  await pressFocusedKey("Escape");
+
+  await act(async () => project.receiveWorkSnapshot({
+    revision: 1,
+    locks: [{
+      target: { kind: "board-node", boardId: board.id, id: "photo" },
+      turnId: "turn", chatId: "chat", startedAt: "now",
+    }],
+  }));
+  await doubleClick();
+  expect(host.querySelector(".image-tools, .image-crop-overlay")).toBeNull();
+});
+
 it("places the caret inside the styled word at the double-click coordinates", async () => {
   board.document.nodes.push({
     id: "text", type: "artifact", position: { x: 200, y: 400 },
@@ -1648,6 +1731,171 @@ it("deletes selected notes and their connector on a quick Backspace and restores
   expect(board.document.edges).toEqual(before.edges);
 });
 
+async function openFrameMenu(label: string) {
+  const trigger = host.querySelector<HTMLButtonElement>(`.frame-tools button[aria-label="${label}"]`)!;
+  await act(async () => trigger.focus());
+  await pressFocusedKey("ArrowDown");
+  return document.getElementById(trigger.getAttribute("aria-controls")!)!;
+}
+
+async function beginFrameRename() {
+  board.document.nodes.unshift({
+    id: "frame", type: "artifact", width: 480, height: 320, position: { x: -40, y: -40 },
+    data: {
+      kind: "frame", title: "Итоги",
+      frame: { background: "#364354", layout: "free", padding: 24, gap: 16, childIds: ["moving"] },
+    },
+  });
+  const original = board.document.nodes;
+  await open(false);
+  const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+  const caption = () => canvas.querySelector<HTMLElement>(".board-artifact-frame .board-frame-caption")!;
+  expect(caption().closest(".board-artifact-selected")).toBeNull();
+  await click(caption(), "dblclick");
+  const input = canvas.querySelector<HTMLInputElement>('.board-artifact-frame input[aria-label="Название фрейма"]')!;
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("Итоги");
+  const edit = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return { canvas, caption, input, edit, original };
+}
+
+it.each(["Enter", "blur"])("commits an inline frame rename on %s and undoes it in one step", async finish => {
+  const { canvas, caption, input, edit, original } = await beginFrameRename();
+  await edit("Итоги за");
+  await edit("Итоги за май");
+  if (finish === "Enter") await pressFocusedKey("Enter");
+  else await act(async () => canvas.focus());
+  expect(input.isConnected).toBe(false);
+  expect(caption().textContent).toBe("Итоги за май");
+  await act(async () => project.prepare());
+  const [frame, ...notes] = original;
+  expect(board.document.nodes).toEqual([{ ...frame, data: { ...frame.data, title: "Итоги за май" } }, ...notes]);
+  await act(async () => { pressCanvasHistory(canvas); });
+  await act(async () => project.prepare());
+  expect(board.document.nodes).toEqual(original);
+  expect(caption().textContent).toBe("Итоги");
+});
+
+it("keeps deletion and tool keys inside the frame title and discards the draft on Escape", async () => {
+  const { canvas, caption, input, edit, original } = await beginFrameRename();
+  await edit("Черновик");
+  for (const key of ["Backspace", "Delete", "t", "s", "a", "r", "f"]) {
+    const code = key.length === 1 ? `Key${key.toUpperCase()}` : key;
+    expect((await pressFocusedKey(key, { code })).defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(input);
+    expect(canvas.querySelector(".board-canvas[data-dragging-nodes]")).toBeNull();
+  }
+  await pressFocusedKey("Escape");
+  expect(input.isConnected).toBe(false);
+  expect(caption().textContent).toBe("Итоги");
+  await act(async () => project.prepare());
+  expect(board.revision).toBe(1);
+  expect(board.document.nodes).toEqual(original);
+});
+
+it("changes a free frame's aspect ratio without moving or resizing the enclosed note", async () => {
+  const [inside, outside] = board.document.nodes;
+  board.document.nodes.unshift({
+    id: "frame", type: "artifact", width: 480, height: 320, position: { x: -40, y: -40 },
+    data: {
+      kind: "frame", title: "Frame",
+      frame: { background: "#364354", layout: "free", padding: 24, gap: 16, childIds: [] },
+    },
+  });
+  const original = board.document.nodes;
+  await open(false);
+  const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+  await click(canvas.querySelector<HTMLElement>(".board-artifact-frame")!, "click");
+  expect(canvas.querySelector(".board-inspector")).toBeNull();
+  const menu = await openFrameMenu("Пропорции фрейма");
+  await click(menu.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="1:1"]')!, "click");
+  await act(async () => project.prepare());
+  expect(board.document.nodes[0]).toMatchObject({ width: 480, height: 480, position: { x: -40, y: -40 } });
+  expect(board.document.nodes[1]).toEqual(inside);
+  expect(board.document.nodes[2]).toEqual(outside);
+  await act(async () => {
+    canvas.focus();
+    pressCanvasHistory(canvas);
+  });
+  await act(async () => project.prepare());
+  expect(board.document.nodes).toEqual(original);
+});
+
+it.each(["left", "top"] as const)(
+  "keeps both notes fixed on a frame's %s edge resize and moves them with the frame",
+  async side => {
+    const [linked, enclosed] = board.document.nodes;
+    // The resized edge crosses the linked note. The other note stays inside by geometry alone.
+    linked.position = { x: 50, y: 50 };
+    enclosed.position = { x: 600, y: 110 };
+    board.document.nodes.unshift({
+      id: "frame", type: "artifact", width: 950, height: 405, position: { x: 30, y: 30 },
+      data: {
+        kind: "frame", title: "Frame",
+        frame: { background: "#364354", layout: "free", padding: 24, gap: 16, childIds: [linked.id] },
+      },
+    });
+    await open(false);
+    const card = () => host.querySelector<HTMLElement>(".board-artifact-frame")!;
+    await click(card(), "click");
+    const edge = card().querySelector<HTMLElement>(`.board-resize-line.${side}`)!;
+    await dragFrom(edge, () => {
+      for (const note of [linked, enclosed]) {
+        expect(probe.flow.nodes!.find(node => node.id === note.id)).toMatchObject({
+          position: note.position, width: note.width, height: note.height,
+        });
+      }
+    }, side === "left" ? "x" : "y");
+    await act(async () => project.prepare());
+    const [resized, ...notes] = board.document.nodes;
+    expect(resized).toMatchObject(side === "left"
+      ? { position: { x: 75, y: 30 }, width: 905, height: 405 }
+      : { position: { x: 30, y: 75 }, width: 950, height: 360 });
+    expect(resized.data.frame).toMatchObject({ childIds: [linked.id] });
+    expect(notes).toEqual([linked, enclosed]);
+
+    await dragFrom(card());
+    await act(async () => project.prepare());
+    const [moved, ...followers] = board.document.nodes;
+    const dx = moved.position.x - resized.position.x;
+    expect(dx).toBeGreaterThan(0);
+    expect(moved).toEqual({ ...resized, position: { x: moved.position.x, y: resized.position.y } });
+    expect(followers).toEqual([linked, enclosed].map(note => ({
+      ...note, position: { x: note.position.x + dx, y: note.position.y },
+    })));
+  },
+);
+
+it("keeps a locked frame proportional on a side drag and hides its toolbar until release", async () => {
+  board.document.nodes.push({
+    id: "frame", type: "artifact", width: 400, height: 200, position: { x: 100, y: 400 },
+    data: {
+      kind: "frame", title: "Frame",
+      frame: { background: "#364354", layout: "free", padding: 24, gap: 16, childIds: [] },
+    },
+  });
+  await open(false);
+  const card = host.querySelector<HTMLElement>(".board-artifact-frame")!;
+  await click(card, "click");
+  const menu = await openFrameMenu("Пропорции фрейма");
+  await act(async () => menu.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+  await act(async () => {
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  const bar = host.querySelector(".frame-tools")!;
+  const right = card.querySelector<HTMLElement>(".board-resize-line.right")!;
+  await expectToolbarDuringResize(bar, check => dragFrom(right, check));
+  await act(async () => project.prepare());
+  const resized = board.document.nodes.find(node => node.id === "frame")!;
+  expect(resized.data.frame).toMatchObject({ lockAspectRatio: true });
+  expect(resized.width).toBeGreaterThan(400);
+  expect(resized.width! / resized.height!).toBeCloseTo(2);
+});
+
 it.each(["Backspace", "Delete"])(
   "removes a clicked frame with %s and restores it with one undo",
   async (key) => {
@@ -1684,11 +1932,18 @@ it.each(["Backspace", "Delete"])(
     expect(document.activeElement === canvas).toBe(true);
     expect(frame.classList.contains("board-artifact-selected")).toBe(true);
 
-    const name = canvas.querySelector<HTMLInputElement>(".board-inspector input")!;
+    expect(canvas.querySelector(".board-inspector")).toBeNull();
+    const toolbar = canvas.querySelector('[aria-label="Форматирование фрейма"]')!;
+    for (const action of ["Пропорции фрейма", "Фон фрейма", "Скругление углов", "Внутренний отступ", "Блоки во фрейме"])
+      expect(toolbar.querySelector(`[aria-label="${action}"]`)).not.toBeNull();
+    const menu = await openFrameMenu("Название фрейма");
+    const name = menu.querySelector<HTMLInputElement>('input[aria-label="Название фрейма"]')!;
     await act(async () => name.focus());
     expect((await pressFocusedKey(key)).defaultPrevented).toBe(false);
     expect(frame.isConnected).toBe(true);
 
+    await pressFocusedKey("Escape");
+    await act(() => vi.advanceTimersByTimeAsync(0));
     await act(async () => canvas.focus());
     expect((await pressFocusedKey(key)).defaultPrevented).toBe(true);
     await act(async () => project.prepare());
@@ -1704,6 +1959,51 @@ it.each(["Backspace", "Delete"])(
     expect(board.document.edges).toEqual([attached, unrelated]);
   },
 );
+
+it("wraps the selection immediately with F and undoes the frame in a single step", async () => {
+  const initialNodes = board.document.nodes;
+  await open(false);
+  const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+  await act(async () => {
+    probe.flow.onNodesChange!(initialNodes.map(node => ({ type: "select", id: node.id, selected: true })));
+    canvas.focus();
+  });
+  expect((await pressFocusedKey("t", { code: "KeyT" })).defaultPrevented).toBe(true);
+  expect((await pressFocusedKey("f", { code: "KeyF" })).defaultPrevented).toBe(true);
+  expect(canvas.querySelector('[aria-label="Добавить текст"]')?.getAttribute("aria-pressed")).toBe("false");
+  expect(document.activeElement).toBe(canvas);
+  expect(canvas.querySelector('[aria-label="Добавить фрейм"]')?.getAttribute("aria-pressed")).toBe("false");
+  expect(canvas.querySelector(".board-artifact-frame.board-artifact-selected")).not.toBeNull();
+  await act(async () => project.prepare());
+  expect(board.document.nodes.filter(node => node.data.kind === "frame")).toMatchObject([
+    { data: { frame: { childIds: ["moving", "stationary"] } } },
+  ]);
+  await act(async () => { pressCanvasHistory(canvas); });
+  await act(async () => project.prepare());
+  expect(board.document.nodes).toEqual(initialNodes);
+});
+
+it("leaves tool keys to text editors and ignores modified, repeating and composing key presses", async () => {
+  await open();
+  const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+  await act(async () => canvas.focus());
+  for (const options of [
+    { ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true },
+    { repeat: true }, { isComposing: true },
+  ]) {
+    expect((await pressFocusedKey("t", { code: "KeyT", ...options })).defaultPrevented).toBe(false);
+    expect(canvas.querySelector('[aria-label="Добавить текст"]')?.getAttribute("aria-pressed")).toBe("false");
+  }
+  await pressFocusedKey("Enter");
+  const editor = document.activeElement;
+  expect(editor?.matches("[contenteditable=true]")).toBe(true);
+  for (const key of ["t", "s", "a", "r", "f"]) {
+    expect((await pressFocusedKey(key, { code: `Key${key.toUpperCase()}` })).defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(editor);
+  }
+  expect(canvas.querySelector(".board-canvas[data-dragging-nodes]")).toBeNull();
+  expect(probe.flow.nodes!.map(node => node.id)).toEqual(["moving", "stationary"]);
+});
 
 it("keeps keyboard focus on the canvas after creating a frame from the toolbar", async () => {
   const initialNodes = board.document.nodes;

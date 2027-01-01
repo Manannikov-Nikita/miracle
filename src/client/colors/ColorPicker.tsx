@@ -2,13 +2,14 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { CaretDown, Check, Eyedropper, Plus, Trash, X } from "@phosphor-icons/react";
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
   useState,
   type RefObject,
 } from "react";
-import { ColorFields, ColorSurface } from "./ColorControls";
+import { ColorFields, ColorOpacity, ColorSurface } from "./ColorControls";
 import { useColorEdit } from "./color-edit";
 import { ColorSwatches, type DefaultColor } from "./ColorSwatches";
 import {
@@ -22,6 +23,7 @@ import {
 } from "./color-values";
 import { MAX_SAVED_COLORS, useSavedColors } from "./saved-colors";
 import { colorRoleNames, resolveRoleColor, type ColorRole } from "../../shared/color-roles";
+import { isInsidePopover } from "../components/popover";
 import { useRoleColors } from "./role-colors";
 import "./color-picker.css";
 
@@ -38,8 +40,11 @@ export type ColorPickerProps = {
   label: string;
   disabled?: boolean;
   allowTransparent?: boolean;
+  /** Opacity of this paint, stored independently of the selected swatch. */
+  opacity?: { value: number | undefined; onChange: (opacity: number) => void };
   transparentLabel?: string;
   compactLabel?: string;
+  showValueInTitle?: boolean;
   mixed?: boolean;
   className?: string;
   addTrigger?: boolean;
@@ -60,8 +65,10 @@ export default function ColorPicker({
   label,
   disabled = false,
   allowTransparent = false,
+  opacity,
   transparentLabel = "Без заливки",
   compactLabel,
+  showValueInTitle = true,
   mixed = false,
   className = "",
   addTrigger = false,
@@ -133,6 +140,20 @@ export default function ColorPicker({
       setEyeError(null);
     }
   }, [open]);
+
+  const dismissOutside = useEffectEvent((event: PointerEvent) => {
+    if (!panel || event.button !== 0 || event.ctrlKey || isInsidePopover(event, panel, trigger.current)) return;
+    // Let pending short HEX values and saved color names commit before unmount.
+    panel.querySelector<HTMLInputElement>("input:focus")?.blur();
+    changeOpen(false);
+  });
+  useEffect(() => {
+    if (!open || !panel) return;
+    // Both the picker and canvas stop pointer events before they reach Radix's document listener.
+    const owner = panel.ownerDocument;
+    owner.addEventListener("pointerdown", dismissOutside, true);
+    return () => owner.removeEventListener("pointerdown", dismissOutside, true);
+  }, [open, panel]);
 
   useLayoutEffect(() => {
     if (!open || !panel) return;
@@ -268,7 +289,7 @@ export default function ColorPicker({
           className={`miracle-color-trigger is-compact nokey nodrag ${addTrigger ? "is-add" : ""} ${className}`}
           aria-label={label}
           aria-description={triggerDescription}
-          title={triggerDescription ? `${label} · ${triggerDescription}` : label}
+          title={showValueInTitle && triggerDescription ? `${label} · ${triggerDescription}` : label}
           disabled={disabled}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
@@ -373,6 +394,14 @@ export default function ColorPicker({
                 },
               }}
               transparentLabel={allowTransparent ? transparentLabel : undefined}
+            />
+          )}
+          {opacity && (
+            <ColorOpacity
+              value={opacity.value}
+              color={transparent || mixed ? "var(--text)" : color}
+              disabled={disabled}
+              onChange={next => edit.apply(() => opacity.onChange(next))}
             />
           )}
           <div className={paletteEditor ? "miracle-color-editor" : "miracle-color-custom"}>

@@ -1,30 +1,27 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
-  PRESENTATION_HEIGHT,
-  PRESENTATION_WIDTH,
   presentationBackground,
+  presentationSize,
 } from "../../shared/presentation";
-import type { Board, PresentationSlide } from "../../shared/types";
+import type { Board, BoardNode, PresentationSlide } from "../../shared/types";
 import { flushBoardTableRendering } from "./table-content-size";
 import PresentationScene from "./PresentationScene";
 import { PresentationImages, processPresentationAssets } from "./presentation-assets";
 import { PresentationFonts } from "./presentation-fonts";
+import { presentationImageCanvas } from "./presentation-image";
 
 export type RenderedPresentationFormat = "html" | "pdf" | "png";
 
-interface RenderedFrame {
-  title: string;
-  html: string;
-}
+type RenderedFrame<Content = string> = Pick<PresentationSlide, "title" | "width" | "height"> & {
+  html: Content;
+};
 
-const width = PRESENTATION_WIDTH;
-const height = PRESENTATION_HEIGHT;
 const paint = () =>
   new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 const staticSceneStyles = `
 .presentation-export-scene {
-  display:block;position:relative;width:${width}px;height:${height}px;
+  display:block;position:relative;width:100%;height:100%;
   min-height:0;overflow:hidden;
 }
 .presentation-export-scene * { animation:none !important; transition:none !important; }
@@ -59,14 +56,23 @@ function renderedPresentationParts({
   images,
   initial = 0,
 }: PresentationOptions & {
-  frames: { title: string; html: string | Blob }[];
+  frames: RenderedFrame<string | Blob>[];
   images?: PresentationImages;
 }): BlobPart[] {
-  const sections = frames.flatMap(({ html, title }, index) => [
-    `<section class="frame" aria-label="${escapeHtml(title)}"${index === initial ? "" : " hidden"}>`,
-    html,
-    "</section>",
-  ]);
+  const first = presentationSize(frames[0]);
+  // Named pages let a single print job preserve a mix of slide formats.
+  const pages = new Map<string, string>();
+  const sections = frames.flatMap((frame, index) => {
+    const { width, height } = presentationSize(frame);
+    const size = `${width}px ${height}px`;
+    const page = pages.get(size) ?? `slide${pages.size}`;
+    pages.set(size, page);
+    return [
+      `<section class="frame" aria-label="${escapeHtml(frame.title)}" style="width:${width}px;height:${height}px;page:${page}"${index === initial ? "" : " hidden"}>`,
+      frame.html,
+      "</section>",
+    ];
+  });
   return [`<!doctype html>
 <html lang="ru" data-theme="${escapeHtml(theme)}" data-appearance="${escapeHtml(appearance)}">
 <head>
@@ -77,12 +83,13 @@ function renderedPresentationParts({
 <style>${styles.replace(/<\/style/gi, "<\\/style")}${staticSceneStyles}
 html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
 main{position:fixed;inset:0;display:grid;place-items:center}
-.frame{position:absolute;width:${width}px;height:${height}px;transform:scale(var(--deck-scale));transform-origin:center}
+.frame{position:absolute;transform:scale(var(--deck-scale));transform-origin:center}
 .frame[hidden]{display:none}
 nav{position:fixed;z-index:1;bottom:0;left:0;display:flex;gap:4px;padding:12px;opacity:0}
 nav:hover,nav:focus-within{opacity:1}
 nav button{min-height:36px;border:1px solid #ffffff3d;border-radius:6px;padding:0 12px;color:#fff;background:#151617}
-@page{size:${width}px ${height}px;margin:0}
+@page{size:${first.width}px ${first.height}px;margin:0}
+${Array.from(pages, ([size, page]) => `@page ${page}{size:${size};margin:0}`).join("\n")}
 @media print{
   :root{print-color-adjust:exact;-webkit-print-color-adjust:exact}
   html,body{width:auto;height:auto;overflow:visible;background:#fff}
@@ -116,16 +123,19 @@ nav button{min-height:36px;border:1px solid #ffffff3d;border-radius:6px;padding:
   }
   images.remove();
   let index = ${initial};
+  const fit = () => {
+    const frame = frames[index];
+    document.documentElement.style.setProperty("--deck-scale",
+      Math.min(window.innerWidth / parseFloat(frame.style.width), window.innerHeight / parseFloat(frame.style.height)));
+  };
   const go = (target) => {
     frames[index].hidden = true;
     index = Math.max(0, Math.min(frames.length - 1, target));
     frames[index].hidden = false;
+    fit();
     stage.style.background = frames[index].firstElementChild?.style.background || "";
   };
   go(index);
-  const fit = () => document.documentElement.style.setProperty("--deck-scale",
-    Math.min(window.innerWidth / ${width}, window.innerHeight / ${height}));
-  fit();
   window.addEventListener("resize", fit);
   window.addEventListener("keydown", (event) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -273,6 +283,40 @@ function pngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
+// Never embed hidden pixels from a cropped screenshot in the HTML dictionary.
+// Keep uncropped images on the normal asset path so animated GIFs stay animated.
+export async function embedCroppedImages(
+  scene: HTMLElement,
+  copy: HTMLElement,
+  blocks: BoardNode[],
+  images: PresentationImages,
+  size = presentationSize(),
+) {
+  const selector = ".board-image-content img[data-cropped]";
+  const originals = scene.querySelectorAll<HTMLImageElement>(selector);
+  if (!originals.length) return;
+  const nodes = new Map(blocks.map((node) => [node.id, node]));
+  await processPresentationAssets(copy.querySelectorAll<HTMLImageElement>(selector), async (image, i) => {
+    const id = image.closest<HTMLElement>(".react-flow__node")?.dataset.id;
+    const node = id && nodes.get(id);
+    if (!node || !node.data.image?.crop)
+      throw new Error("Не удалось определить область обрезки изображения.");
+    const key = JSON.stringify([node.data.image, node.width, node.height, size.width, size.height]);
+    const asset = await images.add(key, async () => {
+      const canvas = presentationImageCanvas(node, originals[i], size);
+      try {
+        return blobDataUrl(await pngBlob(canvas));
+      } finally {
+        canvas.width = canvas.height = 0;
+      }
+    });
+    const cropped = document.createElement("img");
+    cropped.alt = image.alt;
+    cropped.dataset.deckId = String(asset);
+    image.closest(".board-image-content")!.replaceChildren(cropped);
+  });
+}
+
 async function captureFrames<T>(
   board: Board,
   slides: PresentationSlide[],
@@ -284,7 +328,7 @@ async function captureFrames<T>(
   const scene = document.createElement("div");
   scene.className = "board-workspace presentation-export-scene";
   scene.inert = true;
-  scene.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}px;height:${height}px;min-height:0;`;
+  scene.style.cssText = "position:fixed;right:100%;top:0;min-height:0;";
   document.body.append(scene);
   const root = createRoot(scene);
   const collected = new Set<string>();
@@ -293,6 +337,9 @@ async function captureFrames<T>(
   try {
     const frames: T[] = [];
     for (const slide of slides) {
+      const size = presentationSize(slide);
+      scene.style.width = `${size.width}px`;
+      scene.style.height = `${size.height}px`;
       const blocks = board.document.nodes.filter(
         (node) => node.slideId === slide.id,
       );
@@ -316,6 +363,7 @@ async function captureFrames<T>(
       await collectSceneStyles(styleAsset, collected, loaded, fonts);
       const copy = scene.cloneNode(true) as HTMLDivElement;
       copy.inert = false;
+      if (images) await embedCroppedImages(scene, copy, blocks, images, size);
       if (copy.querySelector("iframe, object, embed"))
         throw new Error(
           `На слайде «${slide.title}» есть встроенный блок, который нельзя перенести в автономный файл.`,
@@ -374,7 +422,7 @@ async function captureFrames<T>(
           if (attr === "xlink:href") image.setAttribute("data-deck-xlink", "");
         },
       );
-      frames.push(store({ title: slide.title, html: copy.outerHTML }));
+      frames.push(store({ ...size, title: slide.title, html: copy.outerHTML }));
       copy.replaceChildren();
       flushSync(() => root.render(null));
     }
@@ -401,7 +449,9 @@ function download(blob: Blob, name: string) {
 export async function captureSlide(
   board: Board,
   slide: PresentationSlide,
+  mode: "slide" | "transparent-plot" = "slide",
 ): Promise<HTMLCanvasElement> {
+  const { width, height } = presentationSize(slide);
   const {
     frames: [frame],
     styles,
@@ -417,6 +467,15 @@ export async function captureSlide(
   style.textContent = styles + staticSceneStyles;
   wrapper.append(style);
   wrapper.insertAdjacentHTML("beforeend", frame.html);
+  if (mode === "transparent-plot") {
+    // Ink was resolved against the parent frames when the scene was rendered.
+    // PowerPoint draws those frames separately, below the transparent curves.
+    const scene = wrapper.querySelector<HTMLElement>(".presentation-export-scene")!;
+    if (!scene.querySelector(".function-plot svg, svg.board-drawing"))
+      throw new Error("Не удалось отобразить рисунок или график функций.");
+    scene.style.background = "transparent";
+    scene.querySelectorAll(".board-artifact-frame").forEach(frame => frame.remove());
+  }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%">${new XMLSerializer().serializeToString(wrapper)}</foreignObject></svg>`;
   const image = new Image();
   image.src = await blobDataUrl(
@@ -430,7 +489,7 @@ export async function captureSlide(
   if (!context) throw new Error("Браузер не смог подготовить PNG.");
   context.drawImage(image, 0, 0);
   // A browser may decode the SVG but omit the foreignObject when rasterizing.
-  if (!context.getImageData(0, 0, 1, 1).data[3])
+  if (mode === "slide" && !context.getImageData(0, 0, 1, 1).data[3])
     throw new Error("Браузер не отобразил содержимое слайда в PNG.");
   return canvas;
 }
@@ -458,8 +517,8 @@ export async function exportRenderedPresentation(
   const slides = allSlides.filter((slide) => !slide.skipped);
   if (!slides.length) throw new Error("Нет слайдов для показа.");
   const images = new PresentationImages();
-  const { frames, styles } = await captureFrames(board, slides, ({ title, html }) => (
-    { title, html: new Blob([html]) }
+  const { frames, styles } = await captureFrames(board, slides, ({ html, ...frame }) => (
+    { ...frame, html: new Blob([html]) }
   ), images);
   const parts = renderedPresentationParts({
     title: board.name,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -24,18 +24,13 @@ import type { Column, ResultSet } from "../../shared/types";
 import type { BoardPadding } from "../../shared/board-padding";
 import { packSort, sortKeys } from "../../shared/table-sort";
 import type {
-  TableColor,
   TableColumnOptions,
   TableFilter,
   TableFormat,
   TableSpec,
 } from "../../shared/tableTypes";
-import {
-  defaultTableColorScale,
-  tableColumnWidths,
-} from "../../shared/tableTypes";
+import { tableColumnWidths } from "../../shared/tableTypes";
 import { decimal, formatTableCell, pivotSortCaption, tableReshapeIds } from "./tableModel";
-import ColorPicker from "../colors/ColorPicker";
 import { Select } from "../components/Select";
 import { isNumericColumn } from "./model";
 import { TableMappingColor, TableMappingSource } from "./TableMappingControls";
@@ -47,6 +42,12 @@ import TableAppearanceSettings, {
   type SlideSurfaceControl,
 } from "./TableAppearanceSettings";
 import TableReshapeSettings from "./TableReshapeSettings";
+import { Choice, Draft, type Option } from "./TableSettingFields";
+import { hasPrecision, TableNumberFields, tableValueFormats } from "./TableValueFormatMenu";
+import TableConditionalControls, {
+  tableCellDisplays,
+  type TableConditionalProps,
+} from "./TableConditionalControls";
 import "./table-settings.css";
 
 export type TableSettingsTarget = {
@@ -54,26 +55,6 @@ export type TableSettingsTarget = {
   columnId?: string;
   addFilter?: boolean;
 };
-type Option = { value: string; label: string; disabled?: boolean };
-const formats: Option[] = [
-  ["auto", "Авто"],
-  ["number", "Число"],
-  ["compact", "Компактно · 34.1k"],
-  ["percent", "Процент · 0,12 → 12%"],
-  ["percent100", "Процент · 12 → 12%"],
-  ["currency", "Валюта"],
-  ["date", "Дата"],
-  ["datetime", "Дата и время · UTC"],
-  ["duration", "Длительность · секунды"],
-  ["text", "Текст"],
-].map(([value, label]) => ({ value, label }));
-const colors: Option[] = [
-  ["green", "Зелёный"],
-  ["yellow", "Жёлтый"],
-  ["red", "Красный"],
-  ["blue", "Синий"],
-  ["purple", "Фиолетовый"],
-].map(([value, label]) => ({ value, label }));
 const aggregates: Option[] = [
   ["sum", "Сумма"],
   ["avg", "Среднее"],
@@ -92,168 +73,10 @@ const operators: Option[] = [
   ["isNull", "NULL"],
   ["notNull", "Не NULL"],
 ].map(([value, label]) => ({ value, label }));
-const displays: Option[] = [
-  { value: "auto", label: "Обычный текст" },
-  { value: "color-text", label: "Цвет текста" },
-  { value: "color-background", label: "Цвет фона" },
-  { value: "color-scale", label: "Цветовая шкала" },
-  { value: "bar", label: "Полоса значения" },
-];
 const plural = new Intl.PluralRules("ru");
 function ruleCount(count: number) {
   const form = plural.select(count);
   return `${count} ${form === "one" ? "правило" : form === "few" ? "правила" : "правил"}`;
-}
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="table-setting-field" data-unlabeled={!label || undefined}>
-      {label && <span>{label}</span>}
-      {children}
-    </label>
-  );
-}
-function Choice({
-  label,
-  caption = label,
-  value,
-  options,
-  disabled,
-  change,
-  placeholder,
-}: {
-  label: string;
-  caption?: string;
-  value: string;
-  options: Option[];
-  disabled: boolean;
-  change: (value: string) => void;
-  placeholder?: string;
-}) {
-  return (
-    <Field label={caption}>
-      <Select
-        aria-label={label}
-        value={value}
-        placeholder={placeholder}
-        options={options}
-        disabled={disabled}
-        onValueChange={change}
-      />
-    </Field>
-  );
-}
-// Commit on blur/Enter so an empty or incomplete numerical draft never reaches persisted state.
-function Draft({
-  label,
-  caption = label,
-  unit,
-  value,
-  change,
-  disabled,
-  numeric,
-  min,
-  max,
-  integer = false,
-  allowEmpty = true,
-  commitUnchanged = false,
-  validate,
-  placeholder,
-  maxLength = 200,
-}: {
-  label: string;
-  caption?: string;
-  unit?: string;
-  value: string;
-  change: (value: string) => void;
-  disabled: boolean;
-  numeric?: boolean;
-  min?: number;
-  max?: number;
-  integer?: boolean;
-  allowEmpty?: boolean;
-  commitUnchanged?: boolean;
-  validate?: (value: string) => string | undefined;
-  placeholder?: string;
-  maxLength?: number;
-}) {
-  const [draft, setDraft] = useState(value);
-  const [invalid, setInvalid] = useState(false);
-  const validationError = validate?.(draft);
-  useEffect(() => {
-    setDraft(value);
-    setInvalid(false);
-  }, [value]);
-  const commit = () => {
-    if (disabled || (!commitUnchanged && draft === value) || validationError)
-      return;
-    const next = numeric ? draft.trim() : draft;
-    const number = Number(next);
-    if (
-      numeric &&
-      ((next === "" && !allowEmpty) ||
-        (next !== "" &&
-          (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(next) ||
-            !Number.isFinite(number) ||
-            (integer && !Number.isInteger(number)) ||
-            (min !== undefined && number < min) ||
-            (max !== undefined && number > max))))
-    ) {
-      setInvalid(true);
-      return;
-    }
-    setInvalid(false);
-    change(next);
-  };
-  const input = (
-    <input
-      aria-label={label}
-      aria-invalid={invalid || !!validationError || undefined}
-      disabled={disabled}
-      value={draft}
-      inputMode={integer ? "numeric" : numeric ? "decimal" : undefined}
-      placeholder={placeholder}
-      maxLength={numeric ? 100 : maxLength}
-      onChange={(e) => {
-        setDraft(e.target.value);
-        setInvalid(false);
-      }}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          e.currentTarget.blur();
-        }
-        if (e.key === "Escape") {
-          setDraft(value);
-          setInvalid(false);
-        }
-      }}
-    />
-  );
-  return (
-    <Field label={caption}>
-      {unit ? (
-        <span className="board-number-with-unit">
-          {input}
-          <span aria-hidden="true">{unit}</span>
-        </span>
-      ) : (
-        input
-      )}
-      {validationError && (
-        <span className="table-setting-error" role="alert">
-          {validationError}
-        </span>
-      )}
-      {invalid && (
-        <span className="table-setting-error" role="alert">
-          {integer ? "Целое число" : "Число"}
-          {min !== undefined ? ` от ${min}` : ""}
-          {max !== undefined ? ` до ${max}` : ""}
-        </span>
-      )}
-    </Field>
-  );
 }
 function columnOptions(columns: Column[]): Option[] {
   return columns.map((column, index) => ({
@@ -277,7 +100,7 @@ function FormatSettings({
 }) {
   const format =
     options.format ?? (isNumericColumn(column) ? "compact" : "auto");
-  const numeric = !["auto", "text", "date", "datetime"].includes(format);
+  const numeric = hasPrecision(format);
   const sample =
     format === "percent"
       ? "0.1245"
@@ -288,7 +111,7 @@ function FormatSettings({
           : "34123.45";
   const preview = numeric
     ? formatTableCell(sample, column, { ...options, mappings: undefined }).text
-    : (formats.find((option) => option.value === format)?.label ?? "Авто");
+    : (tableValueFormats.find((option) => option.value === format)?.label ?? "Авто");
   return (
     <InspectorSection
       name="Формат значения"
@@ -310,41 +133,11 @@ function FormatSettings({
       <Choice
         label="Формат"
         value={format}
-        options={formats}
+        options={tableValueFormats}
         disabled={disabled}
         change={(format) => change({ format: format as TableFormat })}
       />
-      {numeric && (
-        <Draft
-          label="Знаков после запятой"
-          caption="Точность"
-          value={options.decimals?.toString() ?? ""}
-          placeholder="Авто"
-          numeric
-          integer
-          min={0}
-          max={12}
-          disabled={disabled}
-          change={(decimals) =>
-            change({ decimals: decimals === "" ? undefined : Number(decimals) })
-          }
-        />
-      )}
-      {options.format === "currency" && (
-        <Choice
-          label="Валюта"
-          value={options.currency ?? "RUB"}
-          disabled={disabled}
-          options={[
-            { value: "RUB", label: "₽ · RUB" },
-            { value: "USD", label: "$ · USD" },
-            { value: "EUR", label: "€ · EUR" },
-          ]}
-          change={(currency) =>
-            change({ currency: currency as TableColumnOptions["currency"] })
-          }
-        />
-      )}
+      {numeric && <TableNumberFields options={options} set={change} disabled={disabled} />}
       <div className="table-settings-grid">
         <Draft
           label="Перед значением"
@@ -365,59 +158,10 @@ function FormatSettings({
   );
 }
 
-function ColorScaleSettings({
-  scale,
-  disabled,
-  change,
-}: {
-  scale: NonNullable<TableColumnOptions["colorScale"]>;
-  disabled: boolean;
-  change: (scale: NonNullable<TableColumnOptions["colorScale"]>) => void;
-}) {
-  return (
-    <>
-      <div
-        className="table-scale-preview"
-        aria-hidden="true"
-        style={{
-          background: `linear-gradient(to right, ${scale.min}, transparent, ${scale.max})`,
-        }}
-      />
-      {(["min", "max"] as const).map((end) => (
-        <div className="table-appearance-color" key={end}>
-          <span>{end === "min" ? "Минимум" : "Максимум"}</span>
-          <span className="table-appearance-value">
-            {scale[end].toUpperCase()}
-          </span>
-          <ColorPicker
-            label={end === "min" ? "Цвет минимума" : "Цвет максимума"}
-            value={scale[end]}
-            disabled={disabled}
-            onChange={(color) => change({ ...scale, [end]: color })}
-          />
-        </div>
-      ))}
-      <p className="table-setting-help">
-        Чем ближе значение к минимуму или максимуму столбца после фильтрации,
-        тем ярче фон. Середина диапазона остаётся без заливки.
-      </p>
-    </>
-  );
-}
-
-function ConditionalSettings({
-  options,
-  set,
-  disabled,
-  numeric,
-}: {
-  options: TableColumnOptions;
-  set: (patch: Partial<TableColumnOptions>) => void;
-  disabled: boolean;
-  numeric: boolean;
-}) {
+function ConditionalSettings(props: TableConditionalProps) {
+  const { options, set, disabled } = props;
   const thresholds = options.thresholds ?? [];
-  const display = displays.find(
+  const display = tableCellDisplays.find(
     (item) => item.value === options.display && item.value !== "auto",
   );
   // Keep the legacy fallback last: explicit NULL mappings take precedence.
@@ -446,94 +190,7 @@ function ConditionalSettings({
             : (display?.label ?? "Нет")
         }
       >
-        <Choice
-          label="Оформление ячейки"
-          caption="Оформление"
-          disabled={disabled}
-          value={options.display ?? "auto"}
-          change={(display) =>
-            set({ display: display as TableColumnOptions["display"] })
-          }
-          options={
-            numeric
-              ? displays
-              : displays.filter((item) => item.value !== "color-scale")
-          }
-        />
-        {options.display === "color-scale" ? (
-          <ColorScaleSettings
-            scale={options.colorScale ?? defaultTableColorScale}
-            disabled={disabled}
-            change={(colorScale) => set({ colorScale })}
-          />
-        ) : (
-          <>
-            <p className="table-setting-help">
-              {!options.display || options.display === "auto"
-                ? "Выберите цвет текста, фона или полосу, чтобы увидеть цвета порогов."
-                : "Порог действует от указанного значения включительно."}
-            </p>
-            {thresholds.map((threshold, index) => (
-              <div className="table-threshold" key={index}>
-                <Draft
-                  label={`Порог ${index + 1} · от`}
-                  caption="От"
-                  value={threshold.value}
-                  allowEmpty={false}
-                  numeric
-                  disabled={disabled}
-                  change={(value) =>
-                    set({
-                      thresholds: thresholds.map((t, i) =>
-                        i === index ? { ...t, value } : t,
-                      ),
-                    })
-                  }
-                />
-                <Choice
-                  label={`Цвет порога ${index + 1}`}
-                  caption=""
-                  value={threshold.color}
-                  options={colors}
-                  disabled={disabled}
-                  change={(color) =>
-                    set({
-                      thresholds: thresholds.map((t, i) =>
-                        i === index ? { ...t, color: color as TableColor } : t,
-                      ),
-                    })
-                  }
-                />
-                <button
-                  type="button"
-                  className="table-setting-remove"
-                  disabled={disabled}
-                  aria-label={`Удалить порог ${index + 1}`}
-                  title={`Удалить порог ${index + 1}`}
-                  onClick={() =>
-                    set({
-                      thresholds: thresholds.filter((_, i) => i !== index),
-                    })
-                  }
-                >
-                  <X size={16} aria-hidden="true" />
-                </button>
-              </div>
-            ))}
-            <button
-              className="table-setting-add"
-              type="button"
-              disabled={disabled || thresholds.length >= 12}
-              onClick={() =>
-                set({
-                  thresholds: [...thresholds, { value: "0", color: "green" }],
-                })
-              }
-            >
-              <Plus size={16} aria-hidden="true" /> Порог
-            </button>
-          </>
-        )}
+        <TableConditionalControls {...props} />
       </InspectorSection>
       <InspectorSection
         name="Подстановка значений"

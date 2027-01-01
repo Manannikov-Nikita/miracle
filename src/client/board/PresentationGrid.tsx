@@ -4,8 +4,7 @@ import { GridFour } from "@phosphor-icons/react";
 import { presentationGridSchema } from "../../shared/board-schema";
 import {
   PRESENTATION_GRID_LIMITS,
-  PRESENTATION_HEIGHT,
-  PRESENTATION_WIDTH,
+  presentationSize,
   presentationGridLines,
 } from "../../shared/presentation";
 import type { PresentationGrid } from "../../shared/types";
@@ -38,9 +37,7 @@ export function PresentationGridSettings({
           type="button"
           disabled={disabled}
           aria-label="Сетка слайда"
-          title={`Сетка слайда · ${grid?.visible ? "Скрыть" : "Показать"}${
-            grid?.snap === false ? " · Привязка выключена" : ""
-          }`}
+          title={`Сетка слайда · ${grid?.visible ? "Скрыть" : "Показать"}`}
           data-shortcut="G / П"
           aria-keyshortcuts="G"
           data-visible={grid?.visible || undefined}
@@ -92,7 +89,6 @@ export function PresentationGridForm({
     marginY: String(grid.marginY),
     rowStep: String(grid.rowStep),
     visible: grid.visible,
-    snap: grid.snap,
   }));
   const [error, setError] = useState("");
   return (
@@ -107,6 +103,7 @@ export function PresentationGridForm({
         if (disabled) return;
         const result = presentationGridSchema.safeParse({
           ...draft,
+          snap: draft.visible,
           columns: Number(draft.columns),
           gutter: Number(draft.gutter),
           marginX: Number(draft.marginX),
@@ -149,18 +146,7 @@ export function PresentationGridForm({
               setDraft({ ...draft, visible: event.target.checked })
             }
           />
-          Показывать направляющие
-        </label>
-        <label data-settings-match={matches?.("snap")}>
-          <input
-            type="checkbox"
-            checked={draft.snap}
-            disabled={disabled}
-            onChange={(event) =>
-              setDraft({ ...draft, snap: event.target.checked })
-            }
-          />
-          Привязывать блоки к сетке
+          Показывать сетку
         </label>
       </div>
       {error && (
@@ -180,16 +166,18 @@ export function PresentationGridForm({
 
 export const PresentationGridOverlay = memo(function PresentationGridOverlay({
   grid,
+  size = presentationSize(),
 }: {
   grid: PresentationGrid;
+  size?: { width: number; height: number };
 }) {
-  const { frame, columns, x, y } = presentationGridLines(grid);
+  const { frame, columns, x, y } = presentationGridLines(grid, size);
   return (
     <svg
       className="presentation-grid-overlay"
-      viewBox={`0 0 ${PRESENTATION_WIDTH} ${PRESENTATION_HEIGHT}`}
-      width={PRESENTATION_WIDTH}
-      height={PRESENTATION_HEIGHT}
+      viewBox={`0 0 ${size.width} ${size.height}`}
+      width={size.width}
+      height={size.height}
       aria-hidden="true"
     >
       {columns.map(({ start, end }) => (

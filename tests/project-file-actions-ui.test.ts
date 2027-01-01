@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { pendingDeletes } from "../src/client/components/deferred-delete";
+import { expireDeletes, startDeleteClock } from "./delete-clock";
 import { act, createElement, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -175,17 +177,17 @@ it("stops a pending rename and folder deletion on a new file lock, but allows un
   expect(menuItem("Новый файл").getAttribute("aria-disabled")).not.toBe("true");
   expect(document.querySelector(".project-menu-hint")?.textContent).toContain("Цены");
   await act(async () => project.receiveWorkSnapshot({ revision: 2, locks: [] }));
+  startDeleteClock();
   await click(menuItem("Удалить"));
   await act(async () => project.receiveWorkSnapshot({ revision: 3, locks: [claim] }));
-  expect(button("Удалить").disabled).toBe(true);
-  expect(dialog().textContent).toContain("Цены");
-  await click(button("Удалить"));
+  expect(menuItem("Отменить").getAttribute("aria-disabled")).not.toBe("true");
+  await expireDeletes();
   expect(deleted).not.toHaveBeenCalled();
-  await act(async () => project.receiveWorkSnapshot({ revision: 4, locks: [] }));
-  expect(button("Удалить").disabled).toBe(false);
+  expect(props.onNotify).toHaveBeenCalledWith(expect.stringContaining("недоступен"), "error");
+  expect(pendingDeletes()).toHaveLength(0);
 });
 
-it("selects a range, collapses it with an arrow and confirms just the target files",async () => {
+it("selects a range, collapses it with an arrow and queues just the target files",async () => {
   await click(row("docs"));
   await act(async () => row("docs/sub").focus());
   await treeKey("ArrowDown",{shiftKey:true});
@@ -196,16 +198,34 @@ it("selects a range, collapses it with an arrow and confirms just the target fil
     new MouseEvent("click",{bubbles:true,metaKey:true})
   ));
   expect(onOpen).not.toHaveBeenCalled();
+  startDeleteClock();
   await treeKey("Backspace",{metaKey:true});
-  expect(dialog().textContent).toContain("docs/sub");
-  expect(dialog().textContent).toContain("README.md");
-  expect(dialog().textContent).not.toContain("guide.md");
+  expect(dialog()).toBeNull();
+  expect(pendingDeletes()).toHaveLength(1);
+  expect(JSON.parse(pendingDeletes()[0].id)).toEqual(["README.md", "docs/sub"]);
   expect(deleted).not.toHaveBeenCalled();
-  await click(button("Удалить"));
+  await expireDeletes();
   expect(deleted.mock.calls).toEqual([
     [{ path: "docs/sub", expectedKind: "directory" }],
     [{ path: "README.md", expectedKind: "file" }],
   ]);
+});
+
+it("keeps separate undo windows and serializes overlapping disk requests without retargeting them", async () => {
+  let release!: () => void;
+  deleted.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+  startDeleteClock();
+  for (const path of ["README.md", "archive"]) {
+    await act(async () => row(path).focus());
+    await treeKey("Backspace", { metaKey: true });
+  }
+  expect(pendingDeletes()).toHaveLength(2);
+  expect(deleted).not.toHaveBeenCalled();
+  await expireDeletes();
+  expect(deleted).toHaveBeenCalledExactlyOnceWith({ path: "README.md", expectedKind: "file" });
+  await act(async () => release());
+  expect(deleted).toHaveBeenNthCalledWith(2, { path: "archive", expectedKind: "directory" });
+  expect(props.onNotify).not.toHaveBeenCalledWith(expect.anything(), "error");
 });
 
 it("uses the focused tree folder for a cut and moves selected descendants only once",async () => {
@@ -358,17 +378,19 @@ it("moves a folder through the destination picker while excluding its own subtre
   expect(container.querySelector('[title="docs"]')).toBeNull();
 });
 
-it("requires confirmation before deleting and explains that open drafts remain", async () => {
+it("offers undo on the same menu item and keeps the folder until the deadline", async () => {
+  await context(row("docs"));
+  startDeleteClock();
+  await click(menuItem("Удалить"));
+  expect(dialog()).toBeNull();
+  expect(menuItem("Отменить").querySelector(".delete-undo")?.getAttribute("title")).toContain("Папка с содержимым");
+  expect(deleted).not.toHaveBeenCalled();
+  await click(menuItem("Отменить"));
+  await expireDeletes();
+  expect(deleted).not.toHaveBeenCalled();
   await context(row("docs"));
   await click(menuItem("Удалить"));
-  expect(dialog().textContent).toContain("содержимым");
-  expect(dialog().textContent).toContain("черновик");
-  expect(deleted).not.toHaveBeenCalled();
-  await click(button("Отмена"));
-  expect(deleted).not.toHaveBeenCalled();
-  await context(row("docs"));
-  await click(menuItem("Удалить"));
-  await click(button("Удалить"));
+  await expireDeletes();
   expect(deleted).toHaveBeenCalledWith({ path: "docs", expectedKind: "directory" });
   expect(container.querySelector('[title="docs"]')).toBeNull();
 });
@@ -431,16 +453,16 @@ it("keeps expanded descendants visible after renaming their folder", async () =>
   expect(row("manuals/guide.md")).toBeTruthy();
 });
 
-it("retains the folder and confirmation when deletion fails", async () => {
+it("retains the folder and reports a failed deletion without a modal", async () => {
   deleted.mockRejectedValueOnce(new Error("С файлом работает агент"));
   await context(row("docs"));
+  startDeleteClock();
   await click(menuItem("Удалить"));
-  await click(button("Удалить"));
-  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain(
-    "С файлом работает агент",
-  );
+  await expireDeletes();
+  expect(dialog()).toBeNull();
+  expect(props.onNotify).toHaveBeenCalledWith("С файлом работает агент", "error");
   expect(row("docs")).toBeTruthy();
-  expect(button("Удалить").disabled).toBe(false);
+  expect(pendingDeletes()).toHaveLength(0);
 });
 
 it("ignores an older open request after a rename starts", async () => {
@@ -908,14 +930,17 @@ it("refreshes the remote root after deleting a file", async () => {
   await render();
   await click(row("notebooks"));
   await context(row(path));
+  startDeleteClock();
   await click(menuItem("Удалить"));
-  expect(dialog().textContent).toContain(path);
+  expect(dialog()).toBeNull();
+  expect(pendingDeletes()[0].label).toContain(path);
   expect(remove).not.toHaveBeenCalled();
-  await click(button("Отмена"));
+  await click(menuItem("Отменить"));
+  await expireDeletes();
   expect(row(path)).toBeTruthy();
   await context(row(path));
   await click(menuItem("Удалить"));
-  await click(button("Удалить"));
+  await expireDeletes();
   expect(remove).toHaveBeenCalledOnce();
   expect(onDeleted).toHaveBeenCalledWith({ connectionId: "c", path });
   expect(listed).toEqual(["", ""]);
@@ -1097,7 +1122,7 @@ it("disables creation and renaming for read-only Jupyter folders", async () => {
   expect(write).not.toHaveBeenCalled();
 });
 
-it("confirms a Jupyter folder deletion, keeps the folder on error and refreshes its parent on success", async () => {
+it("delays a Jupyter folder deletion, keeps the folder on error and refreshes its parent on success", async () => {
   const name = "План & отчёт";
   const path = "reports/" + name;
   const folder: JupyterEntry = { name, path, type: "directory", writable: true, last_modified: "t1" };
@@ -1126,21 +1151,24 @@ it("confirms a Jupyter folder deletion, keeps the folder on error and refreshes 
   await click(row(path));
   expect(listingCache.has(path)).toBe(true);
   await context(row(path));
-  await click(menuItem("Удалить…"));
-  expect(dialog().textContent).toContain("Удалить папку Jupyter?");
-  expect(dialog().textContent).toContain(path);
-  expect(dialog().textContent).toContain("lab.example");
-  await click(button("Отмена"));
+  startDeleteClock();
+  await click(menuItem("Удалить"));
+  expect(pendingDeletes()[0].label).toContain(path);
+  expect(pendingDeletes()[0].label).toContain("lab.example");
+  await click(menuItem("Отменить"));
+  await expireDeletes();
   expect(dialog()).toBeNull();
   expect(remove).not.toHaveBeenCalled();
 
   await context(row(path));
-  await click(menuItem("Удалить…"));
-  await click(button("Удалить"));
-  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain("Сервер отклонил удаление");
+  await click(menuItem("Удалить"));
+  await expireDeletes();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Сервер отклонил удаление");
   expect(row(path)).toBeTruthy();
   expect(listingCache.has(path)).toBe(true);
-  await click(button("Удалить"));
+  await context(row(path));
+  await click(menuItem("Удалить"));
+  await expireDeletes();
   expect(remove.mock.calls).toEqual([
     ["/api/jupyter/connections/c/directories", path, "t1"],
     ["/api/jupyter/connections/c/directories", path, "t1"],
@@ -1164,7 +1192,7 @@ it.each([
     filter: "", onOpened: vi.fn(), onOpenFile: vi.fn(), onConnect: vi.fn(),
   })));
   await context(row("reports"));
-  expect(menuItem("Удалить…").getAttribute("aria-disabled")).toBe("true");
+  expect(menuItem("Удалить").getAttribute("aria-disabled")).toBe("true");
 });
 
 it("blocks a pending Jupyter folder deletion when an agent claims a nested cell", async () => {
@@ -1186,15 +1214,13 @@ it("blocks a pending Jupyter folder deletion when an agent claims a nested cell"
     }),
   )));
   await context(row("reports"));
-  await click(menuItem("Удалить…"));
-  expect(button("Удалить").disabled).toBe(false);
+  startDeleteClock();
+  await click(menuItem("Удалить"));
+  expect(menuItem("Отменить")).toBeTruthy();
   await act(async () => project.receiveWorkSnapshot({ revision: 2, locks: [claim("reports/child.ipynb")] }));
-  expect(dialog().textContent).toContain("Цены");
-  expect(button("Удалить").disabled).toBe(true);
-  await click(button("Удалить"));
+  await expireDeletes();
   expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === "DELETE")).toBe(false);
-  await act(async () => project.receiveWorkSnapshot({ revision: 3, locks: [] }));
-  expect(button("Удалить").disabled).toBe(false);
+  expect(pendingDeletes()).toHaveLength(0);
 });
 
 it.each([

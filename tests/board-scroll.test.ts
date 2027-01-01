@@ -25,6 +25,7 @@ import ArtifactNode, {
   type ArtifactFlowNode,
 } from "../src/client/board/ArtifactNode";
 import type { BoardNodeData } from "../src/shared/types";
+import { createTableSpec } from "../src/shared/tableModel";
 import type { VisualTableRow } from "../src/shared/visual-table";
 
 // Keep ArtifactNode, ResultView and XYFlow's native wheel handling real.
@@ -578,10 +579,59 @@ describe("board trackpad scrolling", () => {
     expect(getResultRows).toHaveBeenCalledOnce();
   });
 
+  async function doubleClickResize(selector: string) {
+    const event = new MouseEvent("dblclick", { bubbles: true, cancelable: true });
+    await act(async () => { host.querySelector(`.react-flow__resize-control.${selector}`)!.dispatchEvent(event); });
+  }
+
+  it.each([false, true])("fits only the hidden horizontal extent from the right border (slide=%s)", async presentation => {
+    const fitTableWidth = vi.fn();
+    const fitTableHeight = vi.fn();
+    const actions = { ...editableActions, presentation, fitTableWidth, fitTableHeight };
+    // Transformed SQL snapshots use the HTML table renderer on slides.
+    const table: BoardNodeData = presentation ? {
+      ...chart, view: "table",
+      table: {
+        ...createTableSpec([
+          { id: "x", name: "X", type: "String" },
+          { id: "y", name: "Y", type: "UInt64" },
+        ]),
+        reshape: { kind: "melt", columns: ["y"] },
+        scrollable: true,
+      },
+    } : scrollingTable;
+    await render(table, presentation ? "slide" : "board", [], true, { actions, presentation, zoom: 0.75 });
+    const viewport = host.querySelector<HTMLElement>(presentation
+      ? ".table-view > .board-table-scroll"
+      : '.sql-table-grid[data-table-scrollable="true"] .ag-grid-viewport')!;
+    const article = viewport.closest("article")!;
+    // The card includes padding and the vertical scrollbar. Its rendered width
+    // can differ from both the saved node width and its zoomed bounding box.
+    Object.defineProperty(article, "offsetWidth", { value: 438 });
+    let clientWidth = 397;
+    let scrollWidth = 709;
+    Object.defineProperties(viewport, {
+      clientWidth: { get: () => clientWidth },
+      scrollWidth: { get: () => scrollWidth },
+    });
+    viewport.scrollLeft = 100;
+    await doubleClickResize("line.right");
+    expect(fitTableWidth).toHaveBeenCalledExactlyOnceWith("block", 750);
+    fitTableWidth.mockClear();
+    await doubleClickResize("line.left");
+    scrollWidth = clientWidth;
+    await doubleClickResize("line.right");
+    clientWidth = 0;
+    await doubleClickResize("line.right");
+    expect(fitTableWidth).not.toHaveBeenCalled();
+    expect(fitTableHeight).not.toHaveBeenCalled();
+  });
+
   it("uses the rendered table for its resize limits and bottom-border height fit", async () => {
     const fitTableHeight = vi.fn();
+    const fitTableWidth = vi.fn();
     const resizeStart = vi.fn();
-    const actions = { ...editableActions, resizeStart, fitTableHeight };
+    const actions = { ...editableActions, resizeStart, fitTableHeight, fitTableWidth };
     await render(
       { ...chart, view: "table" },
       "board",
@@ -657,15 +707,19 @@ describe("board trackpad scrolling", () => {
       [{ id: "x", width: 240 }, { id: "y", width: 260 }],
     );
 
-    async function doubleClick(selector: string) {
-      const event = new MouseEvent("dblclick", { bubbles: true, cancelable: true });
-      await act(async () => host.querySelector(selector)!.dispatchEvent(event));
-    }
-
-    await doubleClick(".react-flow__resize-control.line.right");
+    expect(gridHost.dataset.tableScrollable).toBe("false");
+    Object.defineProperties(gridHost.querySelector(".ag-grid-viewport")!, {
+      clientWidth: { value: 400 },
+      scrollWidth: { value: 500 },
+    });
+    await doubleClickResize("line.right");
     expect(fitTableHeight).not.toHaveBeenCalled();
-    await doubleClick(".react-flow__resize-control.line.bottom");
+    expect(fitTableWidth).not.toHaveBeenCalled();
+    await doubleClickResize("line.bottom");
     expect(fitTableHeight).toHaveBeenCalledExactlyOnceWith("block", 636);
+    await doubleClickResize("handle.bottom.right");
+    expect(fitTableHeight).toHaveBeenCalledTimes(2);
+    expect(fitTableWidth).not.toHaveBeenCalled();
   });
 
   const overviewTable: BoardNodeData = { ...chart, view: "table" };

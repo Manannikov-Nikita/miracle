@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, Fragment, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { chartSpecSchema } from "../src/shared/board-schema";
+import { chartMetricColumns } from "../src/shared/chart-aggregates";
+import { prepareTableData } from "../src/shared/tableModel";
 import { ChartSettings } from "../src/client/board/ResultView";
 import { saveAppearance } from "../src/client/appearance";
 import { chartSeries } from "../src/client/board/model";
@@ -20,7 +22,7 @@ vi.mock("../src/client/components/Select", () => ({
     value: string;
     disabled?: boolean;
     onValueChange: (value: string) => void;
-    options: { value: string; label: string; content?: ReactNode }[];
+    options: { value: string; label: string; content?: ReactNode; disabled?: boolean }[];
     "aria-label": string;
   }) =>
     createElement(
@@ -38,7 +40,7 @@ vi.mock("../src/client/components/Select", () => ({
         props.options.map((option) =>
           createElement(
             "option",
-            { key: option.value, value: option.value },
+            { key: option.value, value: option.value, disabled: option.disabled },
             option.label,
           ),
         ),
@@ -82,13 +84,6 @@ describe("chart appearance controls", () => {
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.mocked(api).mockReset();
-    vi.mocked(api).mockResolvedValue({
-      result,
-      rows: [
-        ["Jan", 10, "North"],
-        ["Jan", 20, "South"],
-      ],
-    });
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -99,7 +94,18 @@ describe("chart appearance controls", () => {
     host.remove();
     vi.unstubAllGlobals();
   });
-  async function render(spec = initial, disabled = false, source = result) {
+  async function render(spec = initial, disabled = false, source = result, rows = [
+    ["Jan", 10, "North"],
+    ["Jan", 20, "South"],
+  ]) {
+    vi.mocked(api).mockImplementation(async (path, request) => {
+      if (path === "/api/chart-data") {
+        const { query } = JSON.parse(String(request?.body));
+        const data = prepareTableData(source.columns, []);
+        return { ...data, columns: chartMetricColumns(query, data.columns) };
+      }
+      return { result: source, rows };
+    });
     function Harness() {
       const [value, setValue] = useState(spec);
       current = value;
@@ -114,7 +120,7 @@ describe("chart appearance controls", () => {
   }
   function control<T extends HTMLElement>(name: string) {
     const element =
-      host.querySelector<T>(`[aria-label="${name}"]`) ??
+      host.querySelector<T>(`:not(summary)[aria-label="${name}"]`) ??
       [...host.querySelectorAll("label")]
         .find((label) => label.textContent?.trim() === name)
         ?.querySelector<T>("input");
@@ -123,6 +129,16 @@ describe("chart appearance controls", () => {
   }
   async function click(name: string) {
     await act(async () => control<HTMLInputElement>(name).click());
+  }
+  function activeChoice(name: string) {
+    return control(name).querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value;
+  }
+  async function chooseIcon(name: string, value: string) {
+    const choice = control(name).querySelector<HTMLInputElement>(
+      `input[type="radio"][value="${value}"]`,
+    );
+    expect(choice, name).not.toBeNull();
+    await act(async () => choice!.click());
   }
   async function pick(name: string) {
     const swatch = document.querySelector<HTMLButtonElement>(
@@ -218,7 +234,23 @@ describe("chart appearance controls", () => {
         button.getAttribute("aria-label")!.slice("Удалить метрику · ".length),
     );
 
-  it("adds multiple metric cards inline, keeps only available numeric fields and restores the saved order", async () => {
+  it("changes ordering and label angles independently across chart tabs", async () => {
+    await render();
+    await openAxis("Ось X");
+    const rotation = "Поворот подписей оси X";
+    expect(activeChoice("Порядок X")).toBe("none");
+    await chooseIcon("Порядок X", "desc");
+    await click("Оси");
+    expect(activeChoice(rotation)).toBe("0");
+    await chooseIcon(rotation, "45");
+    expect(current).toMatchObject({ sort: "desc", xLabelAngle: 45 });
+    await chooseIcon(rotation, "0");
+    expect(current.xLabelAngle).toBeUndefined();
+    await click("Данные");
+    expect(activeChoice("Порядок X")).toBe("desc");
+  });
+
+  it("offers a sum or count for available fields and restores the saved metric order", async () => {
     await render(initial, false, wideResult);
     await openAxis("Ось Y");
     const picker = addMetric()!;
@@ -227,14 +259,16 @@ describe("chart appearance controls", () => {
     expect(metricOption("Метрика 30")).toBeNull();
     await click("Добавить метрику");
     expect(picker.getAttribute("aria-expanded")).toBe("true");
-    expect(metricOption("Метрика 30")?.textContent).toBe("Метрика 30");
+    expect(metricOption("Метрика 30")?.querySelector("span")?.textContent).toBe("Метрика 30");
+    expect(metricOption("Метрика 30")?.querySelector("small")?.textContent).toBe("Сумма");
     expect(metricOption("Выручка")).toBeNull();
-    expect(metricOption("Регион")).toBeNull();
+    expect(metricOption("Регион")?.querySelector("small")?.textContent).toBe("Количество");
     expect(metricOption("Месяц")).toBeNull();
     await click("Добавить · Метрика 30");
     expect(metricOption("Метрика 30")).toBeNull();
     await click("Добавить · Метрика 29");
     expect(current.y).toEqual(["value", "metric_30", "metric_29"]);
+    expect(current.analysis?.metricAggregates).toMatchObject({ metric_30: "sum", metric_29: "sum" });
     expect(metricCards()).toEqual(["Выручка", "Метрика 30", "Метрика 29"]);
     expect(host.textContent).not.toContain("/20");
     await keydown(metricOption("Метрика 28")!, "Escape");
@@ -258,6 +292,101 @@ describe("chart appearance controls", () => {
     expect(metricOption("Метрика 28")).toBeNull();
   });
 
+  it("adds a second series from the last available column and edits it independently", async () => {
+    await render({ ...initial, kind: "composed", series: "group" });
+    await openAxis("Ось Y");
+    await click("Добавить метрику");
+    await click("Добавить повторно · Выручка");
+    const alias = current.y[1];
+    expect(alias).toMatch(/^metric:/);
+    expect(current.analysis?.metricSources).toEqual({ [alias]: "value" });
+    expect(control<HTMLSelectElement>("Агрегация · Выручка · 2").value).toBe("sum");
+    expect(activeChoice("Ось метрики · Выручка · 2")).toBe("left");
+    await change("Агрегация · Выручка · 2", "avg");
+    await chooseIcon("Ось метрики · Выручка · 2", "right");
+    await change("Название в легенде · Выручка · 2", "На заказ");
+    await keydown(control("Название в легенде · Выручка · 2"), "Enter");
+    expect(current.metricNames).toEqual({ [alias]: "На заказ" });
+    expect(control<HTMLSelectElement>("Агрегация · Выручка").value).toBe("sum");
+    expect(control<HTMLSelectElement>("Столбец метрики · Выручка · 2").options).toHaveLength(1);
+    expect(chartSpecSchema.parse(current).analysis?.metricAggregates?.[alias]).toBe("avg");
+    await click("Удалить метрику · Выручка");
+    expect(current.y).toEqual(["value"]);
+    expect(current.analysis?.metricSources).toBeUndefined();
+    expect(current.analysis?.metricAggregates).toEqual({ value: "avg" });
+    expect(current.metricStyles).toEqual({ value: "line" });
+    expect(current.metricAxes).toEqual({ value: "right" });
+    expect(current.metricNames).toEqual({ value: "На заказ" });
+    await change("Агрегация · Выручка", "");
+    expect(current.analysis?.metricAggregates).toBeUndefined();
+  });
+
+  it("switches the same card between a column and an expression without losing its appearance", async () => {
+    const key = (id: string) => JSON.stringify([id, null, null]);
+    await render({
+      ...initial, kind: "composed", y: ["value", "metric_2"],
+      metricNames: { value: "На заказ" }, metricStyles: { value: "area" },
+      metricAxes: { value: "right" }, seriesColors: { [key("value")]: "#da5e12" },
+      analysis: { metricAggregates: { value: "avg", metric_2: "max" } },
+    }, false, wideResult);
+    await openAxis("Ось Y");
+    await click("Формула · Выручка");
+    expect(control<HTMLTextAreaElement>("Формула метрики").value).toBe("avg([Выручка])");
+    await click("Отменить ввод формулы");
+    expect(current.y).toEqual(["value", "metric_2"]);
+    await click("Формула · Выручка");
+    await click("Применить формулу");
+    const id = current.y[0];
+    expect(id).toMatch(/^calc:/);
+    expect(current.y).toEqual([id, "metric_2"]);
+    expect(current.analysis?.formulas?.[id]?.expression).toBe("avg([Выручка])");
+    expect(current.metricNames).toEqual({ [id]: "На заказ" });
+    await click("Столбец · Выручка");
+    expect(current.y[0]).toBe(id);
+    await click("Формула · Выручка");
+    expect(control("Изменить формулу · Выручка")).toBeTruthy();
+    await click("Столбец · Выручка");
+    await change("Столбец метрики · Выручка", "metric_1");
+    expect(current.analysis?.formulas).toBeUndefined();
+    expect(current.metricNames).toEqual({ metric_1: "На заказ" });
+    expect(chartSpecSchema.parse(current)).toMatchObject({
+      y: ["metric_1", "metric_2"],
+      analysis: { metricAggregates: { metric_1: "sum", metric_2: "max" } },
+      metricStyles: { metric_1: "area" }, metricAxes: { metric_1: "right" },
+      seriesColors: { [key("metric_1")]: "#da5e12" },
+    });
+    await click("Удалить метрику · Метрика 1");
+    expect(current.metricNames).toBeUndefined();
+  });
+
+  it("rebinds a composed row to a column and retains its colour, style and side", async () => {
+    const oldKey = JSON.stringify(["value", null, null]);
+    const newKey = JSON.stringify(["metric_1", null, null]);
+    await render({
+      ...initial, kind: "composed", y: ["value", "metric_2"],
+      metricStyles: { value: "area", metric_2: "bar" },
+      metricAxes: { value: "right", metric_2: "left" },
+      seriesColors: { [oldKey]: "#da5e12" },
+      seriesStyles: { [oldKey]: { opacity: 0.6 } },
+      markRules: [{ seriesKey: oldKey, when: { field: "position", op: "last" }, style: { showLabel: true } }],
+      analysis: { metricAggregates: { value: "min", metric_2: "max" } },
+    }, false, wideResult);
+    await openAxis("Ось Y");
+    await change("Столбец метрики · Выручка", "metric_1");
+    expect(chartSpecSchema.parse(current)).toMatchObject({
+      y: ["metric_1", "metric_2"],
+      metricStyles: { metric_1: "area", metric_2: "bar" },
+      metricAxes: { metric_1: "right", metric_2: "left" },
+      seriesColors: { [newKey]: "#da5e12" },
+      seriesStyles: { [newKey]: { opacity: 0.6 } },
+      markRules: [{ seriesKey: newKey }],
+    });
+    expect(current.analysis?.metricAggregates).toEqual({ metric_1: "sum", metric_2: "max" });
+    expect(current.seriesColors?.[oldKey]).toBeUndefined();
+    await change("Столбец метрики · Метрика 1", "group");
+    expect(current.analysis?.metricAggregates).toEqual({ group: "count", metric_2: "max" });
+  });
+
   it.each(["bar", "composed"] as const)(
     "replaces a metric on a %s chart at the limit without showing a counter",
     async (kind) => {
@@ -278,7 +407,7 @@ describe("chart appearance controls", () => {
       await click("Добавить метрику");
       expect(metricOption("Метрика 20")).not.toBeNull();
       await click("Добавить · Метрика 21");
-      if (kind === "composed") await change("Вид метрики · Метрика 21", "area");
+      if (kind === "composed") await chooseIcon("Вид метрики · Метрика 21", "area");
       expect(chartSpecSchema.parse(current).y).toEqual([
         ...selected.slice(0, -1),
         "metric_21",
@@ -288,20 +417,31 @@ describe("chart appearance controls", () => {
     },
   );
 
-  it("shows a saved row count without an add action when there are no numeric fields", async () => {
+  it("preserves a saved row count until a text field is explicitly added as a count", async () => {
     const source = {
       ...result,
       columns: result.columns.filter((column) => column.type === "String"),
     };
     const count = { ...initial, y: [], countRows: true };
-    await render(count, false, source);
+    await render(count, false, source, [["Jan", "North"], ["Jan", "South"]]);
     await openAxis("Ось Y");
     expect(
       host.querySelector('summary[aria-label="Ось Y"]')?.textContent,
     ).toContain("Количество строк");
-    expect(addMetric()).toBeNull();
     expect(metricCards()).toEqual([]);
     expect(current).toEqual(count);
+    await click("Добавить метрику");
+    expect(metricOption("Месяц")).toBeNull();
+    expect(metricOption("Регион")?.querySelector("small")?.textContent).toBe("Количество");
+    await click("Добавить · Регион");
+    expect(current.countRows).toBeUndefined();
+    expect(current.y).toEqual(["group"]);
+    expect(current.analysis?.metricAggregates).toEqual({ group: "count" });
+    expect(metricCards()).toEqual(["Регион"]);
+    const aggregate = control<HTMLSelectElement>("Агрегация · Регион");
+    expect(aggregate.value).toBe("count");
+    expect(aggregate.querySelector<HTMLOptionElement>('option[value="sum"]')?.disabled).toBe(true);
+    expect(addMetric()).toBeNull();
   });
 
   it.each([
@@ -327,7 +467,6 @@ describe("chart appearance controls", () => {
         ["2026-01", "North", "763486000"],
         ["2026-02", "North", "287316000"],
       ];
-      vi.mocked(api).mockResolvedValue({ result: source, rows });
       const saved = chartSpecSchema.parse({
         kind: "bar",
         orientation,
@@ -337,7 +476,7 @@ describe("chart appearance controls", () => {
         countRows: true,
         legend: true,
       });
-      await render(saved, false, source);
+      await render(saved, false, source, rows);
       await openAxis(categoryAxis);
       const category = host.querySelector<HTMLSelectElement>(
         `select[aria-label="${categoryAxis}"]`,
@@ -358,16 +497,18 @@ describe("chart appearance controls", () => {
       expect(axis?.textContent).toContain("Количество строк");
       await click("Добавить метрику");
       expect(metricOption("district")).toBeNull();
-      expect(metricOption("sales")?.textContent).toBe("sales");
+      expect(metricOption("sales")?.querySelector("span")?.textContent).toBe("sales");
+      expect(metricOption("sales")?.querySelector("small")?.textContent).toBe("Сумма");
       await click("Добавить · sales");
       expect(metricCards()).toEqual(["sales"]);
-      expect(addMetric()).toBeNull();
+      expect(addMetric()?.getAttribute("aria-expanded")).toBe("false");
       expect(metricOption("sales")).toBeNull();
-      expect(document.activeElement).toBe(axis?.querySelector("summary"));
+      expect(document.activeElement).toBe(addMetric());
       const updated = chartSpecSchema.parse(current);
       expect(updated.countRows).toBeUndefined();
       expect(updated.x).toBe("month");
       expect(updated.y).toEqual(["sales"]);
+      expect(updated.analysis?.metricAggregates).toEqual({ sales: "sum" });
       expect(chartSeries(source.columns, rows, updated)[0].data).toEqual([
         ["2026-01", 763486000],
         ["2026-02", 287316000],
@@ -392,12 +533,8 @@ describe("chart appearance controls", () => {
     await render(saved, false, wideResult);
     await openAxis("Ось Y");
     expect(metricCards()).toEqual(["Метрика 30"]);
-    expect(control<HTMLSelectElement>("Вид метрики · Метрика 30").value).toBe(
-      "line",
-    );
-    expect(control<HTMLSelectElement>("Ось метрики · Метрика 30").value).toBe(
-      "right",
-    );
+    expect(activeChoice("Вид метрики · Метрика 30")).toBe("line");
+    expect(activeChoice("Ось метрики · Метрика 30")).toBe("right");
   });
 
   it("exposes every composed metric with its own style and axis", async () => {
@@ -407,12 +544,12 @@ describe("chart appearance controls", () => {
       wideResult,
     );
     await openAxis("Ось Y");
-    await change("Вид метрики · Выручка", "line");
+    await chooseIcon("Вид метрики · Выручка", "line");
 
     expect(
-      host.querySelectorAll('select[aria-label^="Вид метрики ·"]'),
+      host.querySelectorAll('[role="radiogroup"][aria-label^="Вид метрики ·"]'),
     ).toHaveLength(2);
-    await change("Ось метрики · Метрика 30", "left");
+    await chooseIcon("Ось метрики · Метрика 30", "left");
     await click("Оси");
     await change("Числа · правая ось Y", "percent");
     await click("Показывать · Левая ось Y");
@@ -422,12 +559,10 @@ describe("chart appearance controls", () => {
       right: { numberFormat: "percent" },
     });
     await click("Данные");
-    await change("Вид метрики · Метрика 30", "area");
+    await chooseIcon("Вид метрики · Метрика 30", "area");
     expect(current.metricStyles).toEqual({ value: "line", metric_30: "area" });
 
-    expect(control<HTMLSelectElement>("Вид метрики · Выручка").value).toBe(
-      "line",
-    );
+    expect(activeChoice("Вид метрики · Выручка")).toBe("line");
   });
 
   it("applies sparkline precision immediately and keeps the unit when cleared", async () => {
@@ -460,6 +595,10 @@ describe("chart appearance controls", () => {
     {
       spec: { kind: "histogram", x: "value", y: [], legend: false },
       text: "До 50 000 исходных строк",
+    },
+    {
+      spec: { ...initial, kind: "heatmap", heatmapLayout: "month" },
+      text: "Если за день есть несколько значений",
     },
   ] satisfies { spec: ChartSpec; text: string }[])(
     "shows the data limit on focus for $spec.kind charts",
@@ -505,26 +644,33 @@ describe("chart appearance controls", () => {
     expect(control<HTMLInputElement>("Легенда").checked).toBe(false);
   });
 
-  it("uses the same inspector disclosure for both style sections, open or closed", async () => {
-    await render();
+  it("groups appearance controls in independent disclosures and opens the common ones", async () => {
+    await render({ ...initial, series: "group" });
     await click("Оформление");
     const sections = [
       ...host.querySelectorAll<HTMLDetailsElement>(
-        ".board-chart-colors > details.board-inspector-section",
+        ".chart-section:not([hidden]) details.board-inspector-section",
       ),
     ];
-    expect(
-      sections.map((section) => section.querySelector("summary")?.textContent),
-    ).toEqual(["Стили серий", "Условное оформление"]);
+    expect(sections.map((section) => [
+      section.querySelector("summary > span")?.textContent,
+      section.open,
+    ])).toEqual([
+      ["Фон и палитра", true],
+      ["Стили серий", false],
+      ["Условное оформление", false],
+      ["Легенда", false],
+      ["Отображение", true],
+    ]);
     for (const section of sections) {
       const title = section.querySelector("summary")!;
+      const initialOpen = section.open;
       expect(title.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
-      expect(section.open).toBe(false);
       await act(async () => title.click());
-      expect(section.open).toBe(true);
+      expect(section.open).toBe(!initialOpen);
       expect(section.querySelector("summary")).toBe(title);
       await act(async () => title.click());
-      expect(section.open).toBe(false);
+      expect(section.open).toBe(initialOpen);
     }
   });
 
@@ -667,11 +813,8 @@ describe("chart appearance controls", () => {
   it("shows only requested labels with a position or date rule", async () => {
     await render({ ...initial, showLabels: true });
     await openRules();
-    await change("Подписи без правила", "false");
-    const add = [...host.querySelectorAll("button")].find(
-      (el) => el.textContent === "Добавить подпись",
-    )!;
-    await act(async () => add.click());
+    await click("Подписи без правила");
+    await click("Добавить подпись");
     expect(current.markRules?.[0]).toEqual({
       when: { field: "position", op: "last" },
       style: { showLabel: true },
@@ -827,8 +970,23 @@ describe("chart appearance controls", () => {
       showLabels: true,
     });
     expect(control<HTMLInputElement>("Показывать ось Y").checked).toBe(true);
-    await change("Положение подписей", "inside");
+    await chooseIcon("Положение подписей", "inside");
     expect(current.labelPosition).toBe("inside");
+  });
+  it("keeps the KPI comparison when the desired direction changes", async () => {
+    await render({ ...initial, kind: "sparkline", kpi: { enabled: true, comparison: "first" } });
+    expect(activeChoice("Хорошая динамика KPI")).toBe("up");
+    await chooseIcon("Хорошая динамика KPI", "down");
+    expect(current.kpi).toEqual({ enabled: true, comparison: "first", direction: "down" });
+  });
+  it("preserves totals when changing the stack mode", async () => {
+    await render({ ...initial, series: "group", stacked: true, showTotals: false });
+    expect(activeChoice("Режим накопления")).toBe("absolute");
+    await chooseIcon("Режим накопления", "percent");
+    expect(current.stackMode).toBe("percent");
+    expect(host.querySelector('input[aria-label="Итоги столбцов"]')).toBeNull();
+    await chooseIcon("Режим накопления", "absolute");
+    expect(control<HTMLInputElement>("Итоги столбцов").checked).toBe(false);
   });
   it.each(["vertical", "horizontal"] as const)(
     "defaults %s stacked bar totals on independently of segment labels",
@@ -854,18 +1012,18 @@ describe("chart appearance controls", () => {
     { kind: "scatter", stacked: true, series: "group" },
   ] as const)("omits totals when they do not apply: %j", async (patch) => {
     await render({ ...initial, ...patch, showTotals: false });
-    expect(host.textContent).not.toContain("Итоги столбцов");
+    expect(host.querySelector('input[aria-label="Итоги столбцов"]')).toBeNull();
     expect(current.showTotals).toBe(false);
   });
   it("retains the totals preference when stacking or breakdown is toggled", async () => {
     await render({ ...initial, stacked: true, series: "group" });
     await click("Итоги столбцов");
     await click("С накоплением");
-    expect(host.textContent).not.toContain("Итоги столбцов");
+    expect(host.querySelector('input[aria-label="Итоги столбцов"]')).toBeNull();
     await click("С накоплением");
     expect(control<HTMLInputElement>("Итоги столбцов").checked).toBe(false);
     await change("Разбивка", "");
-    expect(host.textContent).not.toContain("Итоги столбцов");
+    expect(host.querySelector('input[aria-label="Итоги столбцов"]')).toBeNull();
     await change("Разбивка", "group");
     expect(control<HTMLInputElement>("Итоги столбцов").checked).toBe(false);
     expect(current.showTotals).toBe(false);

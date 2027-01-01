@@ -163,6 +163,7 @@ function boardIssueDescription(issue: z.core.$ZodIssue) {
           "seriesStyles",
           "metricStyles",
           "metricAxes",
+          "metricNames",
           "values",
         ].includes(String(parent)) ||
         (parent === "columns" && parts[index - 2] === "table")

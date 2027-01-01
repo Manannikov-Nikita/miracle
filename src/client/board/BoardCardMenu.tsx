@@ -30,7 +30,6 @@ import {
 const menuLabels = {
   table: { actions: "Действия с таблицей", properties: "Свойства таблицы" },
   chart: { actions: "Действия с графиком", properties: "Свойства графика" },
-  frame: { actions: "Действия с фреймом", properties: "Свойства фрейма" },
   block: { actions: "Действия с блоком", properties: "Свойства блока" },
 };
 
@@ -52,8 +51,7 @@ export default function BoardCardMenu({
   const openRows = useSlideTable()?.openRows;
   const frame = data.kind === "frame";
   let labels = menuLabels.block;
-  if (frame) labels = menuLabels.frame;
-  else if (table) labels = menuLabels.table;
+  if (table) labels = menuLabels.table;
   else if (hasBoardCardHeading(data)) labels = menuLabels.chart;
   const [tableMenu] = useState(createTableMenuRegistry);
   const [opened, setOpened] = useState(false);
@@ -64,7 +62,10 @@ export default function BoardCardMenu({
     label: frame ? "Удалить фрейм" : table ? "Удалить таблицу" : "Удалить блок",
     danger: true,
     disabled: !editable || !(actions.canRemoveNode?.(id) ?? true),
-    onSelect: () => actions.remove(id),
+    pendingDelete: actions.pendingRemoval?.(id),
+    onMenuSelect: (event: Event) => {
+      if (actions.remove(id) === "pending") event.preventDefault();
+    },
   });
   const trigger = useRef<HTMLElement>(null);
   const focusAfterClose = useRef<
@@ -96,7 +97,7 @@ export default function BoardCardMenu({
       {opened && <ContextMenu.Portal>
         <ContextMenu.Content
           aria-label={
-            columnMenu ? `Столбец «${columnMenu.name}»` : labels.actions
+            columnMenu ? `Столбец «${columnMenu.name}»` : frame ? "Действия с фреймом" : labels.actions
           }
           className="dropdown-menu board-card-menu nodrag nopan nowheel"
           collisionPadding={8}
@@ -140,6 +141,12 @@ export default function BoardCardMenu({
           onKeyUp={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >
+          {target?.copySelection && (
+            <ContextMenu.Item onSelect={target.copySelection} data-shortcut="Mod+C">
+              <Copy size={16} aria-hidden="true" />
+              Скопировать выделение
+            </ContextMenu.Item>
+          )}
           {columnMenu ? (
             <>
               <ContextMenu.Label className="board-column-menu-name">
@@ -163,7 +170,7 @@ export default function BoardCardMenu({
                   Редактировать текст
                 </ContextMenu.Item>
               )}
-              {(actions.presentation || data.kind !== "note") && (
+              {!frame && data.kind !== "image" && (actions.presentation || data.kind !== "note") && (
                 <ContextMenu.Item
                   onSelect={() => {
                     focusAfterClose.current = "properties";

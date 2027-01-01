@@ -179,10 +179,7 @@ export function ShapeSurface({ width, height, spec, isEditing, children }: {
   return (
     <div
       className={`board-shape-content board-shape-${spec.type}${isEditing ? " board-shape-editing" : ""}`}
-      style={{
-        opacity: spec.opacity,
-        clipPath: rectangle?.clipStroke ? silhouette : undefined,
-      }}
+      style={{ clipPath: rectangle?.clipStroke ? silhouette : undefined }}
     >
       <svg
         className="board-shape-outline"
@@ -200,7 +197,9 @@ export function ShapeSurface({ width, height, spec, isEditing, children }: {
           type={spec.type}
           {...rectangle?.geometry}
           fill={spec.fill}
+          fillOpacity={spec.fillOpacity}
           stroke={spec.stroke}
+          strokeOpacity={spec.strokeOpacity}
           strokeWidth={spec.strokeWidth}
           strokeDasharray={rectangle?.dashes?.strokeDasharray ?? dash}
           strokeDashoffset={rectangle?.dashes?.strokeDashoffset}

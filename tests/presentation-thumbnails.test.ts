@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
+import { pendingDeletes } from "../src/client/components/deferred-delete";
+import { expireDeletes, startDeleteClock } from "./delete-clock";
 import { act, createElement, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import PresentationSlides from "../src/client/board/PresentationSlides";
 import { PRESENTATION_MAX_SLIDES } from "../src/shared/presentation";
+import { createFunctionPlot } from "../src/shared/function-plot";
 import PresentationScene from "../src/client/board/PresentationScene";
 import type { BoardDocument, PresentationSlide } from "../src/shared/types";
 
@@ -163,6 +166,57 @@ it("keeps slide contents readable without card controls or keyboard tab stops", 
   expect(article.style.getPropertyValue("--board-text")).toBe("#eeeff0");
 });
 
+it("renders visible equations as SVG in thumbnails and the static presentation scene", async () => {
+  const plot = createFunctionPlot();
+  plot.functions.push({ ...plot.functions[0], id: "hidden", visible: false, expression: "x^3" });
+  const doc: BoardDocument = {
+    ...initialDocument,
+    nodes: [{
+      ...initialDocument.nodes[0],
+      data: { kind: "function-plot", title: "График", functionPlot: plot },
+    }],
+  };
+  await render(doc);
+  await setVisible("Итоги", true);
+  const thumbnail = host.querySelector(".presentation-thumbnail-frame .function-plot")!;
+  expect(thumbnail.querySelectorAll(".function-plot-curves path")).toHaveLength(1);
+  expect(thumbnail.querySelector(".function-plot-curves path")?.getAttribute("d")).toMatch(/^M/);
+  await act(async () => root.render(createElement(PresentationScene, {
+    document: doc, boardId: "deck", slide: slides[0],
+  })));
+  const graph = host.querySelector(".presentation-readonly-flow .function-plot")!;
+  expect(graph.querySelector(".function-plot-legend")?.textContent).toContain(plot.functions[0].expression);
+  expect(graph.textContent).not.toContain("x^3");
+  expect(graph.querySelector("input,button,[contenteditable=true]")).toBeNull();
+});
+
+it("rotates the local image frame in slide thumbnails and reflects angle edits", async () => {
+  const picture = (rotation: number): BoardDocument => ({
+    ...initialDocument,
+    nodes: [{
+      ...initialDocument.nodes[0],
+      data: {
+        kind: "image",
+        title: "Снимок",
+        rotation,
+        image: { id: "b".repeat(64), name: "view.png", mimeType: "image/png", size: 12 },
+      },
+    }],
+  });
+  await render(picture(90));
+  await setVisible("Итоги", true);
+  const frame = () => host.querySelector<HTMLElement>(
+    ".presentation-thumbnail-frame .board-artifact-image",
+  )!;
+  expect(frame().style.transform).toBe("rotate(90deg)");
+  expect(frame().style.width).toBe("400px");
+  expect(frame().style.height).toBe("250px");
+  await render(picture(37.5));
+  expect(frame().style.transform).toBe("rotate(37.5deg)");
+  await render(picture(0));
+  expect(frame().style.transform).toBe("");
+});
+
 it("marks a claimed slide without moving selection or painting the slide contents", async () => {
   const claim = (boardId: string, id: string) => ({
     target: { kind: "board-slide" as const, boardId, id },
@@ -185,6 +239,39 @@ it("marks a claimed slide without moving selection or painting the slide content
   expect(onSelect).not.toHaveBeenCalled();
   await render();
   expect(host.querySelector(".agent-work-active")).toBeNull();
+});
+
+it("fits landscape and portrait previews into the same strip without stretching", async () => {
+  await render({
+    ...initialDocument,
+    slides: [slides[0], { ...slides[1], width: 720, height: 1280 }],
+  });
+  await setVisible("Итоги", true);
+  await setVisible("План", true);
+  const [wide, tall] = host.querySelectorAll<HTMLElement>(".presentation-thumbnail-frame");
+  expect(parseFloat(wide.style.width)).toBeCloseTo(112);
+  expect(parseFloat(wide.style.height)).toBeCloseTo(63);
+  expect(parseFloat(tall.style.width)).toBeCloseTo(63 * 9 / 16);
+  expect(parseFloat(tall.style.height)).toBeCloseTo(63);
+});
+
+it("keeps the closing strip painted until its thumbnails leave view", async () => {
+  await render();
+  const toggle = host.querySelector<HTMLButtonElement>('[aria-label="Компактная панель слайдов"]')!;
+  await act(async () => toggle.click());
+  try {
+    const index = host.querySelector<HTMLButtonElement>(".presentation-compact-index")!;
+    await act(async () => index.click());
+    await setVisible("План", true);
+    expect(previewTexts()).toEqual(["Обновить прогноз"]);
+    await act(async () => thumbnail("План").click());
+    expect(index.getAttribute("aria-expanded")).toBe("false");
+    expect(previewTexts()).toEqual(["Обновить прогноз"]);
+    await setVisible("План", false);
+    expect(previewTexts()).toEqual([]);
+  } finally {
+    localStorage.removeItem("miracle.presentation.compactSlides");
+  }
 });
 
 it("renders slide content only while its thumbnail is visible, including live edits", async () => {
@@ -343,17 +430,26 @@ it("targets the thumbnail under the pointer for duplicate, visibility, reorder a
   expect(onReorder).toHaveBeenCalledExactlyOnceWith("second", "first");
   await openSlideMenu("План");
   expect(slideCommand("Удалить слайд").querySelector("svg")).toBeNull();
+  startDeleteClock();
   await clickSlideCommand("Удалить слайд");
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-  expect(dialog.textContent).toContain("План");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(slideCommand("Отменить").querySelector(".delete-undo-fill")).toBeTruthy();
+  await clickSlideCommand("Отменить");
+  await expireDeletes();
   expect(onRemove).not.toHaveBeenCalled();
-  await act(async () =>
-    dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
-  );
+  await clickSlideCommand("Удалить слайд");
+  await act(async () => {
+    slideCommand("Отменить").dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Escape", bubbles: true, cancelable: true,
+    }));
+  });
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+  expect(onRemove).not.toHaveBeenCalled();
+  await expireDeletes();
   expect(onRemove).toHaveBeenCalledExactlyOnceWith("second");
 });
 
-it("confirms Backspace only on the focused, selected and removable slide thumbnail", async () => {
+it("delays Backspace only on the focused, selected and removable slide thumbnail", async () => {
   const onRemove = vi.fn();
   const backspace = async (target: HTMLElement) => {
     const key = new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true });
@@ -373,11 +469,13 @@ it("confirms Backspace only on the focused, selected and removable slide thumbna
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 
   await act(async () => second.click());
+  startDeleteClock();
   expect(await backspace(second)).toBe(true);
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-  expect(dialog.textContent).toContain("План");
+  expect(await backspace(second)).toBe(true);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(pendingDeletes()).toMatchObject([{ id: "second", label: "Слайд «План»" }]);
   expect(onRemove).not.toHaveBeenCalled();
-  await act(async () => dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  await expireDeletes();
   expect(onRemove).toHaveBeenCalledExactlyOnceWith("second");
 });
 
@@ -568,7 +666,7 @@ it("fits eight full thumbnails and half of the ninth independently of the scroll
   vi.stubGlobal("ResizeObserver", class {
     constructor(private callback: () => void) {}
     observe(target: Element) {
-      if (target === host) resizeStrip = this.callback;
+      if (target.matches(".presentation-slide-switcher")) resizeStrip = this.callback;
     }
     disconnect() {}
   });

@@ -33,8 +33,11 @@ export function tableEdgeResize(
   const saved = data.table && result && !data.visualTable
     ? snapshotTableSpec(result.columns, data.table)
     : data.table;
+  // A transformed SQL snapshot stays on its current data source throughout
+  // the drag. Creating a sheet here would replace the grid under the pointer.
+  const snapshotOutput = saved?.pivot || saved?.reshape || saved?.nesting;
   const grid = gridForBoardView(node, result) ??
-    (result && supportsGrid && !data.linkedTableId && !data.visualTable
+    (result && supportsGrid && !snapshotOutput && !data.linkedTableId && !data.visualTable
       ? resolveBoardSqlTable(result, undefined, saved, data.visibleColumns)
       : undefined);
   const layout = grid

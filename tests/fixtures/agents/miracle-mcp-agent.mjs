@@ -218,7 +218,9 @@ createInterface({ input: process.stdin }).once("line", async (line) => {
         toolNames: tools.tools.map((t) => t.name),
       }),
     );
-    const result = process.env.FIXTURE_WORKFLOW === "1" ? await workflow() : {};
+    const result = process.env.FIXTURE_WORKFLOW === "e24"
+      ? await (await import("../../../scripts/test-stand/experiment/control.mjs")).replay(value)
+      : process.env.FIXTURE_WORKFLOW === "1" ? await workflow() : {};
     publish("result.json", JSON.stringify(result));
     while (!existsSync(join(control, "release"))) await delay(10);
     emit({

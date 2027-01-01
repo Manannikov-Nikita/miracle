@@ -1,0 +1,26 @@
+{
+    "version": "__VERSION__",
+    "description": "Local workspace for SQL, notebooks, boards and presentations",
+    "homepage": "https://github.com/Manannikov-Nikita/miracle",
+    "license": "Apache-2.0",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Manannikov-Nikita/miracle/releases/download/v__VERSION__/Miracle-__VERSION__-windows-x64.zip",
+            "hash": "__SHA256__"
+        }
+    },
+    "bin": [
+        ["Miracle.exe", "miracle-desktop"]
+    ],
+    "shortcuts": [
+        ["Miracle.exe", "Miracle"]
+    ],
+    "notes": [
+        "Requires WebView2 Runtime and Miracle CLI __VERSION__ in your WSL 2 distribution.",
+        "Run the following command in WSL for a fresh CLI installation:",
+        "  curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/download/v__VERSION__/install.sh | sh",
+        "To upgrade an existing CLI, stop projects and back up your data first, then run in WSL:",
+        "  ~/.local/bin/miracle update --to __VERSION__",
+        "Launch Miracle from the Start menu or run miracle-desktop."
+    ]
+}

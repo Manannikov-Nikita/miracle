@@ -1,9 +1,9 @@
 import type { BoardNode, PresentationGrid } from "../../shared/types";
 import {
   nearestPresentationGuide,
-  presentationGridLines,
   PRESENTATION_SNAP_RADIUS,
 } from "../../shared/presentation";
+import { slideSnapLines } from "./presentation-grid";
 import { getNodeVisualBounds } from "./shape-geometry";
 import { withTableSize, type TableMeasurements } from "./flow-nodes";
 import {
@@ -25,9 +25,11 @@ export {
   type AlignmentAction,
 } from "../../shared/board-layout";
 
+type GuideKind = "grid" | "slide-center";
+
 export type AlignmentGuide =
   | {
-      kind?: "grid";
+      kind?: GuideKind;
       distance?: never;
       axis: SnapAxis;
       coordinate: number;
@@ -40,15 +42,35 @@ type Axis = SnapAxis;
 export type SnapFrame = SnapBounds;
 type Bounds = SnapBounds;
 
-type Snap = {
+export type SnapAnchor = {
   delta: number;
   coordinate: number;
   target: Bounds;
   id: string;
   frame?: boolean;
-  grid?: boolean;
-  offset?: number;
+  kind?: GuideKind;
 };
+
+type Snap = SnapAnchor & { offset?: number };
+
+// Keep the slide center reachable even when a nearby grid line already
+// matches an edge. Cap the capture distance at very small zoom levels.
+export function slideCenterSnap(
+  frame: SnapFrame,
+  axis: Axis,
+  threshold: number,
+  ...candidates: number[]
+): SnapAnchor | undefined {
+  const end = axis === "x" ? frame.right : frame.bottom;
+  const coordinate = (frame[axis] + end) / 2;
+  let delta = Infinity;
+  for (const anchor of candidates) {
+    const distance = coordinate - anchor;
+    if (Math.abs(distance) < Math.abs(delta)) delta = distance;
+  }
+  if (Math.abs(delta) > Math.min(threshold, PRESENTATION_SNAP_RADIUS)) return;
+  return { delta, coordinate, target: frame, id: "", frame: true, kind: "slide-center" };
+}
 
 function anchors(box: Bounds, axis: Axis): number[] {
   const start = box[axis];
@@ -76,10 +98,17 @@ function nearestSnap(
   axis: Axis,
   threshold: number,
   frame?: SnapFrame,
-  grid?: ReturnType<typeof presentationGridLines>,
+  grid?: ReturnType<typeof slideSnapLines>,
 ): Snap | undefined {
   let best: Snap | undefined;
   const movingAnchors = anchors(moving, axis);
+  if (frame) {
+    // On small selections more than one anchor can be in reach. Prefer
+    // the midpoint on a tie, without changing ordinary object snapping.
+    const [start, middle, end] = movingAnchors;
+    const center = slideCenterSnap(frame, axis, threshold, middle, start, end);
+    if (center) return center;
+  }
   for (const { id, bounds: targetBounds } of stationary) {
     for (const coordinate of anchors(targetBounds, axis)) {
       for (const anchor of movingAnchors) {
@@ -127,7 +156,7 @@ function nearestSnap(
           target: grid.frame,
           id: "",
           frame: true,
-          grid: true,
+          kind: "grid",
         };
     }
   }
@@ -144,7 +173,7 @@ export function snapBoardNodes(
 ): { nodes: BoardNode[]; guides: AlignmentGuide[] } {
   const moving = nodes.filter((node) => movingIds.has(node.id));
   const stationary = nodes.filter((node) => !movingIds.has(node.id));
-  const layout = grid?.snap ? presentationGridLines(grid) : undefined;
+  const layout = slideSnapLines(grid, frame);
   if (!moving.length || (!stationary.length && !frame && !layout))
     return { nodes, guides: [] };
 
@@ -174,7 +203,7 @@ export function snapBoardBounds(
   targets: readonly SnapTarget[],
   zoom: number,
   frame?: SnapFrame,
-  layout?: ReturnType<typeof presentationGridLines>,
+  layout?: ReturnType<typeof slideSnapLines>,
 ) {
   const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const threshold = layout
@@ -187,6 +216,7 @@ export function snapBoardBounds(
     anchor: Snap | undefined,
   ) =>
     spacing &&
+    anchor?.kind !== "slide-center" &&
     (!anchor || Math.abs(spacing.delta) + 1e-9 < Math.abs(anchor.delta))
       ? spacing
       : undefined;
@@ -220,10 +250,10 @@ export function snapBoardBounds(
   }
   const padding = 8 / scale;
   const guides: AlignmentGuide[] = [];
-  if (!spacingX && snapX && (!snapX.grid || snapX.delta === dx)) {
+  if (!spacingX && snapX && snapX.delta === dx) {
     const target = snapX.target;
     guides.push({
-      ...(snapX.grid ? { kind: "grid" as const } : {}),
+      kind: snapX.kind,
       axis: "x",
       coordinate: snapX.coordinate,
       from: snapX.frame ? target.y : Math.min(box.y + dy, target.y) - padding,
@@ -233,10 +263,10 @@ export function snapBoardBounds(
     });
   }
   guides.push(...xGuides);
-  if (!spacingY && snapY && (!snapY.grid || snapY.delta === dy)) {
+  if (!spacingY && snapY && snapY.delta === dy) {
     const target = snapY.target;
     guides.push({
-      ...(snapY.grid ? { kind: "grid" as const } : {}),
+      kind: snapY.kind,
       axis: "y",
       coordinate: snapY.coordinate,
       from: snapY.frame ? target.x : Math.min(box.x + dx, target.x) - padding,

@@ -51,6 +51,7 @@ it("uses the authenticated board API for presentation creation, filtering and sl
     const { id, revision, document } = created.json<Board>();
     expect(document.kind).toBe("presentation");
     expect(document.slides).toHaveLength(1);
+    expect(document.slides?.[0]).toMatchObject({ width: 1280, height: 720 });
     expect(document.slides?.[0].grid).toEqual(grid);
     for (const [kind, expectedId] of [
       ["board", board.json().id],
@@ -84,6 +85,7 @@ it("uses the authenticated board API for presentation creation, filtering and sl
     });
     expect(copy.statusCode, copy.body).toBe(201);
     expect(copy.json<Board>().document.slides?.[0].grid).toBeUndefined();
+    expect(copy.json<Board>().document.slides?.[0].width).toBeUndefined();
     const patch = await app.inject({
       method: "PATCH",
       url: `/api/boards/${id}`,
@@ -93,18 +95,27 @@ it("uses the authenticated board API for presentation creation, filtering and sl
         mutationId: randomUUID(),
         operations: [
           {
+            type: "update_slide",
+            id: document.slides![0].id,
+            patch: { width: 540.5, height: 960, lockAspectRatio: true },
+          },
+          {
             type: "add_slide",
             slide: { id: "next", title: "Next", background: "#112233" },
           },
-          { type: "add_slide", slide: { id: "explicit", title: "Explicit", background: "#ffffff", grid } },
+          { type: "add_slide", slide: {
+            id: "explicit", title: "Explicit", background: "#ffffff", grid,
+            width: 1024, height: 768, lockAspectRatio: false,
+          } },
         ],
       },
     });
     expect(patch.statusCode, patch.body).toBe(200);
     expect(patch.json<Board>().document.slides).toMatchObject([
-      { id: document.slides?.[0].id, grid },
-      { id: "next", title: "Next", background: "#112233", grid: { ...grid, columns: 8 } },
-      { id: "explicit", grid },
+      { id: document.slides?.[0].id, grid, width: 540.5, height: 960, lockAspectRatio: true },
+      { id: "next", title: "Next", background: "#112233", grid: { ...grid, columns: 8 },
+        width: 540.5, height: 960, lockAspectRatio: true },
+      { id: "explicit", grid, width: 1024, height: 768, lockAspectRatio: false },
     ]);
     const updateBackground = (
       baseRevision: number,

@@ -1,4 +1,5 @@
 import { isPanningPointer, svgLocalPoint } from "./svg-point";
+import { chartMetricName } from "../../../shared/chart-appearance";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { SkeletonMarks } from "../ChartSkeleton";
 import { formatAxisNumber } from "../chart-number";
@@ -35,7 +36,7 @@ export default function ScatterPlot(props: ChartPlotProps) {
   const active = !loading && focus ? g.index.get(focus.key) : undefined;
   const xName = columns.find((c) => c.id === spec.x)?.name ?? "X";
   const yName = spec.y
-    .map((id) => columns.find((c) => c.id === id)?.name)
+    .map((id) => chartMetricName(spec, id) ?? columns.find((c) => c.id === id)?.name)
     .filter(Boolean)
     .join(", ");
   const activeSeries = active && series[active.series],

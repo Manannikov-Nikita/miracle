@@ -5,7 +5,10 @@ import { boardCardPaint, BoardCardHeading, BoardNodeTitle } from "./BoardPanCard
 import { PRESENTATION_HEIGHT } from "../../shared/presentation";
 import { paddingCss } from "../../shared/board-padding";
 import { textBlockMinimum } from "./text-block-layout";
+import FrameCaption from "./FrameCaption";
 import ImageContent from "./ImageContent";
+import DrawingStroke from "./DrawingStroke";
+import FunctionPlot from "./FunctionPlot";
 import BoardContentPreview from "./BoardContentPreview";
 import BoardTablePreview from "./BoardTablePreview";
 import {
@@ -54,7 +57,7 @@ import BoardCardMenu from "./BoardCardMenu";
 import { preserveTableTextMenu } from "./board-table-menu";
 import { deferTableColumnFit } from "./board-table-column-sizing";
 import { bindCanvasDividers } from "./table-column-resize";
-import { measureBoardTableContent, measureBoardTableFit, measureTableColumnsForResize } from "./table-content-size";
+import { measureBoardTableContent, measureBoardTableFit, measureTableColumnsForResize, measureTableWidthToFit } from "./table-content-size";
 import ResultView, { BoardVisualTable, Chart } from "./ResultView";
 import { BoardChartFillContext, BoardChartOverviewContext, CanvasCameraContext } from "./board-chart-overview";
 import { ChartWarningScope } from "./ChartDataWarning";
@@ -238,6 +241,7 @@ function ArtifactNode({
   positionAbsoluteY,
 }: NodeProps<ArtifactFlowNode> & { multipleSelection: boolean }) {
   const actions = useContext(BoardActions);
+  const slideHeight = actions.slideSize?.height ?? PRESENTATION_HEIGHT;
   // Only the paint layer sees concrete colors. Editors must keep references
   // intact when they change text, resize rows, reorder columns or move shapes.
   const data = useMemo(() => actions.roleColors
@@ -249,12 +253,12 @@ function ArtifactNode({
     actions.inspectPresentationCharts && isBoardChartCard(data);
   const [autoFill, setAutoFill] = useState<string>();
   const {
-    style, attributes, frame, shapeFrame, rotation, transformable, noteText,
+    style, attributes, frame, shapeFrame, rotation, transformKind, noteText,
     freeform, headerless, cardHeading, captionless, markdownCard, canvasChart, tableCard, tableNode,
   } = boardCardPaint(data, presentation, autoFill);
   const growTable = tableNode && data.visualTable && !data.visualTable.sourceResultSetId &&
     data.table?.wrap !== false;
-  const freeformMinimum = data.kind === "text" ? textBlockMinimum(data) : 40;
+  const freeformMinimum = data.kind === "text" ? textBlockMinimum(data) : data.kind === "drawing" ? 1 : 40;
   const slideTableActive = presentation && editable && selected && tableNode;
   // A linked table edits its view via the inspector. Cell/formula edits belong to the source.
   const inlineEditable = editable && !data.linkedTableId && (!presentation || slideTableActive);
@@ -522,14 +526,19 @@ function ArtifactNode({
     setEditingText(true);
   }
   function fitTableOnDoubleClick(event: MouseEvent<HTMLElement>) {
-    if (
-      event.button !== 0 || event.ctrlKey ||
-      !(event.target instanceof Element) ||
-      !event.target.closest(".board-resize-line.bottom, .board-resize-handle.bottom, .react-flow__handle-bottom")
-    ) return;
+    if (event.button !== 0 || event.ctrlKey || !(event.target instanceof Element)) return;
+    // Both bottom corners keep their existing height shortcut.
+    const bottom = event.target.closest(".board-resize-line.bottom, .board-resize-handle.bottom, .react-flow__handle-bottom");
+    if (!bottom && !event.target.closest(".board-resize-line.right, .board-resize-handle.right, .react-flow__handle-right")) return;
     event.preventDefault();
     event.stopPropagation();
     pendingTableFit.current?.abort();
+    if (!bottom) {
+      pendingTableFit.current = null;
+      const width = measureTableWidthToFit(event.currentTarget);
+      if (width !== undefined) actions.fitTableWidth?.(id, width);
+      return;
+    }
     const request = new AbortController();
     pendingTableFit.current = request;
     const apply = (size?: ResizeSize) => {
@@ -557,7 +566,7 @@ function ArtifactNode({
       onDoubleClickCapture={tableNode && selected && editable ? fitTableOnDoubleClick : undefined}
       {...attributes}
       data-table-grow-limit={growTable
-        ? presentation ? Math.max(0, Math.floor(PRESENTATION_HEIGHT - positionAbsoluteY)) : TABLE_RESIZE_MAXIMUM
+        ? presentation ? Math.max(0, Math.floor(slideHeight - positionAbsoluteY)) : TABLE_RESIZE_MAXIMUM
         : undefined}
       data-text-draft={textDraft ? true : undefined}
       data-show-resizer={showResizer || undefined}
@@ -598,7 +607,7 @@ function ArtifactNode({
       />
       {singleSelection &&
         editable &&
-        transformable &&
+        transformKind &&
         !textDraft &&
         actions.shapeTransformStart &&
         actions.shapeTransform &&
@@ -617,7 +626,7 @@ function ArtifactNode({
           <ShapeTransformControls
             key={`${actions.boardId}:${id}`}
             ellipse={shapeType === "ellipse"}
-            text={data.kind === "text"}
+            kind={transformKind}
             minimum={freeformMinimum}
             rotation={rotation}
             zoom={zoom}
@@ -691,7 +700,8 @@ function ArtifactNode({
         </div>
       )}
       {frame && actions.editable && (
-        <span className="board-frame-caption">{data.title}</span>
+        <FrameCaption key={JSON.stringify([actions.boardId, id, data.title, editable])}
+          title={data.title} rename={editable ? title => actions.update(id, { title }) : undefined} />
       )}
       {cardHeading && !captionless && (
         <BoardCardHeading data={data} onDoubleClick={() => actions.inspect(id, true)}>
@@ -724,6 +734,7 @@ function ArtifactNode({
       )}
       <div
         ref={content}
+        data-chart-view={data.view === "chart" || data.view === "custom" ? data.view : undefined}
         data-retained-preview={cardViewport.retained || undefined}
         data-slide-table={slideTableActive || undefined}
         style={tablePadding !== undefined ? {
@@ -879,11 +890,16 @@ function ArtifactNode({
             />
           </BoardChartOverviewContext.Provider>
         )}
+        {!cardViewport.preview && data.kind === "drawing" && <DrawingStroke stroke={data.drawing} />}
+        {!cardViewport.preview && data.kind === "function-plot" && (
+          <FunctionPlot spec={data.functionPlot} width={rectangle.width} height={rectangle.height} ink={textTarget.ink} />
+        )}
         {!cardViewport.preview && data.kind === "image" && data.image && (
           <ImageContent
             key={data.image.id}
             image={data.image}
             title={data.title}
+            size={rectangle}
           />
         )}
         {!cardViewport.preview && data.kind === "note" && (
@@ -958,7 +974,7 @@ function ArtifactNode({
       </div>
     </article>
   );
-  const card = cardHeading || actions.editable || (!presentation && frame) ? (
+  const card = cardHeading || actions.editable ? (
     <BoardChartFillContext.Provider value={canvasChart ? setAutoFill : null}>
       <BoardCardMenu
         id={id}
@@ -986,6 +1002,7 @@ function ArtifactNode({
       zoom={zoom}
       height={rectangle.height}
       top={rectangle.y}
+      slideHeight={slideHeight}
       style={tableStyle}
       selected={!!selected && editable}
       editor={editable}
@@ -999,7 +1016,7 @@ function ArtifactNode({
   );
 }
 
-// Note text follows size only. Keep position-only drags out of its editor.
+// Rotated nodes need their current origin to resize along local axes.
 const ArtifactBody = memo(
   ArtifactNode,
   (previous, next) =>
@@ -1007,9 +1024,9 @@ const ArtifactBody = memo(
     previous.data === next.data &&
     previous.multipleSelection === next.multipleSelection &&
     previous.selected === next.selected &&
-    (next.data.kind !== "note" ||
+    ((next.data.kind !== "note" && next.data.kind !== "image") ||
       (previous.width === next.width && previous.height === next.height)) &&
-    ((next.data.kind !== "shape" && !isBoardTableCard(next.data)) ||
+    ((!next.data.shapeFrame && next.data.kind !== "shape" && !isBoardTableCard(next.data)) ||
       ((!!next.data.shapeFrame || (previous.width === next.width && previous.height === next.height)) &&
         previous.positionAbsoluteX === next.positionAbsoluteX &&
         previous.positionAbsoluteY === next.positionAbsoluteY)),

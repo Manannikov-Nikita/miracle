@@ -1,3 +1,4 @@
+import { DeleteButton, useTimedDelete } from "./DeleteUndo";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
@@ -45,7 +46,7 @@ const blank: ConnectionInput = {
   username: "",
   database: "",
 };
-type TestStatus = { ok: true; message: string } | { ok: false; error: unknown };
+type TestStatus = { ok: true; message: string } | { ok: false; error: unknown; title?: string };
 function operationErrorTitle(error: unknown, fallback: string) {
   return describeError(error, { context: "connection" }).title ===
     "Не удалось проверить подключение."
@@ -105,11 +106,7 @@ export default function Connections({
   const [status, setStatus] = useState<Record<string, TestStatus | undefined>>(
     {},
   );
-  const [deleteTarget, setDeleteTarget] = useState<{
-    id: string;
-    profileName?: string;
-  }>();
-  const [deleteError, setDeleteError] = useState<unknown>();
+  const deletion = useTimedDelete<{ id: string; profile: boolean }>("connections", remove);
   const [readingFile, setReadingFile] = useState(false);
   const [draftTesting, setDraftTesting] = useState(false);
   const [draftStatus, setDraftStatus] = useState<
@@ -318,29 +315,31 @@ export default function Connections({
       setTesting("");
     }
   }
-  async function remove() {
-    if (!deleteTarget) return;
-    const deleteId = deleteTarget.id;
-    setBusy(true);
-    setDeleteError(undefined);
+  async function remove({ id, profile }: { id: string; profile: boolean }) {
     try {
-      if (deleteTarget.profileName) {
-        await savedJupyter!.remove(deleteId);
-        setDeleteTarget(undefined);
+      if ((profile ? editedProfile?.id : editing?.id) === id || (!profile && testing === id)) {
+        onNotify("Подключение используется. Удаление отменено.", "error");
+        return;
+      }
+      if (profile) {
+        if (!savedJupyter || !profiles.some(item => item.id === id)) return;
+        if (jupyter?.connection?.profileId === id || jupyter?.busy === "connect") {
+          onNotify("Подключение используется. Удаление отменено.", "error");
+          return;
+        }
+        await savedJupyter.remove(id);
         onNotify("Подключение удалено", "success");
         return;
       }
-      await api(`/api/connections/${deleteId}`, { method: "DELETE" });
-      setDeleteTarget(undefined);
-      onChanged(deleteId);
-      onNotify(
-        "Подключение удалено. Сохранённые снимки остаются на досках.",
-        "success",
-      );
-    } catch (e) {
-      setDeleteError(e);
-    } finally {
-      setBusy(false);
+      if (!connections.some(item => item.id === id)) return;
+      await api(`/api/connections/${id}`, { method: "DELETE" });
+      onChanged(id);
+      onNotify("Подключение удалено. Сохранённые снимки остаются на досках.", "success");
+    } catch (reason) {
+      const title = operationErrorTitle(reason, "Не удалось удалить подключение.");
+      if (!profile) setStatus(current => ({ ...current, [id]: { ok: false, error: reason, title } }));
+      if (profile || !open || editing !== undefined)
+        onNotify(title || describeError(reason, { context: "connection" }).title, "error");
     }
   }
   const formPending = busy || draftTesting || jupyter?.busy === "connect";
@@ -886,6 +885,7 @@ export default function Connections({
                     </div>
                   );
                 const testStatus = status[c.id];
+                const pending = deletion.find("sql:" + c.id);
                 return (
                   <div className="connection-item" key={c.id}>
                     <ConnectionIcon engine={c.engine} badge />
@@ -903,6 +903,7 @@ export default function Connections({
                         ) : (
                           <ErrorBox
                             error={testStatus.error}
+                            title={testStatus.title}
                             context="connection"
                             engine={c.engine}
                           />
@@ -926,15 +927,14 @@ export default function Connections({
                       >
                         <PencilSimple size={16} />
                       </IconButton>
-                      <IconButton
-                        label={`Удалить ${c.name}`}
-                        onClick={() => {
-                          setDeleteError(undefined);
-                          setDeleteTarget({ id: c.id });
-                        }}
-                      >
-                        <Trash size={16} />
-                      </IconButton>
+                      {pending ? <DeleteButton task={pending} /> : (
+                        <IconButton
+                          label={`Удалить ${c.name}`}
+                          onClick={() => deletion.start("sql:" + c.id, c.name, { id: c.id, profile: false })}
+                        >
+                          <Trash size={16} />
+                        </IconButton>
+                      )}
                     </div>
                   </div>
                 );
@@ -942,6 +942,7 @@ export default function Connections({
               {jupyter &&
                 profiles.map((profile) => {
                   const active = jupyter.connection?.profileId === profile.id;
+                  const pending = deletion.find("jupyter:" + profile.id);
                   const blocked = !!jupyter.connection && !active;
                   const { host, transport, address } = jupyterConnectionLabel(profile);
                   const failure = jupyter.connectionFailure;
@@ -1037,19 +1038,15 @@ export default function Connections({
                         >
                           <PencilSimple size={16} />
                         </IconButton>
-                        <IconButton
-                          label={`Удалить ${profile.name}`}
-                          disabled={formPending || active}
-                          onClick={() => {
-                            setDeleteError(undefined);
-                            setDeleteTarget({
-                              id: profile.id,
-                              profileName: profile.name,
-                            });
-                          }}
-                        >
-                          <Trash size={16} />
-                        </IconButton>
+                        {pending ? <DeleteButton task={pending} /> : (
+                          <IconButton
+                            label={`Удалить ${profile.name}`}
+                            disabled={formPending || active}
+                            onClick={() => deletion.start("jupyter:" + profile.id, profile.name, { id: profile.id, profile: true })}
+                          >
+                            <Trash size={16} />
+                          </IconButton>
+                        )}
                       </div>
                     </div>
                   );
@@ -1091,43 +1088,6 @@ export default function Connections({
             )}
           </>
         )}
-      </Modal>
-      <Modal
-        open={!!deleteTarget}
-        dismissible={!busy}
-        onOpenChange={(o) => {
-          if (!o) setDeleteTarget(undefined);
-        }}
-        title="Удалить подключение?"
-        description={
-          deleteTarget?.profileName
-            ? `Настройки подключения и токен для «${deleteTarget.profileName}» будут удалены из проекта.`
-            : "Таблицы и графики сохранят свои данные и исходный SQL."
-        }
-      >
-        {deleteError !== undefined && (
-          <ErrorBox
-            error={deleteError}
-            context="connection"
-            engine={connections.find((c) => c.id === deleteTarget?.id)?.engine}
-            title={operationErrorTitle(
-              deleteError,
-              "Не удалось удалить подключение.",
-            )}
-          />
-        )}
-        <div className="modal-actions">
-          <button
-            className="button"
-            onClick={() => setDeleteTarget(undefined)}
-            disabled={busy}
-          >
-            Отмена
-          </button>
-          <button className="button danger" onClick={remove} disabled={busy}>
-            Удалить
-          </button>
-        </div>
       </Modal>
     </>
   );

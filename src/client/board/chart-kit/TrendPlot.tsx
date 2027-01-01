@@ -15,6 +15,8 @@ import type { ChartSeriesItem } from "../model";
 import type { ChartPlotProps } from "./plot-types";
 import { trendLine } from "./bklit/trend-line";
 import { categoryText, metricText, usePlotViewport } from "./compact-plot";
+import { truncateTick } from "./cartesian-geometry";
+import { dataLabelLayout } from "./data-label-layout";
 import ChartTooltip from "./ChartTooltip";
 import { SkeletonMarks } from "../ChartSkeleton";
 import {
@@ -98,6 +100,14 @@ const TrendRow = memo(function TrendRow({
     color,
   );
   const valueText = (index: number) => metricText(item, index, spec);
+  const labelText = (index: number) =>
+    item.displayData?.[index]?.label ?? valueText(index);
+  const latest = !kpi && active === null && last >= 0 &&
+    item.data[last][1] !== null &&
+    (item.pointStyles?.[last]?.showLabel ?? item.seriesStyle?.showLabel ?? spec.showLabels)
+      ? labelText(last)
+      : "";
+  let reserve: ReturnType<typeof dataLabelLayout> | undefined;
   const choose = (index: number) => {
     const pointer = pointerInspection.current;
     setSelection((prev) =>
@@ -309,17 +319,32 @@ const TrendRow = memo(function TrendRow({
                 )
               )
                 return null;
+              const text = labelText(index);
+              if (!text) return null;
+              const anchor = p.x < 28 ? "start" : p.x > width - 28 ? "end" : "middle";
+              const y = Math.max(12, p.y - 5);
+              let caption = text;
+              if (item.displayData?.[index]?.label !== undefined) {
+                if (!reserve) {
+                  reserve = dataLabelLayout(11);
+                  if (latest) reserve(truncateTick(latest, width), width - 6, 10, "end");
+                }
+                const room = anchor === "middle"
+                  ? 2 * Math.min(p.x, width - p.x)
+                  : width - 10;
+                caption = truncateTick(text, room);
+                if (!reserve(caption, p.x, y - 4, anchor)) return null;
+              }
               return (
                 <text
                   key={index}
                   className="trend-value"
                   x={p.x}
-                  y={Math.max(12, p.y - 5)}
-                  textAnchor={
-                    p.x < 28 ? "start" : p.x > width - 28 ? "end" : "middle"
-                  }
+                  y={y}
+                  textAnchor={anchor}
                 >
-                  {valueText(index)}
+                  {caption}
+                  {caption !== text && <title>{text}</title>}
                 </text>
               );
             })}
@@ -376,15 +401,7 @@ const TrendRow = memo(function TrendRow({
           </g>
         )}
       </svg>
-      {!kpi &&
-        active === null &&
-        last >= 0 &&
-        item.data[last][1] !== null &&
-        (item.pointStyles?.[last]?.showLabel ??
-          item.seriesStyle?.showLabel ??
-          spec.showLabels) && (
-          <span className="trend-latest">{valueText(last)}</span>
-        )}
+      {latest && <span className="trend-latest">{latest}</span>}
       {tooltipVisible &&
         createPortal(
           <ChartTooltip

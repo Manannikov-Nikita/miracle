@@ -20,10 +20,14 @@ export function normalizeRotation(angle: number): number {
   return remainder === 0 ? 0 : remainder < 0 ? remainder + 360 : remainder;
 }
 
+export function supportsDataRotation(kind: BoardNode["data"]["kind"]): kind is "text" | "image" {
+  return kind === "text" || kind === "image";
+}
+
 export function getNodeRotation(node: Pick<BoardNode, "data">): number {
   const { data } = node;
   if (data.kind === "shape") return normalizeRotation(data.shape?.rotation ?? 0);
-  if (data.kind === "text") return normalizeRotation(data.rotation ?? 0);
+  if (supportsDataRotation(data.kind)) return normalizeRotation(data.rotation ?? 0);
   return 0;
 }
 

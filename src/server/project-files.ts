@@ -1100,9 +1100,11 @@ export function deleteProjectEntry(
   try {
     const { path } = input;
     const { info } = inspectMutationEntry(context, path);
-    // Never turn a confirmed single-file deletion into a recursive one.
+    // The target may have changed during the undo window.
     const kind = info.isDirectory() ? "directory" : "file";
     if (input.expectedKind && input.expectedKind !== kind) throw entryChanged();
+    if (input.expectedUpdatedAt && info.mtime.toISOString() !== input.expectedUpdatedAt)
+      throw entryChanged();
     beforeWrite?.(path, info.isDirectory());
     const entries = inspectMutationTree(context, path, info);
     // Remove only preflighted entries, children first. A late addition makes

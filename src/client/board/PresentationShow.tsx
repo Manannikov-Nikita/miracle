@@ -4,9 +4,8 @@ import { ArrowLeft, ArrowRight, CornersOut, X } from "@phosphor-icons/react";
 import type { Board, PresentationSlide } from "../../shared/types";
 import {
   PRESENTATION_GRADIENT_ANGLE,
-  PRESENTATION_HEIGHT,
-  PRESENTATION_WIDTH,
   presentationBackground,
+  presentationSize,
 } from "../../shared/presentation";
 import PresentationScene from "./PresentationScene";
 import PresentationPresenter, {
@@ -52,8 +51,8 @@ function stageBackground(
   const x = Math.abs(Math.sin(radians));
   const y = Math.abs(Math.cos(radians));
   const stageLength = x * width + y * height;
-  const slideLength =
-    (x * PRESENTATION_WIDTH + y * PRESENTATION_HEIGHT) * scale;
+  const size = presentationSize(slide);
+  const slideLength = (x * size.width + y * size.height) * scale;
   // Both gradients are centered. Align the stage's color stops with the slide.
   const half = stageLength ? 50 * Math.min(1, slideLength / stageLength) : 50;
   return `linear-gradient(${angle}deg, ${slide.background} ${50 - half}%, ${gradient.endColor} ${50 + half}%)`;
@@ -105,11 +104,9 @@ export default function PresentationShow({
     slides.at(-1);
   const [stage, setStage] = useState<HTMLDivElement | null>(null);
   const content = useRef<HTMLDivElement>(null);
-  const [{ width, height }, setStageSize] = useState({
-    width: PRESENTATION_WIDTH,
-    height: PRESENTATION_HEIGHT,
-  });
-  const { zoom: scale } = fitPresentationSlide(width, height, 0);
+  const slideSize = presentationSize(activeSlide);
+  const [{ width, height }, setStageSize] = useState(slideSize);
+  const { zoom: scale } = fitPresentationSlide(width, height, 0, activeSlide);
   const fullscreenEffect = useRef(0);
   const [manualRequest, setManualRequest] = useState<Promise<boolean>>();
   const request = manualRequest ?? fullscreenRequest;
@@ -235,8 +232,8 @@ export default function PresentationShow({
               <div
                 className="presentation-show-frame"
                 style={{
-                  width: PRESENTATION_WIDTH * scale,
-                  height: PRESENTATION_HEIGHT * scale,
+                  width: slideSize.width * scale,
+                  height: slideSize.height * scale,
                 }}
               >
                 <div

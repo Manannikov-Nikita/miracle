@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { expireDeletes, startDeleteClock } from "./delete-clock";
 import { act, createElement, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
@@ -152,12 +153,14 @@ it("keeps Miracle locked and only applies profile edits on confirmation", async 
     ],
     disabled: [],
   });
+  startDeleteClock();
   await click("Удалить MCP-сервер · docs");
-  expect(editing).toHaveBeenLastCalledWith(true);
-  await click("Отмена");
+  expect(editing).toHaveBeenLastCalledWith(false);
+  await click("Отменить");
+  await expireDeletes();
   expect(button("Сервер профиля · docs")).toBeTruthy();
   await click("Удалить MCP-сервер · docs");
-  await click("Удалить");
+  await expireDeletes();
   expect(editing).toHaveBeenLastCalledWith(false);
   expect(settings).toHaveBeenLastCalledWith({ servers: [], disabled: [] });
   expect(api).not.toHaveBeenCalled();

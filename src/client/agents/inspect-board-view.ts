@@ -83,7 +83,7 @@ function overflows(text: HTMLElement, area = text) {
   );
 }
 
-function inspectTable(body: HTMLElement, bounds: Bounds) {
+function inspectTable(node: HTMLElement, body: HTMLElement, bounds: Bounds) {
   const grid = body.querySelector<HTMLElement>(
     ".board-sql-table .sql-table-grid",
   );
@@ -129,11 +129,19 @@ function inspectTable(body: HTMLElement, bounds: Bounds) {
   const cells = table.querySelectorAll(
     grid ? ".ag-cell:not(.ag-cell-inline-editing)" : ".table-view-row > td",
   );
+  let clippedCellSamples = 0;
   for (let i = 0; i < Math.min(cells.length, 8); i++) {
     const cell = cells[i];
     if (cell.querySelector("input, textarea, [contenteditable=true]")) continue;
-    sample(cell.querySelector(".table-cell-text, .ag-cell-value") ?? cell);
+    const value = cell.querySelector<HTMLElement>(".table-cell-text, .ag-cell-value");
+    if (value && value.clientWidth && value.scrollWidth > value.clientWidth + 1 &&
+        visible(value) && intersection(value.getBoundingClientRect(), bounds)) clippedCellSamples++;
+    sample(value ?? cell);
   }
+  // Compare CSS layout pixels, independently of camera zoom or rotation. A
+  // non-scrollable grid can outgrow its saved rectangle with no scroll bar.
+  const width = node.style.width.endsWith("px") ? parseFloat(node.style.width) : 0;
+  const height = node.style.height.endsWith("px") ? parseFloat(node.style.height) : 0;
   return {
     ...(Number.isSafeInteger(columnCount) && columnCount > 0
       ? { columnCount }
@@ -141,6 +149,9 @@ function inspectTable(body: HTMLElement, bounds: Bounds) {
     renderedHeaders,
     clippedHeaders,
     horizontalOverflow: viewport.scrollWidth > viewport.clientWidth + 1,
+    ...(width > 0 && node.offsetWidth > width + 1 && { expandedWidth: node.offsetWidth }),
+    ...(height > 0 && node.offsetHeight > height + 1 && { expandedHeight: node.offsetHeight }),
+    ...(clippedCellSamples && { clippedCellSamples }),
     ...(samples ? { lowContrastSamples } : {}),
   };
 }
@@ -195,36 +206,93 @@ function inspectChartLabels(plot: Element, bounds: Bounds) {
   };
 }
 
-function inspectChart(body: HTMLElement, bounds: Bounds) {
-  const plot = body.querySelector(
-    '.board-chart.bk-chart:not([data-detail="thumbnail"]) .bk-plot',
-  );
-  if (!plot || !visible(plot)) return;
-  const labels = inspectChartLabels(plot, bounds);
-  const svg = plot.querySelector("svg[role=img]");
-  const area =
-    svg && visible(svg) && intersection(svg.getBoundingClientRect(), bounds);
-  if (!area) return labels ? { axisNames: [], ...labels } : undefined;
+type ChartObservation = NonNullable<Extract<AgentNodeObservation, { observed: true }>["chart"]>;
+
+// Only measure actual scroll containers. An SVG or a clipped label can also
+// have a large scrollWidth without providing any way to scroll.
+function chartScroll(element: Element | null) {
+  return {
+    horizontal: !!element && element.scrollWidth > element.clientWidth + 1,
+    vertical: !!element && element.scrollHeight > element.clientHeight + 1,
+  };
+}
+
+function inspectChart(body: HTMLElement, bounds: Bounds): ChartObservation | undefined {
+  const native = body.querySelector(".board-chart.bk-chart");
+  const custom = body.querySelector<HTMLElement>(".custom-chart");
+  if (!native && !custom && !body.dataset.chartView) return;
+  const status = (status: ChartObservation["status"]): ChartObservation => ({ status, axisNames: [] });
+  if (body.closest("[data-board-overview], [data-chart-overview]") ||
+      native?.matches('[data-detail="thumbnail"]')) return status("preview");
+  // During a refresh the old plot is still mounted behind the skeleton.
+  if (body.querySelector('.chart-load-content[aria-busy="true"], .custom-chart[aria-busy="true"]'))
+    return status("loading");
+  // The host resizes before its debounced iframe rebuild. Compare layout
+  // pixels so a camera zoom alone never invalidates the current measurement.
+  if (custom?.dataset.frameWidth !== undefined &&
+      (Number(custom.dataset.frameWidth) !== custom.clientWidth ||
+       Number(custom.dataset.frameHeight) !== custom.clientHeight))
+    return status("loading");
+  if (body.querySelector(".board-error") || custom?.dataset.chartStatus === "error") return status("error");
+  if (body.querySelector(".chart-load-content > .board-loading, .bk-no-series, .bk-scatter-empty, .bk-histogram-empty"))
+    return status("empty");
+  if (body.querySelector(".board-loading, .chart-skeleton-frame")) return status("loading");
+  if (custom) {
+    // The retiring iframe stays hidden in the host until it acknowledges disposal.
+    const frame = Array.from(custom.querySelectorAll("iframe")).find(visible);
+    if (!frame || !intersection(frame.getBoundingClientRect(), bounds) ||
+        custom.dataset.chartStatus !== "rendered") return status("not_visible");
+    const { scrollX, scrollY } = custom.dataset;
+    return {
+      ...status("initialized"),
+      ...(scrollX && scrollY && { plotScroll: { horizontal: scrollX === "true", vertical: scrollY === "true" } }),
+    };
+  }
+  const plot = native?.querySelector(".bk-plot");
+  if (!plot || !visible(plot)) return status("not_visible");
+  const plotBounds = intersection(plot.getBoundingClientRect(), bounds);
+  if (!plotBounds) return status("not_visible");
+  // Sparkline rows have separate SVGs. Scrolling may hide the first one.
+  let area: Bounds | null = null;
+  let svg: Element | undefined;
+  for (const candidate of plot.querySelectorAll("svg[role=img]")) {
+    area = intersection(candidate.getBoundingClientRect(), plotBounds);
+    if (area && visible(candidate)) {
+      svg = candidate;
+      break;
+    }
+  }
+  if (!svg || !area) return status("not_visible");
   const axisNames: string[] = [];
+  let truncatedAxisNames = 0;
   for (const label of svg.querySelectorAll("text.bk-axis-name")) {
     if (!intersection(label.getBoundingClientRect(), area) || !visible(label))
       continue;
-    const name = label.textContent
-      ?.trim()
-      .slice(0, 80)
-      .replace(/[\uD800-\uDBFF]$/, "");
-    if (name) axisNames.push(name);
+    // truncateTick puts the ellipsis on the painted name. Exclude nested
+    // tooltips and check before limiting the text included in the response.
+    const name = Array.from(label.childNodes)
+      .filter(node => node.nodeType === Node.TEXT_NODE)
+      .map(node => node.nodeValue)
+      .join("").trim();
+    if (!name) continue;
+    if (name.endsWith("…")) truncatedAxisNames++;
+    axisNames.push(name.slice(0, 80).replace(/[\uD800-\uDBFF]$/, ""));
     if (axisNames.length === 3) break;
   }
-  return { axisNames, ...labels };
+  const legend = native!.querySelector(".bk-legend");
+  return {
+    status: "rendered",
+    plotScroll: chartScroll(plot.querySelector(".trend-scroll, .bk-gantt-scroll")),
+    legendScroll: legend && visible(legend) ? chartScroll(legend) : null,
+    axisNames,
+    ...(truncatedAxisNames && { truncatedAxisNames }),
+    ...inspectChartLabels(plot, plotBounds),
+  };
 }
 
-export function inspectBoardView(
-  boardId: string,
-  nodeIds: string[],
-  windows: AgentWindow[],
-): AgentNodeObservation[] {
-  const unseen = (nodeId: string) => ({ nodeId, observed: false }) as const;
+const unseen = (nodeId: string) => ({ nodeId, observed: false }) as const;
+
+function visibleFlow(boardId: string, windows: AgentWindow[]) {
   const ids = new Set(
     windows
       .filter(
@@ -236,10 +304,10 @@ export function inspectBoardView(
       )
       .map((item) => item.windowId),
   );
-  if (!ids.size) return nodeIds.map(unseen);
+  if (!ids.size) return;
 
   // The slide strip and presenter also render ReactFlow nodes with identical IDs.
-  const flow = Array.from(
+  return Array.from(
     document.querySelectorAll<HTMLElement>(
       ".board-workspace .board-canvas > .react-flow:not(.presentation-readonly-flow)",
     ),
@@ -248,7 +316,48 @@ export function inspectBoardView(
       .agentWindow;
     return !!id && ids.has(id) && visible(candidate);
   });
-  if (!flow) return nodeIds.map(unseen);
+}
+
+export function inspectBoardView(boardId: string, nodeIds: string[], windows: AgentWindow[]) {
+  const flow = visibleFlow(boardId, windows);
+  return flow ? inspectNodes(flow, nodeIds) : nodeIds.map(unseen);
+}
+
+// A window request can overtake the board update or the chart's snapshot
+// fetch. Wait only in the initiating visible canvas, never pan or open it.
+export async function inspectReadyBoardView(
+  action: { id: string; nodeIds: string[]; revision?: number },
+  list: () => AgentWindow[],
+  remainingMs: number,
+  signal: AbortSignal,
+) {
+  const { id, nodeIds, revision } = action;
+  if (revision === undefined) return { nodes: inspectBoardView(id, nodeIds, list()) };
+  const deadline = performance.now() + Math.min(1500, remainingMs - 250);
+  const unavailable = { nodes: nodeIds.map(unseen) };
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    const flow = visibleFlow(id, list());
+    if (!flow) return unavailable;
+    const current = Number(flow.parentElement?.dataset.boardRevision);
+    if (current > revision) return unavailable;
+    const delay = Math.min(50 * (attempt + 1), 200);
+    const done = performance.now() + delay >= deadline;
+    if (current === revision) {
+      const nodes = inspectNodes(flow, nodeIds);
+      const pending = nodes.some(item => {
+        if (!item.observed) return attempt < 2;
+        const chart = item.chart;
+        return chart?.status === "loading" || chart?.status === "not_visible" ||
+          (chart?.status === "initialized" && !chart.plotScroll);
+      });
+      if (!pending || done) return { nodes, revision };
+    } else if (done) return unavailable;
+    await new Promise(resolve => setTimeout(resolve, delay));
+  }
+}
+
+function inspectNodes(flow: HTMLElement, nodeIds: string[]): AgentNodeObservation[] {
   const viewport = intersection(flow.parentElement!.getBoundingClientRect(), {
     left: 0,
     top: 0,
@@ -274,7 +383,7 @@ export function inspectBoardView(
     const rect = el.getBoundingClientRect();
     const bounds = intersection(rect, viewport);
     if (!bounds) return unseen(nodeId);
-    const table = inspectTable(body, bounds);
+    const table = inspectTable(el, body, bounds);
     const chart = inspectChart(body, bounds);
     // On sticky notes the inner text grows freely. The outer note clips it.
     const area = body.querySelector<HTMLElement>(
@@ -283,6 +392,13 @@ export function inspectBoardView(
     const text = area?.querySelector<HTMLElement>(
       ".board-text-value, .board-shape-text",
     );
+    // CodeMirror keeps its own scroll viewport inside a fixed-size card.
+    const markdown = body.querySelector<HTMLElement>(".board-markdown-editor .cm-scroller");
+    const textOverflow = area && text && visible(text)
+      ? overflows(text, area)
+      : markdown && markdown.clientWidth && markdown.clientHeight && visible(markdown)
+        ? overflows(markdown)
+        : undefined;
     return {
       nodeId,
       observed: true,
@@ -293,9 +409,7 @@ export function inspectBoardView(
         rect.top < viewport.top ||
         rect.right > viewport.right ||
         rect.bottom > viewport.bottom,
-      ...(area && text && visible(text)
-        ? { textOverflow: overflows(text, area) }
-        : {}),
+      ...(textOverflow !== undefined && { textOverflow }),
       ...(table && { table }),
       ...(chart && { chart }),
     };

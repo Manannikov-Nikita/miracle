@@ -24,6 +24,7 @@ export default function ExpandedChartEditor({
   linked?: boolean;
   table?: TableSpec;
   title?: string;
+  presentation?: boolean;
   presentationBackground?: string;
   gradientEnd?: string;
   gradientAngle?: number;

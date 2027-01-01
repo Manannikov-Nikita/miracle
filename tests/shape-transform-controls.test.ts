@@ -34,7 +34,8 @@ describe("shape transform controls", () => {
     vi.unstubAllGlobals();
   });
 
-  async function render(rotation = 0, zoom = 1, text = false) {
+  const kinds = ["shape", "text", "image"] as const;
+  async function render(rotation = 0, zoom = 1, kind: typeof kinds[number] = "shape") {
     function Harness() {
       const [value, setValue] = useState({
         rotation,
@@ -47,7 +48,7 @@ describe("shape transform controls", () => {
         createElement(ShapeTransformControls, {
           ...value,
           zoom,
-          text,
+          kind,
           onStart() {
             starts++;
             return allowed;
@@ -116,8 +117,8 @@ describe("shape transform controls", () => {
     );
   }
 
-  it.each([false, true])("turns the cursor and keeps the signed angle upright only while dragging (text=%s)", async (text) => {
-    await render(0, 0.6, text);
+  it.each(kinds)("turns the cursor and keeps the signed angle upright only while dragging %s", async (kind) => {
+    await render(0, 0.6, kind);
     const handle = host.querySelector<HTMLButtonElement>('[aria-label^="Повернуть"]')!;
     const badge = () => host.querySelector<HTMLElement>(".shape-rotation-angle");
     expect(badge()).toBeNull();
@@ -137,8 +138,8 @@ describe("shape transform controls", () => {
     expect(host.querySelector("[data-rotating]")).toBeNull();
   });
 
-  it.each([false, true])("suppresses the corner tooltip and releases the snap on continued movement (text=%s)", async (text) => {
-    await render(0, 1, text);
+  it.each(kinds)("suppresses the corner tooltip and releases the snap on continued movement for %s", async (kind) => {
+    await render(0, 1, kind);
     const handle = host.querySelector<HTMLButtonElement>('[aria-label^="Повернуть"]')!;
     expect(handle.getAttribute("data-tooltip")).toBe("");
     expect(handle.title).toBe("");
@@ -153,11 +154,9 @@ describe("shape transform controls", () => {
     await pointer(window, "pointerup", 198, 80);
   });
 
-  it.each([false, true])("rotates from every corner with one keyboard stop (text=%s)", async (text) => {
-    await render(0, 1, text);
-    const handles = host.querySelectorAll<HTMLButtonElement>(
-      text ? ".text-rotation-handle" : ".shape-rotation-handle",
-    );
+  it.each(kinds)("rotates %s from every corner with one keyboard stop", async (kind) => {
+    await render(0, 1, kind);
+    const handles = host.querySelectorAll<HTMLButtonElement>(`.${kind}-rotation-handle`);
     expect(handles).toHaveLength(4);
     expect([...handles].filter((handle) => handle.tabIndex === 0)).toHaveLength(1);
     for (const [corner, x, y, offset] of [
@@ -183,7 +182,7 @@ describe("shape transform controls", () => {
   });
 
   it("uses the lower left text control as the starting angle and allows keyboard reset", async () => {
-    await render(0, 2, true);
+    await render(0, 2, "text");
     const handle = host.querySelector<HTMLButtonElement>('[aria-label="Повернуть текст"]')!;
     expect(handle.querySelector("svg")).toBeTruthy();
     await pointer(handle, "pointerdown", 85, 215);
@@ -274,6 +273,20 @@ describe("shape transform controls", () => {
     expect(current.rectangle.width).toBeCloseTo(240);
     expect(current.rectangle.height).toBeCloseTo(100);
     await pointer(window, "pointerup", 200, 330);
+    expect(endings).toEqual([false]);
+  });
+
+  it("keeps image proportions on a rotated corner until Shift is held", async () => {
+    await render(90, 2, "image");
+    const corner = host.querySelector<HTMLButtonElement>(".shape-transform-resize-bottom-right")!;
+    await pointer(corner, "pointerdown", 150, 250);
+    await pointer(window, "pointermove", 150, 170);
+    expect(current.rectangle.width).toBeCloseTo(160);
+    expect(current.rectangle.height).toBeCloseTo(80);
+    await key(window, "keydown", "Shift", true);
+    expect(current.rectangle.width).toBeCloseTo(160);
+    expect(current.rectangle.height).toBeCloseTo(100);
+    await pointer(window, "pointerup", 150, 170, true);
     expect(endings).toEqual([false]);
   });
 

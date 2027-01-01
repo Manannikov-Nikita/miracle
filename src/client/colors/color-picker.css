@@ -142,7 +142,8 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
-.miracle-color-hue-row {
+.miracle-color-hue-row,
+.miracle-color-opacity {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -155,6 +156,24 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
   border: 1px solid rgb(128 128 128 / 30%);
   flex: 0 0 auto;
 }
+.miracle-color-opacity input[type="number"] {
+  box-sizing: border-box;
+  width: 68px;
+  height: 28px;
+  padding: 4px 22px 4px 5px;
+  appearance: textfield;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  text-align: right;
+}
+.miracle-color-opacity input[aria-invalid="true"] {
+  border-color: #ef6674;
+}
+.miracle-color-alpha,
 .miracle-color-hue {
   appearance: none;
   -webkit-appearance: none;
@@ -164,6 +183,15 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
   padding: 0;
   border: none;
   border-radius: 20px;
+  cursor: pointer;
+}
+.miracle-color-alpha {
+  margin: 0;
+  background:
+    linear-gradient(to right, transparent, currentColor),
+    repeating-conic-gradient(#b9bec5 0% 25%, #fff 0% 50%) 50% / 8px 8px;
+}
+.miracle-color-hue {
   background: linear-gradient(
     to right,
     #f00,
@@ -174,9 +202,8 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
     #f0f,
     #f00
   );
-  cursor: pointer;
 }
-.miracle-color-hue::-webkit-slider-thumb {
+:is(.miracle-color-hue, .miracle-color-alpha)::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 15px;
   height: 15px;
@@ -185,13 +212,19 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
   background: transparent;
   box-shadow: 0 0 0 1px rgb(0 0 0 / 40%);
 }
-.miracle-color-hue::-moz-range-thumb {
+:is(.miracle-color-hue, .miracle-color-alpha)::-moz-range-thumb {
   width: 11px;
   height: 11px;
   border: 2px solid white;
   border-radius: 50%;
   background: transparent;
   box-shadow: 0 0 0 1px rgb(0 0 0 / 40%);
+}
+.miracle-color-alpha[data-mixed]::-webkit-slider-thumb {
+  opacity: 0;
+}
+.miracle-color-alpha[data-mixed]::-moz-range-thumb {
+  opacity: 0;
 }
 .miracle-color-fields {
   display: grid;
@@ -255,6 +288,7 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
 .miracle-color-section-label {
   color: var(--text-quiet);
   font-size: 11px;
+  font-weight: inherit;
   white-space: nowrap;
 }
 .miracle-color-palette-heading {
@@ -286,7 +320,7 @@ body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-conte
   position: relative;
 }
 /* Show keyboard focus without tinting the chosen color or the gradients. */
-.miracle-color-picker :is(.miracle-color-swatch, .miracle-color-hue, .miracle-color-surface):focus-visible {
+.miracle-color-picker :is(.miracle-color-swatch, .miracle-color-hue, .miracle-color-alpha, .miracle-color-surface):focus-visible {
   box-shadow: 0 0 8px color-mix(in srgb, var(--text) 45%, transparent);
 }
 .miracle-color-swatch[aria-pressed="true"]::after {

@@ -98,7 +98,7 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
 
   // Drag from the toolbar, or pick a tool and click or draw on the canvas.
   const track = useCallback(
-    (tool: T, press?: ReactPointerEvent) => {
+    (tool: T, press?: ReactPointerEvent, initialPoint?: ToolDragPoint) => {
       if (
         callbacks.current.disabled ||
         (press && (press.button !== 0 || press.isPrimary === false))
@@ -230,6 +230,7 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
       window.addEventListener("keydown", key, true);
       window.addEventListener("keyup", key, true);
       window.addEventListener("blur", blur, true);
+      if (initialPoint) previewAt(initialPoint);
     },
     [clearSuppressionTimer, finish],
   );
@@ -264,5 +265,12 @@ export function useToolDrag<T>(options: ToolDragOptions<T>) {
   );
 
   const begin = useCallback((event: ReactPointerEvent, tool: T) => track(tool, event), [track]);
-  return { begin, pick: track, picked, dragging, suppressClick };
+  const pick = useCallback((tool: T, point?: ToolDragPoint) => track(tool, undefined, point), [track]);
+  // A shortcut may replace a pending tool, but never interrupt a held pointer.
+  const cancelPick = useCallback(() => {
+    if (gesture.current && gesture.current.mode !== "picked") return false;
+    finish();
+    return true;
+  }, [finish]);
+  return { begin, pick, cancelPick, picked, dragging, suppressClick };
 }

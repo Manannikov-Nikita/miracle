@@ -2,9 +2,13 @@ import { reconcileFrameNodes } from "../../shared/board-frames";
 import { isDateColumn, isNumericColumn } from "../../shared/column-types";
 import { compareDateValues } from "../../shared/date-values";
 import { calendarDayReader } from "../../shared/chart-calendar";
+import { chartAggregateLabels, metricAggregate, metricSource } from "../../shared/chart-aggregates";
+import { ganttInterval, type GanttInterval } from "../../shared/chart-gantt";
 import { applyChartMarkRules, type ChartSourceRows } from "./chart-mark-rules";
 import { DEFAULT_RESULT_SIZE } from "../../shared/chart-size";
 import { decimal } from "../../shared/tableModel";
+import { jsonValuesEqual } from "../../shared/json-values";
+import { formatAxisNumber } from "./chart-number";
 import {
   autoHistogramBins,
   histogramBins,
@@ -24,8 +28,10 @@ import type {
   ResultSet,
 } from "../../shared/types";
 import {
+  chartMetricName,
   chartSeriesColorKey,
   isCalendarHeatmap,
+  metricAxis,
   HISTOGRAM_BIN_LIMIT,
   CHART_POINT_LIMIT,
   supportsChartStacking,
@@ -128,6 +134,8 @@ export function defaultChart(columns: Column[]): ChartSpec {
 export interface ChartPointDisplay {
   x: string;
   value: string;
+  /** Override the visible mark label only. An explicit empty string hides it. */
+  label?: string;
   /** Optional inspection text when the plotted value is a share. */
   tooltip?: string;
   color?: string;
@@ -142,6 +150,14 @@ export interface ChartSeriesItem {
   xCategories?: string[];
   /** Shared interval edges for all frequency series; data[i] is [lower, count]. */
   histogramBins?: HistogramBin[];
+  /** One task per data point. Order is shared across all breakdowns. */
+  gantt?: (GanttInterval & {
+    task: string;
+    startLabel: string;
+    endLabel: string;
+    order: number;
+    label?: string;
+  })[];
   name: string;
   /** Short legend and tooltip text. An empty string leaves only the value. */
   caption?: string;
@@ -152,12 +168,13 @@ export interface ChartSeriesItem {
 export type ChartCellFormatter = (
   value: Cell,
   column: Column,
-  role: "category" | "metric" | "series" | "scatterX",
+  role: "category" | "metric" | "series" | "scatterX" | "label",
   numericValue?: number | null,
 ) => { text: string; color?: string };
 
 interface StackedBarPoint {
   index: number;
+  label?: Cell;
   // Undefined denotes a single source row; a repeated group can still be all NULL.
   sum?: ReturnType<typeof decimal>;
 }
@@ -189,6 +206,80 @@ function hasCategoryKeyCollisions(rows: Cell[][], index: number) {
   return false;
 }
 
+function pointLabel(value: Cell | undefined, column: Column, formatCell?: ChartCellFormatter) {
+  if (value == null) return "";
+  return formatCell ? formatCell(value, column, "label").text : cellText(value);
+}
+
+function ganttSeries(
+  columns: Column[],
+  rows: Cell[][],
+  spec: ChartSpec,
+  labelIndex: number,
+  formatCell?: ChartCellFormatter,
+): ChartSeriesItem[] {
+  const index = (id?: string) => columns.findIndex(column => column.id === id);
+  const task = index(spec.x), start = index(spec.y[0]), end = index(spec.y[1]);
+  const group = index(spec.series), progress = index(spec.ganttProgress);
+  if (task < 0 || start < 0 || end < 0 || spec.y.length !== 2)
+    throw new Error("Для диаграммы Ганта выберите задачу, начало и окончание.");
+  if (spec.series && group < 0) throw new Error("Выберите существующий столбец для разбивки.");
+  if (spec.ganttProgress && progress < 0) throw new Error("Выберите существующий столбец для прогресса.");
+
+  const groups = new Map<string, ChartSeriesItem>();
+  const entries: { row: Cell[]; interval: GanttInterval; series: ChartSeriesItem }[] = [];
+  for (const row of rows) {
+    const interval = ganttInterval(row[start], row[end], progress < 0 ? undefined : row[progress]);
+    if (!interval) continue;
+    if (entries.length >= CHART_POINT_LIMIT)
+      throw new Error("Диаграмма Ганта ограничена 5 000 задачами. Сузьте фильтр.");
+    const raw = group < 0 ? undefined : row[group];
+    if (raw != null && typeof raw === "object")
+      throw new Error("Разбивка не поддерживает массивы и объекты.");
+    if (row[task] != null && typeof row[task] === "object")
+      throw new Error("В названии задачи нельзя использовать массивы и объекты.");
+    const colorKey = chartSeriesColorKey(spec.y[0], spec.series, raw);
+    let series = groups.get(colorKey);
+    if (!series) {
+      const caption = raw === undefined ? "" : formatCell?.(raw, columns[group], "series").text ??
+        (raw === null ? "∅ NULL" : String(raw));
+      series = {
+        metricId: spec.y[0],
+        colorKey,
+        name: caption || columns[task].name,
+        caption: spec.series ? caption || "Без значения" : "",
+        data: [],
+        gantt: [],
+      };
+      groups.set(colorKey, series);
+    }
+    entries.push({ row, interval, series });
+  }
+  // Sort globally, preserving ties and the palette order of the original groups.
+  if (spec.sort && spec.sort !== "none") {
+    const direction = spec.sort === "asc" ? 1 : -1;
+    entries.sort((a, b) => direction * (a.interval.start - b.interval.start));
+  }
+  const source: ChartSourceRows | undefined = spec.markRules?.length ? new WeakMap() : undefined;
+  const caption = (row: Cell[], i: number) =>
+    formatCell?.(row[i], columns[i], "category").text ?? cellText(row[i]);
+  entries.forEach(({ row, interval, series }, order) => {
+    const name = caption(row, task);
+    const point: [string, number] = [name, interval.end - interval.start];
+    source?.set(point, row);
+    series.data.push(point);
+    series.gantt!.push({
+      ...interval,
+      task: name,
+      order,
+      startLabel: caption(row, start),
+      endLabel: caption(row, end),
+      ...(labelIndex >= 0 && { label: pointLabel(row[labelIndex], columns[labelIndex], formatCell) }),
+    });
+  });
+  return applyChartMarkRules([...groups.values()], spec, columns, source);
+}
+
 function histogramSeries(
   columns: Column[],
   rows: Cell[][],
@@ -212,7 +303,8 @@ function histogramSeries(
       `Число интервалов должно быть целым от 1 до ${HISTOGRAM_BIN_LIMIT}.`,
     );
 
-  const groupValues = new Map<Cell | undefined, number[]>();
+  const li = columns.findIndex(c => c.id === spec.labelColumn);
+  const groupValues = new Map<Cell | undefined, { values: number[]; labels?: Cell[] }>();
   const limitError =
     "Гистограмма ограничена 5 000 значений частоты. Уменьшите число интервалов или групп разбивки.";
   let count = 0,
@@ -224,13 +316,14 @@ function histogramSeries(
     const group = si < 0 ? undefined : (row[si] ?? null);
     if (group !== null && typeof group === "object")
       throw new Error("Разбивка не поддерживает массивы и объекты.");
-    let values = groupValues.get(group);
-    if (!values) {
+    let bucket = groupValues.get(group);
+    if (!bucket) {
       if (groupValues.size >= CHART_POINT_LIMIT) throw new Error(limitError);
-      values = [];
-      groupValues.set(group, values);
+      bucket = { values: [], labels: li < 0 ? undefined : [] };
+      groupValues.set(group, bucket);
     }
-    values.push(value);
+    bucket.values.push(value);
+    bucket.labels?.push(row[li] ?? null);
     count++;
     min = Math.min(min, value);
     max = Math.max(max, value);
@@ -251,9 +344,17 @@ function histogramSeries(
   if (groupValues.size * bins.length > CHART_POINT_LIMIT)
     throw new Error(limitError);
   const result: ChartSeriesItem[] = [];
-  for (const [group, values] of groupValues) {
+  for (const [group, { values, labels }] of groupValues) {
     const data: [number, number][] = bins.map((bin) => [bin.lower, 0]);
-    for (const value of values) data[histogramBinIndex(bins, value)][1]++;
+    const captions: Cell[] = [];
+    for (const [i, value] of values.entries()) {
+      const bin = histogramBinIndex(bins, value);
+      if (labels) {
+        if (!data[bin][1]) captions[bin] = labels[i];
+        else if (!jsonValuesEqual(captions[bin], labels[i])) captions[bin] = null;
+      }
+      data[bin][1]++;
+    }
     let name = columns[xi].name;
     if (group !== undefined)
       name = formatCell
@@ -268,6 +369,13 @@ function histogramSeries(
       caption: spec.series ? name || "Без значения" : "",
       histogramBins: bins,
       data,
+      ...(labels && {
+        displayData: data.map(([x, count], i) => ({
+          x: String(x),
+          value: formatAxisNumber(count, spec, "frequency"),
+          label: pointLabel(captions[i], columns[li], formatCell),
+        })),
+      }),
     });
   }
   return result;
@@ -277,12 +385,27 @@ function histogramSeries(
 // series in the legend. Keep the full name for the inspector and axis labels.
 function seriesNames(spec: ChartSpec) {
   const multipleMetrics = new Set(spec.y).size > 1;
+  const compared = new Map<string, string>();
+  if (spec.analysis?.metricSources) {
+    for (const id of spec.y) {
+      const source = metricSource(spec, id);
+      const method = source !== id && metricAggregate(spec, source);
+      if (method && method !== metricAggregate(spec, id)) compared.set(source, chartAggregateLabels[method]);
+    }
+  }
   return (metric: Column, group: string) => {
-    const name = group ? `${metric.name} · ${group}` : metric.name;
+    const alias = chartMetricName(spec, metric.id);
+    const label = group.trim() ? group : "Без значения";
+    if (alias) {
+      if (isCalendarHeatmap(spec)) return { name: alias, caption: "" };
+      return { name: spec.series ? `${alias} · ${label}` : alias };
+    }
+    const method = compared.get(metric.id);
+    const labelName = method ? `${method} · ${metric.name}` : metric.name;
+    const name = group ? `${labelName} · ${group}` : labelName;
     // The Y-axis titles use the metric names. Keep them in the legend
     // whenever the user needs to distinguish metrics, including across axes.
     if (multipleMetrics) return { name };
-    const label = group.trim() ? group : "Без значения";
     return { name, caption: spec.series ? label : "" };
   };
 }
@@ -294,6 +417,9 @@ export function chartSeries(
   formatCell?: ChartCellFormatter,
   groupCounts?: readonly number[],
 ): ChartSeriesItem[] {
+  const li = columns.findIndex(column => column.id === spec.labelColumn);
+  if (spec.labelColumn && li < 0) throw new Error("Выберите существующий столбец для подписей данных.");
+  if (spec.kind === "gantt") return ganttSeries(columns, rows, spec, li, formatCell);
   const calendarDay = isCalendarHeatmap(spec) ? calendarDayReader() : undefined;
   if (calendarDay) {
     if (spec.series || (!spec.countRows && spec.y.length !== 1))
@@ -307,12 +433,13 @@ export function chartSeries(
       (c) => c.id === spec.x || c.id === spec.series,
     );
     const indexes = dimensions.map((c) => columns.indexOf(c));
+    const extraLabel = li >= 0 && !indexes.includes(li);
     const grouped = new Map<string, { values: Cell[]; count: number }>();
     let metricId = "chart:count";
     while (columns.some((c) => c.id === metricId)) metricId += ":";
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index];
-      const values = indexes.map((i) => {
+      const values: Cell[] = indexes.map((i) => {
         const value = row[i] ?? null;
         if (calendarDay) return calendarDay(value);
         return value !== null && typeof value === "object"
@@ -322,16 +449,22 @@ export function chartSeries(
       const key = JSON.stringify(values);
       const previous = grouped.get(key);
       const count = groupCounts?.[index] ?? 1;
-      if (previous) previous.count += count;
-      else grouped.set(key, { values, count });
+      if (previous) {
+        previous.count += count;
+        if (extraLabel && !jsonValuesEqual(previous.values[indexes.length], row[li])) previous.values[indexes.length] = null;
+      } else {
+        if (extraLabel) values.push(row[li] ?? null);
+        grouped.set(key, { values, count });
+      }
     }
     return chartSeries(
       [
         ...dimensions,
+        ...(extraLabel ? [columns[li]] : []),
         { id: metricId, name: "Количество строк", type: "UInt64" },
       ],
       Array.from(grouped.values(), ({ values, count }) => [...values, count]),
-      { ...spec, countRows: false, y: [metricId] },
+      { ...spec, countRows: false, metricNames: undefined, y: [metricId] },
       formatCell,
     );
   }
@@ -475,7 +608,7 @@ export function chartSeries(
           ...names(columns[yi], group),
           data: [],
           ...(categoryLabels ? { categoryLabels } : {}),
-          ...(formatCell ? { displayData: [] } : {}),
+          ...(formatCell || li >= 0 ? { displayData: [] } : {}),
         };
         groups.set(key, series);
         stackedBarPoints?.set(series, new Map());
@@ -485,6 +618,8 @@ export function chartSeries(
       const value = chartNumber(row[yi], columns[yi]);
       if (previous) {
         series.summedDuplicates = true;
+        // A single stacked segment can represent multiple source rows.
+        if (li >= 0 && !jsonValuesEqual(previous.label, row[li])) series.displayData![previous.index].label = "";
         const point = series.data[previous.index];
         if (source && sourceColumns.length > 1) {
           let common = source.get(point)!;
@@ -505,15 +640,16 @@ export function chartSeries(
         continue;
       }
       const datum: ChartSeriesItem["data"][number] = [x, value];
-      points?.set(x, { index: series.data.length });
+      points?.set(x, { index: series.data.length, label: li >= 0 ? row[li] : undefined });
       series.data.push(datum);
       source?.set(datum, row);
-      if (formatCell) {
-        const display = formatCell(row[yi], columns[yi], "metric", value);
-        series.displayData!.push({
-          x: displayX!,
-          value: display.text,
-          color: display.color,
+      if (series.displayData) {
+        const display = formatCell?.(row[yi], columns[yi], "metric", value);
+        series.displayData.push({
+          x: displayX ?? rawLabel,
+          value: display?.text ?? (value === null ? "—" : formatAxisNumber(value, spec, metricAxis(spec, columns[yi].id))),
+          color: display?.color,
+          ...(li >= 0 && { label: pointLabel(row[li], columns[li], formatCell) }),
         });
       }
     }
@@ -526,10 +662,10 @@ export function chartSeries(
         if (sum === undefined) continue;
         const value = chartNumber(sum?.toNumber() ?? null, metric);
         series.data[index][1] = value;
-        if (formatCell && series.displayData) {
-          const display = formatCell(value, metric, "metric", value);
-          series.displayData[index].value = display.text;
-          series.displayData[index].color = display.color;
+        if (series.displayData) {
+          const display = formatCell?.(value, metric, "metric", value);
+          series.displayData[index].value = display?.text ?? (value === null ? "—" : formatAxisNumber(value, spec, metricAxis(spec, metric.id)));
+          series.displayData[index].color = display?.color;
         }
       }
     }
@@ -566,7 +702,7 @@ export function chartSeries(
         const byCategory = new Map(
           series.data.map((point) => [point[0], point]),
         );
-        if (formatCell && series.displayData) {
+        if (series.displayData) {
           const displayByCategory = new Map(
             series.data.map(([x], index) => [x, series.displayData![index]]),
           );
@@ -577,7 +713,8 @@ export function chartSeries(
             (x) =>
               displayByCategory.get(x) ?? {
                 x: categoryLabels?.[x] ?? x,
-                value: formatCell(null, metric, "metric").text,
+                value: formatCell?.(null, metric, "metric").text ?? cellText(null),
+                ...(li >= 0 && { label: "" }),
               },
           );
         }

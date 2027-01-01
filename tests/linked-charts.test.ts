@@ -259,6 +259,42 @@ it("keeps surviving sort keys in priority order when a link loses its primary co
   });
   expect(local.sort?.columnId).toBe(b.id);
 });
+it("keeps labels aligned after filtering and drops ambiguous group labels without splitting the metrics", () => {
+  const data = prepareTableData(result.columns, [
+    ["2025-01-03", 2, "A"],
+    ["2025-01-04", 5, "A"],
+    ["2025-02-01", 3, "A"],
+    ["2025-02-02", 8, "B"],
+    ["2025-02-03", 1, "A"],
+  ]);
+  const labeled = { ...spec, labelColumn: "district" };
+  const aggregate = { ...labeled, analysis: { month: true, aggregate: "sum" as const } };
+  expect(projectChart(data, { ...labeled, analysis: { filter: spec.analysis!.filter } })).toMatchObject({
+    indexes: [0, 1, 2],
+    rows: [
+      ["2025-01-03", 2, "A"], ["2025-01-04", 5, "A"],
+      ["2025-02-01", 3, "A"], ["2025-02-03", 1, "A"],
+    ],
+  });
+  expect(projectChart(data, aggregate)).toMatchObject({
+    indexes: [0, 1, 2],
+    rows: [["2025-01-01", "7", "A"], ["2025-02-01", "12", null]],
+  });
+  expect(projectChart(data, { ...aggregate, countRows: true, y: [] })).toMatchObject({
+    indexes: [0, 2],
+    rows: [["2025-01-01", "A"], ["2025-02-01", null]],
+    groupCounts: [2, 3],
+  });
+  for (const labelColumn of ["date", "n"]) {
+    expect(projectChart(data, { ...aggregate, labelColumn })).toMatchObject({
+      indexes: [0, 1], rows: [["2025-01-01", "7"], ["2025-02-01", "12"]],
+    });
+  }
+  expect(projectChart(data, { ...aggregate, labelColumn: "missing" })).toMatchObject({
+    rows: [], message: expect.stringContaining("подписей"),
+  });
+});
+
 it("applies common filters first, exact local grouping next, and reports overflow instead of truncating", () => {
   const common = createTableSpec(result.columns);
   common.filters = [{ column: "date", op: "gte", value: "2025-01-03" }];
@@ -417,6 +453,10 @@ it("shares the source for 40k rows, reuses projections, invalidates a growing sn
     expect(count.json().groupCounts).toEqual([20000]);
     expect(median.body.length).toBeLessThan(1024);
     expect(read).toHaveBeenCalledOnce();
+    const labeled = await post({ ...spec, labelColumn: "district" });
+    expect(labeled.json()).toMatchObject({
+      indexes: [0, 1, 2], rows: [["2026-01-01", "20000", "A"]],
+    });
     await post(spec);
     expect(read).toHaveBeenCalledOnce();
     result.rowCount++;
@@ -432,7 +472,7 @@ it("shares the source for 40k rows, reuses projections, invalidates a growing sn
       },
     });
     expect(bad.statusCode).toBe(422);
-    expect(guard).toHaveBeenCalledTimes(5);
+    expect(guard).toHaveBeenCalledTimes(6);
   } finally {
     result.rowCount = 40000;
     await app.close();

@@ -76,12 +76,13 @@ function TemplateSlides({ id, onInsert }: { id: string; onInsert: Insert }) {
 }
 
 export default function AddSlideButton({
-  disabled, onAdd, templates = [], onInsert,
+  disabled, onAdd, templates = [], onInsert, onOpenChange,
 }: {
   disabled: boolean;
   onAdd(): void;
   templates?: BoardSummary[];
   onInsert?: Insert;
+  onOpenChange?(open: boolean): void;
 }) {
   const [chosen, setChosen] = useState("");
   const template = templates.find(item => item.id === chosen) ?? templates[0];
@@ -99,7 +100,7 @@ export default function AddSlideButton({
   );
   if (!template || !onInsert || disabled) return button;
   return (
-    <Menu.Root>
+    <Menu.Root onOpenChange={onOpenChange}>
       <Menu.Trigger asChild>{button}</Menu.Trigger>
       <Menu.Portal>
         <Menu.Content

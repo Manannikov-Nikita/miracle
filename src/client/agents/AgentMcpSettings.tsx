@@ -1,3 +1,4 @@
+import { DeleteButton, useTimedDelete } from "../components/DeleteUndo";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   ArrowClockwise,
@@ -29,7 +30,7 @@ type Props = {
   defaultOpen?: boolean;
   review?: boolean;
 };
-type Action = { kind: "edit" | "remove"; index: number };
+type Action = { index: number };
 
 const reserved = /^(?:miracle|constructor|prototype|__proto__)$/i;
 const validName = (s: string) =>
@@ -478,6 +479,13 @@ export default function AgentMcpSettingsEditor({
   const add = useRef<HTMLButtonElement>(null);
   useEffect(() => setSources(undefined), [profileId, provider]);
   const locked = disabled || !!action;
+  const deletion = useTimedDelete<AgentMcpServer>(profileId ?? provider, target => {
+    if (disabled || !value.servers.includes(target)) return;
+    const index = value.servers.indexOf(target);
+    if (action?.index === index) return;
+    if (action && action.index > index) setAction({ index: action.index - 1 });
+    onChange({ ...value, servers: value.servers.filter(server => server !== target) });
+  });
   function edit(next?: Action) {
     setOpen(true);
     setAction(next);
@@ -526,7 +534,7 @@ export default function AgentMcpSettingsEditor({
           ref={add}
           aria-label="Добавить MCP-сервер"
           disabled={locked || value.servers.length >= 20}
-          onClick={() => edit({ kind: "edit", index: value.servers.length })}
+          onClick={() => edit({ index: value.servers.length })}
         >
           <Plus size={16} />
         </button>
@@ -544,8 +552,9 @@ export default function AgentMcpSettingsEditor({
               запускаются с вашими правами.
             </p>
           )}
-          {value.servers.map((server, index) => (
-            <div key={server.name}>
+          {value.servers.map((server, index) => {
+            const pending = deletion.find(server.name);
+            return <div key={server.name}>
               <div className="agent-mcp-row">
                 <McpSwitch
                   label={`Сервер профиля · ${server.name}`}
@@ -570,25 +579,27 @@ export default function AgentMcpSettingsEditor({
                   title="Изменить"
                   aria-label={`Изменить MCP-сервер · ${server.name}`}
                   disabled={locked}
-                  onClick={() => edit({ kind: "edit", index })}
+                  onClick={() => edit({ index })}
                 >
                   <PencilSimple size={14} />
                 </button>
-                <button
-                  type="button"
-                  className="agent-icon-button agent-profile-delete"
-                  title="Удалить"
-                  aria-label={`Удалить MCP-сервер · ${server.name}`}
-                  disabled={locked}
-                  onClick={() => edit({ kind: "remove", index })}
-                >
-                  <Trash size={14} />
-                </button>
+                {pending ? <DeleteButton task={pending} /> : (
+                  <button
+                    type="button"
+                    className="agent-icon-button agent-profile-delete"
+                    title="Удалить"
+                    aria-label={`Удалить MCP-сервер · ${server.name}`}
+                    disabled={locked}
+                    onClick={() => deletion.start(server.name, server.name, server)}
+                  >
+                    <Trash size={14} />
+                  </button>
+                )}
               </div>
               {review && <ServerPreview server={server} />}
-            </div>
-          ))}
-          {action?.kind === "edit" && (
+            </div>;
+          })}
+          {action && (
             <ServerEditor
               initial={value.servers[action.index]}
               onClose={() => finish()}
@@ -609,44 +620,6 @@ export default function AgentMcpSettingsEditor({
                 finish(servers);
               }}
             />
-          )}
-          {action?.kind === "remove" && (
-            <div
-              className="agent-mcp-editor"
-              role="group"
-              aria-label="Удаление сервера"
-              data-escape-scope=""
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  finish();
-                }
-              }}
-            >
-              Удалить «{value.servers[action.index].name}» из профиля?
-              <div className="agent-mcp-actions">
-                <button
-                  type="button"
-                  autoFocus
-                  className="button small"
-                  data-tooltip="Отменить удаление"
-                  data-shortcut="Escape"
-                  onClick={() => finish()}
-                >
-                  Отмена
-                </button>
-                <button
-                  type="button"
-                  className="button small danger"
-                  onClick={() =>
-                    finish(value.servers.filter((_, i) => i !== action.index))
-                  }
-                >
-                  Удалить
-                </button>
-              </div>
-            </div>
           )}
           <Sources
             key={profileId ?? provider}

@@ -1,0 +1,78 @@
+.table-format-controls button.frame-aspect-trigger[type="button"] {
+  display: inline-flex;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  padding-inline: 7px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.frame-aspect-trigger > svg {
+  color: var(--board-muted);
+}
+.menu-surface.text-format-menu:has(.frame-aspect-presets) {
+  width: min(250px, var(--radix-dropdown-menu-content-available-width));
+  padding: 8px;
+}
+.text-format-menu .frame-aspect-presets {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+}
+.text-format-menu .frame-aspect-presets [role="menuitemradio"] {
+  height: 55px;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+.frame-aspect-presets [role="menuitemradio"]:hover:not([aria-checked="true"]) {
+  background: var(--menu-highlight);
+  color: var(--menu-highlight-text);
+}
+.frame-aspect-divider {
+  grid-column: 1 / -1;
+  height: 1px;
+  margin: 6px 3px;
+  background: var(--menu-border);
+}
+.frame-aspect-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  padding: 5px;
+}
+.frame-aspect-fields label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+}
+.frame-aspect-fields input[type="number"] {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--control-bg);
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+}
+.frame-aspect-fields input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.frame-aspect-fields input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.frame-aspect-fields .frame-aspect-lock {
+  grid-column: 1 / -1;
+  min-height: 22px;
+  color: inherit;
+  cursor: pointer;
+}
+.frame-aspect-lock input {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}

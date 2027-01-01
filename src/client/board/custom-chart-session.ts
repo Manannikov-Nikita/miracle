@@ -28,6 +28,7 @@ export function startCustomChartRun(options: {
   theme: "dark" | "light";
   reportStatus?: boolean;
   onStatus: (status: ChartRuntimeStatus) => void;
+  onScrollability?: (x: boolean, y: boolean) => void;
   onDiagnosticConnection: (connected: boolean | null) => void;
 }): () => void {
   const controller = new AbortController();

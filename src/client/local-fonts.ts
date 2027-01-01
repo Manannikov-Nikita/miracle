@@ -143,6 +143,7 @@ export async function unavailableBoardFonts(nodes: BoardNode[]) {
     add(data.table?.appearance?.headerFontFamily);
     add(data.table?.appearance?.rowFontFamily);
     for (const rule of data.visualTable?.formatting ?? []) add(rule.style.fontFamily);
+    for (const rule of data.table?.formatting ?? []) add(rule.style.fontFamily);
     for (const run of data.textRuns ?? []) add(run.fontFamily);
   }
   const absent: string[] = [];

@@ -14,6 +14,7 @@ import {
   writeBoardClipboard,
 } from "../src/client/board/clipboard";
 import {
+  addPresentationSlide,
   constrainSlideViewport,
   duplicatePresentationSlide,
   fitPresentationSlide,
@@ -22,6 +23,17 @@ import {
 } from "../src/client/board/presentation-model";
 
 describe("slide panning", () => {
+  it("fits each slide's dimensions with room for tools only in the editor", () => {
+    const portrait = { width: 600, height: 1200 };
+    const fit = fitPresentationSlide(900, 756, undefined, portrait);
+    expect(fit).toEqual({ x: 300, y: 78, zoom: 0.5 });
+    expect(constrainSlideViewport({ x: -300, y: 500, zoom: fit.zoom }, 900, 756, portrait))
+      .toEqual(fit);
+    expect(fitPresentationSlide(1200, 900, 0, portrait)).toEqual({ x: 375, y: 0, zoom: 0.75 });
+    expect(fitPresentationSlide(1920, 1080, 0, { width: 1280, height: 720 }))
+      .toEqual({ x: 0, y: 0, zoom: 1.5 });
+  });
+
   it.each([[1282, 919], [900, 600], [2400, 1440]])("keeps a fitted slide centered in a %i × %i canvas", (width, height) => {
     const fit = fitPresentationSlide(width, height);
     const moved = constrainSlideViewport({ x: -5000, y: 5000, zoom: fit.zoom }, width, height);
@@ -89,6 +101,23 @@ const deck = (): Board => ({
   },
 });
 describe("presentation canvas documents", () => {
+  it("inserts after the current slide and inherits its size and lock without copying its content", () => {
+    const { document } = deck();
+    const size = { width: 540.5, height: 960, lockAspectRatio: true };
+    const [first, second] = document.slides!;
+    Object.assign(first, size, { background: "#112233", speakerNotes: "Вступление" });
+    const original = structuredClone(document);
+    const added = addPresentationSlide(document, undefined, first.id);
+    expect(added.slide).toMatchObject({ ...size, title: "Слайд 3", background: "#ffffff" });
+    expect(added.slide.speakerNotes).toBeUndefined();
+    expect(added.document.slides).toEqual([first, added.slide, second]);
+    expect(presentationSlideContent(added.document, added.slide.id)).toEqual({ nodes: [], edges: [] });
+    expect(document).toEqual(original);
+    expect(addPresentationSlide(document, undefined, second.id).slide)
+      .toMatchObject({ width: 1600, height: 900 });
+    expect(() => addPresentationSlide(document, undefined, "removed")).toThrow(/удалён/);
+  });
+
   it("preserves editable shape content and styling when copied from a board and duplicated on a slide", () => {
     const source: Board = {
       ...deck(),

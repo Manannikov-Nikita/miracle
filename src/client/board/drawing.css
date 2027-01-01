@@ -1,0 +1,127 @@
+.react-flow__node.board-flow-drawing,
+.board-artifact.board-artifact-drawing,
+.board-artifact-drawing > :is(.board-node-body, .presentation-node-content),
+.board-drawing {
+  pointer-events: none;
+}
+.board-artifact.board-artifact-drawing {
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+.board-artifact-drawing > .board-node-body { border-radius: 0; overflow: visible; }
+.board-artifact.board-artifact-drawing .board-drawing-target { pointer-events: stroke; }
+.board-artifact-drawing .react-flow__resize-control { pointer-events: auto; }
+.board-artifact-drawing.board-artifact-selected { outline: 1px solid var(--board-accent); }
+.board-drawing { display: block; overflow: visible; }
+.board-artifact-drawing[data-erasing] { opacity: .16; }
+.drawing-surface {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.drawing-surface[data-tool="eraser"] { cursor: none; }
+.drawing-eraser-tip, .drawing-preview { position: absolute; pointer-events: none; }
+.drawing-eraser-tip {
+  top: 0;
+  left: 0;
+  transform: translate(-100%, -100%);
+  border: 1.5px solid var(--board-text);
+  box-shadow: 0 0 0 1px #0005;
+  background: color-mix(in srgb, var(--board-surface) 60%, transparent);
+  border-radius: 50%;
+}
+.drawing-surface:not(:hover) .drawing-eraser-tip { visibility: hidden; }
+.drawing-tray {
+  position: absolute;
+  z-index: 7;
+  bottom: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  border-radius: 16px;
+  background: var(--board-surface);
+  border: 1px solid var(--board-border);
+  color: var(--board-text);
+  box-shadow: 0 8px 24px #0003, 0 2px 6px #0002;
+}
+.drawing-implements {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  align-items: flex-start;
+  height: 85px;
+  overflow: hidden;
+  border-radius: inherit;
+  padding-inline: 8px;
+}
+.board-workspace .drawing-implements button[aria-pressed] {
+  width: clamp(32px, 11cqw, 48px);
+  height: 85px;
+  border: 0;
+  padding: 0;
+  display: grid;
+  place-items: start center;
+  background: transparent;
+  border-radius: 8px;
+}
+.drawing-implements button[aria-pressed] svg {
+  transform: translateY(24px);
+  transition: transform 160ms ease;
+  filter: drop-shadow(2px 3px 2px #0004);
+}
+.drawing-implements button[aria-pressed]:hover svg { transform: translateY(15px); }
+.drawing-implements button[aria-pressed="true"] svg { transform: translateY(1px); }
+.board-workspace .drawing-implements button:last-child {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  min-height: 0;
+  width: 24px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--board-muted);
+  margin-top: 6px;
+}
+.drawing-options, .drawing-options > div {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.drawing-options { border-top: 1px solid var(--board-border); padding: 8px; gap: 10px; }
+.board-workspace .drawing-options [role="group"] > button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+}
+.board-workspace .drawing-options button[aria-pressed="true"] { border-color: var(--board-accent); }
+.drawing-options button > span {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: inset 0 0 0 1px #8883;
+}
+.drawing-options button.drawing-custom .miracle-color-chip {
+  background: conic-gradient(#ec7488, #f8c56d, #81dca2, #6eabfa, #c786ec, #ec7488) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .drawing-implements button[aria-pressed] svg { transition: none; }
+}

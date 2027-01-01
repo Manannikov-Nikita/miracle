@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, type Ref } from "react";
 import { GroupMoveContext } from "./group-move";
 import { useStore, useStoreApi, useViewport } from "@xyflow/react";
 import { unionBounds } from "../../shared/board-layout";
@@ -66,6 +66,17 @@ function memberOutline(node: BoardNode, origin: Point) {
     `L${point(0, tl)}${arc(tl, tl, 0)}Z`;
 }
 
+// Resolve only the two endpoints per connection. Scanning every selected
+// card for both ends is quadratic when moving large connected diagrams.
+function endpoints(edge: BoardEdge, byId: ReadonlyMap<string, BoardNode>) {
+  const pair: BoardNode[] = [];
+  const source = edge.source && byId.get(edge.source);
+  const target = edge.target && byId.get(edge.target);
+  if (source) pair.push(source);
+  if (target) pair.push(target);
+  return pair;
+}
+
 // The marquee changes on every pointer event. Subscribe directly so the
 // workspace, cards and their controls render only the committed selection.
 export function MarqueeOutlines({ nodes, edges }: { nodes: readonly BoardCanvasNode[]; edges: BoardEdge[] }) {
@@ -89,12 +100,7 @@ export function MarqueeOutlines({ nodes, edges }: { nodes: readonly BoardCanvasN
       for (const edge of selected) {
         let d = routes.get(edge.id);
         if (!d) {
-          const endpoints: BoardNode[] = [];
-          const source = edge.source && byId.get(edge.source);
-          const target = edge.target && byId.get(edge.target);
-          if (source) endpoints.push(source);
-          if (target) endpoints.push(target);
-          const geometry = documentEdgeGeometry(edge, endpoints);
+          const geometry = documentEdgeGeometry(edge, endpoints(edge, byId));
           if (!geometry) continue;
           d = edgeGeometry(geometry, edge.appearance, edge.bend)[0];
           routes.set(edge.id, d);
@@ -185,6 +191,7 @@ export function MarqueeOutlines({ nodes, edges }: { nodes: readonly BoardCanvasN
 }
 
 export function GroupResize({
+  ref,
   source,
   members,
   edges,
@@ -193,6 +200,7 @@ export function GroupResize({
   preview,
   commit,
 }: {
+  ref?: Ref<HTMLDivElement>;
   source: BoardDocument;
   members: BoardNode[];
   edges: BoardEdge[];
@@ -212,9 +220,12 @@ export function GroupResize({
   const id = useId();
   const { box, outlines } = useMemo(() => {
     const boxes = members.map(getNodeVisualBounds);
-    for (const edge of edges) {
-      const bounds = edgeBounds(edge, members);
-      if (bounds) boxes.push(bounds);
+    if (edges.length) {
+      const byId = new Map(members.map(node => [node.id, node]));
+      for (const edge of edges) {
+        const bounds = edgeBounds(edge, endpoints(edge, byId));
+        if (bounds) boxes.push(bounds);
+      }
     }
     const box = unionBounds(boxes);
     const origin = members[0]?.position ?? box;
@@ -257,6 +268,7 @@ export function GroupResize({
   }, [source, preview, readOnly]);
   return (
     <div
+      ref={ref}
       className="board-group-bounds nodrag nopan"
       style={{ transform: `translate(${(box.x + dx) * zoom + x}px, ${(box.y + dy) * zoom + y}px)`, width, height }}
     >

@@ -1,4 +1,6 @@
 import { visualTableResultColumns } from "../shared/board-table-layout.js";
+import { chartFormula, metricSource } from "../shared/chart-aggregates.js";
+import { compileChartExpression } from "../shared/chart-expression.js";
 import { jsonValuesEqual } from "../shared/json-values.js";
 import { sortKeys } from "../shared/table-sort.js";
 import { needsFullTableSnapshot, snapshotTableSpec, tableSourceSchema } from "../shared/tableModel.js";
@@ -50,8 +52,24 @@ export function refreshedSqlCard(
     for (const card of document.nodes) {
       if (card.id !== node.id && card.data.linkedTableId !== node.id) continue;
       const chart = card.data.chart;
+      // Formulas can refer to an input that is not itself on either axis.
+      // Never let a reused positional SQL ID silently change a calculation.
+      if (chart?.analysis?.formulas) {
+        for (const id of chart.y) {
+          const formula = chartFormula(chart, id);
+          if (!formula) continue;
+          try {
+            compileChartExpression(formula.expression, previous, column => {
+              if (changed.has(column.id)) throw incompatible();
+            });
+          } catch {
+            // A pivoted or renamed input cannot be safely rebound from raw metadata.
+            throw incompatible();
+          }
+        }
+      }
       if (chart && (
-        [chart.x, ...chart.y, chart.series, chart.analysis?.filter?.column]
+        [chart.x, ...chart.y.map(id => metricSource(chart, id)), chart.series, chart.labelColumn, chart.ganttProgress, chart.analysis?.filter?.column]
           .some(id => id && changed.has(id)) ||
         chart.markRules?.some(({ when }) => when.field === "column" && changed.has(when.columnId))
       )) throw incompatible();

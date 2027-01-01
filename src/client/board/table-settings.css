@@ -13,6 +13,36 @@
   --table-tabs-height: 33px;
   gap: 10px;
 }
+.table-conditional-fields {
+  box-sizing: border-box;
+  width: min(244px, calc(var(--radix-dropdown-menu-content-available-width) - 16px));
+  max-height: calc(var(--radix-dropdown-menu-content-available-height) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+  gap: 6px;
+}
+.table-settings .table-segments.table-conditional-modes button[aria-pressed] {
+  min-height: 28px;
+}
+.table-settings .table-segments.table-conditional-modes button[aria-pressed="true"] {
+  color: var(--board-accent);
+}
+.table-conditional-ink {
+  position: relative;
+}
+.table-conditional-ink > svg {
+  transform: translateY(-2px);
+}
+.table-conditional-ink::after {
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  width: 16px;
+  height: 3px;
+  border-radius: 1px;
+  background: var(--board-accent);
+}
 .md-result-settings .table-settings {
   --table-tabs-top: -10px;
 }
@@ -89,8 +119,7 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
   gap: 12px;
 }
-.table-column-layout .table-setting-field,
-.table-threshold .table-setting-field {
+.table-column-layout .table-setting-field {
   grid-template-columns: auto minmax(0, 1fr);
 }
 .table-column-layout .board-number-with-unit input {
@@ -98,7 +127,61 @@
   font-variant-numeric: tabular-nums;
 }
 .table-threshold {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  grid-template-columns: 30px minmax(0, 1fr) 28px;
+}
+.table-threshold-condition {
+  position: relative;
+  min-width: 0;
+}
+.table-settings .table-threshold-condition .select-trigger {
+  position: absolute;
+  inset: 2px auto auto 2px;
+  z-index: 1;
+  width: 38px;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 4px;
+  gap: 2px;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+}
+.table-threshold-condition .select-trigger:is(:hover, [data-state="open"]):enabled {
+  color: var(--board-accent);
+  background: var(--board-hover);
+}
+.table-threshold-condition .table-threshold-label {
+  display: none;
+}
+.table-threshold-symbol {
+  display: inline-block;
+  width: 14px;
+  text-align: center;
+  font-size: 15px;
+  line-height: 1;
+}
+.select-content .table-threshold-symbol {
+  margin-right: 8px;
+}
+.menu-surface.select-content:has(.table-threshold-symbol) {
+  z-index: 1552;
+}
+.table-settings .table-threshold input:not([type="checkbox"]) {
+  height: 30px;
+  padding-inline: 46px 8px;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.table-threshold .table-setting-remove {
+  margin-block: 1px;
+}
+.table-settings button.table-setting-add.table-threshold-add {
+  width: 100%;
+  min-height: 28px;
+  justify-content: flex-start;
+  gap: 12px;
+  padding-inline: 6px;
 }
 .table-filter-condition {
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
@@ -362,7 +445,13 @@
   color: var(--board-muted);
   font-size: 12px;
 }
+.table-scale-colors {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 .table-scale-preview {
+  flex: 1;
   height: 8px;
   border-radius: 4px;
 }

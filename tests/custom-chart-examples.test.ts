@@ -56,6 +56,7 @@ describe("data-driven custom chart examples", () => {
     "renders $id from snapshot rows, with a responsive SVG",
     (example) => {
       const { document, reports } = render(example);
+      expect(document.documentElement.style.colorScheme).toBe("light");
       expect(reports.at(-1)).toMatchObject({ type: "rendered" });
       expect(
         document.querySelector("svg")?.getAttribute("viewBox"),

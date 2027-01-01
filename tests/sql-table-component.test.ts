@@ -9,7 +9,7 @@ import {
   type VisualTableResult,
   type VisualTableSpec,
 } from "../src/shared/visual-table";
-import type { TableSpec } from "../src/shared/tableTypes";
+import type { TableColumnOptions, TableSpec } from "../src/shared/tableTypes";
 import { visualTableLayout } from "../src/shared/board-table-layout";
 import {
   minimumColumnWidth,
@@ -20,9 +20,11 @@ import { SlideTableContext } from "../src/client/board/slide-table-context";
 import { presentationTableStyle } from "../src/client/board/presentation-table-style";
 import BoardCardMenu from "../src/client/board/BoardCardMenu";
 import { BoardActions } from "../src/client/board/ArtifactNode";
+import { NotifyContext } from "../src/client/notifications";
 import { chooseSelectOption } from "./helpers/select";
 
 const evaluate = vi.hoisted(() => vi.fn());
+const notify = vi.fn();
 vi.mock("../src/client/api", () => ({ evaluateVisualTable: evaluate }));
 vi.mock("../src/client/components/DeferredEditor", () => ({
   DeferredEditor: ({ value, onChange, options }: any) =>
@@ -46,6 +48,7 @@ function Harness({
   initialSpec,
   layout,
   onInspectSettings,
+  onColumnOptionsChange,
   card = false,
   allowReaderSort = false,
   presentationBackground,
@@ -56,6 +59,7 @@ function Harness({
   initialSpec?: VisualTableSpec;
   layout?: TableSpec;
   onInspectSettings?: (section: "columns" | "data", columnId?: string) => void;
+  onColumnOptionsChange?: (id: string, patch: Partial<TableColumnOptions>) => void;
   card?: boolean;
   allowReaderSort?: boolean;
   presentationBackground?: string;
@@ -69,6 +73,7 @@ function Harness({
     spec: table,
     layout,
     onInspectSettings,
+    onColumnOptionsChange,
     editable,
     formattingActive,
     allowReaderSort,
@@ -90,10 +95,12 @@ function Harness({
   return createElement(
     "div",
     { onKeyDown, className: "board-workspace" },
-    createElement("div", { className: "board-canvas" }, content),
+    createElement(NotifyContext.Provider, { value: notify },
+      createElement("div", { className: "board-canvas" }, content)),
   );
 }
 beforeEach(() => {
+  notify.mockClear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   if (!globalThis.CSS?.escape) {
     vi.stubGlobal("CSS", {
@@ -330,7 +337,7 @@ it("puts compact table commands in the card menu and restores the card after exp
   expect(host.querySelector(".sql-table-footer")).toBeNull();
 });
 
-it("shows a Markdown copy error on a board card and clears it silently on retry", async () => {
+it("reports a Markdown copy error outside the board card and retries silently", async () => {
   const writeText = vi
     .fn()
     .mockRejectedValueOnce(new Error("denied"))
@@ -346,15 +353,14 @@ it("shows a Markdown copy error on a board card and clears it silently on retry"
     await act(async () => menuItem(label)!.click());
   }
   await copy();
-  expect(host.querySelector(".sql-table-row-notice")?.textContent).toContain(
-    "Не удалось скопировать таблицу",
-  );
+  expect(notify).toHaveBeenCalledWith("Не удалось скопировать таблицу", "error");
+  expect(host.textContent).not.toContain("Не удалось скопировать таблицу");
   await copy();
   expect(writeText).toHaveBeenCalledTimes(2);
   expect(writeText).toHaveBeenLastCalledWith(
     expect.stringMatching(/^\|  \|  \|  \|\n/),
   );
-  expect(host.querySelector(".sql-table-row-notice")).toBeNull();
+  expect(notify).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])("inserts between rows and columns on a board (expanded %s)", async (expanded) => {
@@ -733,6 +739,111 @@ it.each([false, true])("keeps headings for older tables without a saved choice a
   expect(current.headerRow).toBe(true);
   check(true);
 });
+it("edits an automatic heading from an empty draft and restores the hint on cancel or undo", async () => {
+  const initialSpec = tableWithHeadings();
+  const [first, second] = initialSpec.columns;
+  delete second.autoName;
+  await act(async () => root.render(createElement(Harness, { initialSpec, formattingActive: true })));
+  const name = button(`Переименовать столбец ${first.name}`);
+  const caption = name.querySelector("span")!;
+  expect(caption.dataset.placeholder).toBe(first.name);
+  expect(button(`Переименовать столбец ${second.name}`).querySelector("[data-placeholder]")).toBeNull();
+  await act(async () => name.click());
+  expect(caption.textContent).toBe("");
+  expect(document.activeElement).toBe(caption);
+  await pressTableKey("Enter");
+  expect(current).toBe(initialSpec);
+  expect(caption.textContent).toBe(first.name);
+  await pressTableKey("Г", { shiftKey: true });
+  expect(caption.textContent).toBe("Г");
+  await pressTableKey("Escape");
+  expect(current).toBe(initialSpec);
+  expect(caption.textContent).toBe(first.name);
+  await act(async () => name.click());
+  // Even an explicitly typed default-looking name is now user content.
+  await act(async () => { caption.textContent = first.name; caption.blur(); });
+  expect(current.columns[0].autoName).toBeUndefined();
+  expect(caption.dataset.placeholder).toBeUndefined();
+  await act(async () => button("Отменить изменение таблицы").click());
+  expect(caption.dataset.placeholder).toBe(first.name);
+  await act(async () => name.click());
+  await act(async () => { caption.textContent = "Город"; });
+  await pressTableKey("Enter");
+  expect(caption.textContent).toBe("Город");
+  expect(caption.dataset.placeholder).toBeUndefined();
+  expect(current.columns[0].name).toBe("Город");
+});
+async function selectNamedManualHeading() {
+  const initialSpec = tableWithHeadings();
+  const column = initialSpec.columns[1];
+  column.name = "Город";
+  delete column.autoName;
+  initialSpec.rows![0].values[column.id] = "Казань";
+  await focusBoardTableCell(initialSpec, 0, 1);
+  await pressTableKey("ArrowUp");
+  expect(host.querySelector('.table-format-outline[data-selection="headerCell"]')).not.toBeNull();
+  const caption = () => host.querySelector<HTMLSpanElement>(
+    `.ag-header-cell[col-id="${column.id}"] .sql-table-column-name span`,
+  )!;
+  expect(caption().textContent).toBe("Город");
+  expect(caption().hasAttribute("data-placeholder")).toBe(false);
+  return { initialSpec, caption };
+}
+
+function expectManualHeadingHint(initialSpec: VisualTableSpec, caption: HTMLSpanElement) {
+  const [first, second, third] = initialSpec.columns;
+  expect(current).toEqual({
+    ...initialSpec,
+    columns: [first, { ...second, name: "Столбец 2", autoName: true }, third],
+  });
+  expect(caption.matches("span[data-placeholder]")).toBe(true);
+  expect(caption.dataset.placeholder).toBe("Столбец 2");
+  expect(dataCell(0, 1).textContent).toBe("Казань");
+}
+
+it.each(["Enter", "blur", "Escape"])("restores the manual heading hint only when an empty draft is committed (%s)", async finish => {
+  const { initialSpec, caption } = await selectNamedManualHeading();
+  await act(async () => button("Переименовать столбец Город").click());
+  const editor = caption();
+  expect(document.activeElement).toBe(editor);
+  await act(async () => {
+    editor.replaceChildren(document.createElement("br"));
+    editor.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  expect(editor.dataset.emptyName).toBe("Столбец 2");
+  expect(editor.matches(":empty")).toBe(true);
+  expect(current).toBe(initialSpec);
+  if (finish === "blur") await act(async () => editor.blur());
+  else await pressTableKey(finish);
+  expect(caption().hasAttribute("contenteditable")).toBe(false);
+  expect(caption().hasAttribute("data-empty-name")).toBe(false);
+  if (finish === "Escape") {
+    expect(current).toBe(initialSpec);
+    expect(caption().textContent).toBe("Город");
+    expect(caption().hasAttribute("data-placeholder")).toBe(false);
+  } else expectManualHeadingHint(initialSpec, caption());
+});
+
+it.each(["Delete", "Backspace"])("clears only the selected manual heading with %s and restores the name on undo", async key => {
+  const { initialSpec, caption } = await selectNamedManualHeading();
+  expect((await pressTableKey(key)).defaultPrevented).toBe(true);
+  expectManualHeadingHint(initialSpec, caption());
+  await pressTableKey("z", { ctrlKey: true });
+  expect(current).toEqual(initialSpec);
+  expect(caption().textContent).toBe("Город");
+  expect(caption().hasAttribute("data-placeholder")).toBe(false);
+});
+
+it("clears a selected heading row without deleting the row or touching the body", async () => {
+  const { initialSpec, caption } = await selectNamedManualHeading();
+  await pressTableKey("ArrowRight", { metaKey: true, shiftKey: true });
+  await pressTableKey("Delete");
+  expectManualHeadingHint(initialSpec, caption());
+  await pressTableKey("Delete");
+  expectManualHeadingHint(initialSpec, caption());
+  expect(notify).not.toHaveBeenCalled();
+});
+
 it("clears sorting when disabling headings and selects a caption before editing it", async () => {
   const initialSpec = tableWithHeadings();
   const [column] = initialSpec.columns;
@@ -767,6 +878,347 @@ async function pressTableKey(key: string, options: KeyboardEventInit = {}) {
   await act(async () => { document.activeElement!.dispatchEvent(event); });
   return event;
 }
+
+async function focusBoardTableCell(initialSpec: VisualTableSpec, row: number, column: number, editable = true) {
+  await act(async () => root.render(createElement(Harness, {
+    initialSpec, card: true, editable, formattingActive: editable,
+  })));
+  if (editable) await hoverTableGrips();
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await act(async () => api.setFocusedCell(row, initialSpec.columns[column].id));
+  await vi.waitFor(() => {
+    expect(document.activeElement).toBe(dataCell(row, column));
+    if (editable) expect(host.querySelector('.table-format-outline[data-selection="cell"]')).not.toBeNull();
+  });
+  return api;
+}
+
+const rowPreview = () => host.querySelector<HTMLElement>(".table-row-preview");
+
+it("previews a manual row below the card, then appends one per ArrowDown in the same column", async () => {
+  const initialSpec = tableWithRows(2);
+  const api = await focusBoardTableCell(initialSpec, 1, 1);
+  const column = initialSpec.columns[1].id;
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).not.toBeNull();
+  expect(rowPreview()!.closest(".board-sql-table")).toBeNull();
+  await pressTableKey("ArrowDown", { repeat: true });
+  expect(rowPreview()).not.toBeNull();
+  expect(current).toBe(initialSpec);
+  expect(api.getDisplayedRowCount()).toBe(2);
+  expect(document.activeElement).toBe(dataCell(1, 1));
+
+  for (const index of [2, 3, 4]) {
+    const previous = current.rows!;
+    await pressTableKey("ArrowDown");
+    await vi.waitFor(() => expect(document.activeElement).toBe(dataCell(index, 1)));
+    expect(rowPreview()).toBeNull();
+    expect(current.rows).toHaveLength(index + 1);
+    expect(current.rows!.slice(0, index)).toEqual(previous);
+    expect(current.rows![index].values).toEqual({});
+    expect(api.getDisplayedRowCount()).toBe(index + 1);
+    expect(api.getDisplayedRowAtIndex(index)?.data?.id).toBe(current.rows![index].id);
+    expect(api.getFocusedCell()?.rowIndex).toBe(index);
+    expect(api.getFocusedCell()?.column.getColId()).toBe(column);
+  }
+  await pressTableKey("ArrowLeft");
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).not.toBeNull();
+  expect(current.rows).toHaveLength(5);
+});
+
+it("keeps appending and focusing rows on fast ArrowDown presses while evaluation is pending", async () => {
+  const initialSpec = tableWithRows(2);
+  const api = await focusBoardTableCell(initialSpec, 1, 1);
+  const grid = host.querySelector(".sql-table-grid")!;
+  const evaluateRows = evaluate.getMockImplementation()!;
+  const pending = Promise.withResolvers<void>();
+  evaluate.mockImplementation(async request => {
+    await pending.promise;
+    return evaluateRows(request);
+  });
+
+  try {
+    await pressTableKey("ArrowDown");
+    expect(rowPreview()).not.toBeNull();
+    for (const index of [2, 3, 4]) {
+      await pressTableKey("ArrowDown");
+      expect(grid.getAttribute("aria-busy")).toBe("true");
+      expect(rowPreview()).toBeNull();
+      expect(current.rows).toHaveLength(index + 1);
+      expect(api.getDisplayedRowCount()).toBe(index + 1);
+      expect(document.activeElement).toBe(dataCell(index, 1));
+    }
+  } finally {
+    await act(async () => pending.resolve());
+  }
+  await vi.waitFor(() => expect(grid.getAttribute("aria-busy")).toBe("false"));
+  expect(evaluate.mock.lastCall?.[0].table.rows).toEqual(current.rows);
+  expect(current.rows).toHaveLength(5);
+  expect(Array.from({ length: api.getDisplayedRowCount() }, (_, index) =>
+    api.getDisplayedRowAtIndex(index)?.data?.id,
+  )).toEqual(current.rows!.map(row => row.id));
+  expect(document.activeElement).toBe(dataCell(4, 1));
+  expect(rowPreview()).toBeNull();
+});
+
+it("discards the pending row on Escape, changing cells or pressing the canvas", async () => {
+  const initialSpec = tableWithRows(2);
+  const api = await focusBoardTableCell(initialSpec, 1, 1);
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).not.toBeNull();
+  await pressTableKey("Escape");
+  expect(rowPreview()).toBeNull();
+  await act(async () => api.setFocusedCell(1, initialSpec.columns[1].id));
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).not.toBeNull();
+  await pressTableKey("ArrowLeft");
+  await vi.waitFor(() => expect(document.activeElement).toBe(dataCell(1, 0)));
+  expect(rowPreview()).toBeNull();
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).not.toBeNull();
+  await act(async () => {
+    host.querySelector(".board-canvas")!.dispatchEvent(tablePointer("pointerdown", 10, 10));
+  });
+  expect(rowPreview()).toBeNull();
+  expect(current).toBe(initialSpec);
+});
+
+it("keeps normal ArrowDown navigation above the last row and ignores Shift and cell editor input", async () => {
+  const initialSpec = tableWithRows(2);
+  const api = await focusBoardTableCell(initialSpec, 0, 1);
+  await pressTableKey("ArrowDown");
+  await vi.waitFor(() => expect(document.activeElement).toBe(dataCell(1, 1)));
+  expect(rowPreview()).toBeNull();
+  await pressTableKey("ArrowDown", { shiftKey: true });
+  expect(rowPreview()).toBeNull();
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).not.toBeNull();
+  await pressTableKey("ArrowDown", { altKey: true, shiftKey: true });
+  expect(rowPreview()).toBeNull();
+  await act(async () => api.startEditingCell({ rowIndex: 1, colKey: initialSpec.columns[1].id }));
+  const input = dataCell(1, 1).querySelector("textarea")!;
+  expect(document.activeElement).toBe(input);
+  await pressTableKey("ArrowDown");
+  for (const modifier of [{ altKey: true }, { metaKey: true }, { ctrlKey: true }])
+    expect((await pressTableKey("ArrowDown", { shiftKey: true, ...modifier })).defaultPrevented).toBe(false);
+  expect(host.querySelector(".table-format-outline")?.getAttribute("data-selection")).toBe("cell");
+  expect(rowPreview()).toBeNull();
+  expect(document.activeElement).toBe(input);
+  expect(current).toBe(initialSpec);
+});
+
+it("extends a manual table with only a plain first row and undoes the insertion", async () => {
+  const initialSpec = tableWithRows(0);
+  await act(async () => root.render(createElement(Harness, { initialSpec, card: true, formattingActive: true })));
+  showFormattingLayer(host);
+  const caption = host.querySelector<HTMLElement>(".ag-header-cell[col-id]")!;
+  await act(async () => caption.focus());
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).not.toBeNull();
+  await pressTableKey("ArrowDown");
+  await vi.waitFor(() => expect(document.activeElement).toBe(dataCell(0, 0)));
+  expect(current.rows).toHaveLength(1);
+  await pressTableKey("z", { ctrlKey: true });
+  expect(current).toEqual(initialSpec);
+  expect(rowPreview()).toBeNull();
+});
+
+it.each(["SQL", "read-only", "sorted", "filtered"])("does not extend a %s board table with ArrowDown", async kind => {
+  const initialSpec = kind === "SQL" ? sqlSpec() : tableWithRows(2);
+  const columnId = initialSpec.columns[0].id;
+  if (kind === "sorted") initialSpec.sort = { columnId, direction: "desc" };
+  if (kind === "filtered") initialSpec.filters = [{ columnId, op: "isNull" }];
+  const api = await focusBoardTableCell(initialSpec, 1, 0, kind !== "read-only");
+  expect(api.getDisplayedRowCount()).toBe(2);
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).toBeNull();
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).toBeNull();
+  expect(current).toBe(initialSpec);
+  expect(api.getDisplayedRowCount()).toBe(2);
+});
+
+function compactSelectionTable() {
+  const initialSpec = tableWithRows(3);
+  // Keep A, B and C mounted together in AG Grid's jsdom viewport.
+  for (const column of initialSpec.columns) column.width = 64;
+  return initialSpec;
+}
+
+it("grows B2 to B2:C3 one cell at a time with Alt+Shift and shrinks back to B2", async () => {
+  const initialSpec = compactSelectionTable();
+  const api = await focusBoardTableCell(initialSpec, 0, 1);
+  const step = async (key: string, width: number, height: number) => {
+    const event = await pressTableKey(key, { altKey: true, shiftKey: true });
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(dataCell(0, 1));
+    const outline = host.querySelector<HTMLElement>(".table-format-outline")!;
+    expect(outline.dataset.selection).toBe(width === 200 && height === 30 ? "cell" : "range");
+    expect([outline.style.left, outline.style.top, outline.style.width, outline.style.height])
+      .toEqual(["300px", "130px", `${width}px`, `${height}px`]);
+  };
+  await step("ArrowRight", 400, 30);
+  await act(async () => {
+    api.dispatchEvent({ type: "cellFocused", ...api.getFocusedCell()! });
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  await step("ArrowDown", 400, 60);
+  await step("ArrowUp", 400, 30);
+  await step("ArrowLeft", 200, 30);
+  expect(current).toBe(initialSpec);
+});
+
+it("extends a keyboard-selected column to the right, then selects the table across it", async () => {
+  const initialSpec = compactSelectionTable();
+  await focusBoardTableCell(initialSpec, 0, 1);
+  const outline = () => host.querySelector<HTMLElement>(".table-format-outline")!;
+  await pressTableKey("ArrowDown", { shiftKey: true, metaKey: true });
+  expect(outline().dataset.selection).toBe("column");
+  await pressTableKey("ArrowRight", { shiftKey: true, altKey: true });
+  expect(outline().dataset.selection).toBe("columns");
+  expect(outline().style.left).toBe("300px");
+  expect(outline().style.width).toBe("400px");
+  await pressTableKey("ArrowRight", { shiftKey: true, metaKey: true });
+  expect(outline().dataset.selection).toBe("table");
+  expect(outline().style.width).toBe("600px");
+  expect(outline().style.height).toBe("300px");
+  expect(current).toBe(initialSpec);
+});
+
+it.each([".board-workspace", ".react-flow__node"])("selects the first visible caption from a selected card with focus on %s", async selector => {
+  const initialSpec = compactSelectionTable();
+  const [hidden, first] = initialSpec.columns;
+  const layout = { ...visualTableLayout(initialSpec), columns: { [hidden.id]: { hidden: true } } };
+  await act(async () => root.render(createElement(Harness, { initialSpec, layout, card: true, formattingActive: true })));
+  showFormattingLayer(host);
+  const target = host.querySelector<HTMLElement>(selector)!;
+  target.tabIndex = -1;
+  await act(async () => target.focus());
+  expect((await pressTableKey("Enter", { isComposing: true })).defaultPrevented).toBe(false);
+  expect(host.querySelector('[aria-label="Форматирование таблицы"]')).not.toBeNull();
+  expect((await pressTableKey("Enter")).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(host.querySelector(`.ag-header-cell[col-id="${first.id}"]`));
+  expect(host.querySelector('.table-format-outline[data-selection="headerCell"]')).not.toBeNull();
+  expect(host.querySelector(".table-column-rename, .ag-cell-inline-editing")).toBeNull();
+  expect(current).toBe(initialSpec);
+});
+
+it("recognizes the full grid dragged from the bottom right and restarts selection with Enter", async () => {
+  const initialSpec = compactSelectionTable();
+  await act(async () => root.render(createElement(Harness, { initialSpec, card: true, formattingActive: true })));
+  await hoverTableGrips();
+  const first = host.querySelector<HTMLElement>(".ag-header-cell[col-id]")!;
+  await act(async () => {
+    dataCell(2, 2).dispatchEvent(tablePointer("pointerdown", 600, 205));
+    first.dispatchEvent(tablePointer("pointerup", 200, 115));
+  });
+  expect(host.querySelector('.table-format-outline[data-selection="range"]')).not.toBeNull();
+  expect(document.activeElement).toBe(host.querySelector(".sql-table-grid"));
+  await pressTableKey("Enter");
+  expect(document.activeElement).toBe(first);
+  expect(host.querySelector('.table-format-outline[data-selection="headerCell"]')).not.toBeNull();
+  expect(host.querySelector(".table-column-rename, .ag-cell-inline-editing")).toBeNull();
+  expect(current).toBe(initialSpec);
+});
+
+it.each([false, true])("starts a fresh selection at the top left on Enter without editing (headings=%s)", async headerRow => {
+  const initialSpec = { ...compactSelectionTable(), headerRow };
+  const api = await focusBoardTableCell(initialSpec, 1, 1);
+  const selection = () => host.querySelector<HTMLElement>(".table-format-outline")?.dataset.selection;
+  await pressTableKey("ArrowRight", { metaKey: true, shiftKey: true });
+  await pressTableKey("ArrowUp", { metaKey: true, shiftKey: true });
+  expect(selection()).toBe("table");
+  expect((await pressTableKey("Enter")).defaultPrevented).toBe(true);
+  const first = host.querySelector(`.ag-header-cell[col-id="${initialSpec.columns[0].id}"]`);
+  expect(document.activeElement).toBe(first);
+  expect(api.getFocusedCell()).toBeNull();
+  expect(selection()).toBe("headerCell");
+  await pressTableKey("Enter", { repeat: true });
+  expect(host.querySelector(".table-column-rename, .ag-cell-inline-editing")).toBeNull();
+  await pressTableKey("ArrowRight", { altKey: true, shiftKey: true });
+  expect(selection()).toBe("range");
+  const outline = host.querySelector<HTMLElement>(".table-format-outline")!;
+  expect([outline.style.left, outline.style.top, outline.style.width, outline.style.height])
+    .toEqual(["100px", "100px", "400px", "30px"]);
+  expect(current).toBe(initialSpec);
+});
+
+it("stops Alt+Shift at the last row without confirming a pending insertion", async () => {
+  const initialSpec = tableWithRows(2);
+  await focusBoardTableCell(initialSpec, 1, 0);
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).not.toBeNull();
+  await pressTableKey("ArrowDown", { shiftKey: true, altKey: true });
+  expect(rowPreview()).toBeNull();
+  expect(document.activeElement).toBe(dataCell(1, 0));
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).not.toBeNull();
+  expect(current).toBe(initialSpec);
+});
+
+it.each([
+  { axis: "column", grip: "столбец", key: "ArrowRight", expanded: "columns" },
+  { axis: "row", grip: "строку", key: "ArrowDown", expanded: "rows" },
+])("extends a whole $axis selected by its grip by one with Alt+Shift+$key", async ({ axis, grip, key, expanded }) => {
+  const initialSpec = compactSelectionTable();
+  await act(async () => root.render(createElement(Harness, { initialSpec, card: true, formattingActive: true })));
+  await hoverTableGrips();
+  await act(async () => button(`Форматировать ${grip}`).click());
+  expect(document.activeElement).toBe(host.querySelector(".sql-table-grid"));
+  await pressTableKey(key, { altKey: true, shiftKey: true });
+  expect(host.querySelector(".table-format-outline")?.getAttribute("data-selection")).toBe(expanded);
+  expect(document.activeElement).toBe(host.querySelector(".sql-table-grid"));
+  await act(async () => button("Жирный").click());
+  const targets = axis === "column"
+    ? initialSpec.columns.slice(1, 3).map(({ id }) => ({ kind: "column", columnId: id }))
+    : initialSpec.rows!.slice(0, 2).map(({ id }) => ({ kind: "row", rowId: id }));
+  expect(current.formatting).toEqual(targets.map(target => ({ target, style: { bold: true } })));
+});
+
+it.each([
+  { modifier: "metaKey", axis: "column", keys: ["ArrowDown", "ArrowUp"] },
+  { modifier: "ctrlKey", axis: "row", keys: ["ArrowRight", "ArrowLeft"] },
+])("keeps the focused $axis selected on repeated $modifier+Shift arrows and delayed grid focus", async ({ modifier, axis, keys }) => {
+  const initialSpec = tableWithRows(2);
+  const api = await focusBoardTableCell(initialSpec, 1, 1);
+  await pressTableKey("ArrowDown");
+  expect(rowPreview()).not.toBeNull();
+  for (const key of keys) {
+    const event = await pressTableKey(key, { shiftKey: true, [modifier]: true });
+    expect(event.defaultPrevented).toBe(true);
+    expect(rowPreview()).toBeNull();
+    expect(document.activeElement).toBe(dataCell(1, 1));
+    expect(host.querySelector(".table-format-outline")?.getAttribute("data-selection")).toBe(axis);
+  }
+  expect(current).toBe(initialSpec);
+  expect(api.getFocusedCell()?.column.getColId()).toBe(initialSpec.columns[1].id);
+  await act(async () => {
+    api.dispatchEvent({ type: "cellFocused", ...api.getFocusedCell()! });
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  await act(async () => button("Жирный").click());
+  const target = axis === "row"
+    ? { kind: "row", rowId: initialSpec.rows![1].id }
+    : { kind: "column", columnId: initialSpec.columns[1].id };
+  expect(current.formatting).toEqual([{ target, style: { bold: true } }]);
+});
+
+it.each([false, true])("selects the first row then the whole table without leaving the caption (headings=%s)", async headerRow => {
+  const initialSpec = { ...createEmptyVisualTable(), headerRow };
+  await focusBoardTableCell(initialSpec, 0, 1);
+  await pressTableKey("ArrowUp");
+  const caption = document.activeElement;
+  const selection = () => host.querySelector<HTMLElement>(".table-format-outline")?.dataset.selection;
+  expect(selection()).toBe("headerCell");
+  await pressTableKey("ArrowLeft", { metaKey: true, shiftKey: true });
+  expect(selection()).toBe("header");
+  expect(document.activeElement).toBe(caption);
+  await pressTableKey("ArrowDown", { metaKey: true, shiftKey: true });
+  expect(selection()).toBe("table");
+  expect(document.activeElement).toBe(caption);
+  expect(host.querySelector('[aria-label="Форматирование таблицы"]')).not.toBeNull();
+});
 
 it.each([false, true])("moves a single selection through the top row with the arrow keys (headings=%s)", async headerRow => {
   const initialSpec = { ...createEmptyVisualTable(), headerRow };
@@ -812,6 +1264,11 @@ it("edits a plain first row from the keyboard without taking over shortcuts, IME
   expect(editor()?.textContent).toBe("Г");
   expect(document.activeElement).toBe(editor());
   expect((await pressTableKey("ArrowRight")).defaultPrevented).toBe(false);
+  expect((await pressTableKey("ArrowRight", { altKey: true, shiftKey: true })).defaultPrevented).toBe(false);
+  expect((await pressTableKey("ArrowLeft", { ctrlKey: true, shiftKey: true })).defaultPrevented).toBe(false);
+  for (const key of ["Delete", "Backspace"])
+    expect((await pressTableKey(key)).defaultPrevented).toBe(false);
+  expect(host.querySelector(".table-format-outline")?.getAttribute("data-selection")).toBe("headerCell");
   await pressTableKey("Enter", { isComposing: true });
   expect(document.activeElement).toBe(editor());
   await act(async () => { editor()!.textContent = "Город"; });
@@ -838,6 +1295,7 @@ it("starts with three empty rows including the editable first row and adds a bla
   expect(api.getDisplayedRowCount() + 1).toBe(3);
   expect(host.querySelector(".sql-table-footer [role=status]")?.textContent).toBe("Строк: 3");
   expect(host.querySelector(".ag-header")?.textContent?.trim()).toBe("");
+  expect(host.querySelector(".ag-header [data-placeholder]")).toBeNull();
   const added = await addEmptyColumn("Текст");
   expect(added.autoName).toBe(true);
   expect(api.getAllDisplayedColumns().map(c => c.getColDef().headerComponentParams.manualCaption)).toEqual(["", "", "", ""]);
@@ -914,6 +1372,18 @@ it.each(["first", "down", "up"])("formats a range including the plain first row 
     expect(current.formatting).toContainEqual({ target: { kind: "headerCell", columnId }, style: { bold: true } });
   }
   expect(current.rows).toEqual(initialSpec.rows);
+});
+it("identifies Auto on the alignment button even when cells have different alignments", async () => {
+  const initialSpec = createEmptyVisualTable();
+  const [text, number] = initialSpec.columns;
+  number.type = "number";
+  initialSpec.rows![0].values = { [text.id]: "Москва", [number.id]: 12 };
+  await act(async () => root.render(createElement(Harness, { initialSpec, card: true, formattingActive: true })));
+  showFormattingLayer(host);
+  const trigger = button("Выравнивание текста");
+  expect(trigger.getAttribute("aria-description")).toContain("Авто · Разные");
+  expect(trigger.title).toBe("Выравнивание текста · Авто");
+  expect(trigger.querySelector("svg")).not.toBeNull();
 });
 it("shows both alignments and restores Auto without resetting the vertical choice", async () => {
   const initialSpec = createEmptyVisualTable();
@@ -1027,6 +1497,192 @@ it("previews only the range outline during a drag and shows the controls on rele
   expect(host.querySelector(".table-format-bar")).toBeNull();
   expect(current).toBe(before);
 });
+async function dragBoardTableRange({
+  initialSpec = tableWithRows(3), layout, onKeyDown,
+}: Pick<Parameters<typeof Harness>[0], "initialSpec" | "layout" | "onKeyDown"> = {}) {
+  await act(async () => root.render(createElement(Harness, {
+    initialSpec, layout, onKeyDown, card: true, formattingActive: true,
+  })));
+  await hoverTableGrips();
+  await act(async () => {
+    dataCell(0, 0).dispatchEvent(tablePointer("pointerdown", 200, 145));
+    const end = dataCell(1, 1);
+    for (const type of ["pointermove", "pointerup"])
+      end.dispatchEvent(tablePointer(type, 400, 175));
+  });
+  expect(host.querySelector('.table-format-outline[data-selection="range"]')).not.toBeNull();
+  expect(document.activeElement).toBe(host.querySelector(".sql-table-grid"));
+  return initialSpec;
+}
+
+it.each([
+  { key: "b", field: "bold", label: "Жирный", css: "font-weight", value: "700" },
+  { key: "i", field: "italic", label: "Курсив", css: "font-style", value: "italic" },
+  { key: "u", field: "underline", label: "Подчёркнутый", css: "text-decoration", value: "underline" },
+])("toggles $field on the focused manual cell with Cmd+$key", async ({ key, field, label, css, value }) => {
+  const initialSpec = tableWithRows(2);
+  await focusBoardTableCell(initialSpec, 1, 1);
+  const target = { kind: "cell", rowId: initialSpec.rows![1].id, columnId: initialSpec.columns[1].id };
+  const toggle = () => pressTableKey(key, { metaKey: true, code: "Key" + key.toUpperCase() });
+  expect((await toggle()).defaultPrevented).toBe(true);
+  expect(current.formatting).toEqual([{ target, style: { [field]: true } }]);
+  expect(button(label).getAttribute("aria-pressed")).toBe("true");
+  expect(dataCell(1, 1).style.getPropertyValue(css)).toBe(value);
+  expect(dataCell(1, 0).style.getPropertyValue(css)).toBe("");
+  expect((await toggle()).defaultPrevented).toBe(true);
+  expect(button(label).getAttribute("aria-pressed")).toBe("false");
+  expect(dataCell(1, 1).style.getPropertyValue(css)).toBe("");
+  expect(document.activeElement).toBe(dataCell(1, 1));
+});
+
+it("formats the selected row on a Cyrillic layout and resets only its own style", async () => {
+  const initialSpec = tableWithRows(2);
+  const cell = { kind: "cell" as const, rowId: initialSpec.rows![0].id, columnId: initialSpec.columns[0].id };
+  const existing = { target: cell, style: { underline: true } };
+  await focusBoardTableCell({ ...initialSpec, formatting: [existing] }, 0, 0);
+  await pressTableKey("ArrowRight", { metaKey: true, shiftKey: true });
+  expect((await pressTableKey("и", { metaKey: true, code: "KeyB" })).defaultPrevented).toBe(true);
+  expect(dataCell(0, 1).style.fontWeight).toBe("700");
+  expect(dataCell(1, 1).style.fontWeight).toBe("");
+  expect((await pressTableKey("\\", { metaKey: true, code: "Backslash" })).defaultPrevented).toBe(true);
+  expect(current.formatting).toEqual([existing]);
+  expect(dataCell(0, 1).style.fontWeight).toBe("");
+  expect(dataCell(0, 0).style.textDecoration).toBe("underline");
+});
+
+it("uses Ctrl+B/I/U on the dragged range without changing other cells or invoking board shortcuts", async () => {
+  const onKeyDown = vi.fn();
+  const initialSpec = await dragBoardTableRange({ onKeyDown });
+  for (const key of ["b", "i", "u"]) {
+    const event = await pressTableKey(key, { ctrlKey: true, code: "Key" + key.toUpperCase() });
+    expect(event.defaultPrevented).toBe(true);
+  }
+  const expected = initialSpec.rows!.slice(0, 2).flatMap(({ id: rowId }) =>
+    initialSpec.columns.slice(0, 2).map(({ id: columnId }) => ({
+      target: { kind: "cell", rowId, columnId },
+      style: { bold: true, italic: true, underline: true },
+    })),
+  );
+  expect(current.formatting).toHaveLength(4);
+  expect(current.formatting).toEqual(expect.arrayContaining(expected));
+  await pressTableKey("i", { ctrlKey: true, code: "KeyI" });
+  expect(dataCell(0, 0).style.fontStyle).toBe("");
+  expect(dataCell(1, 1).style.fontWeight).toBe("700");
+  expect(dataCell(1, 1).style.textDecoration).toBe("underline");
+  expect(document.activeElement).toBe(host.querySelector(".sql-table-grid"));
+  expect(onKeyDown).not.toHaveBeenCalled();
+});
+
+it("formats the selected manual card from node focus and ignores shortcuts in a focused input", async () => {
+  const initialSpec = tableWithRows(2);
+  await act(async () => root.render(createElement(Harness, { initialSpec, card: true, formattingActive: true })));
+  showFormattingLayer(host);
+  const node = host.querySelector<HTMLElement>(".react-flow__node")!;
+  await act(async () => node.focus());
+  expect((await pressTableKey("b", { ctrlKey: true, code: "KeyB" })).defaultPrevented).toBe(true);
+  expect(current.formatting).toEqual([{ target: { kind: "table" }, style: { bold: true } }]);
+  const formatted = current;
+  const input = document.createElement("input");
+  node.append(input);
+  await act(async () => input.focus());
+  expect((await pressTableKey("i", { metaKey: true, code: "KeyI" })).defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(input);
+  expect(current).toBe(formatted);
+});
+
+it("leaves formatting shortcuts to the inline cell editor and the editable heading", async () => {
+  const initialSpec = tableWithRows(2);
+  const api = await focusBoardTableCell(initialSpec, 0, 0);
+  const column = initialSpec.columns[0];
+  await act(async () => api.startEditingCell({ rowIndex: 0, colKey: column.id }));
+  const input = dataCell(0, 0).querySelector("textarea")!;
+  await act(async () => enterFormula(input, "Черновик"));
+  expect(document.activeElement).toBe(input);
+  expect((await pressTableKey("b", { metaKey: true, code: "KeyB" })).defaultPrevented).toBe(false);
+  expect(input.value).toBe("Черновик");
+  expect(api.getEditingCells()).toHaveLength(1);
+  await act(async () => api.stopEditing(true));
+  const header = host.querySelector<HTMLElement>(".ag-header-cell[col-id]")!;
+  await act(async () => header.focus());
+  await pressTableKey("Г", { shiftKey: true });
+  const caption = header.querySelector<HTMLElement>(".table-column-rename")!;
+  expect(document.activeElement).toBe(caption);
+  expect((await pressTableKey("u", { ctrlKey: true, code: "KeyU" })).defaultPrevented).toBe(false);
+  expect(caption.textContent).toBe("Г");
+  await pressTableKey("Escape");
+  expect(current).toBe(initialSpec);
+});
+
+it.each(["rows", "columns"])("extends A2:B3 to the corresponding whole %s by keyboard", async axis => {
+  const initialSpec = await dragBoardTableRange();
+  const rows = axis === "rows";
+  await pressTableKey(rows ? "ArrowRight" : "ArrowDown", { shiftKey: true, ctrlKey: true });
+  const outline = host.querySelector<HTMLElement>(".table-format-outline")!;
+  expect(outline.dataset.selection).toBe(axis);
+  expect(outline.style.width).toBe(rows ? "600px" : "400px");
+  expect(outline.style.top).toBe(rows ? "130px" : "100px");
+  expect(outline.style.height).toBe(rows ? "60px" : "300px");
+  const label = rows ? "Форматирование строк" : "Форматирование столбцов";
+  expect(host.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+  expect(document.activeElement).toBe(host.querySelector(".sql-table-grid"));
+  await act(async () => button("Жирный").click());
+  const targets = rows
+    ? initialSpec.rows!.slice(0, 2).map(({ id }) => ({ kind: "row", rowId: id }))
+    : initialSpec.columns.slice(0, 2).map(({ id }) => ({ kind: "column", columnId: id }));
+  expect(current.formatting).toEqual(targets.map(target => ({ target, style: { bold: true } })));
+});
+
+it.each([
+  { axis: "rows", first: "ArrowLeft", same: "ArrowRight", other: "ArrowUp" },
+  { axis: "columns", first: "ArrowUp", same: "ArrowDown", other: "ArrowRight" },
+])("selects the whole table only when switching axes from whole $axis", async ({ axis, first, same, other }) => {
+  const initialSpec = await dragBoardTableRange();
+  const shortcut = { shiftKey: true, metaKey: true };
+  const selection = () => host.querySelector<HTMLElement>(".table-format-outline")?.dataset.selection;
+  await pressTableKey(first, shortcut);
+  expect(selection()).toBe(axis);
+  await pressTableKey(same, shortcut);
+  expect(selection()).toBe(axis);
+  await pressTableKey(other, shortcut);
+  expect(selection()).toBe("table");
+  expect(host.querySelector('[aria-label="Форматирование таблицы"]')).not.toBeNull();
+  expect(document.activeElement).toBe(host.querySelector(".sql-table-grid"));
+  expect(current).toBe(initialSpec);
+  await act(async () => button("Жирный").click());
+  expect(current.formatting).toEqual([{ target: { kind: "table" }, style: { bold: true } }]);
+});
+
+it("shrinks the dragged range from A2:B3 to A2:B2 before selecting its whole row", async () => {
+  const initialSpec = await dragBoardTableRange();
+  await pressTableKey("ArrowUp", { shiftKey: true, altKey: true });
+  expect(host.querySelector<HTMLElement>('.table-format-outline[data-selection="range"]')?.style.height).toBe("30px");
+  await pressTableKey("ArrowLeft", { shiftKey: true, ctrlKey: true });
+  await act(async () => button("Жирный").click());
+  expect(current.formatting).toEqual([
+    { target: { kind: "row", rowId: initialSpec.rows![0].id }, style: { bold: true } },
+  ]);
+});
+
+it("includes the plain first row when expanding a backwards selection up to A1", async () => {
+  const initialSpec = tableWithRows(2);
+  await act(async () => root.render(createElement(Harness, { initialSpec, card: true, formattingActive: true })));
+  await hoverTableGrips();
+  const first = host.querySelector<HTMLElement>(".ag-header-cell[col-id] .sql-table-column-name")!;
+  await act(async () => {
+    dataCell(0, 1).dispatchEvent(tablePointer("pointerdown", 400, 145));
+    first.dispatchEvent(tablePointer("pointerup", 200, 115));
+  });
+  await pressTableKey("ArrowRight", { shiftKey: true, metaKey: true });
+  const outline = host.querySelector<HTMLElement>('.table-format-outline[data-selection="rows"]')!;
+  expect(outline.style.top).toBe("100px");
+  expect(outline.style.height).toBe("60px");
+  await act(async () => button("Жирный").click());
+  expect(current.formatting).toEqual([
+    { target: { kind: "header" }, style: { bold: true } },
+    { target: { kind: "row", rowId: initialSpec.rows![0].id }, style: { bold: true } },
+  ]);
+});
+
 it("formats a backwards rectangular selection in one undo step, then returns to a single cell", async () => {
   await act(async () => root.render(createElement(Harness, { formattingActive: true, initialSpec: tableWithRows(3) })));
   await hoverTableGrips();
@@ -1163,6 +1819,108 @@ it("offers the type of the selected column, but never a whole row", async () => 
   expect(host.querySelector('[aria-label="Форматирование строки"]')).not.toBeNull();
   expect(host.querySelector('button[aria-label^="Тип столбца "]')).toBeNull();
 });
+async function openConditionalFormatting() {
+  const trigger = button("Условное форматирование");
+  expect(trigger.closest(".table-format-bar")).not.toBeNull();
+  await act(async () => trigger.focus());
+  await pressTableKey("ArrowDown");
+  const group = document.querySelector<HTMLElement>('[role="menu"] [role="group"][aria-label="Оформление ячейки"]')!;
+  expect(group).not.toBeNull();
+  const menu = group.closest('[role="menu"]')!;
+  expect(menu.textContent).toContain("Порог");
+  expect(menu.textContent).not.toContain("Выберите цвет текста");
+  expect(group.querySelector('[aria-pressed="true"]')?.getAttribute("aria-label")).toBe("Обычный текст");
+  return group;
+}
+
+it("changes a threshold comparison in place without replacing its value, color or siblings", async () => {
+  const initialSpec = tableWithHeadings();
+  const numeric = initialSpec.columns[1];
+  numeric.type = "number";
+  const onColumnOptionsChange = vi.fn();
+  const rules = [{ value: "1.25", color: "#123abc" }, { value: "50", color: "red" }];
+  const render = (thresholds: TableColumnOptions["thresholds"]) => act(async () => root.render(createElement(Harness, {
+    initialSpec, card: true, formattingActive: true, onColumnOptionsChange,
+    layout: { ...visualTableLayout(initialSpec), columns: { [numeric.id]: { thresholds } } },
+  })));
+  await render(rules);
+  await hoverTableGrips();
+  await act(async () => button("Форматировать столбец").click());
+  const group = await openConditionalFormatting();
+  const menu = group.closest('[role="menu"]')!;
+  const comparison = () => menu.querySelector<HTMLButtonElement>('[aria-label^="Условие порога 1"]')!;
+  expect(comparison().querySelector(".table-threshold-symbol")?.textContent).toBe("≥");
+  await chooseSelectOption(comparison(), "≠Не равно");
+  const next = [{ ...rules[0], op: "neq" as const }, rules[1]];
+  expect(onColumnOptionsChange).toHaveBeenCalledExactlyOnceWith(numeric.id, { thresholds: next });
+  await render(next);
+  expect(menu.isConnected).toBe(true);
+  expect(comparison().querySelector(".table-threshold-symbol")?.textContent).toBe("≠");
+  expect(menu.querySelector<HTMLInputElement>('[aria-label="Значение порога 1"]')!.value).toBe("1.25");
+  expect(menu.querySelector('[aria-label^="Условие порога 2"] .table-threshold-symbol')?.textContent).toBe("≥");
+});
+
+it("offers a color scale for the numeric column selected by its grip, outside cell and row formatting", async () => {
+  const initialSpec = tableWithHeadings();
+  const numeric = initialSpec.columns[1];
+  numeric.type = "number";
+  const onColumnOptionsChange = vi.fn();
+  const layout = visualTableLayout(initialSpec);
+  await act(async () => root.render(createElement(Harness, {
+    initialSpec, card: true, formattingActive: true, onColumnOptionsChange, layout,
+  })));
+  await hoverTableGrips();
+  expect(button("Условное форматирование")).toBeUndefined();
+  await act(async () => dataCell(0, 0).click());
+  expect(button("Условное форматирование")).toBeUndefined();
+  await act(async () => button("Форматировать строку").click());
+  expect(button("Условное форматирование")).toBeUndefined();
+  await act(async () => button("Форматировать столбец").click());
+  const group = await openConditionalFormatting();
+  expect(Array.from(group.querySelectorAll("button"), item => item.getAttribute("aria-label"))).toEqual([
+    "Обычный текст", "Цвет текста", "Цвет фона", "Цветовая шкала", "Полоса значения",
+  ]);
+  await act(async () => group.querySelector<HTMLButtonElement>('[aria-label="Цветовая шкала"]')!.click());
+  expect(onColumnOptionsChange.mock.calls).toEqual([[numeric.id, { display: "color-scale" }]]);
+  await act(async () => root.render(createElement(Harness, {
+    initialSpec, card: true, formattingActive: true, onColumnOptionsChange,
+    layout: { ...layout, columns: { [numeric.id]: { display: "color-scale" } } },
+  })));
+  expect(button("Условное форматирование").getAttribute("aria-description")).toBe("Цветовая шкала");
+  expect(group.querySelector('[aria-label="Цветовая шкала"]')?.getAttribute("aria-pressed")).toBe("true");
+  const plain = group.querySelector<HTMLButtonElement>('[aria-label="Обычный текст"]')!;
+  expect(plain.getAttribute("aria-pressed")).toBe("false");
+  const menu = group.closest('[role="menu"]')!;
+  expect(menu.querySelector('[aria-label="Цвет минимума"]')).not.toBeNull();
+  expect(menu.querySelector('[aria-label="Цвет максимума"]')).not.toBeNull();
+  expect(menu.textContent).not.toMatch(/#[a-f0-9]{6}|Чем ближе значение/i);
+  await act(async () => plain.click());
+  expect(onColumnOptionsChange).toHaveBeenLastCalledWith(numeric.id, { display: "auto" });
+});
+
+it("omits the color scale for a keyboard-selected text column and hides the menu for multiple columns", async () => {
+  const initialSpec = tableWithHeadings();
+  const onColumnOptionsChange = vi.fn();
+  await act(async () => root.render(createElement(Harness, {
+    initialSpec, card: true, formattingActive: true, onColumnOptionsChange,
+  })));
+  await hoverTableGrips();
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await act(async () => api.setFocusedCell(0, initialSpec.columns[0].id));
+  await vi.waitFor(() => expect(document.activeElement).toBe(dataCell(0, 0)));
+  await pressTableKey("ArrowUp", { metaKey: true, shiftKey: true });
+  expect(button("Условное форматирование")).toBeDefined();
+  await pressTableKey("ArrowRight", { altKey: true, shiftKey: true });
+  expect(button("Условное форматирование")).toBeUndefined();
+  await pressTableKey("ArrowLeft", { altKey: true, shiftKey: true });
+  const group = await openConditionalFormatting();
+  expect(Array.from(group.querySelectorAll("button"), item => item.getAttribute("aria-label"))).toEqual([
+    "Обычный текст", "Цвет текста", "Цвет фона",
+  ]);
+  await act(async () => group.querySelector<HTMLButtonElement>('[aria-label="Цвет фона"]')!.click());
+  expect(onColumnOptionsChange).toHaveBeenCalledWith(initialSpec.columns[0].id, { display: "color-background" });
+});
+
 it("keeps slide column weights and cell nodes intact when selecting and deselecting a table", async () => {
   const initialSpec = tableWithHeadings();
   initialSpec.scrollable = true;
@@ -1265,7 +2023,7 @@ async function openDeleteMenu() {
   expect(trigger).toBeDefined();
   await act(async () => trigger.click());
   await vi.waitFor(() => expect(menuItem("Таблицу")).toBeDefined());
-  return ["Строку", "Столбец", "Таблицу"].filter(label => !!menuItem(label));
+  return ["Строку", "Строки", "Столбец", "Столбцы", "Таблицу"].filter(label => !!menuItem(label));
 }
 function dataCell(row: number, column: number) {
   return host.querySelector<HTMLElement>(
@@ -1306,6 +2064,544 @@ it.each(["строку", "столбец"] as const)("limits deletion to the sel
   if (axis === "строку") expect(current.rows).toEqual(before.rows!.slice(1));
   else expect(current.columns).toEqual(before.columns.filter((_, i) => i !== 1));
 });
+const groupDeletionCases = [
+  { axis: "rows", command: "Строки", grip: "строку", key: "Delete" },
+  { axis: "columns", command: "Столбцы", grip: "столбец", key: "Backspace" },
+] as const;
+
+it("removes two empty rows dragged across the entire table width with Backspace", async () => {
+  const initialSpec = { ...tableWithRows(4), headerRow: true };
+  initialSpec.columns = initialSpec.columns.slice(0, 2);
+  const [above, , , below] = initialSpec.rows!;
+  above.values[initialSpec.columns[0].id] = "Сверху";
+  below.values[initialSpec.columns[1].id] = "Снизу";
+  await act(async () => root.render(createElement(Harness, { initialSpec, card: true, formattingActive: true })));
+  await hoverTableGrips();
+  await act(async () => {
+    dataCell(2, 1).dispatchEvent(tablePointer("pointerdown", 400, 205));
+    for (const type of ["pointermove", "pointerup"])
+      dataCell(1, 0).dispatchEvent(tablePointer(type, 200, 175));
+  });
+  expect(host.querySelector('.table-format-outline[data-selection="range"]')).not.toBeNull();
+  expect((await pressTableKey("Backspace")).defaultPrevented).toBe(true);
+  expect(current.rows).toEqual([above, below]);
+  expect(current.columns).toEqual(initialSpec.columns);
+  await pressTableKey("z", { metaKey: true });
+  expect(current).toEqual(initialSpec);
+});
+
+it("clears a full-width rectangle before removing it on a fresh keypress", async () => {
+  const initialSpec = tableWithRows(4);
+  const first = initialSpec.rows![0];
+  const column = initialSpec.columns[0].id;
+  first.values[column] = "Тула";
+  await dragBoardTableRange({ initialSpec });
+  await pressTableKey("ArrowRight", { altKey: true, shiftKey: true });
+  await pressTableKey("Backspace");
+  expect(current.rows).toHaveLength(4);
+  expect(current.edits).toEqual([{ rowId: first.id, columnId: column, value: null }]);
+  await pressTableKey("Backspace", { repeat: true });
+  expect(current.rows).toHaveLength(4);
+  await pressTableKey("Delete");
+  expectGroupRemoved(initialSpec, "rows");
+});
+
+it("keeps all rows and columns when the empty rectangle covers only part of each", async () => {
+  const initialSpec = await dragBoardTableRange();
+  await pressTableKey("Backspace");
+  await pressTableKey("Backspace");
+  expect(current).toBe(initialSpec);
+});
+
+it.each([true, false])("recognizes full-height rectangles only if every data row is covered (headings=%s)", async headerRow => {
+  const initialSpec = { ...tableWithRows(2), headerRow };
+  await dragBoardTableRange({ initialSpec });
+  await pressTableKey("Backspace");
+  if (headerRow) expectGroupRemoved(initialSpec, "columns");
+  else expect(current).toBe(initialSpec);
+});
+
+async function selectWholeAxes(axis: "rows" | "columns") {
+  await pressTableKey(axis === "rows" ? "ArrowRight" : "ArrowDown", { shiftKey: true, ctrlKey: true });
+  expect(host.querySelector(".table-format-outline")?.getAttribute("data-selection")).toBe(axis);
+}
+
+function expectGroupRemoved(initialSpec: VisualTableSpec, axis: "rows" | "columns") {
+  expect(current.rows).toEqual(axis === "rows" ? initialSpec.rows!.slice(2) : initialSpec.rows);
+  expect(current.columns).toEqual(axis === "columns" ? initialSpec.columns.slice(2) : initialSpec.columns);
+}
+
+it.each(groupDeletionCases)("removes both selected $axis from the card menu in one undo step", async ({ axis, command }) => {
+  mockManualCellEdits();
+  const initialSpec = tableWithRows(3);
+  initialSpec.edits = [{ rowId: initialSpec.rows![0].id, columnId: initialSpec.columns[0].id, value: "Москва" }];
+  await dragBoardTableRange({ initialSpec });
+  await selectWholeAxes(axis);
+  await openCardMenu(dataCell(1, 1));
+  expect(await openDeleteMenu()).toEqual([command, "Таблицу"]);
+  await act(async () => menuItem(command)!.click());
+  expectGroupRemoved(initialSpec, axis);
+  expect(current.edits).toHaveLength(0);
+  await openCardMenu();
+  await act(async () => menuItem("Отменить изменение таблицы")!.click());
+  expect(current).toEqual(initialSpec);
+});
+
+it.each(groupDeletionCases)("keeps the selected $axis when right-clicking a grip inside the group", async ({ axis, command, grip }) => {
+  await dragBoardTableRange();
+  await selectWholeAxes(axis);
+  await act(async () => {
+    dataCell(1, 1).dispatchEvent(new PointerEvent("pointermove", {
+      bubbles: true, pointerType: "mouse", clientX: 400, clientY: 175,
+    }));
+  });
+  const handle = button(`Форматировать ${grip}`);
+  expect(handle.getAttribute("aria-pressed")).toBe("true");
+  await openCardMenu(handle);
+  expect(await openDeleteMenu()).toEqual([command, "Таблицу"]);
+});
+
+it.each(groupDeletionCases)("removes empty $axis immediately on a fresh $key press only", async ({ axis, key }) => {
+  const initialSpec = await dragBoardTableRange();
+  await selectWholeAxes(axis);
+  await pressTableKey(key, { repeat: true });
+  expect(current).toBe(initialSpec);
+  expect((await pressTableKey(key)).defaultPrevented).toBe(true);
+  expectGroupRemoved(initialSpec, axis);
+});
+
+it.each(groupDeletionCases)("clears mixed empty and populated $axis before removing them on the next $key", async ({ axis, key }) => {
+  mockManualCellEdits();
+  const initialSpec = tableWithRows(3);
+  const rows = axis === "rows";
+  // The only nonempty value lies beyond A2:B3 but inside the selected axes.
+  const column = initialSpec.columns[rows ? 2 : 1];
+  const row = initialSpec.rows![rows ? 1 : 2];
+  column.type = rows ? "number" : "boolean";
+  row.values[column.id] = rows ? 0 : false;
+  const neighbour = initialSpec.columns[rows ? 0 : 2].id;
+  initialSpec.rows![2].values[neighbour] = "Сосед";
+  await dragBoardTableRange({ initialSpec });
+  await selectWholeAxes(axis);
+  expect((await pressTableKey(key)).defaultPrevented).toBe(true);
+  const cleared = current;
+  expect(cleared).toEqual({ ...initialSpec, edits: [{ rowId: row.id, columnId: column.id, value: null }] });
+  await pressTableKey(key, { repeat: true });
+  expect(current).toBe(cleared);
+  expect(host.querySelector(".table-format-outline")?.getAttribute("data-selection")).toBe(axis);
+  expect(document.activeElement).toBe(host.querySelector(".sql-table-grid"));
+
+  expect((await pressTableKey(key)).defaultPrevented).toBe(true);
+  expect(current.rows?.map(r => r.id)).toEqual(initialSpec.rows!.slice(rows ? 2 : 0).map(r => r.id));
+  expect(current.columns).toEqual(initialSpec.columns.slice(rows ? 0 : 2));
+  expect(current.rows!.at(-1)!.values).toEqual({ [neighbour]: "Сосед" });
+  expect(current.edits).toHaveLength(0);
+  await pressTableKey("z", { ctrlKey: true });
+  expect(current).toEqual(cleared);
+  await pressTableKey("z", { ctrlKey: true });
+  expect(current).toEqual(initialSpec);
+});
+
+it("clears the only value of a column in the plain first row before dropping that column", async () => {
+  const initialSpec = tableWithRows(2);
+  const [first, selected, last] = initialSpec.columns;
+  selected.name = "Москва";
+  delete selected.autoName;
+  await focusBoardTableCell(initialSpec, 0, 1);
+  await pressTableKey("ArrowUp", { ctrlKey: true, shiftKey: true });
+  await pressTableKey("Delete");
+  expect(current.columns).toHaveLength(3);
+  expect(current.columns[1]).toMatchObject({ id: selected.id, autoName: true });
+  expect(host.querySelector('.table-format-outline[data-selection="column"]')).not.toBeNull();
+  await pressTableKey("Delete");
+  expect(current.columns).toEqual([first, last]);
+});
+
+it("does not delete rows whose only values are in a hidden column", async () => {
+  const initialSpec = tableWithRows(3);
+  const hidden = initialSpec.columns[2].id;
+  initialSpec.rows![1].values[hidden] = "Скрытый текст";
+  const layout = visualTableLayout(initialSpec);
+  layout.columns = { [hidden]: { hidden: true } };
+  await dragBoardTableRange({ initialSpec, layout });
+  await selectWholeAxes("rows");
+  await pressTableKey("Backspace");
+  expect(current).toBe(initialSpec);
+  expect(notify).toHaveBeenCalledWith(expect.stringContaining("скрытых столбцах"), "error");
+});
+
+it("clears the plain first row as data before removing it together with the next row", async () => {
+  mockManualCellEdits();
+  const initialSpec = tableWithRows(3);
+  const column = initialSpec.columns[0];
+  column.name = "Москва";
+  delete column.autoName;
+  const [first, second] = initialSpec.rows!;
+  first.values[column.id] = "Тула";
+  second.values[column.id] = "Казань";
+  await focusBoardTableCell(initialSpec, 0, 0);
+  await pressTableKey("ArrowRight", { metaKey: true, shiftKey: true });
+  await pressTableKey("ArrowUp", { altKey: true, shiftKey: true });
+  await pressTableKey("Backspace");
+  expect(current.columns[0]).toMatchObject({ id: column.id, autoName: true });
+  expect(current.edits).toEqual([{ rowId: first.id, columnId: column.id, value: null }]);
+  expect(current.rows).toEqual(initialSpec.rows);
+  expect(host.querySelector('.table-format-outline[data-selection="rows"]')).not.toBeNull();
+  await pressTableKey("Backspace");
+  expect(current.columns[0].name).toBe("Казань");
+  expect(current.rows).toEqual(initialSpec.rows!.slice(2));
+});
+
+it("deletes the plain first row together with the anchor row and restores both on undo", async () => {
+  const initialSpec = tableWithRows(3);
+  const column = initialSpec.columns[0].id;
+  initialSpec.rows![1].values[column] = "Казань";
+  await focusBoardTableCell(initialSpec, 0, 0);
+  await pressTableKey("ArrowRight", { metaKey: true, shiftKey: true });
+  await pressTableKey("ArrowUp", { altKey: true, shiftKey: true });
+  expect(document.activeElement).toBe(dataCell(0, 0));
+  expect((await pressTableKey("Backspace")).defaultPrevented).toBe(true);
+  expect(current.columns[0].name).toBe("Казань");
+  expect(current.rows).toEqual(initialSpec.rows!.slice(2));
+  await pressTableKey("z", { metaKey: true });
+  expect(current).toEqual(initialSpec);
+});
+
+it("keeps manual rows intact when their selection includes SQL results", async () => {
+  const initialSpec = sqlSpec();
+  await focusBoardTableCell(initialSpec, 1, 0);
+  await pressTableKey("ArrowRight", { ctrlKey: true, shiftKey: true });
+  await pressTableKey("ArrowUp", { altKey: true, shiftKey: true });
+  expect((await pressTableKey("Delete")).defaultPrevented).toBe(true);
+  expect(current).toBe(initialSpec);
+  expect(notify).toHaveBeenCalledWith(expect.stringContaining("SQL"), "error");
+  await openCardMenu(dataCell(1, 0));
+  expect(await openDeleteMenu()).toEqual(["Строки", "Таблицу"]);
+  expect(menuItem("Строки")?.getAttribute("aria-disabled")).toBe("true");
+});
+
+it("protects the last visible column and keeps deletion shortcuts off the board", async () => {
+  const initialSpec = tableWithRows(3);
+  const layout = visualTableLayout(initialSpec);
+  layout.columns = { [initialSpec.columns[2].id]: { hidden: true } };
+  const onKeyDown = vi.fn();
+  await dragBoardTableRange({ initialSpec, layout, onKeyDown });
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  expect(api.getAllDisplayedColumns()).toHaveLength(2);
+  await selectWholeAxes("columns");
+  for (const key of ["Delete", "Backspace"]) {
+    expect((await pressTableKey(key)).defaultPrevented).toBe(true);
+    expect(current).toBe(initialSpec);
+  }
+  expect(onKeyDown).not.toHaveBeenCalled();
+});
+
+function mockManualCellEdits() {
+  const evaluateRows = evaluate.getMockImplementation()!;
+  evaluate.mockImplementation(async ({ table }: { table: VisualTableSpec }) => {
+    const result: VisualTableResult = await evaluateRows({ table });
+    const rows = result.rows.map(row => ({ ...row, values: { ...row.values } }));
+    for (const { rowId, columnId, value } of table.edits) {
+      const row = rows.find(row => row.id === rowId);
+      if (row) row.values[columnId] = value;
+    }
+    return { ...result, rows };
+  });
+}
+
+function tableForCopy(headerRow: boolean) {
+  const initialSpec = { ...tableWithRows(3), headerRow };
+  initialSpec.columns.forEach((column, index) => {
+    const letter = ["A", "B", "C"][index];
+    column.name = letter + "1";
+    delete column.autoName;
+    initialSpec.rows!.forEach((row, i) => { row.values[column.id] = letter + (i + 2); });
+  });
+  return initialSpec;
+}
+
+async function expectCopiedTableText(shortcut: KeyboardEventInit, text: string) {
+  await pressTableKey("c", shortcut);
+  // jsdom does not dispatch the browser's copy event for a synthetic keydown.
+  const copy = new Event("copy", { bubbles: true, cancelable: true });
+  const clipboard = new Map<string, string>();
+  Object.defineProperty(copy, "clipboardData", { value: { setData: clipboard.set.bind(clipboard) } });
+  await act(async () => { document.activeElement!.dispatchEvent(copy); });
+  expect(copy.defaultPrevented).toBe(true);
+  expect(clipboard.get("text/plain")).toBe(text);
+  return clipboard.get("text/plain")!;
+}
+
+it.each([false, true])("copies a rectangle, whole columns and the table as TSV (headings=%s)", async headerRow => {
+  const initialSpec = tableForCopy(headerRow);
+  await dragBoardTableRange({ initialSpec });
+  await expectCopiedTableText({ ctrlKey: true }, "A2\tB2\nA3\tB3");
+  await selectWholeAxes("columns");
+  const body = "A2\tB2\nA3\tB3\nA4\tB4";
+  await expectCopiedTableText({ metaKey: true }, headerRow ? body : "A1\tB1\n" + body);
+  await pressTableKey("ArrowRight", { metaKey: true, shiftKey: true });
+  await expectCopiedTableText({ ctrlKey: true }, "A1\tB1\tC1\nA2\tB2\tC2\nA3\tB3\tC3\nA4\tB4\tC4");
+  expect(current).toBe(initialSpec);
+});
+
+it("copies complete rows without headings and uses edited values", async () => {
+  mockManualCellEdits();
+  const initialSpec = tableForCopy(true);
+  const [first, second] = initialSpec.rows!;
+  const [a, b] = initialSpec.columns;
+  initialSpec.edits = [
+    { rowId: first.id, columnId: a.id, value: "Москва" },
+    { rowId: second.id, columnId: b.id, value: null },
+  ];
+  await dragBoardTableRange({ initialSpec });
+  await selectWholeAxes("rows");
+  await expectCopiedTableText({ metaKey: true }, "Москва\tB2\tC2\nA3\t\tC3");
+  expect(current).toBe(initialSpec);
+});
+
+it("copies the selected rectangle from its context menu even after the grid loses focus", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  await dragBoardTableRange({ initialSpec: tableForCopy(false) });
+  await openCardMenu(dataCell(1, 0));
+  await act(async () => menuItem("Скопировать выделение")!.click());
+  expect(writeText).toHaveBeenCalledWith("A2\tB2\nA3\tB3");
+});
+
+it("copies the cleared selection and honors a second fresh press before recalculation completes", async () => {
+  const initialSpec = tableWithRows(2);
+  initialSpec.rows![0].values[initialSpec.columns[0].id] = "Москва";
+  await focusBoardTableCell(initialSpec, 0, 0);
+  await pressTableKey("ArrowRight", { metaKey: true, shiftKey: true });
+  const evaluateRows = evaluate.getMockImplementation()!;
+  const pending = Promise.withResolvers<void>();
+  evaluate.mockImplementationOnce(async request => {
+    await pending.promise;
+    return evaluateRows(request);
+  });
+  try {
+    await pressTableKey("Delete");
+    expect(current.rows).toHaveLength(2);
+    await expectCopiedTableText({ metaKey: true }, "\t\t");
+    await pressTableKey("Delete");
+    expect(current.rows).toEqual(initialSpec.rows!.slice(1));
+  } finally {
+    await act(async () => pending.resolve());
+  }
+});
+
+it("copies a real column heading or the whole header when explicitly selected", async () => {
+  await focusBoardTableCell(tableForCopy(true), 0, 1);
+  await pressTableKey("ArrowUp");
+  await expectCopiedTableText({ ctrlKey: true }, "B1");
+  await pressTableKey("ArrowLeft", { ctrlKey: true, shiftKey: true });
+  await expectCopiedTableText({ metaKey: true }, "A1\tB1\tC1");
+});
+
+async function pasteTableText(text: string, shortcut: KeyboardEventInit = { metaKey: true }) {
+  const cell = document.activeElement!;
+  expect(cell.matches(".ag-cell")).toBe(true);
+  await pressTableKey("v", shortcut);
+  expect(document.activeElement).toBe(cell);
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", {
+    value: { types: ["text/plain"], getData: (type: string) => type === "text/plain" ? text : "" },
+  });
+  await act(async () => { cell.dispatchEvent(paste); });
+  expect(paste.defaultPrevented).toBe(true);
+}
+
+function displayedTableValues() {
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  return Array.from({ length: api.getDisplayedRowCount() }, (_, index) => {
+    const row = api.getDisplayedRowAtIndex(index)!.data;
+    return api.getAllDisplayedColumns().map(column => row.values[column.getColId()] ?? "");
+  });
+}
+
+it("pastes TSV from B4 through E6, growing both axes and undoing the entire paste at once", async () => {
+  mockManualCellEdits();
+  const initialSpec = tableForCopy(false);
+  await focusBoardTableCell(initialSpec, 2, 1);
+  const before = displayedTableValues();
+  await pasteTableText("Москва\tМай\tПн\tСевер\nТула\tИюнь\tВт\tЮг\nКазань\tИюль\tСр\tВосток");
+  expect(current.columns).toHaveLength(5);
+  expect(current.rows).toHaveLength(5);
+  expect(current.columns.slice(0, 3)).toEqual(initialSpec.columns);
+  expect(current.rows!.slice(0, 3).map(row => row.id)).toEqual(initialSpec.rows!.map(row => row.id));
+  expect(displayedTableValues()).toEqual([
+    ["A2", "B2", "C2", "", ""],
+    ["A3", "B3", "C3", "", ""],
+    ["A4", "Москва", "Май", "Пн", "Север"],
+    ["", "Тула", "Июнь", "Вт", "Юг"],
+    ["", "Казань", "Июль", "Ср", "Восток"],
+  ]);
+  await pressTableKey("z", { metaKey: true });
+  expect(current).toEqual(initialSpec);
+  expect(displayedTableValues()).toEqual(before);
+});
+
+it("pastes a copied rectangle over overlapping cells without splitting quoted fields", async () => {
+  mockManualCellEdits();
+  const initialSpec = tableForCopy(false);
+  const [a, b] = initialSpec.columns;
+  const multiline = 'Текст "в кавычках"\nи продолжение';
+  const tabbed = "Лево\tПраво";
+  initialSpec.rows![0].values[b.id] = multiline;
+  initialSpec.rows![1].values[a.id] = tabbed;
+  await dragBoardTableRange({ initialSpec });
+  const copied = await expectCopiedTableText(
+    { metaKey: true }, 'A2\t"Текст ""в кавычках""\nи продолжение"\n"Лево\tПраво"\tB3',
+  );
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await act(async () => api.setFocusedCell(1, b.id));
+  await vi.waitFor(() => {
+    expect(document.activeElement).toBe(dataCell(1, 1));
+    expect(host.querySelector('.table-format-outline[data-selection="cell"]')).not.toBeNull();
+  });
+  await pasteTableText(copied, { ctrlKey: true });
+  expect(displayedTableValues()).toEqual([
+    ["A2", multiline, "C2"],
+    [tabbed, "A2", multiline],
+    ["A4", tabbed, "B3"],
+  ]);
+});
+
+it("rejects a paste with a late numeric error without applying earlier fields or adding rows or columns", async () => {
+  mockManualCellEdits();
+  const initialSpec = tableWithRows(2);
+  const [, text, number] = initialSpec.columns;
+  number.type = "number";
+  initialSpec.rows![1].values = { [text.id]: "До вставки", [number.id]: "12" };
+  await focusBoardTableCell(initialSpec, 1, 1);
+  const before = displayedTableValues();
+  await pasteTableText("Замена\t42\tНовый столбец\nНовая строка\tНе число\tКонец");
+  expect(notify).toHaveBeenCalledWith(expect.stringContaining("Строка 2"), "error");
+  expect(host.textContent).not.toContain("вставляемого диапазона");
+  expect(current).toBe(initialSpec);
+  expect(displayedTableValues()).toEqual(before);
+});
+
+it.each([
+  { key: "Delete", undo: { ctrlKey: true } },
+  { key: "Backspace", undo: { metaKey: true } },
+])("clears A2:B3 with $key, keeping its formatting and selection, and restores all values in one undo", async ({ key, undo }) => {
+  mockManualCellEdits();
+  const initialSpec = tableWithRows(3);
+  const [a, b] = initialSpec.columns;
+  const [first, second, neighbour] = initialSpec.rows!;
+  first.values = { [a.id]: "Москва", [b.id]: "Апрель" };
+  second.values = { [a.id]: "Казань", [b.id]: "Июнь" };
+  neighbour.values[a.id] = "Тула";
+  initialSpec.edits = [{ rowId: first.id, columnId: b.id, value: "Май" }];
+  initialSpec.formatting = [
+    { target: { kind: "cell", rowId: first.id, columnId: a.id }, style: { italic: true } },
+  ];
+  await dragBoardTableRange({ initialSpec });
+  const text = () => [0, 1].flatMap(row => [0, 1].map(col => dataCell(row, col).textContent));
+  const before = ["Москва", "Май", "Казань", "Июнь"];
+  expect(text()).toEqual(before);
+  expect((await pressTableKey(key)).defaultPrevented).toBe(true);
+  const cleared = [first, second].flatMap(row =>
+    [a, b].map(col => ({ rowId: row.id, columnId: col.id, value: null })),
+  );
+  expect(current.edits).toHaveLength(4);
+  expect(current).toEqual({ ...initialSpec, edits: expect.arrayContaining(cleared) });
+  expect(text()).toEqual(["", "", "", ""]);
+  expect(dataCell(2, 0).textContent).toBe("Тула");
+  expect(dataCell(0, 0).style.fontStyle).toBe("italic");
+  const outline = host.querySelector<HTMLElement>('.table-format-outline[data-selection="range"]')!;
+  expect([outline.style.left, outline.style.top, outline.style.width, outline.style.height])
+    .toEqual(["100px", "130px", "400px", "60px"]);
+  expect(document.activeElement).toBe(host.querySelector(".sql-table-grid"));
+  await pressTableKey("z", undo);
+  expect(current).toEqual(initialSpec);
+  expect(text()).toEqual(before);
+});
+
+it("clears only the focused cell on Backspace without starting a text editor", async () => {
+  mockManualCellEdits();
+  const initialSpec = tableWithRows(2);
+  const [a, b] = initialSpec.columns;
+  const row = initialSpec.rows![1];
+  row.values = { [a.id]: "Тула", [b.id]: "Май" };
+  const api = await focusBoardTableCell(initialSpec, 1, 1);
+  expect((await pressTableKey("Backspace")).defaultPrevented).toBe(true);
+  expect(current.edits).toEqual([{ rowId: row.id, columnId: b.id, value: null }]);
+  expect(dataCell(1, 0).textContent).toBe("Тула");
+  expect(dataCell(1, 1).textContent).toBe("");
+  expect(api.getEditingCells()).toHaveLength(0);
+  expect(document.activeElement).toBe(dataCell(1, 1));
+  expect(host.querySelector('.table-format-outline[data-selection="cell"]')).not.toBeNull();
+});
+
+it.each(["ArrowRight", "ArrowDown"])("clears a narrow Alt+Shift+%s range without removing an axis", async key => {
+  const initialSpec = tableWithRows(2);
+  const [a, b] = initialSpec.columns;
+  const [first, second] = initialSpec.rows!;
+  first.values = { [a.id]: "A2", [b.id]: "B2" };
+  second.values = { [a.id]: "A3", [b.id]: "B3" };
+  await focusBoardTableCell(initialSpec, 0, 0);
+  await pressTableKey(key, { altKey: true, shiftKey: true });
+  await pressTableKey("Delete");
+  expect(current).toEqual({ ...initialSpec, edits: [
+    { rowId: first.id, columnId: a.id, value: null },
+    key === "ArrowRight"
+      ? { rowId: first.id, columnId: b.id, value: null }
+      : { rowId: second.id, columnId: a.id, value: null },
+  ] });
+});
+
+it("clears a manual first-row value and the cell below in one operation without breaking references", async () => {
+  const initialSpec = tableWithRows(2);
+  const [a, b] = initialSpec.columns;
+  a.name = "Город";
+  delete a.autoName;
+  b.formula = '"Город"';
+  initialSpec.rows![0].values[a.id] = "Москва";
+  await focusBoardTableCell(initialSpec, 0, 0);
+  await pressTableKey("ArrowUp", { altKey: true, shiftKey: true });
+  await pressTableKey("Backspace");
+  expect(current.columns[0]).toMatchObject({ id: a.id, autoName: true });
+  expect(current.columns[1].formula).toBe('"' + current.columns[0].name + '"');
+  expect(current.edits).toEqual([{ rowId: initialSpec.rows![0].id, columnId: a.id, value: null }]);
+  await pressTableKey("z", { ctrlKey: true });
+  expect(current).toEqual(initialSpec);
+});
+
+it("overrides SQL and calculated values locally while preserving their definitions", async () => {
+  const initialSpec = sqlSpec();
+  await focusBoardTableCell(initialSpec, 0, 0);
+  await pressTableKey("ArrowRight", { altKey: true, shiftKey: true });
+  await pressTableKey("Delete");
+  expect(current).toEqual({ ...initialSpec, edits: initialSpec.columns.map(column => ({
+    rowId: initialSpec.sourceResultSetId + ":0", columnId: column.id, value: null,
+  })) });
+});
+
+it("leaves Delete and Backspace to the active cell text editor", async () => {
+  const initialSpec = tableWithRows(2);
+  const columnId = initialSpec.columns[0].id;
+  initialSpec.rows![0].values[columnId] = "Исходное значение";
+  const api = await focusBoardTableCell(initialSpec, 0, 0);
+  await act(async () => api.startEditingCell({ rowIndex: 0, colKey: columnId }));
+  const input = dataCell(0, 0).querySelector("textarea")!;
+  await act(async () => enterFormula(input, "Черновик"));
+  for (const key of ["Delete", "Backspace"]) {
+    expect(document.activeElement).toBe(input);
+    expect((await pressTableKey(key)).defaultPrevented).toBe(false);
+    expect(current).toBe(initialSpec);
+  }
+  expect(api.getEditingCells()).toHaveLength(1);
+  await act(async () => api.stopEditing(true));
+});
+
+it("leaves an empty rectangular range intact without writing null edits", async () => {
+  const initialSpec = await dragBoardTableRange();
+  await pressTableKey("Delete");
+  expect(current).toBe(initialSpec);
+});
+
 it("does not offer column deletion on a plain first row outside the selection", async () => {
   await act(async () => root.render(createElement(Harness, { card: true, formattingActive: true })));
   await act(async () => dataCell(0, 1).click());
@@ -1540,7 +2836,7 @@ it("leaves empty text and number cells blank and respects a configured placehold
   const [text, number, custom] = initialSpec.columns;
   number.type = "number";
   initialSpec.rows![0].values[text.id] = null;
-  const layout = { columns: { [custom.id]: { nullText: "Нет данных" } } };
+  const layout = { ...visualTableLayout(initialSpec), columns: { [custom.id]: { nullText: "Нет данных" } } };
   await act(async () =>
     root.render(createElement(Harness, { initialSpec, layout })),
   );
@@ -1759,6 +3055,28 @@ it("undoes and redoes adding a typed column in one step in the expanded table", 
   await act(async () => button("Повторить изменение таблицы").click());
   expect(current).toEqual(typed);
 });
+it("changes a pasted column to numeric after its old text was cleared and undoes it in one step", async () => {
+  mockManualCellEdits();
+  const initialSpec = tableWithHeadings();
+  const column = initialSpec.columns[1];
+  await focusBoardTableCell(initialSpec, 1, 1);
+  await pasteTableText("1,5\nСтарый текст");
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await act(async () => api.setFocusedCell(2, column.id));
+  await vi.waitFor(() => expect(document.activeElement).toBe(dataCell(2, 1)));
+  await pressTableKey("Backspace");
+  expect(displayedTableValues().map(row => row[1])).toEqual(["", "1,5", ""]);
+  const cleared = current;
+  await pressTableKey("ArrowUp", { metaKey: true, shiftKey: true });
+  await act(async () => button(`Тип столбца ${column.name}`).click());
+  await act(async () => menuItem("Число")!.click());
+  expect(current.columns[1].type).toBe("number");
+  expect(displayedTableValues().map(row => row[1])).toEqual(["", "1.5", ""]);
+  expect(notify).not.toHaveBeenCalled();
+  await openCardMenu();
+  await act(async () => menuItem("Отменить изменение таблицы")!.click());
+  expect(current).toEqual(cleared);
+});
 it("keeps a manually entered value when an incompatible type is selected", async () => {
   await act(async () => root.render(createElement(Harness, { formattingActive: true })));
   const added = await addEmptyColumn("Текст");
@@ -1779,9 +3097,8 @@ it("keeps a manually entered value when an incompatible type is selected", async
   await act(async () => trigger.click());
   await act(async () => menuItem("Число")!.click());
   expect(current).toEqual(filled);
-  expect(host.querySelector(".sql-table-row-notice")?.textContent).toContain(
-    "Проверьте значения в ячейках",
-  );
+  expect(notify).toHaveBeenCalledWith(expect.stringContaining("Проверьте значения в ячейках"), "error");
+  expect(host.textContent).not.toContain("Проверьте значения в ячейках");
 });
 it("creates a distinct column name even if the default differs only in case", async () => {
   const initialSpec = createEmptyVisualTable();
@@ -1806,10 +3123,9 @@ it("discards a new formula without creating a column or an undo entry", async ()
   const editor = host.querySelector(
     '[role="dialog"][aria-label="Редактор столбца"]',
   )!;
-  expect(
-    editor.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')
-      ?.value,
-  ).toBe("Столбец 4");
+  const name = editor.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!;
+  expect(name.value).toBe("");
+  expect(name.placeholder).toBe("Столбец 4");
   const expression = editor.querySelector<HTMLTextAreaElement>(
     '[aria-label="SQL-выражение столбца"]',
   )!;
@@ -1839,10 +3155,9 @@ it("keeps the expression when a manual column takes a pending formula's name", a
   });
   await addEmptyColumn("Текст");
   expect((await openFormula()).value).toBe("1 + 1");
-  expect(
-    host.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')
-      ?.value,
-  ).toBe("Столбец 5");
+  const name = host.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!;
+  expect(name.value).toBe("");
+  expect(name.placeholder).toBe("Столбец 5");
 });
 it.each(["new", "existing"])(
   "commits a formula only on save and undoes it in one step (%s column)",
@@ -1881,6 +3196,7 @@ it.each(["new", "existing"])(
     expect(current.columns.at(-1)).toMatchObject({
       id: before.columns[3]?.id ?? expect.any(String),
       name: "Столбец 4",
+      autoName: true,
       type: "number",
       formula,
     });
@@ -2147,7 +3463,8 @@ it("opens the clicked column in a local sidebar without recreating the grid and 
   const name = sidebar.querySelector<HTMLInputElement>(
     '[aria-label="Название столбца"]',
   )!;
-  expect(name.value).toBe(first.name);
+  expect(name.value).toBe("");
+  expect(name.placeholder).toBe(first.name);
   await act(async () => {
     Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,
@@ -2160,7 +3477,7 @@ it("opens the clicked column in a local sidebar without recreating the grid and 
   );
   expect(
     host.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!
-      .value,
+      .placeholder,
   ).toBe(second.name);
   await act(async () =>
     inspectColumn(button(`Переименовать столбец ${first.name}`)),
@@ -2241,7 +3558,7 @@ it("keeps one column editor per board and preserves drafts when switching tables
   );
   expect(
     host.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!
-      .value,
+      .placeholder,
   ).toBe(tables[1].columns[0].name);
   await act(async () => openFirst(0));
   expect(host.querySelectorAll('[aria-label="Редактор столбца"]')).toHaveLength(
@@ -2404,13 +3721,13 @@ it("shows every SQL row from the top after turning scrolling off on a later page
   expect(api.getDisplayedRowCount()).toBe(500);
   expect(host.querySelector(".sql-table-pages")).not.toBeNull();
 });
-it("keeps formula actions in the header for SQL and calculated columns", async () => {
+it("shows the formula action only on calculated columns in a SQL result", async () => {
   const initialSpec = sqlSpec();
   await act(async () =>
     root.render(createElement(Harness, { initialSpec, formattingActive: true })),
   );
   showFormattingLayer(host);
-  for (const { id, name } of initialSpec.columns) {
+  for (const { id, name, formula: expression } of initialSpec.columns) {
     const cell = host.querySelector<HTMLElement>(
       `.ag-row[row-index="0"] .ag-cell[col-id="${id}"]`,
     )!;
@@ -2418,6 +3735,10 @@ it("keeps formula actions in the header for SQL and calculated columns", async (
     expect(host.querySelector(".table-format-bar")).not.toBeNull();
     expect(button(`Тип столбца ${name}`)).toBeUndefined();
     const formula = button(`Формула столбца ${name}`);
+    if (!expression) {
+      expect(formula).toBeUndefined();
+      continue;
+    }
     expect(formula.closest(".ag-header-cell")?.getAttribute("col-id")).toBe(id);
     expect(formula.textContent).toBe("ƒ");
   }
@@ -2430,7 +3751,7 @@ it("adds a manual column from the SQL card menu and keeps it when formula editin
   await openCardColumnTypes();
   await act(async () => menuItem("Число")!.click());
   const added = current.columns.at(-1)!;
-  expect(added).toMatchObject({ type: "number", name: "Столбец 3" });
+  expect(added).toMatchObject({ type: "number", name: "Столбец 3", autoName: true });
   expect(current.sourceResultSetId).toBe(initialSpec.sourceResultSetId);
   const trigger = await selectManualColumn(added);
   await act(async () => trigger.click());
@@ -2536,12 +3857,8 @@ it("keeps the active formula column highlighted until its editor closes", async 
       '[col-id="price"] .sql-table-column-header.is-referenced',
     ),
   ).not.toBeNull();
-  const source = button("Формула столбца Цена");
-  await act(async () => source.click());
-  expect(activeHeader()).toBe("price");
-  expect(activeCells()).toEqual(["price", "price"]);
-  expect(referencedCells()).toEqual([]);
-  await act(async () => source.click());
+  expect(button("Формула столбца Цена")).toBeUndefined();
+  await act(async () => button("Формула столбца Итог").click());
   expect(activeHeader()).toBeUndefined();
   expect(activeCells()).toEqual([]);
   expect(referencedCells()).toEqual([]);
@@ -2586,9 +3903,7 @@ it.each([false, true])(
     expect(placement.style.left).toBe("140px");
     expect(placement.style.top).toBe("150px");
     expect(formula.getAttribute("aria-expanded")).toBe("true");
-    expect(button("Формула столбца Цена").getAttribute("aria-expanded")).toBe(
-      "false",
-    );
+    expect(button("Формула столбца Цена")).toBeUndefined();
     expect(inspect).not.toHaveBeenCalled();
     expect(popover.querySelector("h2")?.textContent).toBe("Итог");
     const expression = popover.querySelector<HTMLTextAreaElement>(
@@ -2634,16 +3949,18 @@ it.each([false, true])(
     ).toBeNull();
   },
 );
-it("starts a new formula from the SQL source column without changing that column", async () => {
+it("starts a formula from the SQL header menu without changing the source column", async () => {
   const spec = sqlSpec();
   spec.columns[0].name = 'Цена "нетто"';
   spec.columns[1].formula = '"Цена ""нетто""" * 2';
   await act(async () =>
-    root.render(createElement(Harness, { initialSpec: spec })),
+    root.render(createElement(Harness, { card: true, formattingActive: true, initialSpec: spec })),
   );
-  const formula = button('Формула столбца Цена "нетто"');
-  expect(formula).toBeDefined();
-  await act(async () => formula.click());
+  // jsdom has no layout. Give the grid a viewport for its third header.
+  host.querySelector<HTMLElement>(".ag-grid-viewport")!.style.width = "720px";
+  expect(button('Формула столбца Цена "нетто"')).toBeUndefined();
+  await openCardMenu(host.querySelector<HTMLElement>('.ag-header-cell[col-id="price"]')!);
+  await act(async () => menuItem("Добавить столбец по формуле")!.click());
   const popover = document.querySelector<HTMLElement>(
     '[role="dialog"][aria-label="Редактор формулы"]',
   )!;
@@ -2662,14 +3979,18 @@ it("starts a new formula from the SQL source column without changing that column
     type: "number",
     formula: '"Цена ""нетто"""',
   });
+  expect(button('Формула столбца Цена "нетто"')).toBeUndefined();
+  await vi.waitFor(() =>
+    expect(button('Формула столбца Цена "нетто" (формула)')).toBeDefined(),
+  );
 });
-it.each(["Формула столбца Итог", "Формула столбца Цена"])(
-  "toggles the popover and keeps its draft after an outside click (%s)",
-  async (label) => {
+it(
+  "toggles the formula popover and keeps its draft after an outside click",
+  async () => {
     await act(async () =>
       root.render(createElement(Harness, { initialSpec: sqlSpec() })),
     );
-    const trigger = button(label);
+    const trigger = button("Формула столбца Итог");
     const dialog = () => host.querySelector('[role="dialog"]');
     const expression = () =>
       dialog()?.querySelector<HTMLTextAreaElement>(
@@ -3065,7 +4386,8 @@ it("reveals a new row after a filtered paginated SQL snapshot and undo restores 
   expect(
     api.getDisplayedRowAtIndex(api.getFocusedCell()!.rowIndex)?.data?.id,
   ).toBe(current.rows!.at(-1)!.id);
-  expect(host.textContent).toContain("Фильтры и сортировка сняты");
+  expect(notify).toHaveBeenCalledWith(expect.stringContaining("Фильтры и сортировка сняты"), "info");
+  expect(host.textContent).not.toContain("Фильтры и сортировка сняты");
   expect(host.querySelector(".sql-table-footer")?.textContent).not.toContain(
     "Строк:",
   );

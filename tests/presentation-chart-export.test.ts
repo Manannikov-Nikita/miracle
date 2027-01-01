@@ -3,6 +3,7 @@ import JSZip from "jszip";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Board, BoardNode, ChartSpec } from "../src/shared/types";
 import { createTableSpec } from "../src/shared/tableModel";
+import { createFunctionPlot } from "../src/shared/function-plot";
 import { buildPresentationPowerPoint } from "../src/client/board/presentation-powerpoint";
 import { captureSlide } from "../src/client/board/presentation-export";
 
@@ -276,6 +277,13 @@ it("refuses to substitute another column for a missing metric", async () => {
   );
 });
 
+it("keeps a native chart when the stored label column is inactive", async () => {
+  const zip = await archive(chart({ labelColumn: "segment", showLabels: false }));
+  const plot = await xml(zip.file(/^ppt\/charts\/chart\d+\.xml$/)[0]);
+  expect(elements(plot, "barChart")).toHaveLength(1);
+  expect(elements(plot, "showVal").every((el) => el.getAttribute("val") !== "1")).toBe(true);
+});
+
 it("inherits the percentage scale and precision of the metric column", async () => {
   const item = chart({ numberFormat: "percent" });
   item.data.table = {
@@ -327,7 +335,16 @@ it("applies the local surface to an editable chart and uses matching axis ink", 
 });
 
 it.each([
+  { kind: "function-plot" },
   { kind: "heatmap" },
+  { kind: "line", labelColumn: "segment" },
+  { kind: "line", analysis: { aggregate: "avg" } },
+  { kind: "line", analysis: { month: true } },
+  { kind: "line", analysis: { filter: { column: "segment", value: "A" } } },
+  { kind: "line", analysis: { metricAggregates: { rate: "median" } } },
+  { kind: "line", analysis: { formulas: {
+    "calc:share": { name: "Доля", expression: "sum(rate)/count(*)" },
+  } } },
   {
     kind: "bar",
     seriesStyles: {
@@ -337,7 +354,7 @@ it.each([
   { kind: "sparkline", kpi: { enabled: true } },
   { kind: "bar", stacked: true, stackMode: "percent" },
 ] as const)(
-  "retains parent backgrounds for $kind snapshots without unrelated siblings",
+  "provides parent surfaces for $kind snapshots without unrelated siblings",
   async (spec) => {
     const dom = new JSDOM();
     windows.push(dom);
@@ -352,7 +369,16 @@ it.each([
     } as unknown as CanvasRenderingContext2D);
     vi.spyOn(canvas, "toDataURL").mockReturnValue("data:image/png;base64,AAAA");
     vi.mocked(captureSlide).mockReset().mockResolvedValue(canvas);
-    const item = chart({ ...spec, surface: { mode: "auto" } });
+    const item: BoardNode = spec.kind === "function-plot"
+      ? {
+          ...chart({}),
+          data: { kind: "function-plot", functionPlot: createFunctionPlot(), title: "Синусоида" },
+        }
+      : chart({
+          ...spec,
+          ...("analysis" in spec && "formulas" in spec.analysis && { y: ["calc:share"] }),
+          surface: { mode: "auto" },
+        });
     const frame = (
       id: string,
       childIds: string[],
@@ -372,9 +398,15 @@ it.each([
       chart({}, "other"),
       item,
     ];
-    await prepare(original);
+    if (spec.kind === "function-plot") {
+      const zip = await archive(...original);
+      const page = await xml(zip.file("ppt/slides/slide1.xml")!);
+      expect(elements(page, "pic")).toHaveLength(1);
+      expect(elements(page, "pic")[0].outerHTML).toContain("Синусоида");
+    } else await prepare(original);
     expect(captureSlide).toHaveBeenCalledOnce();
-    const [snapshot, slide] = vi.mocked(captureSlide).mock.calls[0];
+    const [snapshot, slide, mode] = vi.mocked(captureSlide).mock.calls[0];
+    expect(mode).toBe(spec.kind === "function-plot" ? "transparent-plot" : "slide");
     expect(slide.background).toBe("#ffffff");
     expect(snapshot.document.nodes).toEqual([
       original[0],

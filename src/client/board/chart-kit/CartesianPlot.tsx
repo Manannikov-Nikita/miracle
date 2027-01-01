@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { metricAxis } from "../../../shared/chart-appearance";
+import { chartMetricName, metricAxis } from "../../../shared/chart-appearance";
 import { formatAxisNumber } from "../chart-number";
 import AxisNotice from "./AxisNotice";
 import { labelStride } from "./numeric-axis";
@@ -194,7 +194,7 @@ function CartesianContent({
       ? "Количество строк"
       : spec.y
           .filter((id) => metricAxis(spec, id) === side)
-          .map((id) => columns.find((c) => c.id === id)?.name)
+          .map((id) => chartMetricName(spec, id) ?? columns.find((c) => c.id === id)?.name)
           .filter(Boolean)
           .join(", ");
   const nameX = g.horizontal ? metricTitle("left") : categoryTitle;

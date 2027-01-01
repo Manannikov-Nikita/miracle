@@ -10,9 +10,9 @@ export function batchBoardPan(pane: Element) {
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
     if (!pending) return;
-    const { clientX, clientY } = pending;
+    const { clientX, clientY, ctrlKey } = pending;
     forwarded = new WheelEvent("wheel", {
-      bubbles: true, cancelable: true, clientX, clientY, deltaX: dx, deltaY: dy,
+      bubbles: true, cancelable: true, clientX, clientY, ctrlKey, deltaX: dx, deltaY: dy,
     });
     pending = undefined;
     dx = dy = 0;
@@ -27,11 +27,18 @@ export function batchBoardPan(pane: Element) {
   }
   function wheel(event: Event) {
     if (!(event instanceof WheelEvent) || event === forwarded || event.defaultPrevented) return;
-    if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || event.deltaMode !== 0 ||
+    if (event.shiftKey || event.altKey || event.metaKey || event.deltaMode !== 0 ||
         (event.target instanceof Element && event.target.closest(".nowheel"))) {
       flush();
       return;
     }
+    // XYFlow converts pixel pinch deltas to powers of two. Their sum
+    // describes exactly the same scale around a fixed cursor. Split at
+    // reversals (min/max constraints), a new focal point or a mode change.
+    if (pending && (event.ctrlKey !== pending.ctrlKey || (event.ctrlKey && (
+      event.clientX !== pending.clientX || event.clientY !== pending.clientY ||
+      Math.sign(event.deltaY) !== Math.sign(dy)
+    )))) flush();
     if (frame === undefined) {
       frame = requestAnimationFrame(tick);
       return;
@@ -43,12 +50,14 @@ export function batchBoardPan(pane: Element) {
     pending = event;
   }
   pane.addEventListener("wheel", wheel, { passive: false });
-  pane.addEventListener("pointerdown", flush, true);
+  // The flow root restores the pressed preview in capture phase. Apply
+  // pending camera deltas before it computes the point in board space.
+  window.addEventListener("pointerdown", flush, true);
   window.addEventListener("blur", flush);
   return () => {
     if (frame !== undefined) cancelAnimationFrame(frame);
     pane.removeEventListener("wheel", wheel);
-    pane.removeEventListener("pointerdown", flush, true);
+    window.removeEventListener("pointerdown", flush, true);
     window.removeEventListener("blur", flush);
   };
 }

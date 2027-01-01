@@ -1,0 +1,83 @@
+.function-plot-settings {
+  min-width: 0;
+  font-size: 13px;
+}
+.function-plot-settings fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.function-plot-settings fieldset + fieldset {
+  margin-top: 6px;
+}
+.function-plot-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 26px 26px;
+  align-items: center;
+  gap: 4px;
+}
+.board-workspace .function-plot-row > button:not(.select-trigger) {
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  color: var(--board-muted);
+}
+.board-workspace .function-plot-row > button:enabled:hover {
+  color: var(--board-text);
+}
+.function-plot-expression {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+}
+.function-plot-settings .function-plot-expression .select-trigger {
+  justify-content: space-between;
+  gap: 2px;
+  height: 28px;
+  padding: 0 4px 0 6px;
+  border: 1px solid var(--board-border);
+  border-right: 0;
+  border-radius: 4px 0 0 4px;
+  background: var(--board-raised);
+}
+.function-plot-settings .function-plot-expression input[type="text"] {
+  border-radius: 0 4px 4px 0;
+  font-family: var(--font-mono, monospace);
+}
+.function-plot-settings input[type="text"] {
+  width: 100%;
+  height: 28px;
+  font-variant-numeric: tabular-nums;
+}
+.board-workspace .function-plot-settings .function-plot-add {
+  justify-self: start;
+  color: var(--board-accent);
+  padding-inline: 5px;
+}
+.function-axis-range {
+  display: grid;
+  grid-template-columns: 64px repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 6px;
+}
+.function-axis-range[aria-hidden] {
+  color: var(--board-muted);
+  font-size: 12px;
+}
+.board-inspector .function-plot-settings label {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  cursor: pointer;
+}
+.board-workspace .function-plot-settings input[aria-invalid="true"] {
+  border-color: var(--board-danger);
+}
+.function-plot-settings [role="alert"] {
+  grid-column: 1 / -1;
+  color: var(--board-danger);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}

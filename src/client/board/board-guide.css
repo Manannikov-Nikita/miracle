@@ -343,3 +343,90 @@
   .board-guide p { font-size: 12px; }
   .board-guide-nav { display: none; }
 }
+
+.board-guide-pages:focus { outline: none; }
+.board-guide-start,
+.board-practice-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin-top: clamp(12px, 3cqh, 26px);
+}
+.board-workspace .board-guide .board-guide-start .board-guide-jump,
+.board-workspace .board-guide button.board-guide-skip,
+.board-workspace .board-guide .board-practice-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 6px 11px;
+  background: transparent;
+  color: var(--board-muted);
+  border: 0;
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.board-workspace .board-guide .board-guide-start .board-guide-jump,
+.board-workspace .board-guide .board-practice-actions .board-practice-next {
+  color: var(--board-accent);
+}
+.board-workspace .board-guide .board-guide-start .board-guide-jump,
+.board-workspace .board-guide .board-practice[data-done] .board-practice-next {
+  background: color-mix(in srgb, var(--board-accent) 11%, transparent);
+}
+.board-workspace .board-guide :is(.board-guide-start, .board-practice-actions) button:not(:disabled):hover {
+  background: color-mix(in srgb, var(--board-accent) 17%, transparent);
+  color: var(--board-text);
+}
+.board-guide .board-practice {
+  min-height: 100%;
+  gap: clamp(8px, 2cqh, 22px);
+  padding-block: clamp(28px, 7cqh, 70px) clamp(78px, 11cqh, 114px);
+}
+.board-practice h3 {
+  margin-bottom: 0;
+}
+.board-practice h3 span {
+  height: 1.36em;
+}
+.board-practice[data-done] h3 span,
+.board-guide-nav button[data-done]::before {
+  color: color-mix(in srgb, var(--mint) 76%, var(--board-text));
+  opacity: 1;
+}
+.board-guide p.board-practice-instruction {
+  min-height: 3.2em;
+  max-width: 420px;
+  color: var(--board-muted);
+  text-wrap: balance;
+}
+.board-practice-scene {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: min(100%, 600px);
+  height: clamp(182px, 32cqh, 278px);
+  pointer-events: none;
+}
+.board-practice-actions {
+  margin-top: 0;
+}
+.board-practice-actions svg { height: 15px; }
+.board-guide .board-practice[inert] *,
+.board-canvas[data-dragging-nodes] .board-guide * {
+  pointer-events: none !important;
+}
+@container board-guide (height < 500px) {
+  .board-guide .board-practice {
+    gap: 6px;
+    padding-block: 14px 74px;
+  }
+  .board-guide .board-practice h3 {
+    font-size: 26px;
+  }
+  .board-guide-nav button:not(.select-trigger) {
+    max-height: 20px;
+  }
+}

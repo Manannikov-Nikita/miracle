@@ -18,6 +18,8 @@ import { isCalendarHeatmap } from "../../shared/chart-appearance";
 import { gridForBoardView } from "./board-result-view";
 import { visualTableLayout, visualTableResultColumns } from "./board-sql-table";
 import { chartBindingError } from "./chartTableModel";
+import { chartFormula } from "../../shared/chart-aggregates";
+import { compileChartExpression } from "../../shared/chart-expression";
 import { tableSourceSchema } from "../../shared/tableModel";
 import { tableSpecSchema } from "../../shared/table-schema";
 import { getResultRows } from "../api";
@@ -30,142 +32,95 @@ export function AnalysisSettings({
   columns,
   disabled,
   onChange,
-  message,
 }: {
   linked?: boolean;
   spec: ChartSpec;
   columns: Column[];
   disabled?: boolean;
   onChange: (chart: ChartSpec) => void;
-  message?: string;
 }) {
   const analysis = spec.analysis ?? {};
-  const { filter, aggregate, month } = analysis;
+  const { filter, month } = analysis;
   const change = (patch: ChartSpec["analysis"]) =>
     onChange({ ...spec, analysis: { ...analysis, ...patch } });
-  const labels = {
-    avg: "Среднее",
-    sum: "Сумма",
-    median: "Медиана",
-    min: "Минимум",
-    max: "Максимум",
-  };
-  const group = spec.kind !== "histogram";
+  const group = spec.kind !== "histogram" && spec.kind !== "gantt";
   const calendar = isCalendarHeatmap(spec);
-  const groupBy = calendar ? (month ? "месяцам" : "дням") : "оси X и серии";
   // Keep old charts truthful until the author explicitly clears their stored analysis.
   if (linked) {
     const active = [
-      aggregate && labels[aggregate],
-      month && "По месяцам",
+      group && month && "По месяцам",
       filter &&
         `${columns.find((c) => c.id === filter.column)?.name ?? filter.column} = ${filter.value}`,
     ]
       .filter(Boolean)
       .join(" · ");
+    if (!active) return null;
     return (
-      <>
-        {message && (
-          <p className="chart-binding-error" role="alert">
-            {message}
-          </p>
-        )}
-        {active && (
-          <div className="linked-chart-analysis">
-            <span>{active}</span>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => onChange({ ...spec, analysis: {} })}
-            >
-              Сбросить
-            </button>
-          </div>
-        )}
-      </>
+      <div className="linked-chart-analysis">
+        <span>{active}</span>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => change({ month: undefined, filter: undefined })}
+        >
+          Сбросить
+        </button>
+      </div>
     );
   }
   return (
-    <>
-      {message && (
-        <p className="chart-binding-error" role="alert">
-          {message}
-        </p>
-      )}
-      <InspectorSection
-        name="Отбор и группировка"
-        value={
-          [
-            group &&
-              (spec.countRows ? "Количество" : aggregate && labels[aggregate]),
-            filter && "Фильтр",
-          ]
-            .filter(Boolean)
-            .join(" · ") || "Все строки"
-        }
-      >
-        {group && !spec.countRows && (
-          <label>
-            По {groupBy}
-            <Select
-              aria-label={"Агрегация по " + groupBy}
-              disabled={disabled}
-              value={aggregate ?? ""}
-              options={[
-                { value: "", label: "Без агрегации" },
-                ...Object.entries(labels).map(([value, label]) => ({
-                  value,
-                  label,
-                })),
-              ]}
-              onValueChange={(value) =>
-                change({ aggregate: (value || undefined) as typeof aggregate })
-              }
-            />
-          </label>
-        )}
-        {group && spec.kind !== "scatter" && (!calendar || month) && (
-          <label className="linked-chart-month">
-            <input
-              type="checkbox"
-              disabled={disabled}
-              checked={!!month}
-              onChange={(e) => change({ month: e.target.checked || undefined })}
-            />{" "}
-            {calendar ? "Сгруппировать даты по месяцам" : "По месяцам"}
-          </label>
-        )}
-        <label>
-          Фильтр графика
-          <Select
-            aria-label="Фильтр графика"
+    <InspectorSection
+      name={spec.kind === "gantt" ? "Отбор" : "Отбор и группировка"}
+      value={
+        [
+          group && month && "По месяцам",
+          filter && "Фильтр",
+        ]
+          .filter(Boolean)
+          .join(" · ") || "Все строки"
+      }
+    >
+      {group && spec.kind !== "scatter" && (!calendar || month) && (
+        <label className="chart-switch">
+          <input
+            type="checkbox"
             disabled={disabled}
-            value={filter?.column ?? ""}
-            options={[
-              { value: "", label: "Все строки таблицы" },
-              ...columns.map(({ id, name }) => ({ value: id, label: name })),
-            ]}
-            onValueChange={(column) =>
-              change({ filter: column ? { column, value: "" } : undefined })
+            checked={!!month}
+            onChange={(e) => change({ month: e.target.checked || undefined })}
+          />{" "}
+          {calendar ? "Сгруппировать даты по месяцам" : "По месяцам"}
+        </label>
+      )}
+      <label className="board-chart-field">
+        Фильтр
+        <Select
+          aria-label="Фильтр графика"
+          disabled={disabled}
+          value={filter?.column ?? ""}
+          options={[
+            { value: "", label: "Все строки таблицы" },
+            ...columns.map(({ id, name }) => ({ value: id, label: name })),
+          ]}
+          onValueChange={(column) =>
+            change({ filter: column ? { column, value: "" } : undefined })
+          }
+        />
+      </label>
+      {filter && (
+        <label className="board-chart-field">
+          Равно
+          <input
+            disabled={disabled}
+            maxLength={4096}
+            placeholder="Пустое значение"
+            value={filter.value}
+            onChange={(e) =>
+              change({ filter: { ...filter, value: e.target.value } })
             }
           />
         </label>
-        {filter && (
-          <label>
-            Равно
-            <input
-              disabled={disabled}
-              maxLength={4096}
-              placeholder="Пустое значение"
-              value={filter.value}
-              onChange={(e) =>
-                change({ filter: { ...filter, value: e.target.value } })
-              }
-            />
-          </label>
-        )}
-      </InspectorSection>
-    </>
+      )}
+    </InspectorSection>
   );
 }
 
@@ -251,6 +206,12 @@ export default function LinkedChartSettings({
       if (error && !layout?.pivot && !layout?.reshape) {
         setWarning(error);
         return;
+      }
+      if (chart && !layout?.pivot && !layout?.reshape) {
+        for (const id of chart.y) {
+          const formula = chartFormula(chart, id);
+          if (formula) compileChartExpression(formula.expression, columns);
+        }
       }
       change({
         ...node,

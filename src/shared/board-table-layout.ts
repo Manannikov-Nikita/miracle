@@ -331,7 +331,11 @@ export function applyVisualTableLayout(
       };
     }
   }
-  if (previous.order !== next.order && next.order) {
+  // Generated columns and their sort order belong to the output alone.
+  const editingOutput =
+    (previous.pivot && next.pivot) ||
+    (previous.reshape && previous.reshape.kind === next.reshape?.kind);
+  if (!editingOutput && previous.order !== next.order && next.order) {
     const rank = new Map(next.order.map((id, i) => [id, i]));
     changed = {
       ...changed,
@@ -348,10 +352,6 @@ export function applyVisualTableLayout(
         columnId: column,
       })),
     };
-  // Preserve the sheet's own order when editing the same transformed view.
-  const editingOutput =
-    (previous.pivot && next.pivot) ||
-    (previous.reshape && previous.reshape.kind === next.reshape?.kind);
   const sort = visualTableSort(next, metadata, editingOutput ? grid.sort : undefined);
   if (!jsonValuesEqual(sort, grid.sort)) changed = { ...changed, sort };
   return changed === grid ? grid : visualTableSpecSchema.parse(changed);
@@ -390,8 +390,12 @@ export function resolveBoardSqlTable(
       )
         return undefined;
     }
+    // Transient SQL grids have no saved sheet yet. Carry a snapshot's explicit
+    // scroll setting into the grid and through its first persistent edit.
     const grid = applyVisualTableLayout(
-      base,
+      table.scrollable === undefined || table.pivot || table.reshape || table.nesting
+        ? base
+        : { ...base, scrollable: table.scrollable },
       createTableSpec(result.columns),
       table,
       result.columns,

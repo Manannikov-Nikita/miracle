@@ -44,6 +44,19 @@ function press(key: string) {
 }
 
 describe("cartesian conditional mark appearance", () => {
+  it("keeps labels apart when a line and bars have identical heights on separate scales", async () => {
+    await render({
+      ...base, kind: "composed", y: ["n", "q"], showLabels: true,
+      axisSettings: { left: { min: 0, max: 200 }, right: { min: 0, max: 100 } },
+    }, [["Jan", 120, 60], ["Feb", 200, 100]]);
+    const labels = [...chart.host.querySelectorAll(".bk-value")];
+    expect(labels.map(el => el.textContent)).toEqual(["120", "200", "60", "100"]);
+    for (const i of [0, 1]) {
+      const gap = Number(labels[i].getAttribute("y")) - Number(labels[i + 2].getAttribute("y"));
+      expect(Math.abs(gap)).toBeGreaterThanOrEqual(12);
+    }
+  });
+
   it("draws date-selected bars, incoming line segments and labels on independently formatted axes", async () => {
     const saved: ChartSpec = {
       ...base,

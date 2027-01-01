@@ -10,6 +10,7 @@ import { formatAgentObjectLink } from "../src/shared/agent-object-link";
 import { getNodeRotation, getNodeVisualBounds } from "../src/shared/board-geometry";
 import { placeBoardNode, resizeBoardNode } from "../src/shared/board-layout";
 import { boardDocumentSchema } from "../src/shared/board-schema";
+import { BOARD_NODE_LIMIT } from "../src/shared/board-limits";
 import { Database, migrate } from "../src/server/db";
 import { ProjectStore } from "../src/server/project-store";
 import { SecretBox } from "../src/server/secrets";
@@ -104,18 +105,26 @@ it("persists rotation on free text and reports the painted rectangle after a tex
   expect(ops.board(id).document.nodes[0].data).not.toHaveProperty("rotation");
 });
 
-it("limits data.rotation to free text and keeps shape rotation separate", () => {
+const image = {
+  id: "a".repeat(64), name: "logo.png", mimeType: "image/png", size: 100,
+  crop: { x: 0.1, y: 0.1, width: 0.7, height: 0.8 },
+} as const;
+
+it("limits data.rotation to free text and images and keeps shape rotation separate", () => {
   const valid = (data: object) =>
     boardDocumentSchema.safeParse({
       schemaVersion: 1,
       nodes: [{ ...note("item", 0, 0), data: { title: "", ...data } }],
       edges: [],
     }).success;
-  for (const rotation of [undefined, 0, 0.125, 359, 360])
-    expect(valid({ kind: "text", rotation })).toBe(true);
-  for (const rotation of [-0.01, 360.1, NaN, Infinity, null, "30"])
-    expect(valid({ kind: "text", rotation })).toBe(false);
-  for (const kind of ["note", "markdown", "shape", "result", "image"])
+  for (const data of [{ kind: "text" }, { kind: "image", image }]) {
+    for (const rotation of [undefined, 0, 0.125, 359, 360])
+      expect(valid({ ...data, rotation })).toBe(true);
+    for (const rotation of [-0.01, 360.1, NaN, Infinity, null, "30"])
+      expect(valid({ ...data, rotation })).toBe(false);
+  }
+  expect(valid({ kind: "image", image: { ...image, rotation: 30 } })).toBe(false);
+  for (const kind of ["note", "markdown", "shape", "result"])
     expect(valid({ kind, rotation: 0 })).toBe(false);
   const shape = { type: "rectangle" as const, rotation: 42 };
   expect(valid({ kind: "shape", shape })).toBe(true);
@@ -124,12 +133,13 @@ it("limits data.rotation to free text and keeps shape rotation separate", () => 
   expect(getNodeRotation({ ...node, data: { ...node.data, shape } })).toBe(0);
   expect(getNodeRotation({ ...node, data: { ...node.data, kind: "text", shape } })).toBe(0);
   expect(getNodeRotation({ ...node, data: { ...node.data, kind: "text", rotation: 360 } })).toBe(0);
+  expect(getNodeRotation({ data: { kind: "image", title: "", image, rotation: 360 } })).toBe(0);
 });
 
-it("places and resizes rotated free text from its visible bounds", () => {
+it.each(["text", "image"] as const)("places and resizes rotated %s from its visible bounds", (kind) => {
   const node: BoardNode = {
-    ...note("text", 10, 20),
-    data: { kind: "text", title: "", rotation: 315 },
+    ...note(kind, 10, 20),
+    data: { kind, title: "", rotation: 315, ...(kind === "image" && { image }) },
   };
   const box = getNodeVisualBounds(node);
   const half = 90 / Math.SQRT2;
@@ -142,6 +152,43 @@ it("places and resizes rotated free text from its visible bounds", () => {
   expect(getNodeVisualBounds(resized).x).toBeCloseTo(20);
   expect(getNodeVisualBounds(resized).y).toBeCloseTo(40);
   expect(resized.data.rotation).toBe(315);
+  if (kind === "image") expect(resized.data.image).toEqual(image);
+});
+
+it("pages only the painted nodes occupying a proposed dashboard area, preserving original layers", () => {
+  const { id, revision } = ops.createBoard({
+    name: "Dense",
+    document: {
+      schemaVersion: 1,
+      nodes: [
+        note("touch", -100, 0), note("above", 0, -80), note("right", 100, 50),
+        note("cross", 99, 99), note("below", 0, 100),
+        { ...note("rotated", 15, 105), data: { kind: "text", title: "", rotation: 90 } },
+      ],
+      edges: [{ id: "edge", source: "cross", target: "touch" }],
+    },
+  });
+  const area = { x: 0, y: 0, width: 100, height: 100 };
+  const first = boardAgent.readBoardScene(ops, { id, area, limit: 1 });
+  expect(first).toMatchObject({
+    area, totalItems: 2, nextOffset: 1, remainingNodes: BOARD_NODE_LIMIT - 6, edgesNotChecked: 1,
+    items: [{ id: "cross", layer: 4 }],
+  });
+  const second = { id, area, offset: first.nextOffset };
+  expect(() => boardAgent.readBoardScene(ops, second)).toThrow();
+  expect(boardAgent.readBoardScene(ops, { ...second, revision })).toMatchObject({
+    nextOffset: null, items: [{ id: "rotated", layer: 6 }],
+  });
+  expect(boardAgent.readBoardScene(ops, { id, area: { ...area, x: -300 } })).toMatchObject({
+    totalItems: 0, items: [], nextOffset: null, edgesNotChecked: 1,
+  });
+  for (const extra of [{ nodeIds: ["cross"] }, { edgeIds: ["edge"] }, { includeContents: true },
+    { area: { ...area, width: 0 } }])
+    expect(() => boardAgent.readBoardScene(ops, { id, area, ...extra })).toThrow();
+  const deck = ops.createBoard({ name: "Slides", kind: "presentation" });
+  expect(() => boardAgent.readBoardScene(ops, { id: deck.id, area })).toThrow();
+  expect(boardAgent.readBoardScene(ops, { id: deck.id, area, slideId: deck.document.slides![0].id }))
+    .toMatchObject({ items: [], remainingNodes: BOARD_NODE_LIMIT });
 });
 
 it("reports painted geometry, focused gaps and incident links without exposing node payloads", () => {
@@ -438,6 +485,47 @@ it("keeps a dense scene within its serialized budget while producing a continuat
   ).toBeLessThanOrEqual(48 * 1024);
 });
 
+it("binds new SQL cards by snapshot without copying SQL or reconstructing a schema in the patch", () => {
+  const source = { connectionId: randomUUID(), sql: "SELECT 12 AS sales", schema: "reporting" };
+  const resultSetId = randomUUID();
+  const columns = [{ id: "0", name: "sales", type: "INTEGER" }];
+  db.query(
+    "INSERT INTO result_sets(id,columns,row_count,byte_count,source) VALUES(?1,?2,?3,?4,?5)",
+    [resultSetId, columns, 1, 10, source],
+  );
+  const { id, revision } = ops.createBoard({ name: "Snapshot" });
+  const add = (name: string, extra = {}) => ({
+    type: "add_node",
+    node: { ...note(name, 0, 0), data: { kind: "result", title: name, resultSetId, ...extra } },
+  });
+  const patch = {
+    baseRevision: revision, mutationId: randomUUID(),
+    operations: [
+      add("raw"),
+      add("formatted", { table: { version: 1, columns: { "0": { decimals: 2 } } } }),
+      add("minimal", { table: { scrollable: false } }),
+    ],
+  };
+  const input = structuredClone(patch);
+  const stored = ops.patchBoard(id, patch);
+  expect(patch).toEqual(input);
+  expect(ops.patchBoard(id, input)).toEqual(stored);
+  expect(ops.board(id).document.nodes.map(n => n.data)).toMatchObject([
+    { source, resultSetId },
+    { source, resultSetId, table: { sourceSchema: '[["0","sales","INTEGER"]]', columns: { "0": { decimals: 2 } } } },
+    { source, resultSetId, table: { version: 1, sourceSchema: '[["0","sales","INTEGER"]]', scrollable: false } },
+  ]);
+  for (const invalid of [
+    { resultSetId: randomUUID() }, { source: null }, { table: { version: 1, sourceSchema: [] } },
+    { table: { version: 2 } }, { table: { version: null } },
+  ]) {
+    expect(() => ops.patchBoard(id, {
+      baseRevision: stored.revision, mutationId: randomUUID(), operations: [add("partial"), add("bad", invalid)],
+    })).toThrow();
+    expect(ops.board(id)).toEqual(stored);
+  }
+});
+
 it("omits stored SQL and local table rows even when the scene includes text previews", () => {
   const source = { connectionId: randomUUID(), sql: "SELECT 'private SQL'" };
   const resultSetId = randomUUID();
@@ -544,6 +632,7 @@ it("adds only verified project images, rolling storage back if a board edit fail
     "oversize.png",
   ])
     expect(() => boardAgent.addBoardImage(ops, { ...args, path })).toThrow();
+  expect(() => boardAgent.addBoardImage(ops, { ...args, rotation: -1 })).toThrow();
   expect(() =>
     boardAgent.addBoardImage(ops, { ...args, nodeId: "conversion" }),
   ).toThrow();
@@ -564,6 +653,16 @@ it("adds only verified project images, rolling storage back if a board edit fail
     fit: "contain",
     mimeType: "image/png",
   });
+  const patch = (data: object) => ops.patchBoard(id, {
+    baseRevision: ops.board(id).revision,
+    mutationId: randomUUID(),
+    operations: [{ type: "update_node", id: args.nodeId, patch: { data } }],
+  });
+  patch({ rotation: 90 });
+  expect(ops.board(id).document.nodes.at(-1)?.data.rotation).toBe(90);
+  expect(() => patch({ kind: "note", rotation: 90 })).toThrow();
+  patch({ kind: "note" });
+  expect(ops.board(id).document.nodes.at(-1)?.data).not.toHaveProperty("rotation");
 });
 
 function researchBoard() {

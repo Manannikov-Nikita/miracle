@@ -1,26 +1,38 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import "./shape-field-menu.css";
 
 export default function ShapeFieldMenu({
-  label, description, trigger, triggerClassName, onOpen, onReturnToEditor, children,
+  label, description, trigger, triggerClassName, disabled, open, onOpen, onClose,
+  contentRef, container, controlsClassName = "shape-field-controls", onReturnToEditor, children,
 }: {
   label: string;
   description: string;
   trigger: ReactNode;
   triggerClassName?: string;
+  disabled?: boolean;
+  open?: boolean;
   onOpen?: () => void;
+  onClose?: (cancelled: boolean) => void;
+  contentRef?: RefObject<HTMLDivElement | null>;
+  container?: HTMLElement | null;
+  controlsClassName?: string;
   onReturnToEditor?: () => void;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
-  const restore = useRef(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const closeKey = useRef<"Enter" | "Escape" | null>(null);
+  function changeOpen(next: boolean) {
+    if (open === undefined) setLocalOpen(next);
+    if (next) {
+      closeKey.current = null;
+      onOpen?.();
+    } else onClose?.(closeKey.current === "Escape");
+  }
   return (
-    <Menu.Root modal={false} open={open} onOpenChange={next => {
-      if (next) onOpen?.();
-      setOpen(next);
-    }}>
+    <Menu.Root modal={false} open={open ?? localOpen} onOpenChange={changeOpen}>
       <Menu.Trigger
+        disabled={disabled}
         className={triggerClassName ?? "board-text-format-action"}
         title={`${label} · ${description}`}
         aria-label={label}
@@ -28,8 +40,9 @@ export default function ShapeFieldMenu({
       >
         {trigger}
       </Menu.Trigger>
-      <Menu.Portal>
+      <Menu.Portal container={container}>
         <Menu.Content
+          ref={contentRef}
           className="shape-field-menu menu-surface nodrag nopan nowheel nokey"
           align="start"
           sideOffset={6}
@@ -37,22 +50,28 @@ export default function ShapeFieldMenu({
           updatePositionStrategy="always"
           hideWhenDetached
           onFocus={event => {
-            if (event.target === event.currentTarget)
-              event.currentTarget.querySelector("input")?.focus({ preventScroll: true });
+            if (event.target !== event.currentTarget) return;
+            const first = event.currentTarget.querySelector<HTMLInputElement>('input:is([type="number"],[type="text"]):enabled')
+              ?? event.currentTarget.querySelector<HTMLButtonElement>("button:enabled");
+            first?.focus({ preventScroll: true });
           }}
-          onEscapeKeyDown={() => { restore.current = true; }}
+          onEscapeKeyDown={() => { closeKey.current = "Escape"; }}
           onCloseAutoFocus={event => {
-            if (restore.current && onReturnToEditor) {
+            if (closeKey.current && onReturnToEditor) {
               event.preventDefault();
               onReturnToEditor();
+            } else if (open !== undefined && !closeKey.current) {
+              // A sibling menu or the canvas may already own the focus.
+              event.preventDefault();
             }
-            restore.current = false;
+            closeKey.current = null;
           }}
         >
           <div
-            className="shape-field-controls"
+            className={controlsClassName}
             onFocus={event => {
-              if (event.target instanceof HTMLInputElement && event.currentTarget.contains(event.target))
+              if (event.target instanceof HTMLInputElement && (event.target.type === "number" || event.target.type === "text") &&
+                  event.currentTarget.contains(event.target))
                 event.target.select();
             }}
             onKeyDownCapture={event => {
@@ -66,10 +85,11 @@ export default function ShapeFieldMenu({
             }}
             onKeyDown={event => {
               event.stopPropagation();
-              if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing &&
+                  event.target instanceof HTMLInputElement && event.currentTarget.contains(event.target)) {
                 event.preventDefault();
-                restore.current = true;
-                setOpen(false);
+                closeKey.current = "Enter";
+                changeOpen(false);
               }
             }}
           >

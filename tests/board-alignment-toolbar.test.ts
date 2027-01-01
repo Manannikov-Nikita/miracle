@@ -47,6 +47,7 @@ it.each([
   [3, "Распределить с равными интервалами по горизонтали", "distribute-x"],
 ] as const)("keeps the eight alignment commands in a dropdown for %i blocks", async (count, label, action) => {
   const onAlign = await render(count);
+  expect(host.querySelector('[role="toolbar"]')?.textContent).not.toContain("Выбрано");
   expect(host.querySelector('button[aria-label^="Выровнять"]')).toBeNull();
   const items = await openMenu();
   expect(menu()!.getAttribute("aria-orientation")).toBe("horizontal");

@@ -1,0 +1,75 @@
+.function-plot {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color: var(--board-text);
+  font: 11px/1.35 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.function-plot > svg {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  fill: currentColor;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+.function-plot-grid {
+  stroke: currentColor;
+  stroke-opacity: 0.1;
+}
+.function-plot-axis :is(path, line) {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.15;
+  stroke-opacity: 0.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.function-plot-axis > text {
+  font: italic 600 13px system-ui, sans-serif;
+}
+.function-plot-axis g text {
+  opacity: 0.78;
+}
+.function-plot-curves {
+  fill: none;
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.function-plot-legend {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.function-plot-legend > span {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  box-sizing: border-box;
+  padding: 0 0.75em;
+  min-width: 0;
+  line-height: 1.8;
+  font-weight: 500;
+}
+.function-plot-legend i {
+  flex: 0 0 1.4em;
+  height: 0.23em;
+  border-radius: 1em;
+}
+.function-plot-legend span span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.function-plot-legend [data-invalid] {
+  text-decoration: line-through;
+  opacity: 0.55;
+}

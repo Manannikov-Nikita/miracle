@@ -8,6 +8,16 @@ import {
   isCalendarHeatmap,
 } from "../shared/chart-appearance.js";
 import { calendarDayReader } from "../shared/chart-calendar.js";
+import { ganttInterval } from "../shared/chart-gantt.js";
+import {
+  chartFormula,
+  chartMetricColumns,
+  hasChartAggregation,
+  metricAggregate,
+  metricSource,
+} from "../shared/chart-aggregates.js";
+import { compileChartExpression } from "../shared/chart-expression.js";
+import { jsonValuesEqual } from "../shared/json-values.js";
 import { chartSpecSchema } from "../shared/board-schema.js";
 import { tableSpecSchema } from "../shared/table-schema.js";
 import { visualTableSpecSchema } from "../shared/visual-table.js";
@@ -27,6 +37,8 @@ const querySchema = chartSpecSchema.pick({
   x: true,
   y: true,
   series: true,
+  labelColumn: true,
+  ganttProgress: true,
   countRows: true,
   analysis: true,
 });
@@ -45,21 +57,33 @@ const limitMessage =
 /** Apply local selection only after the common table filters, formulas and pivot.
  * Keep schema for the editor but send only the plotted columns. */
 export function projectChart(data: TableViewData, query: Input["query"]) {
-  const { columns, sourceRowCount } = data;
-  const { x, y, series, analysis } = query;
+  const { columns: source, sourceRowCount } = data;
+  const columns = chartMetricColumns(query, source);
+  const { x, y, series, labelColumn, analysis } = query;
   const index = (id?: string) => columns.findIndex((c) => c.id === id);
-  const xIndex = index(x),
-    seriesIndex = index(series);
+  const sourceIndex = (id?: string) => source.findIndex((c) => c.id === id);
+  const xIndex = sourceIndex(x),
+    seriesIndex = sourceIndex(series);
   const histogram = query.kind === "histogram";
-  const count = !!query.countRows && !histogram && query.kind !== "scatter";
+  const gantt = query.kind === "gantt";
+  const groupable = !histogram && !gantt && query.kind !== "scatter";
+  const count = !!query.countRows && groupable;
+  const aggregate = hasChartAggregation(query);
   const calendarDay =
-    (count || analysis?.aggregate) && isCalendarHeatmap(query)
+    (count || aggregate) && isCalendarHeatmap(query)
       ? calendarDayReader()
       : undefined;
-  const metrics = count || histogram ? [] : [...new Set(y.map(index))];
+  const yIndexes = count || histogram ? [] : y.map(index);
+  const metrics = [...new Set(yIndexes)];
+  const progressIndex = gantt ? sourceIndex(query.ganttProgress) : -1;
   const indexes = [
-    ...new Set([xIndex, seriesIndex, ...metrics].filter((i) => i >= 0)),
+    ...new Set([xIndex, seriesIndex, ...metrics, progressIndex].filter((i) => i >= 0)),
   ];
+  // An axis, series or metric used as the label keeps its plotted value.
+  // An additional label travels with the row but never becomes a group key.
+  const labelIndex = index(labelColumn);
+  const labelSlot = labelIndex >= 0 && !indexes.includes(labelIndex) ? indexes.length : -1;
+  if (labelSlot >= 0) indexes.push(labelIndex);
   const result = {
     columns,
     sourceRowCount,
@@ -73,32 +97,78 @@ export function projectChart(data: TableViewData, query: Input["query"]) {
     filteredRowCount: 0,
     message,
   });
+  if (labelColumn && labelIndex === -1)
+    return empty("Столбец подписей отсутствует в источнике. Выберите другой столбец.");
+  if (gantt && (y.length !== 2 || metrics.includes(-1)))
+    return empty("Для диаграммы Ганта выберите начало и конец интервала.");
+  if (gantt && query.ganttProgress && progressIndex < 0)
+    return empty("Столбец прогресса отсутствует в источнике. Выберите другой столбец.");
   if (xIndex === -1 || (series && seriesIndex === -1) || metrics.includes(-1))
     return empty(
       "Поля графика отсутствуют в источнике. Замените их в настройках.",
     );
   const filter = analysis?.filter;
-  const filterIndex = index(filter?.column);
+  const filterIndex = sourceIndex(filter?.column);
   if (filter && filterIndex < 0)
     return empty("Поле фильтра отсутствует в источнике. Выберите другое поле.");
-  const aggregate = !histogram && !count ? analysis?.aggregate : undefined;
-  const month = analysis?.month && !histogram && query.kind !== "scatter";
+  const month = analysis?.month && groupable;
   if (aggregate && (metrics.includes(xIndex) || metrics.includes(seriesIndex)))
     return empty(
       "Для агрегации выберите метрику, отличную от полей группировки.",
     );
+  // Compile against the unmodified source once, before grouping. In particular,
+  // count(column) in a formula still sees the original values and nulls.
+  const calculations = new Map<number, (rows: Cell[][]) => Cell>();
+  if (aggregate) {
+    for (const metric of metrics) {
+      const id = columns[metric].id;
+      const slot = indexes.indexOf(metric);
+      const formula = chartFormula(query, id);
+      if (formula) {
+        if (metric < source.length)
+          return empty("Идентификатор формулы совпадает с полем источника.");
+        try {
+          calculations.set(slot, compileChartExpression(formula.expression, source));
+        } catch (error) {
+          if (error instanceof Error) return empty(`«${formula.name}»: ${error.message}`);
+          throw error;
+        }
+      } else {
+        const method = metricAggregate(query, id)!;
+        const input = metricSource(query, id);
+        if (input !== id && metric < source.length)
+          return empty("Идентификатор метрики совпадает с полем источника.");
+        const column = sourceIndex(input);
+        if (column < 0) return empty("В таблице нет выбранного столбца метрики.");
+        if (column === xIndex || column === seriesIndex)
+          return empty("Для агрегации выберите метрику, отличную от полей группировки.");
+        calculations.set(slot, rows => chartAggregate(rows, column, method));
+      }
+    }
+  }
   const groups = new Map<
     string,
     { values: Cell[]; rows: Cell[][]; size: number }
   >();
   const rows: Cell[][] = [];
   let filteredRowCount = 0;
+  const marksPerRow = gantt ? 1 : Math.max(1, metrics.length);
   const tooMany = (n: number) =>
-    !histogram && n * Math.max(1, metrics.length) > CHART_POINT_LIMIT;
+    !histogram && n * marksPerRow > CHART_POINT_LIMIT;
   for (const row of data.rows) {
     if (filter && String(row[filterIndex] ?? "") !== filter.value) continue;
     filteredRowCount++;
-    const values = indexes.map((i) => row[i]);
+    // Gantt uses two endpoints for one mark. A missing endpoint omits the
+    // whole task, just as in the client rendering of a local snapshot.
+    if (gantt) {
+      try {
+        if (!ganttInterval(row[yIndexes[0]], row[yIndexes[1]], row[progressIndex])) continue;
+      } catch (error) {
+        if (error instanceof Error) return empty(error.message);
+        throw error;
+      }
+    }
+    const values = indexes.map((i) => row[i] ?? null);
     if (month && values[0] !== null) {
       const match = /^(\d{4}-(?:0[1-9]|1[0-2]))(?:-|$)/.exec(String(values[0]));
       if (!match)
@@ -118,7 +188,8 @@ export function projectChart(data: TableViewData, query: Input["query"]) {
     }
     if (!count && !aggregate) {
       rows.push(values);
-      if (tooMany(rows.length)) return empty(limitMessage);
+      if (tooMany(rows.length))
+        return empty(gantt ? "Более 5 000 интервалов. Сузьте выборку с помощью фильтра." : limitMessage);
       continue;
     }
     const key = JSON.stringify([values[0], row[seriesIndex] ?? null]);
@@ -127,19 +198,23 @@ export function projectChart(data: TableViewData, query: Input["query"]) {
       group = { values, rows: [], size: 0 };
       groups.set(key, group);
       if (tooMany(groups.size)) return empty(limitMessage);
+    } else if (labelSlot >= 0 && !jsonValuesEqual(group.values[labelSlot], values[labelSlot])) {
+      group.values[labelSlot] = null;
     }
     group.size++;
     if (aggregate) group.rows.push(row);
   }
   const groupCounts = count ? ([] as number[]) : undefined;
   for (const group of groups.values()) {
-    if (aggregate)
-      for (const metric of metrics)
-        group.values[indexes.indexOf(metric)] = chartAggregate(
-          group.rows,
-          metric,
-          aggregate,
-        );
+    for (const [slot, calculate] of calculations) {
+      try {
+        group.values[slot] = calculate(group.rows);
+      } catch (error) {
+        if (error instanceof Error && indexes[slot] >= source.length)
+          return empty(`«${columns[indexes[slot]].name}»: ${error.message}`);
+        throw error;
+      }
+    }
     rows.push(group.values);
     groupCounts?.push(group.size);
   }

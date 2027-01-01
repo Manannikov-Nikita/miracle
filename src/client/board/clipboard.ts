@@ -3,11 +3,10 @@ import { chartNodes, detachChart, hiddenSource, isChartSource } from "../../shar
 import { z } from "zod";
 import { boardDocumentSchema } from "../../shared/board-schema";
 import {
-  PRESENTATION_WIDTH,
-  PRESENTATION_HEIGHT,
-  presentationInsertionOffset,
+  presentationSize,
   presentationInsertionScale,
 } from "../../shared/presentation";
+import { slidePlacementOffset } from "./presentation-grid";
 import { getNodeVisualBounds } from "../../shared/board-geometry";
 import { unionBounds } from "../../shared/board-layout";
 import { validateCanvasInsertion } from "./presentation-model";
@@ -153,6 +152,7 @@ export function pasteBoardFragment(
   if (board.document.kind === "presentation" && !slide)
     throw new Error("Слайд для вставки удалён.");
   const grid = slide?.grid;
+  const size = presentationSize(slide);
   const box = unionBounds(
     source.nodes.filter(n => !n.data.sourceOnly).map(
       grid
@@ -170,12 +170,12 @@ export function pasteBoardFragment(
   const width = right - left;
   const height = bottom - top;
   const scale = grid
-    ? presentationInsertionScale(box, grid)
+    ? presentationInsertionScale(box, grid, size)
     : slideId
       ? Math.min(
           1,
-          (PRESENTATION_WIDTH - 2 * margin) / width,
-          (PRESENTATION_HEIGHT - 2 * margin) / height,
+          (size.width - 2 * margin) / width,
+          (size.height - 2 * margin) / height,
         )
       : 1;
   const base =
@@ -204,7 +204,7 @@ export function pasteBoardFragment(
     const x = base.x + column * 32;
     const y = base.y + row * 32;
     if (grid && scaledBox) {
-      const shift = presentationInsertionOffset(
+      const shift = slidePlacementOffset(
         {
           x: scaledBox.x + x,
           right: scaledBox.right + x,
@@ -212,13 +212,14 @@ export function pasteBoardFragment(
           bottom: scaledBox.bottom + y,
         },
         grid,
+        size,
       );
       return { x: x + shift.x, y: y + shift.y };
     }
     return scale < 1
       ? {
-          x: clamp(x, PRESENTATION_WIDTH - margin - width * scale),
-          y: clamp(y, PRESENTATION_HEIGHT - margin - height * scale),
+          x: clamp(x, size.width - margin - width * scale),
+          y: clamp(y, size.height - margin - height * scale),
         }
       : { x, y };
   };
@@ -239,7 +240,7 @@ export function pasteBoardFragment(
     if (grid && occupied(origin)) {
       // Work back into the slide at either margin. Once a full diagonal
       // is occupied, try other rows rather than stacking a copy invisibly.
-      const steps = Math.ceil(PRESENTATION_WIDTH / 32) + 2;
+      const steps = Math.ceil(Math.max(size.width, size.height) / 32) + 2;
       const directions = [
         [1, 1],
         [-1, -1],

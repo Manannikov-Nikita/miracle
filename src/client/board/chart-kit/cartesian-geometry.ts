@@ -42,6 +42,7 @@ export function seriesBarLayout(slot: number, count: number) {
 
 interface Point extends BandPoint {
   display?: string;
+  label?: string;
   tooltip?: string;
   color: string;
   style?: ChartMarkStyle;
@@ -130,6 +131,7 @@ export function cartesianGeometry(
         category: categories.get(key)!,
         value,
         display: display?.value,
+        label: display?.label,
         tooltip: display?.tooltip,
         style,
         color: style?.color ?? display?.color ?? seriesColor,
@@ -153,7 +155,7 @@ export function cartesianGeometry(
   });
   const hasLabels = marks.some((mark) =>
     mark.points.some(
-      (p) => p.value !== null && (p.style?.showLabel ?? spec.showLabels),
+      (p) => p.value !== null && p.label !== "" && (p.style?.showLabel ?? spec.showLabels),
     ),
   );
   const outside =
@@ -170,10 +172,11 @@ export function cartesianGeometry(
       for (const point of mark.points) {
         if (
           point.value === null ||
+          point.label === "" ||
           !(point.style?.showLabel ?? spec.showLabels)
         )
           continue;
-        const text = point.display ?? formatAxisNumber(point.value, spec);
+        const text = point.label ?? point.display ?? formatAxisNumber(point.value, spec);
         const space = Math.min(width * 0.14, text.length * 7) + 6;
         if (point.value < 0) before = Math.max(before, space);
         else after = Math.max(after, space);
@@ -414,5 +417,5 @@ export function cartesianGeometry(
 
 export function truncateTick(text: string, pixels: number) {
   const limit = Math.max(2, Math.floor(pixels / 6.4));
-  return text.length <= limit ? text : text.slice(0, limit - 1) + "…";
+  return text.length <= limit ? text : text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
 }

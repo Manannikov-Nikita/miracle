@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { tableEdgeResize } from "../src/client/board/table-edge-resize";
 import { resolveChart } from "../src/shared/linked-charts";
 import { createTableSpec } from "../src/shared/tableModel";
-import type { BoardNode, ResultSet } from "../src/shared/types";
+import type { BoardNode, ResultSet, TableSpec } from "../src/shared/types";
 import { createEmptyVisualTable } from "../src/shared/visual-table";
 
 const result: ResultSet = {
@@ -44,6 +44,40 @@ describe("table side resize", () => {
     expect(resized.table?.columns).toEqual({
       a: { width: 800 }, b: { hidden: true, width: 120 }, c: { width: 190 },
     });
+  });
+
+  it("widens date in a pivoted SQL snapshot without switching data sources during the drag", () => {
+    const snapshot: ResultSet = {
+      ...result,
+      columns: [
+        { id: "0", name: "date", type: "DateTime('UTC')" },
+        { id: "1", name: "cat", type: "String" },
+        { id: "2", name: "dau", type: "UInt64" },
+      ],
+    };
+    const cart = 'reshape:pivot:["string","cart"]';
+    const table: TableSpec = {
+      ...createTableSpec(snapshot.columns),
+      reshape: { kind: "pivot", rows: ["0"], column: "1", value: "2", includeValueName: true },
+      columns: {
+        "0": { format: "date" },
+        [cart]: { width: 180, align: "right" },
+      },
+    };
+    const card: BoardNode = { ...node, data: { ...node.data, view: "table", table } };
+    const edge = tableEdgeResize(card, 282, { columnId: "0" }, [
+      { id: "0", width: 100 }, { id: cart, width: 180 },
+    ], snapshot)!;
+    for (const delta of [15, 70]) {
+      const resized = edge.apply(card.data, 282 + delta);
+      expect(resized.visualTable).toBeUndefined();
+      expect(resized.visualTableEnabled).toBeUndefined();
+      expect(resized.table).toEqual({
+        ...table,
+        columns: { ...table.columns, "0": { format: "date", width: 100 + delta } },
+      });
+    }
+    expect(edge.apply(card.data, 282)).toBe(card.data);
   });
 
   it("keeps linked view widths local and preserves their owner on slides", () => {

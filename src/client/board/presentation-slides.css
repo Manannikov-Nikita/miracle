@@ -97,7 +97,7 @@
 }
 
 .presentation-thumbnail-slot,
-.presentation-thumbnail-frame {
+.presentation-thumbnail-viewport {
   aspect-ratio: 16 / 9;
 }
 
@@ -117,12 +117,19 @@
   color: var(--board-danger);
 }
 
-.presentation-thumbnail-frame {
+.presentation-thumbnail-viewport {
   position: absolute;
   inset: var(--slide-inset, 4px) var(--slide-inset, 4px) auto;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  pointer-events: none;
+}
+
+.presentation-thumbnail-frame {
+  position: relative;
   overflow: hidden;
   border-radius: 2px;
-  pointer-events: none;
 }
 
 .board-dialog .presentation-gradient-toggle {
@@ -191,5 +198,139 @@
 @container chart-content (min-width: 810px) and (min-height: 300px) {
   .presentation-node-content .bk-chart:not([data-detail="thumbnail"]) {
     zoom: 1.8;
+  }
+}
+
+.presentation-slide-switcher {
+  display: contents;
+}
+.presentation-slide-switcher[data-compact] {
+  position: relative;
+  z-index: 8;
+  flex: 0 0 34px;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.presentation-slide-switcher .presentation-slides[hidden] {
+  display: none;
+}
+.presentation-compact-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-height: min(60%, 312px);
+  gap: 2px;
+}
+.board-workspace .presentation-compact-rail button:not(.select-trigger) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  width: 26px;
+  height: 26px;
+  min-height: 0;
+  flex: none;
+  border-radius: 6px;
+}
+.board-workspace .presentation-compact-rail button.presentation-compact-index {
+  flex: 0 1 auto;
+  height: auto;
+  min-height: 20px;
+  padding-block: 4px;
+  flex-direction: column;
+}
+.presentation-compact-index span {
+  display: grid;
+  place-items: center;
+  height: 9px;
+  min-height: 0;
+  width: 100%;
+  color: var(--board-muted);
+}
+.presentation-compact-index span::before {
+  content: "";
+  width: 9px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: .58;
+}
+.presentation-compact-index span[data-skipped]::before { opacity: .24; }
+.presentation-compact-index span[data-current]::before {
+  width: 13px;
+  background: var(--board-accent);
+  opacity: 1;
+}
+.presentation-slide-switcher[data-compact] .presentation-slides {
+  position: absolute;
+  top: 50%;
+  left: calc(100% - 1px);
+  /* Centering is layout, not part of the scale transition from pinned mode. */
+  translate: 0 -50%;
+  transform-origin: left center;
+  flex-direction: column;
+  align-items: stretch;
+  width: min(222px, 76cqw);
+  max-height: calc(100% - 24px);
+  padding: 10px 10px 10px 3px;
+  background: var(--board-surface);
+  border: 1px solid var(--board-border);
+  border-radius: 12px;
+  box-shadow: 0 8px 26px #0003, 0 2px 6px #0002;
+  overscroll-behavior: contain;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .presentation-slide-switcher:not([data-compact]) .presentation-slides {
+    animation: section-in var(--motion-enter) var(--motion-ease-out);
+  }
+  .presentation-slide-switcher[data-compact] .presentation-slides {
+    transition: scale var(--motion-panel) var(--motion-ease-out),
+                opacity var(--motion-fast) ease-out;
+  }
+  /* Keep the same anchor at both ends so reversing mid-flight is continuous.
+     The hidden strip stops intercepting input as soon as the pointer leaves. */
+  .presentation-slide-switcher[data-compact] .presentation-slides[hidden] {
+    opacity: 0;
+    scale: .18;
+    pointer-events: none;
+    transition: scale var(--motion-exit) var(--motion-ease-in),
+                opacity var(--motion-exit) var(--motion-ease-in),
+                display var(--motion-exit) allow-discrete;
+  }
+  @starting-style {
+    .presentation-slide-switcher[data-compact] .presentation-slides:not([hidden]) {
+      opacity: 0;
+      scale: .18;
+    }
+  }
+  .presentation-compact-index span::before {
+    transition: width var(--motion-enter) var(--motion-ease-out),
+                opacity var(--motion-fast), background-color var(--motion-fast);
+  }
+  .presentation-compact-rail, .presentation-notes-dock {
+    animation: surface-in var(--motion-enter) var(--motion-ease-out);
+  }
+}
+.presentation-slide-switcher[data-compact] .presentation-slide-list {
+  flex-direction: column;
+}
+.presentation-slide-switcher[data-compact] .presentation-slide-item {
+  width: auto;
+}
+.board-workspace .presentation-slide-switcher[data-compact] button.presentation-slide-add {
+  height: 30px;
+  width: auto;
+  margin-left: var(--slide-number-width);
+  opacity: 1;
+}
+@container (max-width: 430px) {
+  .presentation-workspace .board-body:has(.presentation-slide-switcher[data-compact]) {
+    flex-direction: row;
+  }
+  .board-body:has(.presentation-slide-switcher[data-compact]) .presentation-slide-tools {
+    top: 12px;
+    max-width: calc(100% - 54px);
   }
 }

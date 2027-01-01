@@ -33,6 +33,8 @@ export function useChartTableData(
       x: spec.x,
       y: spec.y,
       series: spec.series,
+      labelColumn: spec.labelColumn,
+      ganttProgress: spec.ganttProgress,
       countRows: spec.countRows,
       analysis: spec.analysis,
     });

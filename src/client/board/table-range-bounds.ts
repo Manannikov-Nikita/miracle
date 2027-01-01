@@ -1,34 +1,36 @@
 import type { TableFormatSelection } from "../../shared/visual-table-format";
+import { findGridItem, readGridId, type GridIdAttribute } from "./table-grid-id";
 
 // Virtualization can unmount either endpoint while the middle of the range
 // is still visible. Match rendered rows and columns independently by ID.
-function* rendered(grid: HTMLElement, selector: string, attribute: string, ids: string[]) {
+function* rendered(grid: HTMLElement, selector: string, attribute: GridIdAttribute, ids: string[]) {
   if (ids.length === 1) {
-    const item = grid.querySelector(`${selector}[${attribute}="${CSS.escape(ids[0])}"]`);
+    const item = findGridItem(grid, selector, attribute, ids[0]);
     if (item) yield item;
     return;
   }
   const selected = new Set(ids);
   for (const item of grid.querySelectorAll(`${selector}[${attribute}]`)) {
-    if (selected.has(item.getAttribute(attribute)!)) yield item;
+    if (selected.has(readGridId(item, attribute)!)) yield item;
   }
 }
 
 /** Screen coordinates, including the board's zoom and any scroll offsets. */
 export function selectionBounds(grid: HTMLElement, target: TableFormatSelection) {
+  if (target.kind === "table") return grid.getBoundingClientRect();
   const header = grid.querySelector(".ag-header")?.getBoundingClientRect();
   if (!header) return;
   const viewport = (grid.querySelector(".ag-grid-viewport") ?? grid).getBoundingClientRect();
   const totals = grid.querySelector(".ag-grid-pinned-bottom-rows")?.getBoundingClientRect();
   const end = totals?.height ? Math.min(totals.top, viewport.bottom) : viewport.bottom;
-  const rows = target.kind === "range" ? target.rowIds : "rowId" in target ? [target.rowId] : undefined;
-  const columns = target.kind === "range" ? target.columnIds : "columnId" in target ? [target.columnId] : undefined;
+  const rows = "rowIds" in target ? target.rowIds : "rowId" in target ? [target.rowId] : undefined;
+  const columns = "columnIds" in target ? target.columnIds : "columnId" in target ? [target.columnId] : undefined;
 
   const visibleTop = Math.max(grid.getBoundingClientRect().top, header.top);
   let top = visibleTop;
-  let bottom = target.kind === "column" ? end : header.bottom;
+  let bottom = target.kind === "column" || target.kind === "columns" ? end : header.bottom;
   if (rows?.length) {
-    const includeHeader = target.kind === "range" && target.includeHeader;
+    const includeHeader = "includeHeader" in target && target.includeHeader;
     if (!includeHeader) {
       top = Infinity;
       bottom = -Infinity;

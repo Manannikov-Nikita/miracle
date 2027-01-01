@@ -1,6 +1,6 @@
 {
   "name": "miracle",
-  "version": "0.29.0",
+  "version": "0.30.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -18,6 +18,7 @@
     "desktop:smoke": "node tests/desktop-macos-smoke.mjs",
     "stand:stop": "node --import tsx scripts/test-stand.mjs stop",
     "stand:check": "node scripts/check-test-stand.mjs",
+    "bench:experiment": "node --import tsx scripts/test-stand/experiment/index.mjs",
     "fixtures:apartments": "node scripts/generate-test-project.mjs",
     "build": "tsc --noEmit -p tsconfig.json && node scripts/build-server.mjs && vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",

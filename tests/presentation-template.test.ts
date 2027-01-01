@@ -12,6 +12,9 @@ describe("presentation templates", () => {
     template.slides!.push({
       id: "appendix",
       title: "Приложение",
+      width: 540.5,
+      height: 960,
+      lockAspectRatio: true,
       background: "#ffffff",
       backgroundGradient: { endColor: "#112233", angle: 90 },
       speakerNotes: "Вопросы",

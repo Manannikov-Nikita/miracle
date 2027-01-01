@@ -131,8 +131,8 @@ function LineGridGlint({ rows }: { rows: readonly number[] }) {
 
 function loadingSeries(spec?: ChartSpec): LoadingSeries[] {
   const ids =
-    spec?.kind === "histogram"
-      ? [spec.x]
+    spec?.kind === "histogram" || spec?.kind === "gantt"
+      ? [spec.kind === "gantt" ? spec.y[0] : spec.x]
       : spec?.y.length
         ? spec.y
         : [undefined];
@@ -172,7 +172,7 @@ export function SkeletonMarks({
   if (!animations && !preview) return null;
   const series = providedSeries ?? loadingSeries(spec);
   const kind = spec?.kind ?? "bar";
-  const horizontal = kind === "bar" && spec?.orientation === "horizontal";
+  const horizontal = kind === "gantt" || (kind === "bar" && spec?.orientation === "horizontal");
   const zero = baseline ?? (horizontal ? 0 : 1);
   const rows = series.length;
   const n = Math.max(1, count ?? (kind === "heatmap" ? 12 : 8));
@@ -211,6 +211,21 @@ export function SkeletonMarks({
     >
       {kind === "line" && spec?.showGrid !== false && (
         <LineGridGlint rows={gridRows} />
+      )}
+      {kind === "gantt" && (
+        <LoadingSweep animated={animations}>
+          {() => [[0, 25], [13, 30], [25, 16], [36, 36], [45, 28], [66, 34]].map(([x, w], i) => (
+            <rect
+              key={i}
+              x={`${x}%`}
+              y={`${i * 16 + 5}%`}
+              width={`${w}%`}
+              height="10%"
+              rx={4}
+              fill={series[i % series.length]?.color ?? "currentColor"}
+            />
+          ))}
+        </LoadingSweep>
       )}
       {kind === "histogram" && (
         <LoadingHistogram
@@ -302,7 +317,7 @@ export function SkeletonMarks({
 
 export default function ChartSkeleton(props: ChartSkeletonProps) {
   const kind = props.spec?.kind;
-  const horizontal = kind === "bar" && props.spec?.orientation === "horizontal";
+  const horizontal = kind === "gantt" || (kind === "bar" && props.spec?.orientation === "horizontal");
   const count =
     kind === "histogram"
       ? (props.spec?.binCount ??

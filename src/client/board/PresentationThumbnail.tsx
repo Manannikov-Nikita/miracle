@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { BoardDocument, PresentationSlide } from "../../shared/types";
 import {
-  PRESENTATION_WIDTH,
   presentationBackground,
+  presentationSize,
 } from "../../shared/presentation";
 import PresentationScene from "./PresentationScene";
 
@@ -19,10 +19,14 @@ export default function PresentationThumbnail({
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0);
+  const { width, height } = presentationSize(slide);
   useLayoutEffect(() => {
     const element = frame.current;
     if (!visible || !element) return;
-    const measure = () => setScale(element.clientWidth / PRESENTATION_WIDTH);
+    const measure = () => setScale(Math.min(
+      element.clientWidth / width,
+      (element.clientHeight || element.offsetHeight) / height,
+    ));
     measure();
     if (typeof ResizeObserver === "function") {
       const observer = new ResizeObserver(measure);
@@ -31,25 +35,24 @@ export default function PresentationThumbnail({
     }
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [visible]);
+  }, [visible, width, height]);
 
   // The scene may contain form controls. Keep it outside the slide button.
   return (
-    <div
-      ref={frame}
-      className="presentation-thumbnail-frame"
-      inert
-      aria-hidden="true"
-      style={{ background: presentationBackground(slide) }}
-    >
-      {visible && scale > 0 && (
-        <PresentationScene
-          boardId={boardId}
-          document={document}
-          slide={slide}
-          scale={scale}
-        />
-      )}
+    <div ref={frame} className="presentation-thumbnail-viewport" inert aria-hidden="true">
+      <div
+        className="presentation-thumbnail-frame"
+        style={{ width: width * scale, height: height * scale, background: presentationBackground(slide) }}
+      >
+        {visible && scale > 0 && (
+          <PresentationScene
+            boardId={boardId}
+            document={document}
+            slide={slide}
+            scale={scale}
+          />
+        )}
+      </div>
     </div>
   );
 }

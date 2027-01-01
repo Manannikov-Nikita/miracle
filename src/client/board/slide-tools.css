@@ -1,0 +1,52 @@
+.slide-gradient-chip {
+  width: 17px;
+  height: 17px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.slide-gradient-controls {
+  display: grid;
+  gap: 8px;
+  padding: 3px;
+  font-size: 13px;
+}
+.slide-gradient-toggle,
+.slide-gradient-settings {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.slide-gradient-toggle {
+  min-height: 24px;
+  cursor: pointer;
+}
+.slide-gradient-toggle input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+.slide-gradient-settings {
+  justify-content: space-between;
+}
+.slide-gradient-settings .board-number-with-unit {
+  width: 66px;
+}
+.slide-gradient-settings input[type="number"] {
+  width: 100%;
+  height: 30px;
+  padding: 0 21px 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--control-bg);
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+}
+.slide-gradient-settings input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.slide-gradient-settings input:invalid,
+.slide-gradient-settings input[aria-invalid="true"] {
+  border-color: var(--danger);
+}

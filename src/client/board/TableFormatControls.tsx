@@ -8,7 +8,7 @@ import {
   TextT,
   TextUnderline,
 } from "@phosphor-icons/react";
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import type { TableFormatStyle } from "../../shared/visual-table-format";
 import ColorPicker from "../colors/ColorPicker";
 import { useRoleColors } from "../colors/role-colors";
@@ -18,10 +18,23 @@ import TextStyleMenu from "./TextStyleMenu";
 import "./table-format-controls.css";
 
 const marks = [
-  { field: "bold", label: "Жирный", Icon: TextB },
-  { field: "italic", label: "Курсив", Icon: TextItalic },
-  { field: "underline", label: "Подчёркнутый", Icon: TextUnderline },
+  { field: "bold", label: "Жирный", Icon: TextB, key: "B", ru: "И" },
+  { field: "italic", label: "Курсив", Icon: TextItalic, key: "I", ru: "Ш" },
+  { field: "underline", label: "Подчёркнутый", Icon: TextUnderline, key: "U", ru: "Г" },
 ] as const;
+
+export function tableFormatShortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.altKey || event.shiftKey || event.metaKey === event.ctrlKey) return;
+  if (event.code === "Backslash" || event.key === "\\") return "reset" as const;
+  const letter = event.key.toUpperCase();
+  return marks.find(({ key, ru }) => /^[A-Z]$/.test(letter)
+    ? key === letter : event.code === "Key" + key || letter === ru)?.field;
+}
+
+export function toggleTableMark(style: TableFormatStyle, field: (typeof marks)[number]["field"]) {
+  return { [field]: !style[field] };
+}
 
 export type TableFormatOption = {
   kind: "headerRow" | "scrollable";
@@ -31,12 +44,14 @@ export type TableFormatOption = {
 
 export default function TableFormatControls({
   option,
+  conditionalFormatting,
   style,
   resolvedAlign,
   canReset,
   onChange,
 }: {
   option?: TableFormatOption;
+  conditionalFormatting?: ReactNode;
   style: TableFormatStyle;
   resolvedAlign: TableFormatStyle["textAlign"];
   canReset: boolean;
@@ -86,14 +101,16 @@ export default function TableFormatControls({
         selection={false}
         onChange={onChange}
       />
-      {marks.map(({ field, label, Icon }) => (
+      {marks.map(({ field, label, Icon, key }) => (
         <button
           key={field}
           type="button"
           title={label}
           aria-label={label}
           aria-pressed={style[field] ?? false}
-          onClick={() => onChange({ [field]: !style[field] })}
+          aria-keyshortcuts={`Meta+${key} Control+${key}`}
+          data-shortcut={`Mod+${key}`}
+          onClick={() => onChange(toggleTableMark(style, field))}
         >
           <Icon
             size={16}
@@ -119,6 +136,7 @@ export default function TableFormatControls({
           <Icon size={16} aria-hidden="true" />
         </span>
       ))}
+      {conditionalFormatting}
       <AlignmentMenu value={style} autoAlign={resolvedAlign ?? "mixed"} onChange={onChange} />
       <LineSpacingMenu
         value={style.lineHeight}
@@ -129,6 +147,8 @@ export default function TableFormatControls({
         type="button"
         title="Сбросить форматирование"
         aria-label="Сбросить форматирование"
+        aria-keyshortcuts={"Meta+\\ Control+\\"}
+        data-shortcut="Mod+Backslash"
         disabled={!canReset}
         onClick={() => onChange(null)}
       >

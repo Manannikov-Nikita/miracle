@@ -3,21 +3,22 @@ import JSZip from "jszip";
 import {
   CYLINDER_FACE_OPACITY,
   getNodeLineEndpoints,
+  getNodeRotation,
   SHAPE_CURVES,
   type ShapeCurveCommand,
 } from "../../shared/board-geometry";
 import { frameChildSurfaces } from "../../shared/board-frames";
 import { paddingSides, type BoardPadding } from "../../shared/board-padding";
 import { boardImageUrl } from "../../shared/board-images";
+import { presentationImageCanvas } from "./presentation-image";
 import {
   CHART_POINT_LIMIT,
+  chartMetricName,
   chartSeriesColor,
 } from "../../shared/chart-appearance";
 import { formatChartDate } from "../../shared/chart-date";
-import {
-  PRESENTATION_WIDTH as WIDTH,
-  PRESENTATION_HEIGHT as HEIGHT,
-} from "../../shared/presentation";
+import { hasChartAggregation } from "../../shared/chart-aggregates";
+import { presentationSize } from "../../shared/presentation";
 import {
   isRectangularShape,
   rectangleCornerRadii,
@@ -36,7 +37,7 @@ import type {
   PresentationSlide,
   ResultSet,
 } from "../../shared/types";
-import type { TableViewColumn } from "../../shared/tableTypes";
+import { resolveTableColor, type TableViewColumn } from "../../shared/tableTypes";
 import { visualTableCaption } from "../../shared/visual-table";
 import {
   createTableFormatLookup,
@@ -46,7 +47,7 @@ import { tableCellDisplay } from "./table-cell-display";
 import { api } from "../api";
 import { readFonts } from "../font-preferences";
 import { mixTableColors, presentationTableStyle } from "./presentation-table-style";
-import { tableScaleTint } from "./tableModel";
+import { tableCellTint } from "./tableModel";
 import {
   evaluatedVisualTableLayout,
   savedBoardSqlTable,
@@ -77,7 +78,6 @@ import {
   acquireVisualTableSnapshot,
 } from "./tableSnapshot";
 
-const units = 120; // A 1600px slide maps to PowerPoint's standard 13⅓-inch wide slide.
 const hex = (color: string) => color.replace(/^#/, "");
 function officePadding(node: BoardNode, padding?: BoardPadding) {
   const { top, right, bottom, left } = paddingSides(padding);
@@ -86,12 +86,12 @@ function officePadding(node: BoardNode, padding?: BoardPadding) {
   const y = Math.max(0, Math.min(1, ((node.height ?? 300) - 1) / Math.max(1, top + bottom)));
   return { top: top * y, right: right * x, bottom: bottom * y, left: left * x };
 }
-function officeMargins(padding?: BoardPadding): pptxgen.Margin {
+function officeMargins(units: number, padding?: BoardPadding): pptxgen.Margin {
   const { top, right, bottom, left } = paddingSides(padding);
   // PptxGenJS 4 serializes text box margins as lIns, rIns, bIns, tIns.
   return [left * 72 / units, right * 72 / units, bottom * 72 / units, top * 72 / units];
 }
-const box = (node: BoardNode) => ({
+const box = (node: BoardNode, units: number) => ({
   x: node.position.x / units,
   y: node.position.y / units,
   w: (node.width ?? 480) / units,
@@ -159,13 +159,13 @@ function addOfficeShape(
   bounds: ReturnType<typeof box>,
   line: pptxgen.ShapeLineProps,
 ) {
-  const { type, fill, opacity, rotation: rotate } = shape;
+  const { type, fill, fillOpacity, rotation: rotate } = shape;
   const { w, h } = bounds;
   const props = {
     ...bounds, rotate, line,
     fill: fill === "transparent"
-      ? { transparency: 100 }
-      : { color: hex(fill), transparency: (1 - opacity) * 100 },
+      ? undefined
+      : { color: hex(fill), transparency: (1 - fillOpacity) * 100 },
   };
   if (isRectangularShape(type) || type === "pill") {
     const rectangle = officeRectangle(w, h, shape.cornerRadius);
@@ -183,8 +183,8 @@ function addOfficeShape(
         objectName: bounds.objectName + " · торец",
         points: officeCurve(curve.face, w, h),
         fill: fill === "transparent"
-          ? { transparency: 100 }
-          : { color: "000000", transparency: (1 - opacity * CYLINDER_FACE_OPACITY) * 100 },
+          ? undefined
+          : { color: "000000", transparency: (1 - fillOpacity * CYLINDER_FACE_OPACITY) * 100 },
       });
     }
     return;
@@ -211,7 +211,7 @@ const officeFonts = {
   helveticaNeue: "Helvetica Neue",
 } as const;
 
-function officeFont(family?: TextFont, size?: number) {
+function officeFont(units: number, family?: TextFont, size?: number) {
   // A local cell rule can override just one of the inherited font properties.
   return {
     ...(family && { fontFace: isLocalFont(family) ? fontLabel(family) : officeFonts[family] }),
@@ -220,6 +220,7 @@ function officeFont(family?: TextFont, size?: number) {
 }
 
 function officeCellFormat(
+  units: number,
   style?: TableFormatStyle,
 ): pptxgen.TableCellProps | undefined {
   if (!style) return;
@@ -232,7 +233,7 @@ function officeCellFormat(
     ...(style.verticalAlign && { valign: style.verticalAlign }),
     // PptxGenJS 4 uses the same paragraph writer for cells and text boxes.
     ...(style.lineHeight && { lineSpacingMultiple: style.lineHeight }),
-    ...officeFont(style.fontFamily, style.fontSize),
+    ...officeFont(units, style.fontFamily, style.fontSize),
     ...(style.bold !== undefined && { bold: style.bold }),
     ...(style.italic && { italic: true }),
     ...(style.underline && { underline: { style: "sng" as const } }),
@@ -249,10 +250,11 @@ function officeRowHeight(fontSize?: number, styles?: TableFormatStyle[]) {
 }
 
 function textOptions(
+  units: number,
   style: ReturnType<typeof resolveTextStyle>,
 ): pptxgen.TextPropsOptions {
   return {
-    ...officeFont(style.fontFamily, style.fontSize),
+    ...officeFont(units, style.fontFamily, style.fontSize),
     color: hex(style.textColor),
     align: style.textAlign,
     valign: style.verticalAlign,
@@ -266,6 +268,7 @@ function textOptions(
 }
 
 function powerPointTextRuns(
+  units: number,
   text: string,
   runs: readonly TextStyleRun[],
   style: ReturnType<typeof resolveTextStyle>,
@@ -285,6 +288,7 @@ function powerPointTextRuns(
         text: line,
         options: {
           ...officeFont(
+            units,
             segment.fontFamily ?? style.fontFamily,
             segment.fontSize ?? style.fontSize,
           ),
@@ -388,63 +392,60 @@ function drawEdge(
 function background(
   slide: pptxgen.Slide,
   source: PresentationSlide,
+  units: number,
   nodes: BoardNode[],
   edges: BoardEdge[],
 ) {
   slide.background = { color: hex(source.background) };
   if (!source.backgroundGradient && !edges.length) return;
-  const ctx = layerCanvas(WIDTH, HEIGHT);
+  const { width, height } = presentationSize(source);
+  const ctx = layerCanvas(width, height);
   if (source.backgroundGradient) {
     const radians = ((source.backgroundGradient.angle ?? 135) * Math.PI) / 180;
     const dx = Math.sin(radians),
       dy = -Math.cos(radians);
-    const extent = (Math.abs(WIDTH * dx) + Math.abs(HEIGHT * dy)) / 2;
+    const extent = (Math.abs(width * dx) + Math.abs(height * dy)) / 2;
     const gradient = ctx.createLinearGradient(
-      WIDTH / 2 - dx * extent,
-      HEIGHT / 2 - dy * extent,
-      WIDTH / 2 + dx * extent,
-      HEIGHT / 2 + dy * extent,
+      width / 2 - dx * extent,
+      height / 2 - dy * extent,
+      width / 2 + dx * extent,
+      height / 2 + dy * extent,
     );
     gradient.addColorStop(0, source.background);
     gradient.addColorStop(1, source.backgroundGradient.endColor);
     ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ctx.fillRect(0, 0, width, height);
   }
   for (const edge of edges) drawEdge(ctx, edge, nodes);
   slide.addImage({
     data: ctx.canvas.toDataURL(),
     x: 0,
     y: 0,
-    w: WIDTH / units,
-    h: HEIGHT / units,
+    w: width / units,
+    h: height / units,
     objectName: "Фон и связи",
   });
 }
 
-async function addImage(slide: pptxgen.Slide, node: BoardNode) {
+async function addImage(
+  slide: pptxgen.Slide,
+  node: BoardNode,
+  sourceSlide: PresentationSlide,
+  bounds: ReturnType<typeof box>,
+) {
   const image = node.data.image;
   if (!image) throw new Error("Отсутствует изображение.");
   const source = new Image();
   source.src = boardImageUrl(image.id);
   await source.decode();
-  const bounds = box(node),
-    w = node.width ?? 480,
-    h = node.height ?? 300;
-  const scale = (image.fit === "cover" ? Math.max : Math.min)(
-    w / source.naturalWidth,
-    h / source.naturalHeight,
-  );
-  const resolution = Math.min(1, WIDTH / w, HEIGHT / h);
-  const ctx = layerCanvas(Math.ceil(w * resolution), Math.ceil(h * resolution));
-  ctx.scale(resolution, resolution);
-  const dw = source.naturalWidth * scale,
-    dh = source.naturalHeight * scale;
-  ctx.drawImage(source, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  const canvas = presentationImageCanvas(node, source, presentationSize(sourceSlide));
   slide.addImage({
     ...bounds,
-    data: ctx.canvas.toDataURL(),
+    rotate: getNodeRotation(node),
+    data: canvas.toDataURL(),
     altText: image.alt ?? image.name,
   });
+  canvas.width = canvas.height = 0;
 }
 
 async function addRenderedNode(
@@ -452,10 +453,10 @@ async function addRenderedNode(
   board: Board,
   source: PresentationSlide,
   node: BoardNode,
+  bounds: ReturnType<typeof box>,
 ) {
   const { captureSlide } = await import("./presentation-export");
-  const bounds = box(node),
-    w = node.width ?? 480,
+  const w = node.width ?? 480,
     h = node.height ?? 300;
   const context = layerCanvas(Math.ceil(w), Math.ceil(h));
   // Keep the frame chain in slide coordinates. Removing the parent changes
@@ -484,6 +485,7 @@ async function addRenderedNode(
   const canvas = await captureSlide(
     { ...board, document: { ...board.document, nodes, edges: [] } },
     source,
+    node.data.kind === "function-plot" || node.data.kind === "drawing" ? "transparent-plot" : "slide",
   );
   context.drawImage(canvas, -node.position.x, -node.position.y);
   slide.addImage({
@@ -575,12 +577,18 @@ async function addDataset(
   board: Board,
   source: PresentationSlide,
   node: BoardNode,
+  units: number,
   frameSurface: string | undefined,
   tableFont: TextFont,
   groupings: ChartGrouping[],
 ) {
   const { data } = node,
-    bounds = box(node);
+    bounds = box(node, units);
+  // The editable Office series use the raw table, before the chart's own
+  // filters, grouping and virtual metrics. Capture the projected chart instead.
+  const spec = data.view === "chart" && data.chart;
+  if (spec && (spec.kind === "gantt" || hasChartAggregation(spec) || spec.analysis?.month || spec.analysis?.filter))
+    return addRenderedNode(slide, board, source, node, bounds);
   const surface = frameSurface ?? source.background;
   const result = data.resultSetId
     ? await api<ResultSet>(
@@ -589,16 +597,19 @@ async function addDataset(
     : undefined;
   const grid = savedBoardSqlTable(data, result, data.kind === "result");
   if (!grid && !result) throw new Error("Нет данных таблицы.");
-  // Pivoted and grouped views have their own rows, unrelated to sheet ids.
+  // A transformed table owns its output styles independently of its source sheet.
   const sheet =
     data.view === "chart" || data.table?.pivot || data.table?.reshape || data.table?.nesting
       ? undefined
       : grid;
-  const formatting = sheet?.formatting;
+  const formatting = data.view === "chart" ? undefined
+    : sheet ? sheet.formatting : data.table?.formatting;
   const formatCell = formatting && createTableFormatLookup(formatting);
+  const needsRowIds = formatting?.some(({ target }) => "rowId" in target);
   const read = grid
     ? acquireVisualTableSnapshot(grid, {
-        includeRowIds: formatting?.some(({ target }) => "rowId" in target),
+        // Pivot identities come from the group keys, not individual input rows.
+        includeRowIds: needsRowIds && !data.table?.pivot && data.table?.reshape?.kind !== "pivot",
       })
     : acquireTableSnapshot(result!.id);
   const snapshot = await read.promise.finally(() => read.release());
@@ -616,6 +627,9 @@ async function addDataset(
         ? selectedTableLayout(result!.columns, data.table, data.visibleColumns)
         : data.table,
     data.visibleColumns,
+    true,
+    false,
+    needsRowIds && !sheet ? { rowIds: snapshot.rowIds } : undefined,
   );
   if (data.view === "chart") {
     const problem = chartBindingError(table.columns, data.chart);
@@ -633,6 +647,8 @@ async function addDataset(
       format.length > 255 ||
       /[\x00-\x1f]/.test(format) ||
       (spec.kind === "sparkline" && spec.kpi?.enabled) ||
+      // PptxGenJS showValue would replace the chosen captions with Y values.
+      (spec.showLabels && spec.labelColumn !== undefined) ||
       // Office can skip category labels, but not individual value labels.
       (horizontal &&
         spec.showXAxis !== false &&
@@ -647,7 +663,7 @@ async function addDataset(
       (stacked && spec.y.length > 1) ||
       spec.markRules?.some(({ style }) => Object.keys(style).length > 0)
     )
-      return addRenderedNode(slide, board, source, node);
+      return addRenderedNode(slide, board, source, node, bounds);
     const series = tableChartSeries(table, spec);
     if (!series.length) throw new Error("Нет рядов для графика.");
     // Office supports plain series colors. More detailed paint needs the
@@ -657,12 +673,12 @@ async function addDataset(
         Object.keys(seriesStyle ?? {}).some((key) => key !== "color"),
       )
     )
-      return addRenderedNode(slide, board, source, node);
+      return addRenderedNode(slide, board, source, node, bounds);
     // PptxGenJS takes the spreadsheet's row labels from series zero but writes
     // each chart cache independently. Align every series before either is made.
     const categories = series[0].xCategories;
     if (categories && categories.length * series.length > CHART_POINT_LIMIT)
-      return addRenderedNode(slide, board, source, node);
+      return addRenderedNode(slide, board, source, node, bounds);
     const labels = categories?.map((x) =>
       formatChartDate(
         series[0].categoryLabels?.[x] ?? x,
@@ -685,7 +701,7 @@ async function addDataset(
           new Set(item.data.map(([x]) => String(x))).size !== item.data.length,
       )
     )
-      return addRenderedNode(slide, board, source, node);
+      return addRenderedNode(slide, board, source, node, bounds);
     // Office links the legend caption to a header in the embedded XLSX table.
     // Headers must stay nonempty and unique, including the category Column1.
     const captions = series.map((item) => item.caption ?? item.name);
@@ -744,7 +760,7 @@ async function addDataset(
     const singleMetric = spec.countRows
       ? "Количество строк"
       : spec.y.length === 1 && spec.kind !== "sparkline"
-        ? table.columns.find((c) => c.id === spec.y[0])?.name
+        ? chartMetricName(spec, spec.y[0]) ?? table.columns.find((c) => c.id === spec.y[0])?.name
         : undefined;
     const yLabel = histogram ? "Частота" : (spec.yLabel ?? singleMetric);
     const grouping = stacked
@@ -859,13 +875,14 @@ async function addDataset(
       mixTableColors(rowBackground, rowColor, 0.08))
     : undefined;
   const rowFont = officeFont(
+    units,
     appearance?.rowFontFamily ?? tableFont,
     appearance?.rowFontSize,
   );
   const rowOptions = (
     column: TableViewColumn,
     alternate = false,
-    tint?: ReturnType<typeof tableScaleTint>,
+    tint?: ReturnType<typeof tableCellTint>,
   ) => {
     const fill = alternate && stripe ? stripe : rowBackground;
     const color = tint ? mixTableColors(fill, tint.color, tint.amount) : fill;
@@ -881,7 +898,7 @@ async function addDataset(
     ? (appearance.headerBackground ?? tableSurface)
     : "#DBEAFE";
   const headerOptions = headerRow ? {
-    ...officeFont(appearance?.headerFontFamily ?? tableFont, appearance?.headerFontSize),
+    ...officeFont(units, appearance?.headerFontFamily ?? tableFont, appearance?.headerFontSize),
     align: appearance?.headerAlign,
     bold: true,
     fill: { color: hex(headerBackground) },
@@ -897,7 +914,7 @@ async function addDataset(
     text: emptyCaptions.has(col.id) ? "" : col.name,
     options: {
       ...(headerOptions ?? rowOptions(col)),
-      ...officeCellFormat(headerFormats?.[index]),
+      ...officeCellFormat(units, headerFormats?.[index]),
     },
   }));
   // A board table scrolls within its card. Export the rows visible at the initial scroll position.
@@ -914,12 +931,13 @@ async function addDataset(
   );
   const rows: pptxgen.TableRow[] = [];
   const heights: number[] = [];
-  const columnFormats = formatCell && !snapshot.rowIds
+  const rowIds = sheet ? snapshot.rowIds : table.rowIds;
+  const columnFormats = formatCell && !rowIds
     ? table.columns.map(({ id }) => formatCell({ kind: "column", columnId: id }))
     : undefined;
   let contentHeight = headerHeight;
   for (let index = offset; index < end; index++) {
-    const rowId = snapshot.rowIds?.[index];
+    const rowId = rowIds?.[index];
     const formats = formatCell && rowId !== undefined
       ? table.columns.map(({ id }) => formatCell({ kind: "cell", columnId: id, rowId }))
       : columnFormats;
@@ -931,12 +949,15 @@ async function addDataset(
     rows.push(
       table.rows[index].map((cell, i) => {
         const column = table.columns[i];
-        const tint = tableScaleTint(cell, column.options, table.ranges[column.id]);
+        const display = tableCellDisplay(cell, column);
+        const color = resolveTableColor(display.color);
+        const tint = tableCellTint(cell, column.options, table.ranges[column.id], color);
         return {
-          text: tableCellDisplay(cell, column).text,
+          text: display.text,
           options: {
             ...rowOptions(column, alternate, tint),
-            ...officeCellFormat(formats?.[i]),
+            ...(column.options.display === "color-text" && color && { color: hex(color) }),
+            ...officeCellFormat(units, formats?.[i]),
           },
         };
       }),
@@ -976,7 +997,6 @@ async function addDataset(
 async function buildPowerPointDeck(board: Board) {
   const fonts = readFonts();
   const deck = new pptxgen();
-  deck.layout = "LAYOUT_WIDE";
   deck.theme = {
     headFontFace: officeFonts.sans,
     bodyFontFace: officeFonts.sans,
@@ -985,6 +1005,20 @@ async function buildPowerPointDeck(board: Board) {
   deck.author = "Miracle";
   const slides = board.document.slides?.filter((s) => !s.skipped) ?? [];
   if (!slides.length) throw new Error("Нет слайдов для экспорта.");
+  // PowerPoint has a single page size for the whole deck.
+  const size = presentationSize(slides[0]);
+  if (slides.some((slide) => {
+    const { width, height } = presentationSize(slide);
+    return width !== size.width || height !== size.height;
+  })) throw new Error("В PowerPoint все слайды должны быть одного размера. Для разных размеров выберите HTML или PDF.");
+  // Both the original 1600 × 900 canvas and the new 1280 × 720 canvas
+  // correspond to PowerPoint Widescreen (13⅓ × 7½ inches).
+  const legacy = presentationSize();
+  const units = size.width === legacy.width && size.height === legacy.height ? 120 : 96;
+  if (Math.max(size.width, size.height) / units > 56)
+    throw new Error("Слайды слишком велики для PowerPoint. Выберите HTML или PDF.");
+  deck.defineLayout({ name: "MIRACLE", width: size.width / units, height: size.height / units });
+  deck.layout = "MIRACLE";
   const richSlides = new Set<number>();
   const groupings: ChartGrouping[] = [];
   for (const [slideIndex, source] of slides.entries()) {
@@ -994,6 +1028,7 @@ async function buildPowerPointDeck(board: Board) {
     background(
       slide,
       source,
+      units,
       nodes,
       board.document.edges.filter((e) => e.slideId === source.id),
     );
@@ -1003,18 +1038,18 @@ async function buildPowerPointDeck(board: Board) {
         Number(b.data.kind === "frame") - Number(a.data.kind === "frame"),
     )) {
       const { data } = node,
-        bounds = box(node);
+        bounds = box(node, units);
       const surface = surfaces.get(node.id) ?? source.background;
       function addText(style: ReturnType<typeof resolveTextStyle>, options: pptxgen.TextPropsOptions) {
         const { text, textRuns } = formattedListText(data.text ?? "", data.textRuns);
         const formatted = textRuns?.length
-          ? powerPointTextRuns(text, textRuns, style)
+          ? powerPointTextRuns(units, text, textRuns, style)
           : undefined;
         const runs = formatted?.length ? formatted : undefined;
         if (runs) richSlides.add(slideIndex + 1);
         slide.addText(runs ?? text, {
           ...bounds,
-          ...textOptions(style),
+          ...textOptions(units, style),
           // PptxGenJS inherits box flags even when a run explicitly clears
           // them. Rich text already resolves the defaults for each run.
           ...(runs && { bold: undefined, italic: undefined, underline: undefined, lineSpacingMultiple: undefined }),
@@ -1022,9 +1057,9 @@ async function buildPowerPointDeck(board: Board) {
         });
       }
       try {
-        if (data.kind === "image") await addImage(slide, node);
-        else if (data.view === "custom")
-          await addRenderedNode(slide, board, source, node);
+        if (data.kind === "image") await addImage(slide, node, source, bounds);
+        else if (data.kind === "drawing" || data.kind === "function-plot" || data.view === "custom")
+          await addRenderedNode(slide, board, source, node, bounds);
         else if (data.kind === "table" || data.kind === "result")
           await addDataset(
             deck,
@@ -1032,6 +1067,7 @@ async function buildPowerPointDeck(board: Board) {
             board,
             source,
             node,
+            units,
             surfaces.get(node.id),
             fonts.table,
             groupings,
@@ -1054,7 +1090,7 @@ async function buildPowerPointDeck(board: Board) {
           const line: pptxgen.ShapeLineProps = {
             color: shape.stroke === "transparent" ? undefined : hex(shape.stroke),
             width: (shape.strokeWidth * 72) / units,
-            transparency: shape.strokeWidth && shape.stroke !== "transparent" ? (1 - shape.opacity) * 100 : 100,
+            transparency: shape.strokeWidth && shape.stroke !== "transparent" ? (1 - shape.strokeOpacity) * 100 : 100,
             dashType:
               shape.strokeStyle === "dashed"
                 ? "dash"
@@ -1097,7 +1133,7 @@ async function buildPowerPointDeck(board: Board) {
             }),
             ...(data.kind === "text" && {
               rotate: data.rotation,
-              margin: officeMargins(data.textStyle?.padding),
+              margin: officeMargins(units, data.textStyle?.padding),
             }),
             ...(data.kind === "text" && data.textStyle?.background &&
               data.textStyle.background !== "transparent" && {

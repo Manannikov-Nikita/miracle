@@ -37,6 +37,26 @@ beforeEach(() => {
 afterEach(() => styles.remove());
 const base: ChartSpec = { kind: "bar", x: "x", y: ["y"], legend: true };
 
+it.each([false, true])(
+  "uses the chart context, independently of its background, until animation is set (presentation %s)",
+  async (presentation) => {
+    for (const animate of [undefined, true, false]) {
+      await chart.render({
+        spec: { ...base, animate },
+        columns,
+        series: series.slice(0, 1),
+        presentation,
+        presentationBackground: "#ffffff",
+      });
+      const frame = chart.host.querySelector<HTMLElement>(".bk-chart")!;
+      expect(frame.dataset.animate).toBe(String(animate ?? !presentation));
+      if (frame.dataset.animate === "false") {
+        expect(getComputedStyle(frame.querySelector(".bk-bar")!).animation).toBe("none");
+      }
+    }
+  },
+);
+
 it.each([
   ["top", "column"],
   ["bottom", "column-reverse"],
@@ -54,6 +74,8 @@ it.each([
     expect(legend.nextElementSibling?.className).toBe("bk-plot");
     expect(getComputedStyle(frame).flexDirection).toBe(direction);
     expect(getComputedStyle(legend).overflow).toBe("auto");
+    expect(getComputedStyle(legend).scrollbarWidth).toBe("none");
+    expect(legend.classList.contains("nowheel")).toBe(true);
     expect(
       [...legend.querySelectorAll("button")].map((button) => button.title),
     ).toEqual(series.map((s) => s.name));
@@ -165,6 +187,49 @@ it.each(["top", "bottom", "left", "right"] as const)(
     expect(getComputedStyle(legend).overflow).toBe("auto");
   },
 );
+
+it.each(["top", "bottom"] as const)("scrolls a compact %s legend with the wheel only while it overflows", async legendPosition => {
+  await chart.render({ spec: { ...base, legendPosition, legendPriority: false }, columns, series });
+  const legend = chart.host.querySelector<HTMLElement>(".bk-legend")!;
+  Object.defineProperty(legend, "scrollWidth", { value: 800 });
+  await chart.resize(700, 300);
+  const wheel = (options: WheelEventInit = {}) => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 40, ...options });
+    legend.querySelector("button")!.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(legend.hasAttribute("data-more-before")).toBe(false);
+  expect(legend.hasAttribute("data-more-after")).toBe(true);
+  expect(wheel({ ctrlKey: true })).toBe(false);
+  expect(wheel({ deltaX: 60 })).toBe(false);
+  expect(legend.scrollLeft).toBe(0);
+  expect(wheel()).toBe(true);
+  expect(legend.scrollLeft).toBe(40);
+  expect(wheel({ deltaY: 1, deltaMode: WheelEvent.DOM_DELTA_PAGE })).toBe(true);
+  expect(legend.scrollLeft).toBe(100);
+  legend.dispatchEvent(new Event("scroll"));
+  expect(legend.hasAttribute("data-more-before")).toBe(true);
+  expect(legend.hasAttribute("data-more-after")).toBe(false);
+  await chart.resize(820, 300);
+  expect(wheel()).toBe(false);
+  expect(legend.hasAttribute("data-more-before")).toBe(false);
+  expect(legend.hasAttribute("data-more-after")).toBe(false);
+});
+
+it.each(["left", "right"] as const)("keeps native vertical scrolling for the %s legend", async legendPosition => {
+  await chart.render({ spec: { ...base, legendPosition, legendPriority: false }, columns, series });
+  const legend = chart.host.querySelector<HTMLElement>(".bk-legend")!;
+  Object.defineProperty(legend, "scrollHeight", { value: 600 });
+  await chart.resize(700, 300);
+  expect(legend.hasAttribute("data-more-after")).toBe(true);
+  const wheel = new WheelEvent("wheel", { cancelable: true, deltaY: 80 });
+  legend.dispatchEvent(wheel);
+  expect(wheel.defaultPrevented).toBe(false);
+  legend.scrollTop = 300;
+  legend.dispatchEvent(new Event("scroll"));
+  expect(legend.hasAttribute("data-more-before")).toBe(true);
+  expect(legend.hasAttribute("data-more-after")).toBe(false);
+});
 
 it("reserves the same label offset for plain and styled keys in a side legend", async () => {
   await chart.render({

@@ -10,7 +10,7 @@ import {
 import type { AgentObjectLink } from "../../shared/agent-object-link";
 import { api } from "../api";
 import { useProjectSync } from "./ProjectSync";
-import { inspectBoardView } from "./inspect-board-view";
+import { inspectReadyBoardView } from "./inspect-board-view";
 import "./agent-window-focus.css";
 
 // Per page, including duplicated browser tabs. A chat never moves another page's focus.
@@ -189,6 +189,7 @@ export function AgentWindowBridge(props: BridgeProps) {
               kind: "inspect";
               id: string;
               nodeIds: string[];
+              revision?: number;
               remainingMs: number;
             }
           | { kind: "open"; target: AgentObjectLink; remainingMs: number }
@@ -199,9 +200,10 @@ export function AgentWindowBridge(props: BridgeProps) {
         try {
           if (action.kind === "list") reply = { windows: latest.current.list() };
           else if (action.kind === "inspect")
-            reply = {
-              nodes: inspectBoardView(action.id, action.nodeIds, latest.current.list()),
-            };
+            reply = await inspectReadyBoardView(
+              action, () => latest.current.list(),
+              action.remainingMs - (performance.now() - start), controller.signal,
+            );
           else {
             const remaining = action.remainingMs - (performance.now() - start);
             if (remaining <= 0) return;

@@ -479,10 +479,43 @@ export function visualTableCaption(table: VisualTableSpec, column: VisualTableCo
     : column.name;
 }
 
-export function nextColumnName(table: VisualTableSpec, index = table.columns.length + 1) {
-  const names = new Set(table.columns.map(column => column.name.toLocaleLowerCase()));
-  while (names.has(`столбец ${index}`)) index++;
+function availableColumnName(names: Set<string>, position: number, previous?: string) {
+  // Reuse a cleared positional name in its own slot. When that slot is
+  // occupied, don't silently turn the old explicit title into a fallback.
+  let index = position;
+  while (names.has(`столбец ${index}`) || (index !== position && previous === `столбец ${index}`)) index++;
   return `Столбец ${index}`;
+}
+
+export function nextColumnName(table: VisualTableSpec, index = table.columns.length + 1) {
+  return availableColumnName(new Set(table.columns.map(column => column.name.toLocaleLowerCase())), index);
+}
+
+export function visualTableColumnPlaceholder(table: VisualTableSpec, column: VisualTableColumn) {
+  if (column.sourceColumnId) return;
+  if (column.autoName) return column.name;
+  const index = table.columns.findIndex(item => item.id === column.id);
+  const others = table.columns.filter(item => item.id !== column.id);
+  return availableColumnName(new Set(others.map(c => c.name.toLocaleLowerCase())), index + 1, column.name.toLocaleLowerCase());
+}
+
+/** Free all cleared names before allocating replacements, including when
+ * someone explicitly named a column after its own placeholder. */
+export function resetVisualTableColumnNames(table: VisualTableSpec, ids: ReadonlySet<string>) {
+  const columns = table.columns.map(column =>
+    ids.has(column.id) && !column.autoName && !column.sourceColumnId
+      ? { ...column, name: "", autoName: true }
+      : column,
+  );
+  if (columns.every((column, i) => column === table.columns[i])) return table.columns;
+  const used = new Set(columns.map(column => column.name.toLocaleLowerCase()));
+  for (const [index, column] of columns.entries()) {
+    const previous = table.columns[index];
+    if (column === previous) continue;
+    column.name = availableColumnName(used, index + 1, previous.name.toLocaleLowerCase());
+    used.add(column.name.toLocaleLowerCase());
+  }
+  return rebindVisualTableColumns(table.columns, columns);
 }
 
 export function createEmptyVisualTable(): VisualTableSpec {
@@ -702,13 +735,13 @@ export function renameVisualTableColumn(
 ): VisualTableSpec {
   const index = table.columns.findIndex(c => c.id === id);
   if (index < 0) throw new Error("Столбец не найден.");
+  if (!name.trim()) {
+    const columns = resetVisualTableColumnNames(table, new Set([id]));
+    return columns === table.columns ? table : visualTableSpecSchema.parse({ ...table, columns });
+  }
   const columns = [...table.columns];
   const column = { ...columns[index], name: name.trim() };
-  if (!column.name && table.headerRow === false && !table.sourceResultSetId) {
-    if (column.autoName) return table;
-    column.name = nextColumnName(table, index + 1);
-    column.autoName = true;
-  } else delete column.autoName;
+  delete column.autoName;
   columns[index] = column;
   return visualTableSpecSchema.parse({
     ...table,

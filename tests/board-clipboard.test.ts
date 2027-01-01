@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { pressCanvasHistory } from "./helpers/canvas-history";
+import { DELETE_DELAY, pendingDeletes } from "../src/client/components/deferred-delete";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -11,7 +12,7 @@ import {
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps } from "@xyflow/react";
-import type { Board, ResultSet } from "../src/shared/types";
+import type { Board, BoardNode, ResultSet } from "../src/shared/types";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { saveAnimations } from "../src/client/appearance";
 import { BoardActions } from "../src/client/board/ArtifactNode";
@@ -200,7 +201,7 @@ describe("board clipboard", () => {
     });
   }
   const nodes = () =>
-    flow.props.nodes!.filter((node) => node.type === "artifact");
+    flow.props.nodes!.filter((node): node is typeof node & BoardNode => node.type === "artifact");
   async function openChartSource() {
     await open();
     const owner = boards[0].document.nodes[0];
@@ -556,10 +557,11 @@ describe("board clipboard", () => {
       "Связанные графики",
     );
     await act(async () => flow.actions!.remove("a"));
-    const keep = [...document.querySelectorAll("button")].find((button) =>
-      button.textContent?.includes("сохранить источник"),
-    );
-    await act(async () => keep!.click());
+    const pending = pendingDeletes().find(item => item.id === "a");
+    expect(pending?.option).toMatchObject({ checked: false });
+    expect(nodes()).toHaveLength(4);
+    await act(async () => vi.advanceTimersByTimeAsync(DELETE_DELAY));
+    expect(pendingDeletes()).toHaveLength(0);
     expect(nodes()).toHaveLength(3);
     expect(nodes().at(-1)?.data.resultSetId).toBe(owner.data.resultSetId);
     await act(async () => {

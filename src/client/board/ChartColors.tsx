@@ -15,6 +15,7 @@ import {
   CHART_PALETTES,
   CHART_SERIES_COLOR_LIMIT,
   CHART_SERIES_COLOR_KEY_LIMIT,
+  chartMetricName,
   chartPalette,
   chartSeriesColor,
   chartSeriesColorKey,
@@ -29,6 +30,7 @@ import { ColorPaletteContext } from "../colors/ColorSwatches";
 import { useSavedPalettes } from "../colors/saved-palettes";
 
 import { ChartSurfaceFields } from "./ChartInspectorFields";
+import InspectorSection from "./InspectorSection";
 import ChartMarkRules from "./ChartMarkRules";
 import ChartMarkStyleFields, { setMarkProperty } from "./ChartMarkStyleFields";
 
@@ -201,7 +203,7 @@ export default function ChartColors({
             return column
               ? [
                   {
-                    name: column.name,
+                    name: chartMetricName(spec, id) ?? column.name,
                     colorKey: chartSeriesColorKey(id, undefined, undefined),
                   },
                 ]
@@ -314,59 +316,61 @@ export default function ChartColors({
     });
   const controls = (
     <div className="board-chart-colors">
-      {surface && (
-        <ChartSurfaceFields
-          spec={spec}
-          disabled={disabled}
-          onChange={onChange}
-          background={surface.background}
-          gradientEnd={surface.gradientEnd}
-          colors={series.map((s) => ({
-            name: s.name,
-            color: s.color,
-            opacity: styles[s.colorKey]?.opacity,
-          }))}
-        />
-      )}
-      <label className="board-chart-field" title={palette.name}>
-        Палитра
-        <Select
-          aria-label="Палитра"
-          className="board-chart-palette-select"
-          align="end"
-          disabled={disabled}
-          value={
-            savedPalette
-              ? customPaletteValue(savedPalette.id)
-              : (spec.palette ?? "default")
-          }
-          onValueChange={(value) => {
-            const builtIn = CHART_PALETTES.find((item) => item.id === value);
-            if (builtIn) {
-              resetColors({ palette: builtIn.id, customPalette: undefined });
-              return;
+      <InspectorSection name="Фон и палитра" value={palette.name} defaultOpen>
+        {surface && (
+          <ChartSurfaceFields
+            spec={spec}
+            disabled={disabled}
+            onChange={onChange}
+            background={surface.background}
+            gradientEnd={surface.gradientEnd}
+            colors={series.map((s) => ({
+              name: s.name,
+              color: s.color,
+              opacity: styles[s.colorKey]?.opacity,
+            }))}
+          />
+        )}
+        <label className="board-chart-field" title={palette.name}>
+          Палитра
+          <Select
+            aria-label="Палитра"
+            className="board-chart-palette-select"
+            align="end"
+            disabled={disabled}
+            value={
+              savedPalette
+                ? customPaletteValue(savedPalette.id)
+                : (spec.palette ?? "default")
             }
-            const item = availablePalettes.find(
-              (item) => customPaletteValue(item.id) === value,
-            );
-            if (item) applyPalette(item);
-          }}
-          options={Array.from(paletteOptions, ([value, item]) => ({
-            value,
-            label: item.name,
-            content: <PalettePreview palette={item} />,
-          }))}
-        />
-      </label>
-      {paletteChanged && (
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => applyPalette(libraryVersion)}
-        >
-          Применить изменения палитры
-        </button>
-      )}
+            onValueChange={(value) => {
+              const builtIn = CHART_PALETTES.find((item) => item.id === value);
+              if (builtIn) {
+                resetColors({ palette: builtIn.id, customPalette: undefined });
+                return;
+              }
+              const item = availablePalettes.find(
+                (item) => customPaletteValue(item.id) === value,
+              );
+              if (item) applyPalette(item);
+            }}
+            options={Array.from(paletteOptions, ([value, item]) => ({
+              value,
+              label: item.name,
+              content: <PalettePreview palette={item} />,
+            }))}
+          />
+        </label>
+        {paletteChanged && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => applyPalette(libraryVersion)}
+          >
+            Применить изменения палитры
+          </button>
+        )}
+      </InspectorSection>
       <details
         className="board-inspector-section board-chart-series-colors"
         onToggle={(event) => setOpen(event.currentTarget.open)}

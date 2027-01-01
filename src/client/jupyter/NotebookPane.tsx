@@ -1,3 +1,4 @@
+import NotebookComments from "../comments/NotebookComments";
 import {
   memo,
   useCallback,
@@ -409,6 +410,10 @@ function NotebookCells({
   }, [cells, notebook.last_modified]);
   const keys = workspace.cellKeys;
   const [editing, setEditing] = useState(false);
+  const [commenting, setCommenting] = useState(false);
+  useEffect(() => {
+    if (!visible || editing) setCommenting(false);
+  }, [visible, editing]);
   const selected = Math.max(0, keys.indexOf(workspace.selectedCellKey ?? keys[0]));
   const [focusRequest, requestFocus] = useState<{
     index: number;
@@ -774,6 +779,9 @@ function NotebookCells({
       return;
     }
     switch (command) {
+      case "comment":
+        if (!editing) setCommenting(true);
+        return;
       case "help":
         onHelp();
         return;
@@ -972,5 +980,21 @@ function NotebookCells({
       />
     </div>
   );
-  return <>{find.bar}{viewport}</>;
+  return <>{find.bar}
+    <div className="notebook-comment-host">
+      {viewport}
+      {visible && <NotebookComments
+        key={connectionId + "/" + notebook.path}
+        connectionId={connectionId}
+        path={notebook.path}
+        viewport={group}
+        cellIds={cellIds}
+        keys={keys}
+        selected={selected}
+        enabled={commenting}
+        finish={() => setCommenting(false)}
+        restore={() => cells.length ? focus(selected) : group.current?.focus()}
+      />}
+    </div>
+  </>;
 }

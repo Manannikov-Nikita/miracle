@@ -1,0 +1,62 @@
+.bk-gantt {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.bk-gantt-axis {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding-left: 2px;
+  font-size: 10px;
+  color: var(--bk-muted);
+  white-space: nowrap;
+  border-bottom: 1px solid var(--bk-grid);
+  box-sizing: border-box;
+}
+.bk-gantt-axis strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.bk-gantt-axis span {
+  position: absolute;
+  transform: translateX(-50%);
+  font-variant-numeric: tabular-nums;
+}
+.bk-gantt-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.bk-gantt-scroll > svg {
+  display: block;
+  outline: none;
+  user-select: none;
+}
+.bk-gantt-scroll:has(> svg:focus-visible) {
+  outline: 1px solid var(--bk-muted);
+  outline-offset: -1px;
+}
+.bk-gantt-caption {
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bk-gantt-bars {
+    animation: bk-gantt-show 280ms ease-out;
+  }
+}
+@keyframes bk-gantt-show {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+}

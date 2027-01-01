@@ -6,6 +6,7 @@ import { resolveBoardDataColors } from "../../shared/board-role-colors";
 import { useRoleColors } from "../colors/role-colors";
 import type { CanvasPoint } from "./canvas-tools";
 import ShapeContent from "./ShapeContent";
+import FunctionPlot from "./FunctionPlot";
 import TextBlockContent from "./TextBlockContent";
 import StickyNoteEditor from "./StickyNoteEditor";
 import MarkdownEditor from "./MarkdownEditor";
@@ -33,6 +34,8 @@ export default function CanvasToolPreview({
 }) {
   const colors = background || presentation ? chartSurfaceColors(background ?? "#ffffff") : undefined;
   const tool = resolveBoardDataColors(node.data, useRoleColors());
+  const frame = tool.kind === "frame" ? tool.frame : undefined;
+  const area = frame || (tool.shape && tool.shape.type !== "line");
   const table = node.data.visualTable;
   const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const style = {
@@ -55,7 +58,7 @@ export default function CanvasToolPreview({
   return createPortal(
     <div
       className="canvas-tool-preview board-workspace"
-      data-shape-preview={tool.shape && tool.shape.type !== "line" ? (drawing ? "draw" : "place") : undefined}
+      data-shape-preview={area ? (drawing ? "draw" : "place") : undefined}
       style={style}
       aria-hidden="true"
       inert
@@ -63,14 +66,16 @@ export default function CanvasToolPreview({
       <article
         data-board-table-card={(!presentation && tool.kind === "table") || undefined}
         data-captionless-table={(!presentation && tool.kind === "table") || undefined}
-        style={
-          node.data.kind === "frame"
-            ? { backgroundColor: node.data.frame?.background }
-            : undefined
-        }
+        style={frame && {
+          borderRadius: frame.cornerRadius ?? 0,
+          backgroundColor: drawing ? "var(--xy-selection-background-color)" : frame.background,
+        }}
         className={`board-artifact board-artifact-${node.data.kind}${presentation ? " presentation-artifact" : ""}`}
       >
         <div className="board-node-body">
+          {node.data.kind === "function-plot" && (
+            <FunctionPlot spec={node.data.functionPlot} width={node.width!} height={node.height!} ink={colors?.text} />
+          )}
           {node.data.kind === "table" && table && (
             <table
               className="board-table-tool-preview"

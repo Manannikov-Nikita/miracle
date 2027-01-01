@@ -56,7 +56,7 @@ export function LineSurface({ spec, size, content }: {
     <div
       ref={content}
       className="board-shape-content board-shape-line"
-      style={{ opacity: spec.opacity }}
+      style={{ opacity: spec.strokeOpacity }}
     >
       <svg
         className="board-shape-outline board-line-outline"

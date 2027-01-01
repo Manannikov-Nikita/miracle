@@ -1,4 +1,5 @@
-import { Fragment, type KeyboardEvent } from "react";
+import { Fragment, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import CanvasFormatBar from "./CanvasFormatBar";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   AlignLeft,
@@ -65,6 +66,8 @@ function navigateRow(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 export function AlignmentToolbar({
+  ref,
+  children,
   count,
   onAlign,
   canGroup,
@@ -75,6 +78,8 @@ export function AlignmentToolbar({
   onInspect,
   inspecting,
 }: {
+  ref?: Ref<HTMLDivElement>;
+  children?: ReactNode;
   count: number;
   onAlign: (action: AlignmentAction) => void;
   canGroup: boolean;
@@ -86,15 +91,19 @@ export function AlignmentToolbar({
   inspecting?: boolean;
 }) {
   return (
-    <div
-      className="board-alignment-toolbar nodrag nopan"
-      role="toolbar"
+    <CanvasFormatBar
+      ref={ref}
+      className="board-alignment-toolbar board-text-format"
       aria-label="Действия с выбранными блоками"
-      onKeyDown={navigateRow}
+      onKeyDown={event => {
+        if (event.currentTarget.contains(event.target as Node)) navigateRow(event);
+      }}
+      onMouseDown={event => {
+        if (event.currentTarget.contains(event.target as Node) && (event.target as Element).closest("button"))
+          event.preventDefault();
+      }}
     >
-      <span className="board-selection-count" aria-live="polite">
-        Выбрано: {count}
-      </span>
+      {children}
       {onInspect && (
         <button
           type="button"
@@ -103,29 +112,31 @@ export function AlignmentToolbar({
           aria-pressed={inspecting}
           onClick={onInspect}
         >
-          <SlidersHorizontal size={18} aria-hidden="true" />
+          <SlidersHorizontal size={16} aria-hidden="true" />
         </button>
       )}
       {canGroup && (
         <button
           type="button"
           aria-label="Сгруппировать"
+          title="Сгруппировать"
           data-shortcut="Mod+G"
           onClick={() => onGroup(true)}
           disabled={locked}
         >
-          <BoundingBox size={18} aria-hidden="true" />
+          <BoundingBox size={16} aria-hidden="true" />
         </button>
       )}
       {canUngroup && (
         <button
           type="button"
           aria-label="Разгруппировать"
+          title="Разгруппировать"
           data-shortcut="Mod+Shift+G"
           onClick={() => onGroup(false)}
           disabled={locked}
         >
-          <SquaresFour size={18} aria-hidden="true" />
+          <SquaresFour size={16} aria-hidden="true" />
         </button>
       )}
       {onTransfer && (
@@ -135,18 +146,19 @@ export function AlignmentToolbar({
           title="Добавить в презентацию"
           onClick={onTransfer}
         >
-          <PresentationChart size={18} aria-hidden="true" />
+          <PresentationChart size={16} aria-hidden="true" />
         </button>
       )}
       {!canUngroup && (
         <DropdownMenu.Root>
           <DropdownMenu.Trigger
             className="board-alignment-trigger"
+            disabled={locked}
             aria-label="Выравнивание"
             title="Выравнивание"
           >
-            <AlignLeft size={18} aria-hidden="true" />
-            <CaretDown size={12} aria-hidden="true" />
+            <AlignLeft size={16} aria-hidden="true" />
+            <CaretDown size={10} aria-hidden="true" />
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
             <DropdownMenu.Content
@@ -181,6 +193,6 @@ export function AlignmentToolbar({
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
       )}
-    </div>
+    </CanvasFormatBar>
   );
 }
