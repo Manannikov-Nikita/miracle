@@ -1,11 +1,11 @@
 import type { TableFormatSelection } from "../../shared/visual-table-format";
-import { gridIdSelector, readGridId, type GridIdAttribute } from "./table-grid-id";
+import { findGridItem, readGridId, type GridIdAttribute } from "./table-grid-id";
 
 // Virtualization can unmount either endpoint while the middle of the range
 // is still visible. Match rendered rows and columns independently by ID.
 function* rendered(grid: HTMLElement, selector: string, attribute: GridIdAttribute, ids: string[]) {
   if (ids.length === 1) {
-    const item = grid.querySelector(selector + gridIdSelector(attribute, ids[0]));
+    const item = findGridItem(grid, selector, attribute, ids[0]);
     if (item) yield item;
     return;
   }

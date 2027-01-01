@@ -114,7 +114,7 @@ it("unlocks custom sizing without rounding the untouched dimension", async () =>
 });
 
 it("drops invalid and cancelled edits without resizing the frame", async () => {
-  const { open, resize } = await mount();
+  const { trigger, open, resize } = await mount();
   const { width, menu } = await open();
   await type(width, "");
   expect(width.getAttribute("aria-invalid")).toBe("true");
@@ -123,6 +123,9 @@ it("drops invalid and cancelled edits without resizing the frame", async () => {
   await type(width, "760");
   await key(width, "Escape");
   expect(menu.isConnected).toBe(false);
+  // Radix returns focus asynchronously. Reopening sooner can focus the
+  // trigger outside the new portal and immediately dismiss it.
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   expect(resize).not.toHaveBeenCalled();
   expect((await open()).width.value).toBe("640");
 });

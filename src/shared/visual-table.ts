@@ -479,10 +479,16 @@ export function visualTableCaption(table: VisualTableSpec, column: VisualTableCo
     : column.name;
 }
 
-export function nextColumnName(table: VisualTableSpec, index = table.columns.length + 1) {
-  const names = new Set(table.columns.map(column => column.name.toLocaleLowerCase()));
-  while (names.has(`столбец ${index}`)) index++;
+function availableColumnName(names: Set<string>, position: number, previous?: string) {
+  // Reuse a cleared positional name in its own slot. When that slot is
+  // occupied, don't silently turn the old explicit title into a fallback.
+  let index = position;
+  while (names.has(`столбец ${index}`) || (index !== position && previous === `столбец ${index}`)) index++;
   return `Столбец ${index}`;
+}
+
+export function nextColumnName(table: VisualTableSpec, index = table.columns.length + 1) {
+  return availableColumnName(new Set(table.columns.map(column => column.name.toLocaleLowerCase())), index);
 }
 
 export function visualTableColumnPlaceholder(table: VisualTableSpec, column: VisualTableColumn) {
@@ -490,7 +496,7 @@ export function visualTableColumnPlaceholder(table: VisualTableSpec, column: Vis
   if (column.autoName) return column.name;
   const index = table.columns.findIndex(item => item.id === column.id);
   const others = table.columns.filter(item => item.id !== column.id);
-  return nextColumnName({ ...table, columns: others }, index + 1);
+  return availableColumnName(new Set(others.map(c => c.name.toLocaleLowerCase())), index + 1, column.name.toLocaleLowerCase());
 }
 
 /** Free all cleared names before allocating replacements, including when
@@ -502,8 +508,12 @@ export function resetVisualTableColumnNames(table: VisualTableSpec, ids: Readonl
       : column,
   );
   if (columns.every((column, i) => column === table.columns[i])) return table.columns;
+  const used = new Set(columns.map(column => column.name.toLocaleLowerCase()));
   for (const [index, column] of columns.entries()) {
-    if (column !== table.columns[index]) column.name = nextColumnName({ ...table, columns }, index + 1);
+    const previous = table.columns[index];
+    if (column === previous) continue;
+    column.name = availableColumnName(used, index + 1, previous.name.toLocaleLowerCase());
+    used.add(column.name.toLocaleLowerCase());
   }
   return rebindVisualTableColumns(table.columns, columns);
 }

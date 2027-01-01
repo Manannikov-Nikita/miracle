@@ -233,6 +233,12 @@ export default function SnapshotTableGrid({
         : [],
     });
   }, [rows, data.summaries]);
+  // Hiding the first grouping column can move the toggle onto an unchanged
+  // value. Its renderer needs the new row objects after both grid updates.
+  const treeColumn = branches ? data.columns[branchIndexes[0]]?.id : undefined;
+  useLayoutEffect(() => {
+    if (treeColumn) grid.current?.refreshCells({ columns: [treeColumn], force: true });
+  }, [treeColumn, branches]);
   useLayoutEffect(() => {
     grid.current?.resetRowHeights();
     grid.current?.refreshCells({ force: true });

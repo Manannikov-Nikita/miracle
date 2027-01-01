@@ -1,5 +1,5 @@
 import type { Column, GridApi, IHeaderParams } from "ag-grid-community";
-import { gridIdSelector, readGridId } from "./table-grid-id";
+import { findGridItem, readGridId } from "./table-grid-id";
 
 export type TableDividerDrag = {
   minDelta: number;
@@ -172,7 +172,7 @@ function cellDivider(host: HTMLElement, api: GridApi, event: PointerEvent) {
   const rect = host.getBoundingClientRect();
   if (edge <= rect.left || edge >= rect.right) return;
   // A frozen column can hide a scrolled divider. Only use its visible boundary.
-  const header = host.querySelector(".ag-header-cell" + gridIdSelector("col-id", column.getColId()));
+  const header = findGridItem(host, ".ag-header-cell", "col-id", column.getColId());
   const bounds = header?.getBoundingClientRect();
   if (!bounds?.width || Math.abs(bounds.right - edge) > 1) return;
   const scale = bounds.width / column.getActualWidth();

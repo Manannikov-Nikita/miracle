@@ -12,7 +12,13 @@ export function readGridId(element: Element | null, attribute: GridIdAttribute) 
   return element?.getAttribute(attribute)?.replace(/&(?:amp|lt|gt|quot|#39);/g, entity => characters[entity]);
 }
 
-export function gridIdSelector(attribute: GridIdAttribute, id: string) {
+export function findGridItem(grid: Element, selector: string, attribute: GridIdAttribute, id: string) {
+  // Avoid a second escape language for serialized pivot IDs and row keys.
+  // Only scan rendered grid items, retaining direct lookup for plain IDs.
+  if (/^[\w.:-]+$/.test(id)) return grid.querySelector(`${selector}[${attribute}="${id}"]`);
   const value = id.replace(/[&<>"']/g, char => entities[char]);
-  return `[${attribute}="${CSS.escape(value)}"]`;
+  for (const element of grid.querySelectorAll(`${selector}[${attribute}]`)) {
+    if (element.getAttribute(attribute) === value) return element;
+  }
+  return null;
 }

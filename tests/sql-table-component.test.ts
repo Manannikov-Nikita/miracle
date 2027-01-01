@@ -2836,7 +2836,7 @@ it("leaves empty text and number cells blank and respects a configured placehold
   const [text, number, custom] = initialSpec.columns;
   number.type = "number";
   initialSpec.rows![0].values[text.id] = null;
-  const layout = { columns: { [custom.id]: { nullText: "Нет данных" } } };
+  const layout = { ...visualTableLayout(initialSpec), columns: { [custom.id]: { nullText: "Нет данных" } } };
   await act(async () =>
     root.render(createElement(Harness, { initialSpec, layout })),
   );
@@ -3956,6 +3956,8 @@ it("starts a formula from the SQL header menu without changing the source column
   await act(async () =>
     root.render(createElement(Harness, { card: true, formattingActive: true, initialSpec: spec })),
   );
+  // jsdom has no layout. Give the grid a viewport for its third header.
+  host.querySelector<HTMLElement>(".ag-grid-viewport")!.style.width = "720px";
   expect(button('Формула столбца Цена "нетто"')).toBeUndefined();
   await openCardMenu(host.querySelector<HTMLElement>('.ag-header-cell[col-id="price"]')!);
   await act(async () => menuItem("Добавить столбец по формуле")!.click());
