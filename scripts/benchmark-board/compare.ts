@@ -1,8 +1,12 @@
 // node --import tsx scripts/benchmark-board/compare.ts before.json after.json
 import { readFile } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { summarize, type Run } from "./stress-report";
+import type { analyticsWorkload } from "./analytics-fixture";
+import { ms } from "./timing";
 
 type Report = {
+  workload?: ReturnType<typeof analyticsWorkload>;
   kind: string; count: number; w: number; h: number; dpr: number; interrupted: boolean;
   results: (Run & { selection?: number; pickup?: number; up?: number })[];
 };
@@ -15,15 +19,17 @@ async function read(path: string): Promise<Report> {
 }
 
 function signature({ kind, count, w, h, dpr, results }: Report) {
-  return JSON.stringify([kind, count, w, h, dpr, results.map(r => [r.mode, r.steps, r.selected, r.touched,
-    r.selected !== undefined ? r.updates : undefined])]);
+  return [kind, count, w, h, dpr, results.map(r => [r.mode, r.steps, r.selected, r.touched,
+    r.selected !== undefined ? r.updates : undefined, r.rows, r.marks, r.thumbnails])];
 }
 
 const paths = process.argv.slice(2);
 if (paths.length !== 2) throw Error("Укажите два JSON-файла с результатами замеров");
 const [before, after] = await Promise.all(paths.map(read));
-if (signature(before) !== signature(after))
-  throw Error("Различаются доски, окно, плотность пикселей, сценарии, число объектов или движений группы");
+if (before.kind === "analytics" && (!before.workload || !after.workload))
+  throw Error("В отчёте нет состава доски «Аналитика»");
+if (!isDeepStrictEqual(signature(before), signature(after)) || !isDeepStrictEqual(before.workload, after.workload))
+  throw Error("Различаются состав доски, окно, плотность пикселей, сценарии, отрисованные данные или движения группы");
 const baseline = summarize(before.results);
 function refresh({ results }: Report) {
   const idle = results.flatMap(r => r.idle === undefined ? [] : [r.idle]).sort((a, b) => a - b);
@@ -38,6 +44,7 @@ if (first && second && Math.max(first, second) > Math.min(first, second) * 1.25)
   throw Error("Сильно различаются интервалы кадров в покое. Проверьте частоту экрана и видимость окна.");
 const change = (a: number | null, b: number | null) => a == null || b == null ? "—" : a + " → " + b;
 console.log(before.kind, before.count, before.w + " × " + before.h, "DPR", before.dpr);
+if (before.workload) console.log("Нагрузка", before.workload);
 console.table(summarize(after.results).map((b, i) => {
   const a = baseline[i];
   return {
@@ -47,11 +54,23 @@ console.table(summarize(after.results).map((b, i) => {
     "p95, мс": change(a.p95, b.p95),
     "Кадры > 50 мс": change(a.over50, b.over50),
     "Готовность, мс": change(a.restore, b.restore),
+    ...(before.kind === "analytics" ? { "Данные, мс": change(a.native, b.native) } : {}),
     "Нажатие, мс": change(a.click, b.click),
     "Обработка пера, мс": change(a.dispatch, b.dispatch),
     "Контроль": (a.issues.join(", ") || "OK") + " → " + (b.issues.join(", ") || "OK"),
   };
 }));
+
+// Pair the movement and recovery from the same run before taking a median.
+// The first pointerdown is already included in the recovery interval.
+function zoomToReady({ results }: Report) {
+  const times = results.filter(r => r.mode === "press");
+  if (!times.length || times.some(r => !r.restore || r.remaining)) return null;
+  const sums = times.map(r => r.total + r.restore!).sort((a, b) => a - b);
+  return ms(sums[Math.floor(sums.length / 2)]);
+}
+if (before.results.some(r => r.mode === "press"))
+  console.log("От начала отдаления до возврата видимых узлов, мс", change(zoomToReady(before), zoomToReady(after)));
 
 // Keep the number of rendered links visible. Older versions clipped some
 // offscreen arrows even though both endpoints were in the selection.

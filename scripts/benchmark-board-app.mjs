@@ -7,7 +7,8 @@ import { build } from "vite";
 import { benchmarkBoard, localBoard } from "./benchmark-board/fixtures.ts";
 import { gestureViewport } from "./benchmark-board/gestures.ts";
 import { diagramBoard } from "./benchmark-board/diagram.ts";
-import { stressBoard } from "./benchmark-board/stress-fixtures.ts";
+import { stressBoard, stressNames } from "./benchmark-board/stress-fixtures.ts";
+import { analyticsWorkload } from "./benchmark-board/analytics-fixture.ts";
 
 const host = "127.0.0.1";
 const gestures = process.env.BOARD_BENCH_GESTURES === "1";
@@ -46,12 +47,14 @@ const app = await buildApp({ projectRoot, dataDir: join(projectRoot, ".miracle")
 await app.register(fastifyStatic, { root: outDir });
 // Only the isolated stress server exposes this endpoint. Reports live next
 // to the build, outside both the synthetic project and the static directory.
+let workload;
 if (stress) {
   let serial = 0;
   app.post("/api/board-benchmark", { bodyLimit: 65536 }, async (req, reply) => {
     const report = req.body;
-    if (!["links", "curves", "mixed", "ink"].includes(report?.kind) || !Array.isArray(report.results))
+    if (typeof report?.kind !== "string" || !Object.hasOwn(stressNames, report.kind) || !Array.isArray(report.results))
       return reply.code(400).send({ error: "Некорректный отчёт" });
+    if (report.kind === "analytics") report.workload = workload;
     const file = join(home, report.kind + "-" + ++serial + ".json");
     await writeFile(file, JSON.stringify(report, null, 2) + "\n", { flag: "wx" });
     console.log("Report", file);
@@ -89,12 +92,12 @@ const headers = { host: new URL(origin).host, origin };
 const session = await app.inject({ url: "/api/session", headers });
 headers.cookie = String(session.headers["set-cookie"]).split(";")[0];
 headers["x-csrf-token"] = session.json().csrfToken;
-const cases = stress ? ["ink", "mixed", "curves", "links"] : gestures ? [1000, 26, 418, 481, 134] : [local ? 40 : 400, 1000];
+const cases = stress ? Object.keys(stressNames) : gestures ? [1000, 26, 418, 481, 134] : [local ? 40 : 400, 1000];
 for (const fixture of cases) {
   const count = stress ? 1000 : fixture;
   let name, document;
   if (stress) {
-    name = ({ ink: "Штрихи", mixed: "Смешанная", curves: "Кривые", links: "Связи" })[fixture];
+    name = stressNames[fixture];
     document = stressBoard(fixture);
   } else if (gestures) {
     name = ({ 418: "Панорама", 26: "Карта", 481: "Схема", 134: "Секции", 1000: "Масштаб" })[count];
@@ -115,6 +118,7 @@ for (const fixture of cases) {
   const response = await app.inject({ url: "/api/boards", method: "POST", headers, payload: { name, document } });
   if (response.statusCode !== 201) throw Error(response.body.slice(0, 1000));
   const created = response.json();
+  if (fixture === "analytics") workload = analyticsWorkload(created.document);
   const file = join(projectRoot, "boards", name + ".board.json");
   if (!isDeepStrictEqual(created.document, JSON.parse(await readFile(file, "utf8"))))
     throw new Error("Board file differs from create response");

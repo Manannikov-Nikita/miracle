@@ -1,9 +1,16 @@
 import type { BoardEdge, BoardNode } from "../../src/shared/types";
+import { analyticsBoard } from "./analytics-fixture";
 import { benchmarkBoard } from "./fixtures";
 
-// Identical grid, camera, scale and drag target across all four workloads.
+export const stressNames = {
+  ink: "Штрихи", mixed: "Смешанная", curves: "Кривые", links: "Связи", analytics: "Аналитика",
+};
+
+// Keep the original four grids comparable with earlier runs. The dashboard
+// has larger linked views so that their charts and grids fit at editing zoom.
 // Every scene goes through the normal server-side board schema.
-export function stressBoard(kind: "ink" | "mixed" | "links" | "curves") {
+export function stressBoard(kind: keyof typeof stressNames) {
+  if (kind === "analytics") return analyticsBoard();
   const base = benchmarkBoard(1000, 0.35);
   if (kind === "mixed") return base;
   const nodes = base.nodes.map(({ position, id, type }, i): BoardNode => {

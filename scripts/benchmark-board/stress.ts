@@ -2,31 +2,16 @@ import type { ReactFlowInstance, Viewport } from "@xyflow/react";
 import type { BoardCanvasNode } from "../../src/client/board/edge-flow";
 import { api } from "../../src/client/api";
 import { isMacPlatform } from "../../src/client/shortcuts";
+import { frame, ms, medianIdle, sampleIdle } from "./timing";
 import { groupDrag } from "./gestures";
+import { panelViewport, tableSizes } from "./analytics-fixture";
+import { isScroll, readPanel, scrollModes, scrollTable, waitOverview, waitPanel } from "./stress-analytics";
 import { traceInk } from "./stress-ink";
 import { reportTable, type Mode, type Run } from "./stress-report";
 
 type Camera = Pick<ReactFlowInstance, "setViewport" | "getViewport">;
-type Motion = Exclude<Mode, "drag" | "all" | "brush" | "eraser">;
-const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
-const ms = (value: number) => Math.round(value * 10) / 10;
+type Motion = Exclude<Mode, "drag" | "all" | "brush" | "eraser" | `scroll${number}`>;
 const profile = [8, 24, 64, 112, 160, 152, 100, 60, 32, 8];
-
-function medianIdle(intervals: number[]) {
-  const last = intervals.slice(-6).sort((a, b) => a - b);
-  return ms((last[2] + last[3]) / 2);
-}
-
-async function sampleIdle() {
-  let last = await frame();
-  const gaps = [];
-  for (let j = 0; j < 6; j++) {
-    const now = await frame();
-    gaps.push(now - last);
-    last = now;
-  }
-  return medianIdle(gaps);
-}
 
 function stats(gaps: number[]) {
   const values = [...gaps].sort((a, b) => a - b);
@@ -88,7 +73,8 @@ function coverage(scene: HTMLElement, nodes: BoardCanvasNode[], width: number, h
 // the hit synchronously catches a lost click even if the next frame is fine.
 function press(nodes: BoardCanvasNode[], rect: DOMRect, { x, y, zoom }: Viewport) {
   const cards = nodes.filter(n => n.type === "artifact" && n.data.kind === "shape" && Number(n.id) % 4 === 0)
-    .map(n => ({ id: n.id, left: x + (n.position.x + 93) * zoom, top: y + (n.position.y + 72) * zoom }));
+    .map(n => ({ id: n.id, left: x + (n.position.x + (n.measured?.width ?? n.width ?? 186) / 2) * zoom,
+      top: y + (n.position.y + (n.measured?.height ?? n.height ?? 144) / 2) * zoom }));
   const distance = (n: typeof cards[number]) => Math.hypot(n.left - rect.width * .76, n.top - rect.height * .72);
   const target = cards.sort((a, b) => distance(a) - distance(b))[0];
   const clientX = Math.floor(target.left + rect.x), clientY = Math.floor(target.top + rect.y);
@@ -108,14 +94,24 @@ async function motion(scene: HTMLElement, pane: HTMLElement, flow: Camera, nodes
   const rect = pane.getBoundingClientRect();
   const zoomOut = mode === "out" || mode === "press";
   const scaling = mode === "zoom" || zoomOut || mode === "burst" || mode === "rebound";
-  const start = mode === "overview" ? 0.15 : scaling ? 0.65 : 0.35;
-  const initial = { x: 0, y: 0, zoom: start };
+  const detail = mode === "detail";
+  const initial = detail ? panelViewport(0) : { x: 0, y: 0, zoom: mode === "overview" ? 0.15 : scaling ? 0.65 : 0.35 };
+  const start = initial.zoom;
+  const finalPanel = tableSizes.length - 1;
   const zoomDelta = Math.log2(start / 0.15) / (48 * 0.002 * (isMacPlatform() ? 10 : 1));
   const wheel = (dx: number, dy: number, pinch = false) => pane.dispatchEvent(new WheelEvent("wheel", {
     deltaX: dx, deltaY: dy, ctrlKey: pinch, clientX: rect.x + 30, clientY: rect.y + 32,
     bubbles: true, cancelable: true, view: window,
   }));
+  const analytics = nodes.some(n => n.type === "artifact" && n.data.view === "chart");
+  const setup = performance.now();
   await flow.setViewport(initial);
+  let thumbnails: number | undefined;
+  if (analytics) {
+    if (detail || scaling) await waitPanel(scene, 0);
+    else thumbnails = await waitOverview(scene, nodes, initial, rect);
+  }
+  const prepare = analytics ? ms(performance.now() - setup) : undefined;
   const scope = coverage(scene, nodes, rect.width, rect.height);
   try {
     let last = await frame();
@@ -142,14 +138,15 @@ async function motion(scene: HTMLElement, pane: HTMLElement, flow: Camera, nodes
     }
     const dom = scene.querySelectorAll("*").length;
     const gaps: number[] = [], recovery: number[] = [];
-    let misses = 0, peak = 0, samples = 0, worstError = 0, moves = 0, expectedX = 0, expectedY = 0;
+    let misses = 0, peak = 0, samples = 0, worstError = 0, moves = 0, expectedX = initial.x, expectedY = initial.y;
     const check = (view: Viewport) => {
       const { visible, missing } = scope.sample(view);
       samples += visible;
       if (missing) misses++;
       peak = Math.max(peak, missing);
     };
-    const steps = zoomOut ? 48 : scaling ? 96 : mode === "stop" ? 20 : 120;
+    const steps = detail ? 144 : zoomOut ? 48 : scaling ? 96 : mode === "stop" ? 20 : 120;
+    const detailStep = (initial.x - panelViewport(finalPanel).x) / steps;
     last = await frame();
     for (let i = 0; i < steps; i++) {
       if (i === 48 && mode === "rebound") {
@@ -169,8 +166,8 @@ async function motion(scene: HTMLElement, pane: HTMLElement, flow: Camera, nodes
         expectedX = 30 * (1 - expectedZoom / start);
         expectedY = 32 * (1 - expectedZoom / start);
       } else {
-        const step = profile[i % 10] * (i % 40 < 20 ? 1 : -1) * (mode === "overview" ? .1 : 1);
-        const dy = step * (i < 40 ? 0 : i < 80 ? .4 : .2);
+        const step = detail ? detailStep : profile[i % 10] * (i % 40 < 20 ? 1 : -1) * (mode === "overview" ? .1 : 1);
+        const dy = detail ? 0 : step * (i < 40 ? 0 : i < 80 ? .4 : .2);
         wheel(step, dy);
         wheel(step, dy);
         expectedX -= step;
@@ -189,6 +186,7 @@ async function motion(scene: HTMLElement, pane: HTMLElement, flow: Camera, nodes
     const end = last;
     const click = mode === "press" ? press(nodes, rect, flow.getViewport()) : undefined;
     let complete = 0, quiet = 0;
+    let nativeRestore: number | undefined, marks: Run["marks"];
     do {
       const now = await frame();
       recovery.push(now - last);
@@ -198,9 +196,18 @@ async function motion(scene: HTMLElement, pane: HTMLElement, flow: Camera, nodes
       peak = Math.max(peak, missing);
       if (notLive) quiet = complete = 0;
       else if (!quiet++) complete = ms(now - end);
-    } while ((last - end < 600 || quiet < 6) && last - end < 10000);
+      if (detail && !marks && !notLive) {
+        const panel = readPanel(scene, finalPanel);
+        if (panel.rendered) {
+          nativeRestore = ms(now - end);
+          marks = panel.marks;
+        }
+      }
+    } while ((last - end < 600 || quiet < 6 || (detail && !marks)) && last - end < 10000);
+    if (detail && !marks) throw Error("После панорамы не появились графики, текст или таблица");
     return { mode, ...stats(gaps), idle, steps, moves, error: ms(worstError), samples, misses, peak, dom, mounted, click,
-      restore: complete, tail: stats(recovery).max, remaining: scope.sample(flow.getViewport()).notLive };
+      thumbnails, prepare,
+      restore: complete, nativeRestore, marks, tail: stats(recovery).max, remaining: scope.sample(flow.getViewport()).notLive };
   } finally { scope.close(); }
 }
 
@@ -215,6 +222,7 @@ export function instrumentBoard(scene: HTMLElement, flow: Camera, _scope: string
     canvas.style.maxHeight = "818px";
   }
   const kind = nodes.some(n => n.type === "artifact" && n.data.kind === "drawing") ? "ink"
+    : nodes.some(n => n.type === "artifact" && n.data.view === "chart") ? "analytics"
     : nodes.some(n => n.type === "artifact" && n.data.kind === "table") ? "mixed"
     : nodes.some(n => n.type === "artifact" && n.data.shape?.type === "ellipse") ? "curves" : "links";
   const bar = document.createElement("section");
@@ -253,13 +261,17 @@ export function instrumentBoard(scene: HTMLElement, flow: Camera, _scope: string
             const idle = await sampleIdle();
             const { gaps, ...ink } = await traceInk(scene, flow, mode === "eraser");
             results.push({ mode, idle, ...stats(gaps), ...ink });
+          } else if (isScroll(mode)) {
+            const { gaps, ...table } = await scrollTable(scene, flow, mode);
+            results.push({ mode, ...stats(gaps), ...table });
           } else if (mode === "drag" || mode === "all") {
-            const idle = await sampleIdle();
-            const { drag, ...group } = await groupDrag(scene, pane, flow, count, mode === "all");
-            if (mode === "all" && group.landmarks !== (kind === "ink" ? 1 : 3))
+            const idle = kind === "analytics" ? undefined : await sampleIdle();
+            const { drag, ...group } = await groupDrag(scene, pane, flow, count, mode === "all",
+              kind === "analytics" ? nodes : undefined);
+            if ((mode === "all" || kind === "analytics") && group.landmarks !== (kind === "ink" ? 1 : 3))
               throw Error("Недостаточно контрольных точек для переноса");
             const [total, p95, max, over16, over50] = drag;
-            results.push({ mode, idle, ...group, total, p95, max, over16, over50 });
+            results.push({ mode, ...group, idle: group.idle ?? idle, total, p95, max, over16, over50 });
           } else results.push(await motion(scene, pane, flow, nodes, mode));
         }
         if (document.hidden || interrupted || !scene.isConnected) throw Error("Вкладка скрыта");
@@ -284,7 +296,9 @@ export function instrumentBoard(scene: HTMLElement, flow: Camera, _scope: string
     bar.append(control);
   }
   const ink: Mode[] = kind === "ink" ? ["brush", "eraser"] : [];
-  button("Серия ×3", [...cameras, "burst", "rebound", "press", ...ink, "drag"], 3);
+  const data: Mode[] = kind === "analytics" ? ["detail", ...scrollModes] : [];
+  button("Серия ×3", [...cameras, "burst", "rebound", "press", ...data, ...ink, "drag"], 3);
+  if (data.length) button("Данные ×3", data, 3);
   button("Камера ×1", cameras, 1);
   button("Камера ×3", cameras, 3);
   button("Перенос ×3", ["drag"], 3);

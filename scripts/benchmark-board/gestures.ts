@@ -1,10 +1,10 @@
 import type { ReactFlowInstance } from "@xyflow/react";
 import type { BoardCanvasNode } from "../../src/client/board/edge-flow";
+import { frame, ms, sampleIdle } from "./timing";
+import { waitOverview } from "./stress-analytics";
 
 type Camera = Pick<ReactFlowInstance, "setViewport" | "getViewport">;
-const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-const ms = (n: number) => Math.round(n * 10) / 10;
 
 export function gestureViewport(count: number) {
   if (count === 134) return { x: -1450, y: -430, zoom: 0.8 };
@@ -172,18 +172,25 @@ async function flicks(scene: HTMLElement, pane: HTMLElement, flow: Camera, nodes
 
 // Drag a real selected shape through XYFlow. Compare its on-screen displacement
 // with the entire selection overlay, including any transient CSS translations.
-export async function groupDrag(scene: HTMLElement, pane: HTMLElement, flow: Camera, count: number, all = false) {
+export async function groupDrag(scene: HTMLElement, pane: HTMLElement, flow: Camera, count: number, all = false,
+    analytics?: BoardCanvasNode[]) {
   const map = count === 134;
+  const start = performance.now();
   await flow.setViewport(all ? { x: 0, y: 0, zoom: 0.15 }
     : map ? { x: -430, y: -65, zoom: 0.31 } : gestureViewport(count));
+  const thumbnails = analytics
+    ? await waitOverview(scene, analytics, flow.getViewport(), pane.getBoundingClientRect()) : undefined;
+  const prepare = analytics ? ms(performance.now() - start) : undefined;
   await wait(all ? 1500 : 600);
+  const idle = analytics ? await sampleIdle() : undefined;
   const r = pane.getBoundingClientRect();
   const pointer = (type: string, x: number, y: number) => pane.dispatchEvent(new PointerEvent(type, {
     bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, pointerType: "mouse",
     button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: r.x + x, clientY: r.y + y,
   }));
   // An extended marquee can include cards outside the mounted viewport.
-  const [left, top, right, bottom] = all ? [0, 0, 1200, 735] : map ? [194, 147, 995, 504] : [100, 100, 1040, 710];
+  const [left, top, right, bottom] = all ? [0, 0, 1200, 735] : analytics ? [0, 0, 974, 667]
+    : map ? [194, 147, 995, 504] : [100, 100, 1040, 710];
   pointer("pointerdown", left, top);
   await frame();
   pointer("pointermove", right, bottom);
@@ -197,7 +204,8 @@ export async function groupDrag(scene: HTMLElement, pane: HTMLElement, flow: Cam
 
   // The marquee auto-pans at the window boundary. Aim at the actual
   // centre of the same shape after this movement, clear of edge labels.
-  const target = all && scene.querySelector('.react-flow__node[data-id="252"]')?.getBoundingClientRect();
+  const handle = analytics && !all ? "227" : "252";
+  const target = (all || analytics) && scene.querySelector(`.react-flow__node[data-id="${handle}"]`)?.getBoundingClientRect();
   const [x, y] = target ? [target.x + target.width / 2 - r.x, target.y + target.height / 2 - r.y]
     : map ? [686, 289] : count === 481 ? [372, 254] : [583, 434];
   const hit = document.elementFromPoint(r.x + x, r.y + y);
@@ -206,7 +214,7 @@ export async function groupDrag(scene: HTMLElement, pane: HTMLElement, flow: Cam
   const selected = scene.querySelectorAll(".react-flow__node.selected").length;
   const links = scene.querySelectorAll("[data-board-group-edge] .react-flow__edge-path").length;
   if (all && selected !== count) throw Error("Выбрано " + selected + " из " + count);
-  if (all && card?.getAttribute("data-id") !== "252") throw Error("Фигура для переноса закрыта");
+  if ((all || analytics) && card?.getAttribute("data-id") !== handle) throw Error("Фигура для переноса закрыта");
   if (!hit || !card || !outline || selected < 2) throw Error("Проверьте выделение и положение фигуры");
   const mouse = (type: string, dx: number, dy: number) =>
     (type === "mousedown" ? hit : window).dispatchEvent(new MouseEvent(type, {
@@ -214,11 +222,14 @@ export async function groupDrag(scene: HTMLElement, pane: HTMLElement, flow: Cam
       clientX: r.x + x + dx, clientY: r.y + y + dy,
     }));
   const initial = card.getBoundingClientRect(), box = outline.getBoundingClientRect();
-  const landmarks = all ? [
+  // Follow the table, line chart and rich text of one panel throughout the
+  // drag. Linked charts have no separate connector paths on the canvas.
+  const landmarks = (analytics ? [231, 232, 235].map(id =>
+    scene.querySelector(`.react-flow__node.selected[data-id="${id}"]`)) : all ? [
     scene.querySelector("[data-board-group-edge] .react-flow__edge-path"),
     scene.querySelector(".board-edge-label[data-board-group-edge]"),
     scene.querySelector(".react-flow__node.selected:last-child"),
-  ].filter((el): el is Element => el !== null).map(el => ({ el, origin: el.getBoundingClientRect() })) : [];
+  ] : []).filter((el): el is Element => el !== null).map(el => ({ el, origin: el.getBoundingClientRect() }));
   const gaps: number[] = [];
   let bad = 0, drift = 0, distance = 0, updates = 0;
   let previous = initial;
@@ -271,7 +282,7 @@ export async function groupDrag(scene: HTMLElement, pane: HTMLElement, flow: Cam
   if (distance < 100 || !card.isConnected) throw Error("Перенос группы не состоялся");
   const end = card.getBoundingClientRect();
   return { n: count, w: r.width, h: r.height, selected, links, selection, pickup, drag: stats(gaps), up, updates, bad,
-    landmarks: all ? landmarks.length : undefined,
+    landmarks: all || analytics ? landmarks.length : undefined, thumbnails, prepare, idle,
     drift: ms(drift), distance: ms(distance), end: [ms(end.x - initial.x), ms(end.y - initial.y)] };
 }
 

@@ -2,6 +2,8 @@ const labels = {
   pan: "Панорама", overview: "Обзор 15%", zoom: "Масштаб", stop: "Остановка", out: "Отдаление",
   burst: "Трекпад", rebound: "Разворот", press: "Первое нажатие", drag: "Перенос", all: "Все 1000",
   brush: "Кисть", eraser: "Ластик",
+  detail: "Панорама 80%", scroll50: "50 строк", scroll100: "100 строк",
+  scroll250: "250 строк", scroll500: "500 строк",
 };
 export type Mode = keyof typeof labels;
 export type Run = {
@@ -9,6 +11,8 @@ export type Run = {
   misses?: number; remaining?: number; moves?: number; steps?: number; restore?: number;
   click?: { hit: boolean; elapsed: number }; selected?: number; bad?: number; updates?: number;
   dispatch?: number; touched?: number; idle?: number; links?: number; end?: number[];
+  marks?: { lines: number; areas: number; bars: number; spans: number };
+  rows?: number; bottom?: number; top?: number; nativeRestore?: number; thumbnails?: number; prepare?: number;
 };
 
 export function summarize(runs: Run[]) {
@@ -18,7 +22,13 @@ export function summarize(runs: Run[]) {
     const issues = new Set<string>();
     for (const r of group) {
       if (r.misses) issues.add("пропуск блока");
-      if (r.moves !== undefined && r.moves !== r.steps) issues.add("камера");
+      if (r.moves !== undefined && r.moves !== r.steps) issues.add(r.rows ? "прокрутка" : "камера");
+      if (mode === "detail" || mode.startsWith("scroll")) {
+        if (!r.marks || r.marks.lines < 2 || r.marks.areas < 1 || r.marks.bars < 6 || r.marks.spans < 3)
+          issues.add("данные");
+        if (mode === "detail" ? r.nativeRestore == null :
+          mode !== "scroll" + r.rows || r.bottom == null || r.top == null) issues.add("готовность");
+      }
       if (r.remaining) issues.add("остались превью");
       if (r.click && !r.click.hit) issues.add("до блока не дошло нажатие");
       // Neighbor snapping can hold the box in place over consecutive
@@ -34,6 +44,7 @@ export function summarize(runs: Run[]) {
       over50: median(r => r.over50), restore: group[0].restore === undefined ? null : median(r => r.restore!),
       click: group[0].click ? median(r => r.click!.elapsed) : null,
       dispatch: group[0].dispatch === undefined ? null : median(r => r.dispatch!),
+      native: group[0].marks ? median(r => r.nativeRestore ?? Math.max(r.bottom!, r.top!)) : null,
       issues: [...issues],
     };
   });
@@ -41,7 +52,7 @@ export function summarize(runs: Run[]) {
 
 export function reportTable(runs: Run[]) {
   const title = document.createElement("summary");
-  title.textContent = "Медианы по прогонам, мс · " + runs.length + " замеров";
+  title.textContent = "Медианы по прогонам, мс · всего замеров " + runs.length;
   title.style.cursor = "pointer";
   const table = document.createElement("table");
   table.style.cssText = "width:100%;font-variant-numeric:tabular-nums;line-height:1.65;margin-block:6px";
@@ -56,9 +67,12 @@ export function reportTable(runs: Run[]) {
     });
   };
   const ink = runs.some(r => r.dispatch !== undefined);
-  row(["Сценарий", "Время", "p95", "Кадры > 50", "Готовность", "Нажатие", ...(ink ? ["Перо"] : []), "Контроль"]);
+  const data = runs.some(r => r.marks);
+  row(["Сценарий", "Время", "p95", "Кадры > 50", "Готовность", "Нажатие", ...(ink ? ["Перо"] : []),
+    ...(data ? ["Данные"] : []), "Контроль"]);
   for (const r of summarize(runs)) {
-    row([r.label, r.total, r.p95, r.over50, r.restore, r.click, ...(ink ? [r.dispatch] : []), r.issues.join(", ") || "OK"]);
+    row([r.label, r.total, r.p95, r.over50, r.restore, r.click, ...(ink ? [r.dispatch] : []),
+      ...(data ? [r.native] : []), r.issues.join(", ") || "OK"]);
   }
   return [title, table];
 }
