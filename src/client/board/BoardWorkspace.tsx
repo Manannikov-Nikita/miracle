@@ -91,7 +91,6 @@ import {
   FrameCorners,
   Note,
   PencilSimpleLine,
-  ChatCircleText,
   Plus,
   SlidersHorizontal,
   TextT,
@@ -5474,19 +5473,6 @@ function Workspace({
                   onClick={() => toggleCanvasMode("drawing")}
                 >
                   <PencilSimpleLine size={18} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  title="Комментарий"
-                  aria-label="Комментарий"
-                  aria-keyshortcuts="C"
-                  data-shortcut="C"
-                  data-comment-toggle=""
-                  aria-pressed={canvasMode === "comment"}
-                  className="board-tools-icon"
-                  onClick={() => toggleCanvasMode("comment")}
-                >
-                  <ChatCircleText size={18} aria-hidden="true" />
                 </button>
                 <button
                   disabled={!editable}

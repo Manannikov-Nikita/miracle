@@ -2415,11 +2415,11 @@ describe("presentation workspace routing", () => {
     expect(writes).toEqual([]);
   });
 
-  it("omits image, undo and redo buttons from both lower toolbars", async () => {
+  it("omits image, comment, undo and redo buttons from both lower toolbars", async () => {
     await render("presentation");
     const boardToolbar = host.querySelector('[role="toolbar"][aria-label="Инструменты доски"]')!;
     const slideToolbar = host.querySelector('[role="toolbar"][aria-label="Инструменты презентации"]')!;
-    for (const label of ["Добавить изображение", "Отменить изменение", "Повторить изменение"]) {
+    for (const label of ["Добавить изображение", "Комментарий", "Отменить изменение", "Повторить изменение"]) {
       const selector = `button[aria-label="${label}"]`;
       expect(boardToolbar.querySelector(selector), label).toBeNull();
       expect(slideToolbar.querySelector(selector), label).toBeNull();

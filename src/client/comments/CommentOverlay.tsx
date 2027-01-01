@@ -186,7 +186,7 @@ export default function CommentOverlay({ scope, enabled, matches, project, hit, 
     const outside = (e: PointerEvent) => {
       if (!(e.target instanceof Element) || area.current?.contains(e.target)) return;
       setEditor(undefined);
-      if (enabled && !e.target.closest("[data-comment-toggle]")) finish();
+      if (enabled) finish();
     };
     document.addEventListener("pointerdown", outside, true);
     return () => document.removeEventListener("pointerdown", outside, true);
