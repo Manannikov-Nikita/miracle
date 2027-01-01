@@ -86,7 +86,12 @@ it("edits slide paint from the shared palette and remembers the gradient while t
   await act(async () => field("Базовый цвет #000000").click());
   expect(change).toHaveBeenLastCalledWith({ background: "#000000" });
   await act(async () => field("Закрыть выбор цвета").click());
-  await key(field("Градиент фона"), "ArrowDown");
+  // Radix restores focus after the dialog unmounts. Opening another menu
+  // before that callback runs lets it steal focus and dismiss the menu.
+  await vi.waitFor(() => expect(document.activeElement).toBe(field("Фон слайда")));
+  const gradient = field("Градиент фона");
+  await act(async () => gradient.focus());
+  await key(gradient, "ArrowDown");
   const toggle = document.querySelector<HTMLInputElement>(".slide-gradient-toggle input")!;
   await act(async () => toggle.click());
   expect(field("Второй цвет")).not.toBeNull();
