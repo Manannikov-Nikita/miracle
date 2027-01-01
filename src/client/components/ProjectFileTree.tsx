@@ -1753,6 +1753,8 @@ export default function ProjectFileTree({
   function isTreeBackground(target: EventTarget) {
     return (
       target instanceof Element &&
+      // React also bubbles clicks from the remote file menu's portal.
+      !!treeRef.current?.contains(target) &&
       !target.closest(
         '[role="treeitem"], .project-create-file, .jupyter-directory, button, input',
       )

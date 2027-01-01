@@ -275,7 +275,7 @@ describe("color picker", () => {
         }),
       ),
     );
-    const section = host.querySelector("details")!;
+    const section = host.querySelector<HTMLDetailsElement>(".board-chart-series-colors")!;
     await act(async () => {
       section.open = true;
       section.dispatchEvent(new Event("toggle"));

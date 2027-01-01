@@ -7,13 +7,13 @@ import ImageTools, { type ImagePreview } from "../src/client/board/ImageTools";
 import { cropImage, imageSize, replaceImage } from "../src/client/board/image-edit";
 import { imageLayout } from "../src/client/board/image-layout";
 import { uploadBoardImage } from "../src/client/board/image-upload";
-import { BOARD_IMAGE_MIME_TYPES, boardImageSchema } from "../src/shared/board-images";
+import { BOARD_IMAGE_MIME_TYPES, boardImageSchema, type BoardImage } from "../src/shared/board-images";
 import type { BoardNode } from "../src/shared/types";
 
 vi.mock("../src/client/board/image-upload", () => ({ uploadBoardImage: vi.fn() }));
 
-const image = {
-  id: "c".repeat(64), name: "view.png", size: 125, mimeType: "image/png" as const,
+const image: BoardImage = {
+  id: "c".repeat(64), name: "view.png", size: 125, mimeType: "image/png",
 };
 const node: BoardNode = {
   id: "picture", type: "artifact", position: { x: 45, y: 120 },
@@ -249,7 +249,7 @@ it.each(["Enter", "click", "Escape"])("ends inline cropping via %s without repla
   expect(commit).toHaveBeenCalledOnce();
   expect(commit.mock.calls[0][0].next).toMatchObject({
     position: { x: 46, y: 120 }, width: 399, height: 200,
-    data: { image: { id: image.id, crop: { x: 1 / 400, y: 0, width: 399 / 400, height: 1 } } },
+    data: { image: { id: image.id, crop: { x: expect.closeTo(1 / 400, 12), y: 0, width: 399 / 400, height: 1 } } },
   });
 });
 
@@ -298,8 +298,11 @@ it("crops a rotated image at its screen top and restores the original position o
   const cropped = commit.mock.calls[0][0].next;
   expect(cropped).toMatchObject({
     position: { x: 45.5, y: 120.5 }, width: 399, height: 200,
-    data: { rotation: 90, image: { crop: { x: 1 / 400, y: 0, width: 399 / 400, height: 1 } } },
+    data: { rotation: 90, image: { crop: { x: expect.closeTo(1 / 400, 12), y: 0, width: 399 / 400, height: 1 } } },
   });
   const { original } = imageLayout(imageSize(cropped), { width: 800, height: 400 }, cropped.data.image!);
-  expect(cropImage(cropped, original, original)).toEqual(source);
+  expect(cropImage(cropped, original, original)).toEqual({
+    ...source,
+    position: { x: source.position.x, y: expect.closeTo(source.position.y, 12) },
+  });
 });

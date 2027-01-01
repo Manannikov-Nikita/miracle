@@ -58,8 +58,9 @@ it("keeps the editor window stable during a swipe, restores the pressed card fir
     expect(shown).toBe(first);
     expect(windowBoard(graph, pan.snapshot()!.area, null).nodes).toHaveLength(64);
     await act(async () => pan.finish({ x: 5001, y: 65, right: 5002, bottom: 66 }));
-    expect(shown.nodes.length).toBeLessThan(32);
-    expect(shown.nodes[0].id).toBe("0");
+    // The press synchronously restores only the hit stack. Old nodes are
+    // retired next frame to keep the gesture fast and preserve layer order.
+    expect(shown.nodes.map(n => n.id)).toEqual(["start", "0"]);
     expect(pan.snapshot()).toBeDefined();
     await act(async () => vi.advanceTimersByTimeAsync(136));
     expect(shown.nodes).toHaveLength(64);

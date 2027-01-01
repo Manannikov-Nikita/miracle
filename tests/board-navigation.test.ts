@@ -1537,7 +1537,10 @@ describe("board navigation is local view state", () => {
       const listener = vi.fn();
       canvas.addEventListener(type, listener);
       await act(async () => {
-        const event = new Event(type, { bubbles: true, cancelable: true });
+        const options = { bubbles: true, cancelable: true };
+        const event = type === "keydown"
+          ? new KeyboardEvent(type, { ...options, key: "q", code: "KeyQ" })
+          : new Event(type, options);
         if (type === "drop") Object.assign(event, { dataTransfer: { files: [], getData: () => "" } });
         canvas.dispatchEvent(event);
       });

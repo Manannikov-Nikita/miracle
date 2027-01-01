@@ -666,7 +666,7 @@ it("fits eight full thumbnails and half of the ninth independently of the scroll
   vi.stubGlobal("ResizeObserver", class {
     constructor(private callback: () => void) {}
     observe(target: Element) {
-      if (target === host) resizeStrip = this.callback;
+      if (target.matches(".presentation-slide-switcher")) resizeStrip = this.callback;
     }
     disconnect() {}
   });

@@ -1721,7 +1721,7 @@ describe("presentation workspace routing", () => {
         });
       const nodes = () =>
         (kind === "board" ? flow.board : flow.deck).nodes!.filter(
-          (node) => node.data.kind === "image",
+          (node): node is BoardNode => node.type === "artifact" && node.data.kind === "image",
         );
       const waitForImage = async (count: number) => {
         for (let index = 0; index < 30 && nodes().length < count; index++)
@@ -2189,6 +2189,9 @@ describe("presentation workspace routing", () => {
     await render("presentation");
     const workspace = host.querySelector<HTMLElement>(".presentation-workspace")!;
     const canvas = workspace.querySelector(".board-canvas")!;
+    // The wider default columns put the drag point past the mock pane's
+    // original right edge. An out-of-pane hover deliberately skips snapping.
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(rect(500, 1400));
     vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
     await act(async () => {
       workspace.dispatchEvent(new KeyboardEvent("keydown", { key: "g", code: "KeyG", bubbles: true }));
@@ -2371,7 +2374,7 @@ describe("presentation workspace routing", () => {
     expect(commands.querySelector('[aria-label="Сетка слайда"]')?.getAttribute("data-shortcut")).toBe("G / П");
     expect(list.children).toHaveLength(2);
     expect([...commands.querySelectorAll("button")].map(button => button.getAttribute("aria-label"))).toEqual([
-      "Начать показ", "Режим ведущего", "Экспорт презентации", "Сетка слайда",
+      "Начать показ", "Режим ведущего", "Экспорт презентации", "Сетка слайда", "Компактная панель слайдов",
     ]);
     const exportButton = commands.querySelector<HTMLButtonElement>('button[aria-label="Экспорт презентации"]')!;
     await act(async () => exportButton.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
