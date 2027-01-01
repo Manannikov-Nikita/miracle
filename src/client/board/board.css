@@ -1000,6 +1000,18 @@
   flex-direction: column;
   gap: 14px;
 }
+.board-inspector[data-chart] > header {
+  padding-block: 5px;
+}
+.board-inspector[data-chart] .board-inspector-body {
+  padding-block: 10px;
+  gap: 8px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.board-inspector[data-chart] .board-card-heading-fields {
+  row-gap: 6px;
+}
 .board-card-heading-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 66px 28px;
@@ -1043,12 +1055,18 @@
   color: var(--board-muted);
   padding-right: 8px;
 }
-.board-chart-settings {
+fieldset.board-chart-settings {
+  --chart-label: min(36%, 112px);
+  --chart-gap: 6px;
+  --chart-row: 28px;
+  container: chart-settings / inline-size;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  padding: 8px 0 0;
+  border: 0;
 }
-.board-chart-settings > legend {
+fieldset.board-chart-settings > legend {
   width: 100%;
   padding: 0;
 }
@@ -1064,9 +1082,11 @@
   line-height: 1.45;
 }
 .board-chart-types {
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--chart-label, 36%) minmax(0, 1fr);
+  grid-auto-flow: column;
   align-items: center;
-  gap: 5px;
+  gap: var(--chart-gap, 6px);
   font-size: 13px;
   color: var(--board-muted);
 }
@@ -1074,7 +1094,8 @@
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 3px;
+  gap: 1px;
+  white-space: nowrap;
   margin-right: auto;
 }
 :is(.board-workspace, .md-result-settings) .board-chart-type-trigger {
@@ -1084,11 +1105,13 @@
 }
 .board-chart-type-trigger .board-chart-type-preview {
   flex: none;
-  width: 25px;
-  height: 22px;
+  width: 22px;
+  height: 18px;
 }
 .board-chart-type-name {
+  flex: 1;
   min-width: 0;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1098,8 +1121,8 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 33px;
-  height: 33px;
+  width: var(--chart-row, 28px);
+  height: var(--chart-row, 28px);
   border: 1px solid var(--board-border);
   border-radius: 6px;
   background: var(--board-control);
@@ -1198,7 +1221,7 @@
   line-height: 1.3;
   font-size: 11px;
 }
-:is(.chart-sections, .table-settings-tabs, .table-segments) {
+:is(.board-view-tabs, .chart-sections, .table-settings-tabs, .table-segments) {
   display: grid;
   padding: 3px;
   border-radius: 8px;
@@ -1206,14 +1229,14 @@
   gap: 2px;
 }
 :is(.board-workspace, .md-result-settings)
-  :is(.chart-sections, .table-settings-tabs, .table-segments)
+  :is(.board-view-tabs, .chart-sections, .table-settings-tabs, .table-segments)
   button[aria-pressed] {
   font-size: 12px;
   color: var(--board-muted);
   padding: 3px;
 }
 :is(.board-workspace, .md-result-settings)
-  :is(.chart-sections, .table-settings-tabs, .table-segments)
+  :is(.board-view-tabs, .chart-sections, .table-settings-tabs, .table-segments)
   button[aria-pressed="true"] {
   background: var(--board-raised);
   color: var(--board-text);
@@ -1281,12 +1304,14 @@
   min-width: 0;
   padding: 3px 5px 9px;
 }
-.board-chart-settings label.board-chart-field,
+.board-chart-settings .board-chart-field,
 .board-chart-settings .board-inspector-section-fields > label:not(:has(input[type="checkbox"])) {
   display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+  grid-template-columns: var(--chart-label) minmax(0, 1fr);
   align-items: center;
-  gap: 6px;
+  font-size: 13px;
+  color: var(--board-muted);
+  gap: var(--chart-gap);
   min-width: 0;
 }
 .board-y-fields {
@@ -1295,31 +1320,35 @@
   min-width: 0;
   color: var(--board-muted);
 }
-.board-chart-legend {
-  display: grid;
-  gap: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--board-border-subtle);
-}
 .board-inspector .board-column-option,
 .board-chart-settings label:has(input[type="checkbox"]) {
   flex-direction: row;
   align-items: center;
   gap: 6px;
 }
-.board-chart-appearance,
 .board-source-details {
   border-top: 1px solid var(--board-border-subtle);
   padding-top: 12px;
 }
-.board-chart-appearance > summary,
 .board-source-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
   cursor: pointer;
   color: var(--board-text);
   font-size: 13px;
   min-height: 24px;
 }
-.board-chart-appearance-fields,
+.board-source-details > summary::-webkit-details-marker {
+  display: none;
+}
+.board-source-details > summary svg {
+  color: var(--board-muted);
+}
+.board-source-details[open] > summary svg {
+  transform: rotate(90deg);
+}
 .board-source-content {
   display: flex;
   flex-direction: column;
@@ -1333,39 +1362,35 @@
   line-height: 1.6;
   margin: 0;
 }
-.board-chart-visibility {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 6px;
-}
 .board-chart-colors,
 .board-chart-series-fields {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--chart-gap, 6px);
   min-width: 0;
 }
-.board-legend-picker {
-  display: grid;
-  gap: 6px;
-  color: var(--board-muted);
-  font-size: 13px;
-}
+/* Each radio represents its actual location around the chart. The middle
+   cell is decorative, so arrow keys still visit just the eight placements. */
 .board-legend-positions {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 24px);
+  align-items: stretch;
+  width: 96px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--board-bg);
+}
+.board-legend-positions > svg {
+  grid-area: 2 / 2;
+  place-self: center;
+  color: var(--board-muted);
 }
 .board-legend-positions .board-legend-option {
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  aspect-ratio: 1;
-  min-width: 0;
-  border: 1px solid var(--board-border);
-  border-radius: 3px;
-  background: var(--board-bg);
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
   cursor: pointer;
 }
 .board-legend-option > input {
@@ -1377,27 +1402,21 @@
   opacity: 0;
   cursor: inherit;
 }
-.board-legend-option > svg {
-  width: 24px;
-  max-width: 100%;
-  height: auto;
-  pointer-events: none;
-}
-.board-legend-dot {
-  stroke: var(--board-muted);
-  stroke-width: 1;
-  opacity: 0.65;
-}
-.board-legend-dot-active {
-  stroke: var(--board-accent);
-  fill: var(--board-accent);
+.board-legend-option::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--board-muted);
+  border-radius: 50%;
+  opacity: .8;
 }
 .board-legend-option:has(input:checked) {
-  border-color: var(--board-accent);
-  background: var(--board-hover);
+  background: color-mix(in srgb, var(--board-accent) 15%, transparent);
 }
-.board-legend-option:has(input:focus-visible) {
-  box-shadow: var(--control-focus);
+.board-legend-option:has(input:checked)::before {
+  background: var(--board-accent);
+  border-color: var(--board-accent);
+  opacity: 1;
 }
 .board-legend-option:has(input:enabled):hover {
   background: var(--board-hover);
@@ -1574,29 +1593,19 @@
 .select-item[data-highlighted] .linked-chart-option > * {
   color: inherit;
 }
-.board-inspector-section-fields label.linked-chart-month {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 7px;
-}
-.board-inspector-section-fields label.linked-chart-month input {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-}
 .board-workspace .linked-chart-row .board-inspector-section-fields button {
   justify-content: flex-start;
   min-width: 0;
 }
 .board-view-tabs {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
+  container: result-views / inline-size;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
 }
-.board-view-tabs button {
-  flex: 1;
-  border: 1px solid var(--board-border);
+@container result-views (width < 300px) {
+  .board-view-tabs:has(> :nth-child(3)) svg {
+    display: none;
+  }
 }
 .board-custom-details {
   display: flex;
@@ -1620,11 +1629,6 @@
 .board-custom-table-preview > .board-table {
   flex: 1;
   min-height: 0;
-}
-.board-view-tabs button[aria-pressed="true"] {
-  color: var(--board-accent);
-  border-color: var(--board-accent);
-  background: color-mix(in srgb, var(--board-accent) 12%, var(--board-surface));
 }
 .board-conflict {
   background: color-mix(in srgb, var(--board-warning) 9%, var(--board-surface));

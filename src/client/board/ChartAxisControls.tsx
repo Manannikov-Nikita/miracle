@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { ArrowCounterClockwise } from "@phosphor-icons/react";
+import ChartChoices from "./ChartChoices";
 import {
   CHART_LABEL_ANGLES,
   CHART_LABEL_STEPS,
@@ -72,25 +74,16 @@ export function ChartTickControls({
       )}
       {axis === "X" && spec.kind !== "gantt" && (
         <>
-          <label className="board-chart-field">
+          <div className="board-chart-field">
             Поворот
-            <Select
-              aria-label="Поворот подписей оси X"
+            <ChartChoices
+              label="Поворот подписей оси X"
               disabled={disabled}
-              value={String(spec.xLabelAngle ?? 0)}
-              options={CHART_LABEL_ANGLES.map((angle) => ({
-                value: String(angle),
-                label: angle + "°",
-              }))}
-              onValueChange={(value) =>
-                onChange({
-                  xLabelAngle: CHART_LABEL_ANGLES.find(
-                    (angle) => angle !== 0 && String(angle) === value,
-                  ),
-                })
-              }
+              value={spec.xLabelAngle ?? 0}
+              options={CHART_LABEL_ANGLES.map(angle => ({ value: angle, label: angle + "°" }))}
+              onChange={angle => onChange({ xLabelAngle: angle || undefined })}
             />
-          </label>
+          </div>
           <label className="board-chart-field">
             Подписи
             <Select
@@ -184,6 +177,7 @@ function AxisBounds({
             <input
               type="text"
               inputMode="decimal"
+              data-tooltip="В исходных единицах. Оставьте поле пустым для автоматического расчёта."
               aria-label={label + " · " + name}
               aria-invalid={error ? true : undefined}
               disabled={disabled}
@@ -206,10 +200,6 @@ function AxisBounds({
         ))}
       </div>
       {error && <span role="alert">{error} Изменения не применены.</span>}
-      <small>
-        Границы и шаг задаются в исходных единицах. Пустое поле оставляет
-        автоматический расчёт.
-      </small>
     </>
   );
 }
@@ -479,6 +469,7 @@ export default function ChartAxisControls({
                 )
               }
             >
+              <ArrowCounterClockwise size={14} aria-hidden />
               Сбросить шкалу и единицы
             </button>
           )}

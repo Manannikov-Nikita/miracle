@@ -25,7 +25,7 @@ export function chartTypeName(spec: ChartSpec) {
   return types.find((item) => item.kind === spec.kind)!.label;
 }
 
-function Preview({
+export function ChartTypePreview({
   kind,
   horizontal = false,
 }: {
@@ -33,7 +33,7 @@ function Preview({
   horizontal?: boolean;
 }) {
   return (
-    <svg viewBox="0 0 48 36" fill="none" aria-hidden="true" focusable="false">
+    <svg className="chart-type-icon" viewBox="0 0 48 36" fill="none" aria-hidden="true" focusable="false">
       {kind !== "sparkline" && kind !== "heatmap" && kind !== "gantt" && (
         <path d="M5 4V31H44" stroke="currentColor" opacity="0.35" />
       )}
@@ -244,7 +244,7 @@ export default function ChartTypePicker({
   const selectedLabel = chartTypeName(spec);
   return (
     <span className="board-chart-types">
-      <span>Тип графика{hint}</span>
+      <span><span>Тип<span className="chart-type-suffix"> графика</span></span>{hint}</span>
       <DropdownMenu.Root>
         <DropdownMenu.Trigger
           className="select-trigger board-chart-type-trigger"
@@ -253,7 +253,7 @@ export default function ChartTypePicker({
           title={selectedLabel}
         >
           <span className="board-chart-type-preview">
-            <Preview kind={value} horizontal={horizontal} />
+            <ChartTypePreview kind={value} horizontal={horizontal} />
           </span>
           <span className="board-chart-type-name">{selected.label}</span>
           <CaretDown size={13} aria-hidden="true" />
@@ -290,7 +290,7 @@ export default function ChartTypePicker({
                     title={reason ?? label}
                   >
                     <span className="board-chart-type-preview">
-                      <Preview kind={kind} horizontal={horizontal} />
+                      <ChartTypePreview kind={kind} horizontal={horizontal} />
                     </span>
                     <span>
                       {label}

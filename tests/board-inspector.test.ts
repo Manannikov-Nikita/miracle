@@ -349,11 +349,15 @@ describe("board inspector settings integration", () => {
     node.data.chart!.analysis = {};
     node.data.visibleColumns = ["month", "revenue"];
     await render(node);
-    await click(
-      container.querySelector<HTMLElement>(
-        'summary[aria-label="Отбор и группировка"]',
-      )!,
-    );
+    const filter = container.querySelector<HTMLElement>(
+      'summary[aria-label="Отбор и группировка"]',
+    )!;
+    const data = filter.closest<HTMLElement>(".chart-section")!;
+    expect(data.hidden).toBe(false);
+    await click(button("Оформление"));
+    expect(data.hidden).toBe(true);
+    await click(button("Данные"));
+    await click(filter);
     await openAxis("Ось Y");
     const aggregation = "Агрегация · Выручка";
     expect(select(aggregation).textContent).toBe("Без агрегации");
@@ -810,9 +814,10 @@ describe("board inspector settings integration", () => {
     node.data.view = "custom";
     node.data.customChart = customChart;
     await render(node);
-    expect(button("Кастомный график").getAttribute("aria-pressed")).toBe(
-      "true",
-    );
+    const custom = () => container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Кастомный график"]',
+    )!;
+    expect(custom().getAttribute("aria-pressed")).toBe("true");
     expect(button("Таблица").getAttribute("aria-pressed")).toBe("false");
     expect(container.textContent).toContain("Каскад с итогом");
     expect(
@@ -822,7 +827,7 @@ describe("board inspector settings integration", () => {
     await click(button("Таблица"));
     expect(current.data.view).toBe("table");
     expect(current.data.customChart).toEqual(customChart);
-    await click(button("Кастомный график"));
+    await click(custom());
     expect(current.data.view).toBe("custom");
     expect(current.data.customChart).toEqual(customChart);
     expect(uncaught).toEqual([]);
@@ -830,11 +835,7 @@ describe("board inspector settings integration", () => {
 
   it("does not offer an empty custom chart for a regular result", async () => {
     await render(fixture());
-    expect(
-      [...container.querySelectorAll("button")].some(
-        (button) => button.textContent === "Кастомный график",
-      ),
-    ).toBe(false);
+    expect(container.querySelector('button[aria-label="Кастомный график"]')).toBeNull();
   });
 
   it("shows chart settings exclusively for a graph block", async () => {
@@ -1680,9 +1681,9 @@ describe("board inspector settings integration", () => {
     const action = (name: string) =>
       [...dialog.querySelectorAll("button")].find((item) => item.textContent?.trim() === name)!;
     await click(action("Оформление"));
-    const animation = [...dialog.querySelectorAll("label")]
-      .find((item) => item.textContent?.trim() === "Анимация появления")!
-      .querySelector("input")!;
+    const animation = dialog.querySelector<HTMLInputElement>(
+      'input[aria-label="Анимация появления"]',
+    )!;
     const preview = () => dialog.querySelector<HTMLElement>(".bk-chart")?.dataset.animate;
     expect(animation.checked).toBe(false);
     expect(preview()).toBe("false");
@@ -1748,7 +1749,7 @@ describe("board inspector settings integration", () => {
     await click(checkbox(legend));
     expect(checkbox(categories).checked).toBe(true);
     await click(checkbox("Легенда"));
-    expect(container.textContent).not.toContain(legend);
+    expect(container.querySelector(`input[aria-label="${legend}"]`)).toBeNull();
     await click(checkbox(categories));
     await click(checkbox("Легенда"));
     expect(checkbox(legend).checked).toBe(true);
@@ -1977,14 +1978,16 @@ describe("board inspector settings integration", () => {
       legendAlign: "end",
     };
     await render(node);
-    const label = "Вид метрики · Выручка";
+    const kind = (name: string) => container.querySelector<HTMLInputElement>(
+      `[role="radiogroup"][aria-label="Вид метрики · Выручка"] input[aria-label="${name}"]`,
+    )!;
     await openAxis("Ось Y");
-    expect(select(label).textContent).toBe("Столбцы");
-    await choose(label, "Область");
+    expect(kind("Столбцы").checked).toBe(true);
+    await click(kind("Область"));
     await click(button("Таблица"));
     await click(button("График"));
     await openAxis("Ось Y");
-    expect(select(label).textContent).toBe("Область");
+    expect(kind("Область").checked).toBe(true);
     expect(current.data.chart).toEqual({
       ...node.data.chart,
       metricStyles: { revenue: "area" },

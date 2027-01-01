@@ -1,8 +1,8 @@
-import { ArrowDown, ArrowUp, X } from "@phosphor-icons/react";
+import {
+  ArrowDown, ArrowLineLeft, ArrowLineRight, ArrowUp, Minus, TrendDown, TrendUp, X,
+} from "@phosphor-icons/react";
 import type {
   ChartSpec,
-  ChartMetricStyle,
-  ChartAxisSide,
   Column,
 } from "../../shared/types";
 import {
@@ -15,11 +15,13 @@ import {
 } from "../../shared/chart-appearance";
 import { useAppearance } from "../appearance";
 import { Select } from "../components/Select";
+import ChartChoices from "./ChartChoices";
 import SurfaceColorPicker from "./SurfaceColorPicker";
 import ChartPaletteColorPicker from "./ChartPaletteColorPicker";
 import { focusMetricAxis } from "./ChartYColumnPicker";
 import { metricSource } from "../../shared/chart-aggregates";
 import { MetricNameField, MetricSourceField } from "./ChartMetricControls";
+import { ChartTypePreview } from "./ChartTypePicker";
 import { NumberField, SurfaceIcon, SurfacePaddingField } from "./ShapeSettings";
 import { resolveChartSurface, type SeriesInk } from "./chart-surface";
 import { useRoleColors } from "../colors/role-colors";
@@ -85,15 +87,19 @@ export function CalendarFields({
           Убрать разбивку
         </button>
       )}
-      <p>
-        {spec.countRows
-          ? "В каждой ячейке календаря — число строк за день."
-          : "Выберите агрегатную функцию, если на один день приходится несколько значений."}{" "}
-        Даты со временем учитываются по UTC.
-      </p>
     </>
   );
 }
+
+const seriesKinds = [
+  { value: "bar", label: "Столбцы", icon: <ChartTypePreview kind="bar" /> },
+  { value: "line", label: "Линия", icon: <ChartTypePreview kind="line" /> },
+  { value: "area", label: "Область", icon: <ChartTypePreview kind="area" /> },
+] as const;
+const axisSides = [
+  { value: "left", label: "Левая ось Y", icon: <ArrowLineLeft size={16} aria-hidden /> },
+  { value: "right", label: "Правая ось Y", icon: <ArrowLineRight size={16} aria-hidden /> },
+] as const;
 
 export function MetricRows({
   spec,
@@ -221,40 +227,19 @@ export function MetricRows({
               label={name} disabled={disabled} onChange={onChange}>
               {composed && (
                 <>
-                  <Select
-                    aria-label={"Вид метрики · " + name}
+                  <ChartChoices
+                    label={"Вид метрики · " + name}
                     disabled={disabled}
                     value={metricStyles[id]}
-                    options={[
-                      { value: "bar", label: "Столбцы" },
-                      { value: "line", label: "Линия" },
-                      { value: "area", label: "Область" },
-                    ]}
-                    onValueChange={(value) =>
-                      onChange({
-                        metricStyles: {
-                          ...metricStyles,
-                          [id]: value as ChartMetricStyle,
-                        },
-                      })
-                    }
+                    options={seriesKinds}
+                    onChange={value => onChange({ metricStyles: { ...metricStyles, [id]: value } })}
                   />
-                  <Select
-                    aria-label={"Ось метрики · " + name}
+                  <ChartChoices
+                    label={"Ось метрики · " + name}
                     disabled={disabled}
                     value={metricAxes[id]}
-                    options={[
-                      { value: "left", label: "Слева" },
-                      { value: "right", label: "Справа" },
-                    ]}
-                    onValueChange={(value) =>
-                      onChange({
-                        metricAxes: {
-                          ...metricAxes,
-                          [id]: value as ChartAxisSide,
-                        },
-                      })
-                    }
+                    options={axisSides}
+                    onChange={value => onChange({ metricAxes: { ...metricAxes, [id]: value } })}
                   />
                 </>
               )}
@@ -376,7 +361,10 @@ export function KpiFields({ spec, disabled, onChange }: Props) {
     onChange({ kpi: { ...kpi, ...patch } });
   return (
     <>
-      <label>
+      <label
+        className="chart-switch"
+        data-tooltip="Одна точка соответствует одной категории. Для сравнения по месяцам подготовьте месячные значения в SQL."
+      >
         <input
           type="checkbox"
           checked={kpi.enabled}
@@ -394,7 +382,7 @@ export function KpiFields({ spec, disabled, onChange }: Props) {
               aria-label="Сравнение KPI"
               value={kpi.comparison ?? "previous"}
               options={[
-                { value: "previous", label: "С предыдущей точкой" },
+                { value: "previous", label: "С прошлой точкой" },
                 { value: "first", label: "С первой точкой" },
                 { value: "none", label: "Нет" },
               ]}
@@ -421,28 +409,22 @@ export function KpiFields({ spec, disabled, onChange }: Props) {
                   }
                 />
               </label>
-              <label className="board-chart-field">
+              <div className="board-chart-field">
                 Лучше, когда
-                <Select
+                <ChartChoices
                   disabled={disabled}
-                  aria-label="Хорошая динамика KPI"
+                  label="Хорошая динамика KPI"
                   value={kpi.direction ?? "up"}
                   options={[
-                    { value: "up", label: "Растёт" },
-                    { value: "down", label: "Снижается" },
-                    { value: "neutral", label: "Без оценки" },
+                    { value: "up", label: "Растёт", icon: <TrendUp size={17} aria-hidden /> },
+                    { value: "down", label: "Снижается", icon: <TrendDown size={17} aria-hidden /> },
+                    { value: "neutral", label: "Без оценки", icon: <Minus size={17} aria-hidden /> },
                   ]}
-                  onValueChange={(value) =>
-                    update({ direction: value as KPI["direction"] })
-                  }
+                  onChange={direction => update({ direction })}
                 />
-              </label>
+              </div>
             </>
           )}
-          <p>
-            Одна точка соответствует одной категории. Для сравнения по месяцам
-            подготовьте месячные значения в SQL.
-          </p>
         </>
       )}
     </>

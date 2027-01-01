@@ -2,7 +2,7 @@ import LinkedChartSettings from "./LinkedChartSettings";
 import FunctionPlotSettings from "./FunctionPlotSettings";
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import type { BoardNode, ChartSpec, ResultSet } from "../../shared/types";
-import { ArrowsOut, Code, X } from "@phosphor-icons/react";
+import { ArrowsOut, CaretRight, ChartBar, Code, Table, X } from "@phosphor-icons/react";
 import { linkedGridLayout } from "../../shared/linked-charts";
 import ExpandedChartEditor from "./ExpandedChartEditor";
 import { ChartSettings } from "./ResultView";
@@ -415,6 +415,7 @@ export default function Inspector({
                     change({ ...node, data: { ...node.data, view: "table" } });
                 }}
               >
+                <Table size={15} aria-hidden />
                 Таблица
               </button>
               <button
@@ -427,10 +428,12 @@ export default function Inspector({
                     );
                 }}
               >
+                <ChartBar size={15} aria-hidden />
                 График
               </button>
               {node.data.customChart && (
                 <button
+                  aria-label="Кастомный график"
                   disabled={!editable}
                   aria-pressed={node.data.view === "custom"}
                   onClick={() => {
@@ -441,7 +444,8 @@ export default function Inspector({
                       });
                   }}
                 >
-                  Кастомный график
+                  <Code size={15} aria-hidden />
+                  Кастомный
                 </button>
               )}
             </div>
@@ -528,7 +532,7 @@ export default function Inspector({
                 key={`source:${node.id}`}
                 className="board-source-details"
               >
-                <summary>Источник</summary>
+                <summary><CaretRight size={12} aria-hidden />Источник</summary>
                 <div className="board-source-content">
                   {node.data.source && (
                     <button

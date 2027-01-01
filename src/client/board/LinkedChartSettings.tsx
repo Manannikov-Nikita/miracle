@@ -32,14 +32,12 @@ export function AnalysisSettings({
   columns,
   disabled,
   onChange,
-  message,
 }: {
   linked?: boolean;
   spec: ChartSpec;
   columns: Column[];
   disabled?: boolean;
   onChange: (chart: ChartSpec) => void;
-  message?: string;
 }) {
   const analysis = spec.analysis ?? {};
   const { filter, month } = analysis;
@@ -56,88 +54,73 @@ export function AnalysisSettings({
     ]
       .filter(Boolean)
       .join(" · ");
+    if (!active) return null;
     return (
-      <>
-        {message && (
-          <p className="chart-binding-error" role="alert">
-            {message}
-          </p>
-        )}
-        {active && (
-          <div className="linked-chart-analysis">
-            <span>{active}</span>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => change({ month: undefined, filter: undefined })}
-            >
-              Сбросить
-            </button>
-          </div>
-        )}
-      </>
+      <div className="linked-chart-analysis">
+        <span>{active}</span>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => change({ month: undefined, filter: undefined })}
+        >
+          Сбросить
+        </button>
+      </div>
     );
   }
   return (
-    <>
-      {message && (
-        <p className="chart-binding-error" role="alert">
-          {message}
-        </p>
-      )}
-      <InspectorSection
-        name={spec.kind === "gantt" ? "Отбор" : "Отбор и группировка"}
-        value={
-          [
-            group && month && "По месяцам",
-            filter && "Фильтр",
-          ]
-            .filter(Boolean)
-            .join(" · ") || "Все строки"
-        }
-      >
-        {group && spec.kind !== "scatter" && (!calendar || month) && (
-          <label className="linked-chart-month">
-            <input
-              type="checkbox"
-              disabled={disabled}
-              checked={!!month}
-              onChange={(e) => change({ month: e.target.checked || undefined })}
-            />{" "}
-            {calendar ? "Сгруппировать даты по месяцам" : "По месяцам"}
-          </label>
-        )}
-        <label>
-          Фильтр графика
-          <Select
-            aria-label="Фильтр графика"
+    <InspectorSection
+      name={spec.kind === "gantt" ? "Отбор" : "Отбор и группировка"}
+      value={
+        [
+          group && month && "По месяцам",
+          filter && "Фильтр",
+        ]
+          .filter(Boolean)
+          .join(" · ") || "Все строки"
+      }
+    >
+      {group && spec.kind !== "scatter" && (!calendar || month) && (
+        <label className="chart-switch">
+          <input
+            type="checkbox"
             disabled={disabled}
-            value={filter?.column ?? ""}
-            options={[
-              { value: "", label: "Все строки таблицы" },
-              ...columns.map(({ id, name }) => ({ value: id, label: name })),
-            ]}
-            onValueChange={(column) =>
-              change({ filter: column ? { column, value: "" } : undefined })
+            checked={!!month}
+            onChange={(e) => change({ month: e.target.checked || undefined })}
+          />{" "}
+          {calendar ? "Сгруппировать даты по месяцам" : "По месяцам"}
+        </label>
+      )}
+      <label className="board-chart-field">
+        Фильтр
+        <Select
+          aria-label="Фильтр графика"
+          disabled={disabled}
+          value={filter?.column ?? ""}
+          options={[
+            { value: "", label: "Все строки таблицы" },
+            ...columns.map(({ id, name }) => ({ value: id, label: name })),
+          ]}
+          onValueChange={(column) =>
+            change({ filter: column ? { column, value: "" } : undefined })
+          }
+        />
+      </label>
+      {filter && (
+        <label className="board-chart-field">
+          Равно
+          <input
+            disabled={disabled}
+            maxLength={4096}
+            placeholder="Пустое значение"
+            value={filter.value}
+            onChange={(e) =>
+              change({ filter: { ...filter, value: e.target.value } })
             }
           />
         </label>
-        {filter && (
-          <label>
-            Равно
-            <input
-              disabled={disabled}
-              maxLength={4096}
-              placeholder="Пустое значение"
-              value={filter.value}
-              onChange={(e) =>
-                change({ filter: { ...filter, value: e.target.value } })
-              }
-            />
-          </label>
-        )}
-      </InspectorSection>
-    </>
+      )}
+    </InspectorSection>
   );
 }
 

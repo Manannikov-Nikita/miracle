@@ -226,7 +226,7 @@ it("searches unselected metrics and keeps the add panel ready for the next field
       'button[aria-label^="Добавить · "]',
     ),
   ];
-  expect(trigger.textContent).toBe("Добавить метрику");
+  expect(trigger.textContent).toBe("Метрика");
   await key(trigger, "ArrowDown");
   expect(document.activeElement).toBe(search());
   expect(options()).toHaveLength(24);

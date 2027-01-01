@@ -5,7 +5,7 @@
   .chart-metric-picker
   .chart-metric-add {
   width: 100%;
-  min-height: 31px;
+  min-height: var(--chart-row, 28px);
   color: var(--board-accent);
   border: 1px dashed var(--board-border);
   border-radius: 7px;

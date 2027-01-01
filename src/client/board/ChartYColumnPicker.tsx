@@ -136,7 +136,7 @@ export function ChartYColumnPicker({
         }}
       >
         <Icon size={15} aria-hidden="true" />
-        Добавить метрику
+        Метрика
       </button>
       {open && (
         <div className="chart-metric-choices" id={panelId}>
