@@ -110,7 +110,8 @@ async function openChartCategoryAxis() {
     'summary[aria-label="Ось X"]',
   );
   expect(summary).not.toBeNull();
-  await act(async () => summary!.click());
+  if (!summary!.closest("details")!.open)
+    await act(async () => summary!.click());
 }
 
 describe("calendar heatmap settings", () => {
@@ -203,7 +204,7 @@ describe("calendar heatmap settings", () => {
     };
     await renderSettings(original);
     const field = (label: string) =>
-      host.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`);
+      host.querySelector<HTMLSelectElement>(`:not(summary)[aria-label="${label}"]`);
     expect(field(layout)?.value).toBe("matrix");
     await choose(layout, "week");
     expect(spec).toEqual({ ...original, heatmapLayout: "week" });

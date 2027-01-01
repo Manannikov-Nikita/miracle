@@ -120,7 +120,7 @@ describe("chart appearance controls", () => {
   }
   function control<T extends HTMLElement>(name: string) {
     const element =
-      host.querySelector<T>(`[aria-label="${name}"]`) ??
+      host.querySelector<T>(`:not(summary)[aria-label="${name}"]`) ??
       [...host.querySelectorAll("label")]
         .find((label) => label.textContent?.trim() === name)
         ?.querySelector<T>("input");
@@ -644,26 +644,33 @@ describe("chart appearance controls", () => {
     expect(control<HTMLInputElement>("Легенда").checked).toBe(false);
   });
 
-  it("uses the same inspector disclosure for both style sections, open or closed", async () => {
-    await render();
+  it("groups appearance controls in independent disclosures and opens the common ones", async () => {
+    await render({ ...initial, series: "group" });
     await click("Оформление");
     const sections = [
       ...host.querySelectorAll<HTMLDetailsElement>(
-        ".board-chart-colors > details.board-inspector-section",
+        ".chart-section:not([hidden]) details.board-inspector-section",
       ),
     ];
-    expect(
-      sections.map((section) => section.querySelector("summary")?.textContent),
-    ).toEqual(["Стили серий", "Условное оформление"]);
+    expect(sections.map((section) => [
+      section.querySelector("summary > span")?.textContent,
+      section.open,
+    ])).toEqual([
+      ["Фон и палитра", true],
+      ["Стили серий", false],
+      ["Условное оформление", false],
+      ["Легенда", false],
+      ["Отображение", true],
+    ]);
     for (const section of sections) {
       const title = section.querySelector("summary")!;
+      const initialOpen = section.open;
       expect(title.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
-      expect(section.open).toBe(false);
       await act(async () => title.click());
-      expect(section.open).toBe(true);
+      expect(section.open).toBe(!initialOpen);
       expect(section.querySelector("summary")).toBe(title);
       await act(async () => title.click());
-      expect(section.open).toBe(false);
+      expect(section.open).toBe(initialOpen);
     }
   });
 

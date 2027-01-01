@@ -16,6 +16,7 @@ import {
 import { useAppearance } from "../appearance";
 import { Select } from "../components/Select";
 import ChartChoices from "./ChartChoices";
+import InspectorSection from "./InspectorSection";
 import SurfaceColorPicker from "./SurfaceColorPicker";
 import ChartPaletteColorPicker from "./ChartPaletteColorPicker";
 import { focusMetricAxis } from "./ChartYColumnPicker";
@@ -33,6 +34,60 @@ type Props = {
   onChange: (patch: Partial<ChartSpec>) => void;
 };
 
+export function chartColumnOptions(columns: Column[]) {
+  // Select mounts large grouped lists only while the menu is open.
+  const group = columns.length > 40 ? "Столбцы" : undefined;
+  return columns.map(({ id, name }) => ({ value: id, label: name, group }));
+}
+
+export function ChartLabelSource({
+  spec,
+  columns,
+  disabled,
+  onChange,
+}: Props & { columns: Column[] }) {
+  const column = columns.find(({ id }) => id === spec.labelColumn);
+  const unavailable = spec.labelColumn !== undefined && !column;
+  const kpi = spec.kind === "sparkline" && spec.kpi?.enabled;
+  // Keep a missing binding repairable even when the KPI hides the labels.
+  if (kpi && !unavailable) return null;
+  const fallback =
+    spec.kind === "gantt" ? "Прогресс или даты" : "Значение метрики";
+  return (
+    <InspectorSection
+      name="Подписи"
+      value={unavailable ? "Столбец недоступен" : column?.name ?? fallback}
+      defaultOpen
+    >
+      <label className="board-chart-field">
+        Столбец
+        <Select
+          aria-label="Столбец для подписей данных"
+          disabled={disabled}
+          value={spec.labelColumn ?? ""}
+          placeholder="Столбец недоступен"
+          onValueChange={(value) => {
+            // A custom source should be visible immediately without turning
+            // selective labels into labels on every point.
+            const enableLabels =
+              value && !kpi && !spec.showLabels &&
+              !spec.markRules?.some(({ style }) => style.showLabel) &&
+              !Object.values(spec.seriesStyles ?? {}).some((style) => style.showLabel);
+            onChange({
+              labelColumn: value || undefined,
+              ...(enableLabels && { showLabels: true }),
+            });
+          }}
+          options={[
+            { value: "", label: fallback },
+            ...chartColumnOptions(columns),
+          ]}
+        />
+      </label>
+    </InspectorSection>
+  );
+}
+
 export function CalendarFields({
   spec,
   columns,
@@ -49,7 +104,7 @@ export function CalendarFields({
           aria-label="Дата календаря"
           disabled={disabled || !columns.length}
           value={spec.x}
-          options={columns.map(({ id, name }) => ({ value: id, label: name }))}
+          options={chartColumnOptions(columns)}
           onValueChange={(x) => onChange({ x })}
         />
       </label>
@@ -110,11 +165,7 @@ export function MetricRows({
   onChange,
 }: Props & { metrics: Column[]; columns: Column[]; allColumns: Column[] }) {
   const composed = spec.kind === "composed";
-  const options = columns.map(column => ({
-    value: column.id, label: column.name,
-    // Let Select lazily mount wide schemas only for the open row.
-    group: columns.length > 40 ? "Столбцы" : undefined,
-  }));
+  const options = chartColumnOptions(columns);
   const metricStyles = Object.fromEntries(
     spec.y.map((id) => [id, composedMetricStyle(spec, id)]),
   );

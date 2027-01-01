@@ -882,16 +882,18 @@ describe("board inspector settings integration", () => {
     expect(source?.querySelector("button")?.textContent?.trim()).toBe(
       "Открыть SQL",
     );
-    expect(axis("Ось X").open).toBe(false);
+    expect(axis("Ось X").open).toBe(true);
     expect(axis("Ось Y").open).toBe(false);
     expect(axis("Ось Y").querySelector('[aria-label="Числа"]')).toBeNull();
-    await openAxis("Ось X");
-    expect(axis("Ось X").open).toBe(true);
+    await click(axis("Ось X").querySelector("summary")!);
+    expect(axis("Ось X").open).toBe(false);
     expect(axis("Ось Y").open).toBe(false);
     await openAxis("Ось Y");
     expect(axis("Ось Y").open).toBe(true);
     await click(source!.querySelector("summary")!);
     await click(button("Оси"));
+    expect(axis("Шкала X").open).toBe(true);
+    expect(axis("Шкала Y").open).toBe(false);
     expect(
       axis("Шкала Y").querySelector('[aria-label="Числа"]'),
     ).not.toBeNull();
@@ -902,7 +904,7 @@ describe("board inspector settings integration", () => {
     expect(source?.open).toBe(true);
     expect(appearance?.hidden).toBe(false);
     await click(button("Данные"));
-    expect(axis("Ось X").open).toBe(true);
+    expect(axis("Ось X").open).toBe(false);
     expect(axis("Ось Y").open).toBe(true);
     expect(changes).toEqual([]);
   });
@@ -1700,35 +1702,59 @@ describe("board inspector settings integration", () => {
     node.data.chart = { ...node.data.chart!, kind: "bar", labelPosition: "inside" };
     const field = "Столбец для подписей данных";
     await render(node);
-    await click(button("Оформление"));
-    expect(container.querySelector(`[aria-label="${field}"]`)).toBeNull();
-    await click(checkbox("Значения"));
+    const labels = select(field).closest("details")!;
+    const data = labels.closest<HTMLElement>(".chart-section")!;
+    expect(labels.open).toBe(true);
+    expect(data.hidden).toBe(false);
     expect(select(field).textContent).toBe("Значение метрики");
     await choose(field, "Месяц");
     expect(current.data.chart).toEqual({ ...node.data.chart, showLabels: true, labelColumn: "month" });
+    await click(labels.querySelector("summary")!);
+    expect(labels.querySelector(".board-inspector-section-value")?.textContent).toBe("Месяц");
+    await click(button("Оформление"));
+    expect(data.hidden).toBe(true);
+    const appearance = checkbox("Значения").closest<HTMLElement>(".chart-section")!;
+    expect(appearance.hidden).toBe(false);
+    expect(appearance.querySelector(`[aria-label="${field}"]`)).toBeNull();
+    expect(appearance.querySelector('[aria-label="Положение подписей"]')).not.toBeNull();
     await click(checkbox("Значения"));
-    expect(container.querySelector(`[aria-label="${field}"]`)).toBeNull();
-    await click(checkbox("Значения"));
+    expect(current.data.chart?.showLabels).toBe(false);
+    await click(button("Данные"));
+    expect(labels.open).toBe(false);
+    await click(labels.querySelector("summary")!);
     expect(select(field).textContent).toBe("Месяц");
     await choose(field, "Выручка");
-    expect(current.data.chart?.labelColumn).toBe("revenue");
+    expect(current.data.chart).toMatchObject({ labelColumn: "revenue", showLabels: true });
     await choose(field, "Значение метрики");
     expect(current.data.chart).toEqual({ ...node.data.chart, showLabels: true });
     expect(current.data.table).toBe(table);
     expect(uncaught).toEqual([]);
   });
 
+  it.each(["rule", "series"])("preserves %s-only visibility when choosing a label column", async (source) => {
+    const node = fixture();
+    node.data.visibleColumns = ["month", "revenue"];
+    const style = { showLabel: true };
+    const chart = node.data.chart!;
+    chart.showLabels = false;
+    if (source === "rule")
+      chart.markRules = [{ when: { field: "position", op: "last" }, style }];
+    else chart.seriesStyles = { '["revenue",null,null]': style };
+    await render(node);
+    await choose("Столбец для подписей данных", "Месяц");
+    expect(current.data.chart).toEqual({ ...chart, labelColumn: "month" });
+  });
+
   it("can clear an unavailable data label column even with labels turned off", async () => {
     const node = fixture();
     node.data.chart = { ...node.data.chart!, labelColumn: "removed", showLabels: false };
     await render(node);
-    await click(button("Оформление"));
     const field = "Столбец для подписей данных";
     expect(select(field).textContent).toBe("Столбец недоступен");
     await choose(field, "Значение метрики");
     expect(current.data.chart?.labelColumn).toBeUndefined();
     expect(current.data.chart?.showLabels).toBe(false);
-    expect(container.querySelector(`[aria-label="${field}"]`)).toBeNull();
+    expect(select(field).textContent).toBe("Значение метрики");
   });
 
   it("can prioritize legends and horizontal category labels independently", async () => {
