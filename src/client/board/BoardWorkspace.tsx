@@ -493,7 +493,7 @@ function Workspace({
   }, [workIndex, visibleContent?.edges]);
   const [previewNodes, setPreviewNodes] = useState<BoardNode[] | null>(null);
   const imageUploadPending = useRef(false);
-  const [shapePickerOpen, setShapePickerOpen] = useState(false);
+  const [openToolMenu, setOpenToolMenu] = useState<"shapes" | "toolbox">();
   const [selectedShapeTool, setSelectedShapeTool] = useState<ShapeTool>("rounded-rectangle");
   const [show, setShow] = useState<{
     boardId: string;
@@ -2804,9 +2804,9 @@ function Workspace({
     resetKey: `${board?.id}:${slideId}`,
     onStart: () => {
       setCanvasMode(undefined);
-      setShapePickerOpen(false);
+      setOpenToolMenu(undefined);
     },
-    onCancelPick: () => setShapePickerOpen(false),
+    onCancelPick: () => setOpenToolMenu(undefined),
     canPlace: (point) => !!toolTarget(point),
     startDrawing: (tool, press) => {
       if (!canDrawTool(tool)) return false;
@@ -2873,7 +2873,7 @@ function Workspace({
       (event.code && event.code !== "Unidentified" ? event.code === "KeyC" : /^[cс]$/iu.test(event.key));
     const workspace = workspaceRef.current;
     if ((!tool && !comment) || !workspace || !active || !visible || (!editable && !comment) || !board || !store.ready ||
-        store.conflict || show || dialog || shapePickerOpen) return;
+        store.conflict || show || dialog || openToolMenu) return;
     if (editingEdge || textDraft || imagePreview || resizePreview || nodeDrag || gesture.current ||
         transferDrag.current || marqueeStart.current || flowStore.getState().connection.inProgress ||
         !isToolShortcutTarget(workspace, event.target)) return;
@@ -2888,13 +2888,16 @@ function Workspace({
     workspace.focus({ preventScroll: true });
     chooseTool(tool, true, pointer.current);
   });
-  const toolButton = (kind: Exclude<CanvasTool["kind"], "shape">) => ({
-    ...toolShortcutAttributes(kind),
-    "aria-pressed": toolDrag.picked?.kind === kind,
+  const toolHandlers = (kind: Exclude<CanvasTool["kind"], "shape">) => ({
     onPointerDown: (event: React.PointerEvent) => toolDrag.begin(event, { kind }),
     onClick: (event: React.MouseEvent) => {
       if (!toolDrag.suppressClick(event)) chooseTool({ kind }, event.detail > 0);
     },
+  });
+  const toolButton = (kind: Exclude<CanvasTool["kind"], "shape">) => ({
+    ...toolShortcutAttributes(kind),
+    "aria-pressed": toolDrag.picked?.kind === kind,
+    ...toolHandlers(kind),
   });
   const onNodesChange = (incoming: NodeChange<BoardCanvasNode>[]) => {
     if (!presentation && marqueeStart.current) {
@@ -4239,7 +4242,7 @@ function Workspace({
       setSelectedSlideBody(undefined);
       setInspecting(false);
     }
-    setShapePickerOpen(false);
+    setOpenToolMenu(undefined);
     setCanvasMode(current => current === mode ? undefined : mode);
   };
   const applyDrawing = (stroke?: BoardNode, erased?: Set<string>) => {
@@ -5437,8 +5440,8 @@ function Workspace({
                   disabled={!editable}
                   selectedType={selectedShapeTool}
                   onSelectedTypeChange={setSelectedShapeTool}
-                  open={shapePickerOpen}
-                  onOpenChange={setShapePickerOpen}
+                  open={openToolMenu === "shapes"}
+                  onOpenChange={open => setOpenToolMenu(open ? "shapes" : undefined)}
                   dragging={toolDrag.dragging}
                   picked={toolDrag.picked?.kind === "shape"}
                   onPointerDown={toolDrag.begin}
@@ -5476,15 +5479,6 @@ function Workspace({
                 </button>
                 <button
                   disabled={!editable}
-                  {...toolButton("markdown")}
-                  title="Добавить Markdown"
-                  aria-label="Добавить Markdown"
-                  className="board-tools-icon"
-                >
-                  <FileMd size={18} aria-hidden="true" />
-                </button>
-                <button
-                  disabled={!editable}
                   {...toolButton("table")}
                   title="Добавить таблицу"
                   aria-label="Добавить таблицу"
@@ -5492,13 +5486,17 @@ function Workspace({
                 >
                   <Table size={18} aria-hidden="true" />
                 </button>
-                <DropdownMenu.Root modal={false}>
+                <DropdownMenu.Root
+                  modal={false}
+                  open={openToolMenu === "toolbox"}
+                  onOpenChange={open => setOpenToolMenu(open ? "toolbox" : undefined)}
+                >
                   <DropdownMenu.Trigger
                     disabled={!editable}
                     className="board-tools-icon"
                     aria-label="Ящик с инструментами"
                     title="Ящик с инструментами"
-                    aria-pressed={toolDrag.picked?.kind === "function-plot"}
+                    aria-pressed={toolDrag.picked?.kind === "function-plot" || toolDrag.picked?.kind === "markdown"}
                   >
                     <Toolbox size={18} aria-hidden="true" />
                   </DropdownMenu.Trigger>
@@ -5510,6 +5508,7 @@ function Workspace({
                       sideOffset={10}
                       collisionPadding={8}
                       onCloseAutoFocus={event => event.preventDefault()}
+                      onDragStart={event => event.preventDefault()}
                     >
                       <DropdownMenu.Item
                         disabled={!editable}
@@ -5517,6 +5516,10 @@ function Workspace({
                       >
                         <WaveSine size={18} aria-hidden="true" />
                         График функций
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Item disabled={!editable} {...toolHandlers("markdown")}>
+                        <FileMd size={18} aria-hidden="true" />
+                        Markdown
                       </DropdownMenu.Item>
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>

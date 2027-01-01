@@ -320,6 +320,15 @@ describe("presentation workspace routing", () => {
     pointerClick(target, x, y);
   };
 
+  async function placementTool(label: string) {
+    if (label !== "Markdown") return boardTool(label);
+    await act(async () => placeAt(boardTool("Ящик с инструментами"), 170, 450));
+    const items = document.querySelectorAll<HTMLElement>('.board-toolbox [role="menuitem"]');
+    const markdown = Array.from(items).find(item => item.textContent?.trim() === label);
+    expect(markdown).toBeDefined();
+    return markdown!;
+  }
+
   it.each(["board", "presentation"] as const)(
     "groups blocks, resizes in one undo step and ungroups in %s",
     async kind => {
@@ -412,7 +421,7 @@ describe("presentation workspace routing", () => {
       centerX: 250,
     },
     {
-      label: "Добавить Markdown",
+      label: "Markdown",
       kind: "markdown",
       width: 360,
       height: 260,
@@ -423,7 +432,7 @@ describe("presentation workspace routing", () => {
   ])(
     "drags the $kind tool once into the $boardKind canvas at the release point",
     async ({ label, kind, width, height, x, boardKind, centerX }) => {
-      const tool = boardTool(label);
+      const tool = await placementTool(label);
       const target = boardKind === "board" ? board : deck;
       const source = boardKind === "board" ? deck : board;
       const originalIds = new Set(target.document.nodes.map((node) => node.id));
@@ -444,6 +453,7 @@ describe("presentation workspace routing", () => {
           ".canvas-tool-preview",
         );
         expect(preview).not.toBeNull();
+        if (kind === "markdown") expect(document.querySelector(".board-toolbox")).toBeNull();
         expect(preview?.style.left).toBe(`${x}px`);
         expect(preview?.style.top).toBe(`${previewY}px`);
         expect(preview?.style.width).toBe(`${width}px`);
@@ -530,11 +540,11 @@ describe("presentation workspace routing", () => {
   it.each([
     ["Добавить фрейм", "frame", 640, 360],
     ["Добавить заметку", "note", boardNoteSide, boardNoteSide],
-    ["Добавить Markdown", "markdown", 360, 260],
+    ["Markdown", "markdown", 360, 260],
     ["Добавить таблицу", "table", 482, 93],
     ["Добавить фигуру", "shape", 240, 120],
   ] as const)("snaps the %s preview and its release to the same visible edges", async (label, kind, width, height) => {
-    const tool = boardTool(label);
+    const tool = await placementTool(label);
     const canvas = host.querySelector(".board-canvas")!;
     // Keep the pointer inside the source pane even for a compact preview.
     vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(rect(0, 500));
@@ -801,6 +811,22 @@ describe("presentation workspace routing", () => {
     expect(
       host.querySelector('[aria-label="Добавить в презентацию"]'),
     ).toBeNull();
+  });
+
+  it("picks Markdown from the toolbox and places one block on the next canvas click", async () => {
+    const toolbox = boardTool("Ящик с инструментами");
+    const markdown = await placementTool("Markdown");
+    const canvas = host.querySelector(".board-canvas")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(canvas);
+    await act(async () => placeAt(markdown, 170, 380));
+    expect(toolbox.getAttribute("aria-expanded")).toBe("false");
+    expect(toolbox.getAttribute("aria-pressed")).toBe("true");
+    expect(flow.board.nodes).toHaveLength(1);
+    await act(async () => placeAt(canvas, 240, 275));
+    expect(toolbox.getAttribute("aria-pressed")).toBe("false");
+    expect(flow.board.nodes?.filter(node => node.data.kind === "markdown")).toMatchObject([
+      { position: { x: -440, y: 145 }, width: 360, height: 260 },
+    ]);
   });
 
   it("cancels a picked table on Escape without changing either document", async () => {
@@ -2415,11 +2441,11 @@ describe("presentation workspace routing", () => {
     expect(writes).toEqual([]);
   });
 
-  it("omits image, comment, undo and redo buttons from both lower toolbars", async () => {
+  it("omits image, Markdown, comment, undo and redo buttons from both lower toolbars", async () => {
     await render("presentation");
     const boardToolbar = host.querySelector('[role="toolbar"][aria-label="Инструменты доски"]')!;
     const slideToolbar = host.querySelector('[role="toolbar"][aria-label="Инструменты презентации"]')!;
-    for (const label of ["Добавить изображение", "Комментарий", "Отменить изменение", "Повторить изменение"]) {
+    for (const label of ["Добавить изображение", "Добавить Markdown", "Комментарий", "Отменить изменение", "Повторить изменение"]) {
       const selector = `button[aria-label="${label}"]`;
       expect(boardToolbar.querySelector(selector), label).toBeNull();
       expect(slideToolbar.querySelector(selector), label).toBeNull();
