@@ -266,6 +266,59 @@ describe("chart appearance controls", () => {
     expect(metricOption("Метрика 28")).toBeNull();
   });
 
+  it("adds a second series from the last available column and edits it independently", async () => {
+    await render({ ...initial, kind: "composed", series: "group" });
+    await openAxis("Ось Y");
+    await click("Добавить метрику");
+    await click("Добавить повторно · Выручка");
+    const alias = current.y[1];
+    expect(alias).toMatch(/^metric:/);
+    expect(current.analysis?.metricSources).toEqual({ [alias]: "value" });
+    expect(control<HTMLSelectElement>("Агрегация · Выручка · 2").value).toBe("sum");
+    expect(control<HTMLSelectElement>("Ось метрики · Выручка · 2").value).toBe("left");
+    await change("Агрегация · Выручка · 2", "avg");
+    await change("Ось метрики · Выручка · 2", "right");
+    expect(control<HTMLSelectElement>("Агрегация · Выручка").value).toBe("sum");
+    expect(control<HTMLSelectElement>("Столбец метрики · Выручка · 2").options).toHaveLength(1);
+    expect(chartSpecSchema.parse(current).analysis?.metricAggregates?.[alias]).toBe("avg");
+    await click("Удалить метрику · Выручка");
+    expect(current.y).toEqual(["value"]);
+    expect(current.analysis?.metricSources).toBeUndefined();
+    expect(current.analysis?.metricAggregates).toEqual({ value: "avg" });
+    expect(current.metricStyles).toEqual({ value: "line" });
+    expect(current.metricAxes).toEqual({ value: "right" });
+    await change("Агрегация · Выручка", "");
+    expect(current.analysis?.metricAggregates).toBeUndefined();
+  });
+
+  it("rebinds a composed row to a column and retains its colour, style and side", async () => {
+    const oldKey = JSON.stringify(["value", null, null]);
+    const newKey = JSON.stringify(["metric_1", null, null]);
+    await render({
+      ...initial, kind: "composed", y: ["value", "metric_2"],
+      metricStyles: { value: "area", metric_2: "bar" },
+      metricAxes: { value: "right", metric_2: "left" },
+      seriesColors: { [oldKey]: "#da5e12" },
+      seriesStyles: { [oldKey]: { opacity: 0.6 } },
+      markRules: [{ seriesKey: oldKey, when: { field: "position", op: "last" }, style: { showLabel: true } }],
+      analysis: { metricAggregates: { value: "min", metric_2: "max" } },
+    }, false, wideResult);
+    await openAxis("Ось Y");
+    await change("Столбец метрики · Выручка", "metric_1");
+    expect(chartSpecSchema.parse(current)).toMatchObject({
+      y: ["metric_1", "metric_2"],
+      metricStyles: { metric_1: "area", metric_2: "bar" },
+      metricAxes: { metric_1: "right", metric_2: "left" },
+      seriesColors: { [newKey]: "#da5e12" },
+      seriesStyles: { [newKey]: { opacity: 0.6 } },
+      markRules: [{ seriesKey: newKey }],
+    });
+    expect(current.analysis?.metricAggregates).toEqual({ metric_1: "sum", metric_2: "max" });
+    expect(current.seriesColors?.[oldKey]).toBeUndefined();
+    await change("Столбец метрики · Метрика 1", "group");
+    expect(current.analysis?.metricAggregates).toEqual({ group: "count", metric_2: "max" });
+  });
+
   it.each(["bar", "composed"] as const)(
     "replaces a metric on a %s chart at the limit without showing a counter",
     async (kind) => {
@@ -380,9 +433,9 @@ describe("chart appearance controls", () => {
       expect(metricOption("sales")?.querySelector("small")?.textContent).toBe("Сумма");
       await click("Добавить · sales");
       expect(metricCards()).toEqual(["sales"]);
-      expect(addMetric()).toBeNull();
+      expect(addMetric()?.getAttribute("aria-expanded")).toBe("false");
       expect(metricOption("sales")).toBeNull();
-      expect(document.activeElement).toBe(axis?.querySelector("summary"));
+      expect(document.activeElement).toBe(addMetric());
       const updated = chartSpecSchema.parse(current);
       expect(updated.countRows).toBeUndefined();
       expect(updated.x).toBe("month");

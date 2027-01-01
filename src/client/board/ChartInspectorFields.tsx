@@ -19,6 +19,8 @@ import { Select } from "../components/Select";
 import SurfaceColorPicker from "./SurfaceColorPicker";
 import ChartPaletteColorPicker from "./ChartPaletteColorPicker";
 import { focusMetricAxis } from "./ChartYColumnPicker";
+import { chartFormula, metricSource } from "../../shared/chart-aggregates";
+import { selectMetricColumn } from "./chart-metrics";
 import { NumberField, SurfaceIcon, SurfacePaddingField } from "./ShapeSettings";
 import { resolveChartSurface, type SeriesInk } from "./chart-surface";
 import { useRoleColors } from "../colors/role-colors";
@@ -97,11 +99,17 @@ export function CalendarFields({
 export function MetricRows({
   spec,
   metrics,
+  columns,
   renderAggregate,
   disabled,
   onChange,
-}: Props & { metrics: Column[]; renderAggregate?: (metric: Column) => ReactNode }) {
+}: Props & { metrics: Column[]; columns: Column[]; renderAggregate: (metric: Column) => ReactNode }) {
   const composed = spec.kind === "composed";
+  const options = columns.map(column => ({
+    value: column.id, label: column.name,
+    // Let Select lazily mount wide schemas only for the open row.
+    group: columns.length > 40 ? "Столбцы" : undefined,
+  }));
   const metricStyles = Object.fromEntries(
     spec.y.map((id) => [id, composedMetricStyle(spec, id)]),
   );
@@ -131,8 +139,11 @@ export function MetricRows({
   return (
     <div className="chart-metric-list">
       {metrics.map(metric => {
-        const { id, name } = metric;
+        const { id } = metric;
         const index = spec.y.indexOf(id);
+        const source = metricSource(spec, id);
+        const name = source === id ? metric.name : metric.name + " · " + (index + 1);
+        const formula = chartFormula(spec, id);
         const key = chartSeriesColorKey(id, undefined, undefined);
         const style = spec.seriesStyles?.[key];
         const full =
@@ -171,7 +182,19 @@ export function MetricRows({
                   }
                 />
               )}
-              <span title={name}>{name}</span>
+              {formula ? <span title={name}>{name}</span> : (
+                <Select
+                  className="chart-metric-column"
+                  aria-label={"Столбец метрики · " + name}
+                  disabled={disabled}
+                  value={source}
+                  placeholder={metric.name}
+                  options={options}
+                  onValueChange={column => onChange(selectMetricColumn(
+                    composed ? { ...spec, metricAxes, metricStyles } : spec, column, id,
+                  ))}
+                />
+              )}
               {metrics.length > 1 &&
                 ([-1, 1] as const).map((offset) => {
                   const Icon = offset < 0 ? ArrowUp : ArrowDown;
@@ -207,46 +230,49 @@ export function MetricRows({
                 <X size={14} aria-hidden="true" />
               </button>
             </div>
-            {renderAggregate?.(metric)}
-            {composed && (
-              <div className="chart-field-pair">
-                <Select
-                  aria-label={"Вид метрики · " + name}
-                  disabled={disabled}
-                  value={metricStyles[id]}
-                  options={[
-                    { value: "bar", label: "Столбцы" },
-                    { value: "line", label: "Линия" },
-                    { value: "area", label: "Область" },
-                  ]}
-                  onValueChange={(value) =>
-                    onChange({
-                      metricStyles: {
-                        ...metricStyles,
-                        [id]: value as ChartMetricStyle,
-                      },
-                    })
-                  }
-                />
-                <Select
-                  aria-label={"Ось метрики · " + name}
-                  disabled={disabled}
-                  value={metricAxes[id]}
-                  options={[
-                    { value: "left", label: "Слева" },
-                    { value: "right", label: "Справа" },
-                  ]}
-                  onValueChange={(value) =>
-                    onChange({
-                      metricAxes: {
-                        ...metricAxes,
-                        [id]: value as ChartAxisSide,
-                      },
-                    })
-                  }
-                />
-              </div>
-            )}
+            {formula && renderAggregate(metric)}
+            <div className="chart-metric-fields">
+              {!formula && renderAggregate(metric)}
+              {composed && (
+                <>
+                  <Select
+                    aria-label={"Вид метрики · " + name}
+                    disabled={disabled}
+                    value={metricStyles[id]}
+                    options={[
+                      { value: "bar", label: "Столбцы" },
+                      { value: "line", label: "Линия" },
+                      { value: "area", label: "Область" },
+                    ]}
+                    onValueChange={(value) =>
+                      onChange({
+                        metricStyles: {
+                          ...metricStyles,
+                          [id]: value as ChartMetricStyle,
+                        },
+                      })
+                    }
+                  />
+                  <Select
+                    aria-label={"Ось метрики · " + name}
+                    disabled={disabled}
+                    value={metricAxes[id]}
+                    options={[
+                      { value: "left", label: "Слева" },
+                      { value: "right", label: "Справа" },
+                    ]}
+                    onValueChange={(value) =>
+                      onChange({
+                        metricAxes: {
+                          ...metricAxes,
+                          [id]: value as ChartAxisSide,
+                        },
+                      })
+                    }
+                  />
+                </>
+              )}
+            </div>
           </div>
         );
       })}

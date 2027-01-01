@@ -1099,7 +1099,7 @@ describe("board inspector settings integration", () => {
     await choose("Ось X", "Месяц");
     await click(metricButton("Добавить метрику")!);
     await click(metricButton("Добавить · Выручка")!);
-    expect(metricButton("Добавить метрику")).toBeNull();
+    expect(metricButton("Добавить метрику")?.getAttribute("aria-expanded")).toBe("false");
     expect(metricButton("Добавить · Выручка")).toBeNull();
     expect(metricButton("Удалить метрику · Выручка")).not.toBeNull();
     expect(select("Агрегация · Выручка").textContent).toBe("Сумма");

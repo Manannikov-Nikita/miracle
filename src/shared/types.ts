@@ -203,6 +203,8 @@ export interface ChartSpec {
     aggregate?: "avg" | "sum" | "min" | "max" | "median";
     /** Per-Y overrides. Unspecified metrics use aggregate or sum when grouping. */
     metricAggregates?: Record<string, ChartAggregate>;
+    /** Independent Y slots for additional aggregations of the same input column. */
+    metricSources?: Record<string, string>;
     /** Virtual Y columns keyed by calc:<id>, evaluated per X and series group. */
     formulas?: Record<string, ChartFormula>;
     month?: boolean;

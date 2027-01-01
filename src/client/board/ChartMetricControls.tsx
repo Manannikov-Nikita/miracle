@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Function as FormulaIcon, PencilSimple, Plus } from "@phosphor-icons/react";
-import { chartFormula, hasChartAggregation, metricAggregate } from "../../shared/chart-aggregates";
+import { chartFormula, hasChartAggregation, metricAggregate, metricSource } from "../../shared/chart-aggregates";
 import { CHART_METRIC_LIMIT, isCalendarHeatmap } from "../../shared/chart-appearance";
 import { isNumericColumn } from "../../shared/column-types";
 import type { ChartAggregate, ChartSpec, Column } from "../../shared/types";
@@ -43,14 +43,15 @@ export function MetricAggregateField({ spec, columns, disabled, onChange, metric
   }
   const numeric = isNumericColumn(metric);
   const method = metricAggregate(spec, id);
+  const repeated = metricSource(spec, id) !== id;
   return (
     <Select
       className="chart-metric-aggregate"
-      aria-label={"Агрегация · " + name}
+      aria-label={"Агрегация · " + name + (repeated ? " · " + (spec.y.indexOf(id) + 1) : "")}
       disabled={disabled}
       value={method ?? ""}
       options={[
-        ...(!method || (spec.y.length === 1 && numeric) ? [{ value: "", label: "Без агрегации" }] : []),
+        ...(!method || (spec.y.length === 1 && numeric && !repeated) ? [{ value: "", label: "Без агрегации" }] : []),
         ...chartAggregateOptions.map(option => ({ ...option, disabled: !numeric && option.value !== "count" })),
       ]}
       onValueChange={value => onChange(value ? {
@@ -80,12 +81,16 @@ export function AddChartFormula({ spec, columns, disabled, onChange }: Props) {
     <>
       {(single || spec.y.length < CHART_METRIC_LIMIT) && (
         <button type="button" className="chart-metric-formula-add" disabled={disabled}
-          aria-label="Добавить формулу" onClick={() => setAdding(true)}>
+          aria-label="Добавить формулу"
+          // Keep the column list mounted through mouseup. Its blur can resize
+          // the inspector before WebKit dispatches the click.
+          onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
+          onClick={() => setAdding(true)}>
           <Plus size={15} aria-hidden="true" />Формула
         </button>
       )}
       {allowRaw && (
-        <button type="button" disabled={disabled} onClick={() => onChange(rawValues(spec))}>
+        <button type="button" className="chart-metric-clear" disabled={disabled} onClick={() => onChange(rawValues(spec))}>
           Убрать агрегацию всех метрик
         </button>
       )}

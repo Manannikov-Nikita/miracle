@@ -13,7 +13,7 @@ import {
   visualTableResultColumns,
 } from "../shared/board-table-layout.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
-import { chartFormula, hasChartAggregation, metricAggregate } from "../shared/chart-aggregates.js";
+import { chartFormula, hasChartAggregation, metricAggregate, metricSource } from "../shared/chart-aggregates.js";
 import { isNumericColumn } from "../shared/column-types.js";
 import {
   formatTableCell,
@@ -65,7 +65,7 @@ function bindingWarnings(
     issues.push("Choose an existing X (numeric for scatter or histogram).");
   if (chart.series && !byId.has(chart.series))
     issues.push("Missing series column.");
-  if (chart.labelColumn && !byId.has(chart.labelColumn) && !chartFormula(chart, chart.labelColumn))
+  if (chart.labelColumn && !byId.has(metricSource(chart, chart.labelColumn)) && !chartFormula(chart, chart.labelColumn))
     issues.push("Missing data label column.");
   if (chart.kind === "gantt") {
     if (chart.y.length !== 2 || chart.y.some(id => !byId.has(id)))
@@ -80,7 +80,7 @@ function bindingWarnings(
       !chart.y.length ||
       chart.y.some((id) => {
         if (chartFormula(chart, id)) return false;
-        const col = byId.get(id);
+        const col = byId.get(metricSource(chart, id));
         return !col || (!isNumericColumn(col) && metricAggregate(chart, id) !== "count");
       })
     )
@@ -91,7 +91,7 @@ function bindingWarnings(
   }
   if (
     chart.markRules?.some(
-      ({ when }) => when.field === "column" && !byId.has(when.columnId) &&
+      ({ when }) => when.field === "column" && !byId.has(metricSource(chart, when.columnId)) &&
         !chartFormula(chart, when.columnId),
     )
   )

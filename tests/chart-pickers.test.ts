@@ -125,6 +125,20 @@ it("explains disabled chart types without requiring a hover", async () => {
   expect(onChange).not.toHaveBeenCalled();
 });
 
+it("keeps repeated aggregates together when choosing a numeric scatter axis", async () => {
+  const saved: ChartSpec = {
+    ...base, y: [amount.id, orders.id, "metric:mean"],
+    analysis: { metricSources: { "metric:mean": amount.id }, metricAggregates: { "metric:mean": "avg" } },
+  };
+  const menu = await openTypes(saved, [city, amount, orders]);
+  await key(menu.scatter, "Enter");
+  expect(menu.onChange.mock.calls[0][0]).toMatchObject({
+    kind: "scatter", x: orders.id, y: [amount.id, "metric:mean"],
+  });
+  const onlyOne = await openTypes({ ...saved, y: [amount.id, "metric:mean"] }, [city, amount]);
+  expect(onlyOne.scatter.getAttribute("aria-disabled")).toBe("true");
+});
+
 it("binds task endpoints without grouping them and restores numerical metrics on exit", async () => {
   const source = [
     { id: "finish", name: "Окончание", type: "Date" },
@@ -156,7 +170,7 @@ it("keeps the metric list mounted through a WebKit button press", async () => {
       createElement(ChartYColumnPicker, {
         columns: [amount, orders, cost],
         value: [amount.id],
-        onChange,
+        onAdd: onChange,
       }),
     ),
   );
@@ -178,7 +192,7 @@ it("keeps the metric list mounted through a WebKit button press", async () => {
     await act(async () => button.click());
   };
   await press(option);
-  expect(onChange).toHaveBeenCalledExactlyOnceWith([amount.id, cost.id]);
+  expect(onChange).toHaveBeenCalledExactlyOnceWith(cost.id);
   await press(trigger);
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
 });
@@ -194,7 +208,8 @@ it("searches unselected metrics and keeps the add panel ready for the next field
     return createElement(ChartYColumnPicker, {
       columns: metrics,
       value,
-      onChange: (ids) => {
+      onAdd: (id) => {
+        const ids = [...value, id];
         changed(ids);
         setValue(ids);
       },

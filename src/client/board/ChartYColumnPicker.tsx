@@ -4,9 +4,9 @@ import { CHART_METRIC_LIMIT } from "../../shared/chart-appearance";
 import "./chart-y-column-picker.css";
 
 type Props = {
-  columns: readonly { id: string; name: string; aggregateLabel?: string }[];
+  columns: readonly { id: string; name: string; aggregateLabel?: string; repeatable?: boolean }[];
   value: readonly string[];
-  onChange: (value: string[]) => void;
+  onAdd: (column: string) => void;
   disabled?: boolean;
 };
 
@@ -21,7 +21,7 @@ export function focusMetricAxis(button: HTMLButtonElement | null) {
 export function ChartYColumnPicker({
   columns,
   value,
-  onChange,
+  onAdd,
   disabled = false,
 }: Props) {
   const panelId = useId();
@@ -31,7 +31,8 @@ export function ChartYColumnPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const selected = new Set(value);
-  const available = columns.filter(({ id }) => !selected.has(id));
+  const fresh = columns.filter(({ id }) => !selected.has(id));
+  const available = [...fresh, ...columns.filter(c => c.repeatable && selected.has(c.id))];
   const canAdd = available.length > 0 && value.length < CHART_METRIC_LIMIT;
   const searchable = columns.length > 6;
   const term = searchable ? query.trim().toLocaleLowerCase() : "";
@@ -53,13 +54,16 @@ export function ChartYColumnPicker({
   }, [open, value.length, canAdd, disabled]);
 
   function add(id: string) {
-    if (disabled || !canAdd || selected.has(id)) return;
+    if (disabled || !canAdd || !available.some(column => column.id === id)) return;
     setQuery("");
-    if (available.length === 1 || value.length + 1 === CHART_METRIC_LIMIT) {
+    if ((available.length === 1 && !available[0].repeatable) || value.length + 1 === CHART_METRIC_LIMIT) {
       focusMetricAxis(trigger.current);
       close();
+    } else if (selected.has(id) || fresh.length === 1) {
+      close();
+      trigger.current?.focus({ preventScroll: true });
     }
-    onChange([...value, id]);
+    onAdd(id);
   }
 
   if (!columns.length) return <span>Нет числовых столбцов</span>;
@@ -151,8 +155,9 @@ export function ChartYColumnPicker({
               <button
                 type="button"
                 key={id}
-                title={name}
-                aria-label={`Добавить · ${name}`}
+                title={selected.has(id) ? "Добавить повторно · " + name : name}
+                data-repeated={selected.has(id) || undefined}
+                aria-label={`${selected.has(id) ? "Добавить повторно" : "Добавить"} · ${name}`}
                 onClick={() => add(id)}
               >
                 <span>{name}</span>

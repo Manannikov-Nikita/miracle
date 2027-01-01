@@ -14,6 +14,7 @@ import {
   chartMetricColumns,
   hasChartAggregation,
   metricAggregate,
+  metricSource,
 } from "../shared/chart-aggregates.js";
 import { compileChartExpression } from "../shared/chart-expression.js";
 import { jsonValuesEqual } from "../shared/json-values.js";
@@ -134,7 +135,14 @@ export function projectChart(data: TableViewData, query: Input["query"]) {
         }
       } else {
         const method = metricAggregate(query, id)!;
-        calculations.set(slot, rows => chartAggregate(rows, metric, method));
+        const input = metricSource(query, id);
+        if (input !== id && metric < source.length)
+          return empty("Идентификатор метрики совпадает с полем источника.");
+        const column = sourceIndex(input);
+        if (column < 0) return empty("В таблице нет выбранного столбца метрики.");
+        if (column === xIndex || column === seriesIndex)
+          return empty("Для агрегации выберите метрику, отличную от полей группировки.");
+        calculations.set(slot, rows => chartAggregate(rows, column, method));
       }
     }
   }

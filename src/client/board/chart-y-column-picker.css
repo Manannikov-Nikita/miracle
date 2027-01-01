@@ -19,12 +19,17 @@
 }
 .chart-metric-choices {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   padding: 5px;
   gap: 5px;
   border: 1px solid var(--board-border);
   border-top: 0;
   border-radius: 0 0 7px 7px;
   background: var(--board-bg);
+}
+.chart-metric-actions:has(.chart-metric-formula-add) .chart-metric-choices {
+  border-top: 1px solid var(--board-border);
+  border-top-right-radius: 7px;
 }
 .chart-metric-choices input {
   min-width: 0;
@@ -51,6 +56,10 @@
 .chart-metric-options button > small {
   margin-left: auto;
   color: var(--board-muted);
+}
+.chart-metric-options button:not([data-repeated]) + button[data-repeated] {
+  margin-top: 5px;
+  box-shadow: 0 -3px 0 -2px var(--board-border);
 }
 .chart-metric-options button > svg {
   flex: none;

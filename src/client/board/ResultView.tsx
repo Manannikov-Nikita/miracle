@@ -47,8 +47,8 @@ import {
 import ChartTypePicker, { chartTypeName } from "./ChartTypePicker";
 import { ChartYColumnPicker } from "./ChartYColumnPicker";
 import { AddChartFormula, MetricAggregateField } from "./ChartMetricControls";
-import { chartFormula, metricAggregate } from "../../shared/chart-aggregates";
-import { chartInputColumns, quickAggregate, withMetricSelection } from "./chart-metrics";
+import { chartAggregateLabels, chartFormula, metricAggregate, metricSource } from "../../shared/chart-aggregates";
+import { chartInputColumns, quickAggregate, selectMetricColumn, withMetricSelection } from "./chart-metrics";
 import HistogramBinCount from "./HistogramBinCount";
 import type { CustomChartSpec } from "../../shared/custom-charts";
 import CustomChart from "./CustomChart";
@@ -646,9 +646,11 @@ function ChartSettingsFields({
   const selectedMetrics = spec.y.flatMap(id => {
     const formula = chartFormula(spec, id);
     if (formula) return [{ id, name: formula.name, type: "Decimal" }];
-    const column = columnsById.get(id);
-    return column && (isNumericColumn(column) || metricAggregate(spec, id) === "count") ? [column] : [];
+    const column = columnsById.get(metricSource(spec, id));
+    return column && (isNumericColumn(column) || metricAggregate(spec, id) === "count")
+      ? [{ ...column, id }] : [];
   });
+  const selectedIds = selectedMetrics.map(metric => metric.id);
   const hasCount = spec.countRows && !scatter;
   const categoryValue =
     categoryColumn?.name ??
@@ -784,33 +786,37 @@ function ChartSettingsFields({
         <MetricRows
           spec={spec}
           metrics={selectedMetrics}
+          columns={metricColumns}
           renderAggregate={metric => <MetricAggregateField {...metricControls} metric={metric} />}
           onChange={set}
           disabled={disabled}
         />
       )}
-      {metricColumns.length > 0 && (
-        <ChartYColumnPicker
-          columns={metricColumns.map(column => ({
-            ...column, aggregateLabel: quickAggregate(column) === "sum" ? "Сумма" : "Количество",
-          }))}
-          value={selectedMetrics.map((metric) => metric.id)}
-          disabled={disabled}
-          onChange={(y) =>
-            set({
-              ...(spec.countRows && { countRows: undefined }),
-              ...(spec.y.length &&
-                !selectedMetrics.length && {
-                  numberFormat: undefined,
-                  axisSettings: undefined,
-                  composedAxes: undefined,
-                }),
-              y,
-            })
-          }
-        />
-      )}
-      <AddChartFormula {...metricControls} />
+      <div className="chart-metric-actions">
+        {metricColumns.length > 0 && (
+          <ChartYColumnPicker
+            columns={metricColumns.map(column => ({
+              ...column,
+              aggregateLabel: chartAggregateLabels[quickAggregate(column)],
+              repeatable: isNumericColumn(column),
+            }))}
+            value={selectedIds}
+            disabled={disabled}
+            onAdd={column =>
+              set({
+                ...(spec.y.length &&
+                  !selectedIds.length && {
+                    numberFormat: undefined,
+                    axisSettings: undefined,
+                    composedAxes: undefined,
+                  }),
+                ...selectMetricColumn({ ...spec, y: selectedIds }, column),
+              })
+            }
+          />
+        )}
+        <AddChartFormula {...metricControls} />
+      </div>
     </div>
   );
   return (

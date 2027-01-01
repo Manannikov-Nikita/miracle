@@ -1,6 +1,6 @@
 import type { ChartSpec, Column } from "../../shared/types";
 import { jsonValuesEqual } from "../../shared/json-values";
-import { chartFormula, metricAggregate } from "../../shared/chart-aggregates";
+import { chartFormula, metricAggregate, metricSource } from "../../shared/chart-aggregates";
 import { resolveTableColor, type TableViewData } from "../../shared/tableTypes";
 import {
   decimal,
@@ -31,10 +31,10 @@ export function missingChartFields(columns: Column[], spec: ChartSpec) {
   const required = [
     spec.x,
     ...(spec.kind === "histogram" || (spec.countRows && spec.kind !== "gantt")
-      ? [] : spec.y.filter(id => !chartFormula(spec, id))),
+      ? [] : spec.y.filter(id => !chartFormula(spec, id)).map(id => metricSource(spec, id))),
   ];
   if (spec.series) required.push(spec.series);
-  if (spec.labelColumn && !chartFormula(spec, spec.labelColumn)) required.push(spec.labelColumn);
+  if (spec.labelColumn && !chartFormula(spec, spec.labelColumn)) required.push(metricSource(spec, spec.labelColumn));
   if (spec.kind === "gantt" && spec.ganttProgress) required.push(spec.ganttProgress);
   return [...new Set(required.filter((id) => !visible.has(id)))];
 }
@@ -71,7 +71,8 @@ export function chartBindingError(
     spec.kind !== "histogram" &&
     spec.kind !== "gantt" &&
     spec.y.length &&
-    columns.some((c) => spec.y.includes(c.id) && metricAggregate(spec, c.id) !== "count" && !isNumericColumn(c))
+    spec.y.some(id => !chartFormula(spec, id) && metricAggregate(spec, id) !== "count" &&
+      columns.some(c => c.id === metricSource(spec, id) && !isNumericColumn(c)))
   ) {
     return "Для метрики нужен числовой столбец. Проверьте тип данных или замените поле в свойствах блока.";
   }
@@ -85,7 +86,8 @@ export function normalizeChartSpec(
   const defaults = defaultChart(columns);
   if (!saved) return defaults;
   const original = saved;
-  const exists = (id: string) => columns.some((column) => column.id === id) || !!chartFormula(original, id);
+  const exists = (id: string) => !!chartFormula(original, id) ||
+    columns.some(column => column.id === metricSource(original, id));
   if (saved.labelColumn && !exists(saved.labelColumn)) saved = { ...saved, labelColumn: undefined };
   if (saved.kind === "gantt") {
     const suggested = ganttBindings(columns);

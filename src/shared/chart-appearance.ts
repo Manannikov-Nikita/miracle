@@ -1,3 +1,4 @@
+import { metricSource } from "./chart-aggregates.js";
 import type {
   Cell,
   ChartAxisSide,
@@ -56,7 +57,11 @@ export function metricAxis(spec: ChartSpec, metricId: string): ChartAxisSide {
   if (spec.kind !== "composed") return "left";
   if (spec.metricAxes && Object.hasOwn(spec.metricAxes, metricId))
     return spec.metricAxes[metricId];
-  return metricId === spec.y[0] || !spec.y.length ? "left" : "right";
+  // Compare aggregates of one column on one scale until a side is chosen.
+  const source = metricSource(spec, metricId);
+  const id = source !== metricId && spec.y.includes(source) ? source : metricId;
+  if (spec.metricAxes && Object.hasOwn(spec.metricAxes, id)) return spec.metricAxes[id];
+  return id === spec.y[0] || !spec.y.length ? "left" : "right";
 }
 
 export function axisNumberFormat(spec: ChartSpec, side: ChartAxisSide) {

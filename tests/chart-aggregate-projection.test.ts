@@ -58,6 +58,45 @@ it("evaluates formulas on grouped source rows alongside distinct metric aggregat
   expect(data).toEqual(original);
 });
 
+it("projects two independent aggregates from the same raw field after filtering and grouping", () => {
+  const data = prepareTableData(columns, rows);
+  data.columns[2].options = { suffix: " ₽" };
+  const spec = chartSpecSchema.parse({
+    ...chart, y: ["sales", "metric:mean", "metric:count"], labelColumn: "metric:mean",
+    analysis: {
+      month: true, filter: chart.analysis?.filter,
+      metricSources: { "metric:mean": "sales", "metric:count": "sales" },
+      metricAggregates: { sales: "sum", "metric:mean": "avg", "metric:count": "count" },
+    },
+  });
+  const result = projectChart(data, spec);
+  expect(result.indexes).toEqual([0, 1, 2, 7, 8]);
+  expect(result.rows).toEqual([
+    ["2026-01-01", "A", "180", "90", 2],
+    ["2026-01-01", "B", "200", "200", 1],
+  ]);
+  expect(result.columns[7]).toMatchObject({ name: "Среднее · Выручка", options: { suffix: " ₽" } });
+  expect(result.columns[8]).toMatchObject({ name: "Количество · Выручка", type: "UInt64", options: {} });
+  expect(chartMetricColumns(spec, result.columns)).toEqual(result.columns);
+  expect(data.columns).toHaveLength(columns.length);
+  const raw = { ...spec, y: ["orders"], labelColumn: undefined };
+  expect(hasChartAggregation(raw)).toBe(false);
+  expect(projectChart(data, raw).rows).toHaveLength(3);
+});
+
+it("rejects a repeated metric that would collide with a source field or grouping key", () => {
+  const repeated = (source: string) => ({
+    ...chart, y: ["metric:mean"], labelColumn: undefined,
+    analysis: { metricSources: { "metric:mean": source } },
+  });
+  const collision = prepareTableData([...columns, { ...columns[2], id: "metric:mean" }], []);
+  expect(projectChart(collision, repeated("sales"))).toMatchObject({ message: expect.stringContaining("совпадает") });
+  const data = prepareTableData(columns, rows);
+  for (const id of ["day", "region"]) {
+    expect(projectChart(data, repeated(id))).toMatchObject({ message: expect.stringContaining("группировки") });
+  }
+});
+
 it("uses the legacy aggregate for unspecified metrics and ignores stale per-field settings", () => {
   const saved = { ...chart, analysis: { ...chart.analysis, aggregate: "max" as const } };
   expect(metricAggregate(saved, "sales")).toBe("avg");
@@ -104,6 +143,10 @@ it("validates bounded safe dictionaries and rejects a second aggregate on a form
     ...["__proto__", "prototype", "constructor", "", "a".repeat(201)]
       .map(key => ({ metricAggregates: { [key]: "sum" } })),
     { metricAggregates: { sales: "bogus" } },
+    { metricSources: { sales: "orders" } },
+    { metricSources: { "metric:a": "metric:a" } },
+    { metricSources: { "metric:b": "metric:a", "metric:a": "orders" } },
+    { metricSources: { "metric:a": "calc:ticket" }, formulas: chart.analysis!.formulas },
     { metricAggregates: Object.fromEntries(Object.keys(tooMany).map(id => [id, "sum"])) },
     { formulas: { sales: ticket } },
     { formulas: tooMany },

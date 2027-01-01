@@ -116,6 +116,7 @@ export const chartSpecSchema = z.object({
   analysis: z.strictObject({
     aggregate: z.enum(["avg", "sum", "min", "max", "median"]).optional(),
     metricAggregates: metricSettings(identifier, z.enum(["avg", "sum", "min", "max", "median", "count"])),
+    metricSources: metricSettings(identifier.regex(/^metric:\S+$/), identifier),
     formulas: metricSettings(identifier.regex(/^calc:\S+$/), z.strictObject({
       name: identifier.regex(/\S/),
       expression: z.string().max(CHART_EXPRESSION_LIMIT).regex(/\S/),
@@ -123,6 +124,10 @@ export const chartSpecSchema = z.object({
     month: z.boolean().optional(),
     filter: z.strictObject({ column: identifier, value: z.string().max(4096) }).optional(),
   }).refine(
+    ({ metricSources, formulas }) => !metricSources || Object.values(metricSources).every(id =>
+      !Object.hasOwn(metricSources, id) && !(formulas && Object.hasOwn(formulas, id))),
+    "Укажите исходный столбец для повторной метрики",
+  ).refine(
     ({ formulas, metricAggregates }) =>
       !formulas || !metricAggregates || !Object.keys(formulas).some(id => Object.hasOwn(metricAggregates, id)),
     "Для вычисляемой метрики агрегация задаётся в формуле",

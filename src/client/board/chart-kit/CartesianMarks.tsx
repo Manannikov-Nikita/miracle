@@ -221,7 +221,7 @@ export default memo(function CartesianMarks({
               : m.style === "bar"
                 ? start + g.barWidth / 2
                 : pos;
-            const labelY = g.horizontal
+            let labelY = g.horizontal
               ? start + g.barWidth / 2 + 3
               : inside
                 ? (v + zero) / 2 + 4
@@ -242,9 +242,20 @@ export default memo(function CartesianMarks({
             const labelLength = p.label === undefined ? text.length : caption.length;
             let drawLabel = hasLabels &&
               (!inside || length >= (g.horizontal ? labelLength * 7 : 14));
-            if (drawLabel && p.label !== undefined) {
+            if (drawLabel && (p.label !== undefined || (spec.kind === "composed" && g.marks.length > 1))) {
               reserve ??= dataLabelLayout();
               drawLabel = room >= 12 && reserve(caption, labelX, labelY, anchor);
+              // Two axes can put different values at exactly the same height.
+              // Keep the second number close to its mark, clear of the first.
+              if (!drawLabel && room >= 12 && p.label === undefined && !inside) {
+                for (const alternate of [labelY - dx * 13, labelY + dx * 18]) {
+                  if (alternate < g.top + 9 || alternate > g.bottom) continue;
+                  if (!reserve(caption, labelX, alternate, anchor)) continue;
+                  labelY = alternate;
+                  drawLabel = true;
+                  break;
+                }
+              }
             }
             return (
               <Fragment key={i}>

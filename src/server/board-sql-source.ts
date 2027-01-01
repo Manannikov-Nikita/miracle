@@ -1,5 +1,5 @@
 import { visualTableResultColumns } from "../shared/board-table-layout.js";
-import { chartFormula } from "../shared/chart-aggregates.js";
+import { chartFormula, metricSource } from "../shared/chart-aggregates.js";
 import { compileChartExpression } from "../shared/chart-expression.js";
 import { jsonValuesEqual } from "../shared/json-values.js";
 import { sortKeys } from "../shared/table-sort.js";
@@ -69,7 +69,7 @@ export function refreshedSqlCard(
         }
       }
       if (chart && (
-        [chart.x, ...chart.y, chart.series, chart.labelColumn, chart.ganttProgress, chart.analysis?.filter?.column]
+        [chart.x, ...chart.y.map(id => metricSource(chart, id)), chart.series, chart.labelColumn, chart.ganttProgress, chart.analysis?.filter?.column]
           .some(id => id && changed.has(id)) ||
         chart.markRules?.some(({ when }) => when.field === "column" && changed.has(when.columnId))
       )) throw incompatible();

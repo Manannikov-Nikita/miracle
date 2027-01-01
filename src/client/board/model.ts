@@ -2,6 +2,7 @@ import { reconcileFrameNodes } from "../../shared/board-frames";
 import { isDateColumn, isNumericColumn } from "../../shared/column-types";
 import { compareDateValues } from "../../shared/date-values";
 import { calendarDayReader } from "../../shared/chart-calendar";
+import { chartAggregateLabels, metricAggregate, metricSource } from "../../shared/chart-aggregates";
 import { ganttInterval, type GanttInterval } from "../../shared/chart-gantt";
 import { applyChartMarkRules, type ChartSourceRows } from "./chart-mark-rules";
 import { DEFAULT_RESULT_SIZE } from "../../shared/chart-size";
@@ -383,8 +384,18 @@ function histogramSeries(
 // series in the legend. Keep the full name for the inspector and axis labels.
 function seriesNames(spec: ChartSpec) {
   const multipleMetrics = new Set(spec.y).size > 1;
+  const compared = new Map<string, string>();
+  if (spec.analysis?.metricSources) {
+    for (const id of spec.y) {
+      const source = metricSource(spec, id);
+      const method = source !== id && metricAggregate(spec, source);
+      if (method && method !== metricAggregate(spec, id)) compared.set(source, chartAggregateLabels[method]);
+    }
+  }
   return (metric: Column, group: string) => {
-    const name = group ? `${metric.name} · ${group}` : metric.name;
+    const method = compared.get(metric.id);
+    const labelName = method ? `${method} · ${metric.name}` : metric.name;
+    const name = group ? `${labelName} · ${group}` : labelName;
     // The Y-axis titles use the metric names. Keep them in the legend
     // whenever the user needs to distinguish metrics, including across axes.
     if (multipleMetrics) return { name };

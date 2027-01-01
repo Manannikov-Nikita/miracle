@@ -3,7 +3,7 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { CaretDown, ChartBarHorizontal, Check } from "@phosphor-icons/react";
 import type { ChartSpec, Column } from "../../shared/types";
 import { isNumericColumn } from "../../shared/column-types";
-import { chartFormula, metricAggregate } from "../../shared/chart-aggregates";
+import { chartFormula, metricAggregate, metricSource } from "../../shared/chart-aggregates";
 import { defaultChart } from "./model";
 import { ganttBindings } from "./gantt-bindings";
 
@@ -150,10 +150,12 @@ export default function ChartTypePicker({
   const { kind: value, orientation } = spec;
   const numeric = columns.filter(isNumericColumn);
   const available = (id: string) => numeric.some((column) => column.id === id);
-  const derived = (id: string) => !!chartFormula(spec, id) || metricAggregate(spec, id) === "count";
+  const derived = (id: string) => !!chartFormula(spec, id) || metricAggregate(spec, id) === "count" ||
+    metricSource(spec, id) !== id;
   function requirement(kind: ChartSpec["kind"]) {
     if (kind === "gantt" && columns.length < 2) return "Нужны задача и дата";
-    if (kind === "scatter" && (!numeric.length || (numeric.length < 2 && !spec.y.some(derived))))
+    if (kind === "scatter" && (!numeric.length || (numeric.length < 2 &&
+      !spec.y.some(id => derived(id) && metricSource(spec, id) !== numeric[0].id))))
       return "Нужны два числовых поля";
     if (kind === "histogram" && !numeric.length) return "Нужно числовое поле";
   }
@@ -185,15 +187,16 @@ export default function ChartTypePicker({
       // Reuse the selected metrics. Prefer an unused numeric X so the
       // initial scatter does not plot the same column against itself.
       const selected = spec.y.filter(id => available(id) || derived(id));
-      const unused = numeric.filter((c) => !selected.includes(c.id));
+      const inputs = selected.map(id => metricSource(spec, id));
+      const unused = numeric.filter(c => !inputs.includes(c.id));
       const x =
         unused.find((c) => c.id === spec.x)?.id ??
         unused.find((c) => c.id !== spec.series)?.id ??
         unused[0]?.id ??
-        selected.at(-1)!;
-      const y = selected.filter((id) => id !== x);
+        selected.filter(available).at(-1) ?? numeric.at(-1)!.id;
+      const y = selected.filter(id => metricSource(spec, id) !== x);
       if (!y.length) y.push(numeric.find((c) => c.id !== x)!.id);
-      onChange({ ...spec, kind, countRows: undefined, x, y });
+      onChange({ ...spec, kind, countRows: undefined, x, y, series: spec.series === x ? undefined : spec.series });
       return;
     }
     if (kind === "composed" && !spec.countRows) {
