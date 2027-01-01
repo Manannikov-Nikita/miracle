@@ -21,6 +21,7 @@ import type {
   TableSpec,
 } from "../../shared/types";
 import {
+  chartMetricName,
   isCalendarHeatmap,
   metricAxis,
   supportsChartStacking,
@@ -46,7 +47,7 @@ import {
 } from "./board-sql-table";
 import ChartTypePicker, { chartTypeName } from "./ChartTypePicker";
 import { ChartYColumnPicker } from "./ChartYColumnPicker";
-import { AddChartFormula, MetricAggregateField } from "./ChartMetricControls";
+import { AddChartFormula, MetricSourceField } from "./ChartMetricControls";
 import { chartAggregateLabels, chartFormula, metricAggregate, metricSource } from "../../shared/chart-aggregates";
 import { chartInputColumns, quickAggregate, selectMetricColumn, withMetricSelection } from "./chart-metrics";
 import HistogramBinCount from "./HistogramBinCount";
@@ -128,7 +129,7 @@ export function Chart({
         data.columns.find((c) => c.id === id)?.name ?? id;
       const metrics = spec.countRows
         ? "Количество строк"
-        : spec.y.map(columnName).join(", ");
+        : spec.y.map(id => chartMetricName(spec, id) ?? columnName(id)).join(", ");
       const warning =
         [
           chartPercentWarning(spec, data.columns),
@@ -598,6 +599,7 @@ function ChartSettingsFields({
   // Creating a linked chart opens the inspector during the camera move.
   // Mount its hidden controls on first visit, retaining edits on tab switches.
   const [section, setSection] = useState("Данные");
+  const [adding, setAdding] = useState<"column" | "formula">();
   const [visited, setVisited] = useState(() => new Set<string>());
   const mountColors = !linked || visited.has("Оформление") || section === "Оформление";
   const preparedSeries = useMemo(
@@ -613,7 +615,8 @@ function ChartSettingsFields({
   const scatter = spec.kind === "scatter";
   const gantt = spec.kind === "gantt";
   const hasSeriesLegend =
-    !calendar && (Boolean(spec.series) || (!histogram && !gantt && spec.y.length > 1));
+    !calendar && (Boolean(spec.series) || (!histogram && !gantt &&
+      (spec.y.length > 1 || spec.y.some(id => chartMetricName(spec, id)))));
   const categoryAxis = histogram
     ? "Числовой столбец"
     : sparkline
@@ -657,12 +660,13 @@ function ChartSettingsFields({
     (histogram && !bindingColumns.length
       ? "Нет числовых столбцов"
       : "Не выбрано");
+  const metricNames = selectedMetrics.map(m => chartMetricName(spec, m.id) ?? m.name);
   const metricValue = hasCount
     ? "Количество строк"
     : selectedMetrics.length > 1
       ? `${selectedMetrics.length} столб${selectedMetrics.length < 5 ? "ца" : "цов"}`
-      : (selectedMetrics[0]?.name ?? "Не выбрано");
-  const metricTitle = selectedMetrics.map((column) => column.name).join(", ");
+      : (metricNames[0] ?? "Не выбрано");
+  const metricTitle = metricNames.join(", ");
   const sortLabel = horizontal ? "Порядок Y" : "Порядок X";
   const typeLabel = horizontal ? "Тип данных Y" : "Тип данных X";
 
@@ -779,6 +783,10 @@ function ChartSettingsFields({
     </>
   );
   const metricControls = { spec, columns: result.columns, disabled, onChange: set };
+  const addFormula = (
+    <AddChartFormula {...metricControls} adding={adding === "formula"}
+      setAdding={open => setAdding(open ? "formula" : undefined)} />
+  );
   const valueFields = (
     <div className="board-y-fields">
       {hasCount && <span>Количество строк</span>}
@@ -787,7 +795,7 @@ function ChartSettingsFields({
           spec={spec}
           metrics={selectedMetrics}
           columns={metricColumns}
-          renderAggregate={metric => <MetricAggregateField {...metricControls} metric={metric} />}
+          allColumns={result.columns}
           onChange={set}
           disabled={disabled}
         />
@@ -795,6 +803,8 @@ function ChartSettingsFields({
       <div className="chart-metric-actions">
         {metricColumns.length > 0 && (
           <ChartYColumnPicker
+            open={adding === "column"}
+            onOpenChange={open => setAdding(current => open ? "column" : current === "column" ? undefined : current)}
             columns={metricColumns.map(column => ({
               ...column,
               aggregateLabel: chartAggregateLabels[quickAggregate(column)],
@@ -815,7 +825,7 @@ function ChartSettingsFields({
             }
           />
         )}
-        <AddChartFormula {...metricControls} />
+        {addFormula}
       </div>
     </div>
   );
@@ -903,9 +913,10 @@ function ChartSettingsFields({
                 ...selectedMetrics.filter(c => chartFormula(spec, c.id) || !isNumericColumn(c))]}
             />
             {selectedMetrics.length === 1 && !hasCount && (
-              <MetricAggregateField {...metricControls} key={selectedMetrics[0].id} metric={selectedMetrics[0]} />
+              <MetricSourceField {...metricControls} key={selectedMetrics[0].id}
+                metric={selectedMetrics[0]} label={selectedMetrics[0].name} />
             )}
-            <AddChartFormula {...metricControls} />
+            {addFormula}
           </>
         ) : (
           <>
@@ -1016,7 +1027,7 @@ function ChartSettingsFields({
             (["left", "right"] as const).map((side) => {
               const names = selectedMetrics
                 .filter((m) => metricAxis(spec, m.id) === side)
-                .map((m) => m.name)
+                .map((m) => chartMetricName(spec, m.id) ?? m.name)
                 .join(", ");
               const name = side === "left" ? "Левая ось Y" : "Правая ось Y";
               return (

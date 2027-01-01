@@ -167,6 +167,7 @@ export const chartSpecSchema = z.object({
   showDayNumbers: z.boolean().optional(),
   calendarMonths: z.literal([1, 2, 3]).optional(),
   countRows: z.boolean().optional(),
+  metricNames: metricSettings(identifier, z.string().trim().min(1).max(200)),
   metricAxes: z
     .record(identifier, z.enum(["left", "right"]))
     .refine(

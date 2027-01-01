@@ -278,6 +278,9 @@ describe("chart appearance controls", () => {
     expect(control<HTMLSelectElement>("Ось метрики · Выручка · 2").value).toBe("left");
     await change("Агрегация · Выручка · 2", "avg");
     await change("Ось метрики · Выручка · 2", "right");
+    await change("Название в легенде · Выручка · 2", "На заказ");
+    await keydown(control("Название в легенде · Выручка · 2"), "Enter");
+    expect(current.metricNames).toEqual({ [alias]: "На заказ" });
     expect(control<HTMLSelectElement>("Агрегация · Выручка").value).toBe("sum");
     expect(control<HTMLSelectElement>("Столбец метрики · Выручка · 2").options).toHaveLength(1);
     expect(chartSpecSchema.parse(current).analysis?.metricAggregates?.[alias]).toBe("avg");
@@ -287,8 +290,47 @@ describe("chart appearance controls", () => {
     expect(current.analysis?.metricAggregates).toEqual({ value: "avg" });
     expect(current.metricStyles).toEqual({ value: "line" });
     expect(current.metricAxes).toEqual({ value: "right" });
+    expect(current.metricNames).toEqual({ value: "На заказ" });
     await change("Агрегация · Выручка", "");
     expect(current.analysis?.metricAggregates).toBeUndefined();
+  });
+
+  it("switches the same card between a column and an expression without losing its appearance", async () => {
+    const key = (id: string) => JSON.stringify([id, null, null]);
+    await render({
+      ...initial, kind: "composed", y: ["value", "metric_2"],
+      metricNames: { value: "На заказ" }, metricStyles: { value: "area" },
+      metricAxes: { value: "right" }, seriesColors: { [key("value")]: "#da5e12" },
+      analysis: { metricAggregates: { value: "avg", metric_2: "max" } },
+    }, false, wideResult);
+    await openAxis("Ось Y");
+    await click("Формула · Выручка");
+    expect(control<HTMLTextAreaElement>("Формула метрики").value).toBe("avg([Выручка])");
+    await click("Отменить ввод формулы");
+    expect(current.y).toEqual(["value", "metric_2"]);
+    await click("Формула · Выручка");
+    await click("Применить формулу");
+    const id = current.y[0];
+    expect(id).toMatch(/^calc:/);
+    expect(current.y).toEqual([id, "metric_2"]);
+    expect(current.analysis?.formulas?.[id]?.expression).toBe("avg([Выручка])");
+    expect(current.metricNames).toEqual({ [id]: "На заказ" });
+    await click("Столбец · Выручка");
+    expect(current.y[0]).toBe(id);
+    await click("Формула · Выручка");
+    expect(control("Изменить формулу · Выручка")).toBeTruthy();
+    await click("Столбец · Выручка");
+    await change("Столбец метрики · Выручка", "metric_1");
+    expect(current.analysis?.formulas).toBeUndefined();
+    expect(current.metricNames).toEqual({ metric_1: "На заказ" });
+    expect(chartSpecSchema.parse(current)).toMatchObject({
+      y: ["metric_1", "metric_2"],
+      analysis: { metricAggregates: { metric_1: "sum", metric_2: "max" } },
+      metricStyles: { metric_1: "area" }, metricAxes: { metric_1: "right" },
+      seriesColors: { [key("metric_1")]: "#da5e12" },
+    });
+    await click("Удалить метрику · Метрика 1");
+    expect(current.metricNames).toBeUndefined();
   });
 
   it("rebinds a composed row to a column and retains its colour, style and side", async () => {

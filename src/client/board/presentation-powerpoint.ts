@@ -13,6 +13,7 @@ import { boardImageUrl } from "../../shared/board-images";
 import { presentationImageCanvas } from "./presentation-image";
 import {
   CHART_POINT_LIMIT,
+  chartMetricName,
   chartSeriesColor,
 } from "../../shared/chart-appearance";
 import { formatChartDate } from "../../shared/chart-date";
@@ -759,7 +760,7 @@ async function addDataset(
     const singleMetric = spec.countRows
       ? "Количество строк"
       : spec.y.length === 1 && spec.kind !== "sparkline"
-        ? table.columns.find((c) => c.id === spec.y[0])?.name
+        ? chartMetricName(spec, spec.y[0]) ?? table.columns.find((c) => c.id === spec.y[0])?.name
         : undefined;
     const yLabel = histogram ? "Частота" : (spec.yLabel ?? singleMetric);
     const grouping = stacked

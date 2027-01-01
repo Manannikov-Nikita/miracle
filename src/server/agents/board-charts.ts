@@ -64,7 +64,7 @@ const chartFields = chartSpecSchema
   })
   .loose()
   .describe(
-    "Native ChartSpec. Use column IDs. For analysis.metricAggregates, analysis.metricSources and analysis.formulas see chart_guide linked. Full schema in chart_guide.",
+    "Native ChartSpec. Use column IDs. metricNames maps Y IDs to chart-only labels. For analysis.metricAggregates, analysis.metricSources and analysis.formulas see chart_guide linked. Full schema in chart_guide.",
   );
 export const inspectChartsSchema = toolInputSchema(inspectInput);
 export const createChartsSchema = toolInputSchema(

@@ -14,6 +14,7 @@ import "./chart-formula-editor.css";
 type Props = {
   columns: Column[];
   initial?: ChartFormula;
+  expressionOnly?: boolean;
   onSave: (value: ChartFormula) => void;
   onCancel: () => void;
   disabled?: boolean;
@@ -55,7 +56,7 @@ function ColumnItems({ columns, aggregate, insert }: {
   });
 }
 
-export default function ChartFormulaEditor({ columns, initial, onSave, onCancel, disabled = false }: Props) {
+export default function ChartFormulaEditor({ columns, initial, onSave, onCancel, disabled = false, expressionOnly = false }: Props) {
   const [name, setName] = useState(initial?.name ?? "");
   const [expression, setExpression] = useState(initial?.expression ?? "");
   const [aggregate, setAggregate] = useState("sum");
@@ -110,9 +111,9 @@ export default function ChartFormulaEditor({ columns, initial, onSave, onCancel,
           input.current?.focus();
         }
       }}>
-      <input type="text" aria-label="Название метрики" placeholder="Название метрики" maxLength={200}
+      {!expressionOnly && <input type="text" aria-label="Название метрики" placeholder="Название метрики" maxLength={200}
         autoFocus={!initial} autoComplete="off" disabled={disabled}
-        value={name} onChange={event => setName(event.target.value)} />
+        value={name} onChange={event => setName(event.target.value)} />}
       <div className="chart-formula-insert">
         <Select aria-label="Агрегатная функция" options={aggregates}
           value={aggregate} onValueChange={setAggregate} disabled={disabled} />

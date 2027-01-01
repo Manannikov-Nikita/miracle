@@ -39,7 +39,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("adds a sum to a raw chart, changes its aggregate, then adds and edits a formula in place", async () => {
+async function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
@@ -67,33 +67,74 @@ it("adds a sum to a raw chart, changes its aggregate, then adds and edits a form
   }
   await act(async () => root.render(createElement(Editor)));
   await click("Ось Y");
+  return { field, click, type, getSpec: () => current };
+}
+
+it("keeps the legend name local to a metric and cancels or resets an edit", async () => {
+  const { field, type, getSpec } = await setup();
+  const label = "Название в легенде · Заказы";
+  const name = field(label) as HTMLInputElement;
+  const press = async (key: string) => act(async () => {
+    name.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+  await type(label, "  Сделки  ");
+  expect(getSpec().metricNames).toBeUndefined();
+  await press("Enter");
+  expect(getSpec().metricNames).toEqual({ orders: "Сделки" });
+  expect(name.value).toBe("Сделки");
+  expect(field("Столбец метрики · Заказы").textContent).toBe("Заказы");
+  expect(result.columns[1].name).toBe("Заказы");
+  expect(getSpec().analysis).toBeUndefined();
+  await type(label, "Не сохранять");
+  await press("Escape");
+  expect(name.value).toBe("Сделки");
+  await type(label, "");
+  await act(async () => name.blur());
+  expect(getSpec().metricNames).toBeUndefined();
+  expect(name.value).toBe("Заказы");
+});
+
+it("switches between both add panels without inserting another metric", async () => {
+  const { field, click, getSpec } = await setup();
+  await click("Добавить метрику");
+  await click("Добавить формулу");
+  expect(field("Добавить · Выручка")).toBeNull();
+  expect(field("Формула метрики")).toBeTruthy();
+  await click("Добавить метрику");
+  expect(field("Формула метрики")).toBeNull();
+  expect(field("Добавить · Выручка")).toBeTruthy();
+  expect(getSpec().y).toEqual(["orders"]);
+});
+
+it("adds a sum to a raw chart, changes its aggregate, then adds and edits a formula in place", async () => {
+  const { field, click, type, getSpec } = await setup();
   expect(field("Агрегация · Заказы").textContent).toBe("Без агрегации");
-  expect(current.analysis).toBeUndefined();
+  expect(getSpec().analysis).toBeUndefined();
   await click("Добавить метрику");
   await click("Добавить · Выручка");
-  expect(current.y).toEqual(["orders", "sales"]);
-  expect(current.analysis?.metricAggregates?.sales).toBe("sum");
+  expect(getSpec().y).toEqual(["orders", "sales"]);
+  expect(getSpec().analysis?.metricAggregates?.sales).toBe("sum");
   expect(field("Агрегация · Выручка").textContent).toBe("Сумма");
   await chooseSelectOption(field("Агрегация · Выручка"), "Среднее");
-  expect(current.analysis?.metricAggregates?.sales).toBe("avg");
+  expect(getSpec().analysis?.metricAggregates?.sales).toBe("avg");
   await click("Добавить формулу");
   await type("Название метрики", "Средний чек");
   const expression = "sum(выручка) / sum(заказы)";
   await type("Формула метрики", expression);
-  expect(current.analysis?.formulas).toBeUndefined();
+  expect(getSpec().analysis?.formulas).toBeUndefined();
   await click("Применить формулу");
-  const id = current.y[2];
+  const id = getSpec().y[2];
   expect(id).toMatch(/^calc:/);
-  expect(current.analysis?.formulas).toEqual({ [id]: { name: "Средний чек", expression } });
+  expect(getSpec().analysis?.formulas).toEqual({ [id]: { name: "Средний чек", expression } });
   await click("Изменить формулу · Средний чек");
   await type("Формула метрики", "sum(Средний чек)");
   expect(field("Применить формулу").hasAttribute("disabled")).toBe(true);
   await type("Формула метрики", "sum(выручка) / count(*)");
   await click("Применить формулу");
-  expect(current.y).toEqual(["orders", "sales", id]);
-  expect(current.analysis?.formulas?.[id]?.expression).toBe("sum(выручка) / count(*)");
-  expect(current.analysis?.metricAggregates?.sales).toBe("avg");
+  expect(getSpec().y).toEqual(["orders", "sales", id]);
+  expect(getSpec().analysis?.formulas?.[id]?.expression).toBe("sum(выручка) / count(*)");
+  expect(getSpec().analysis?.metricAggregates?.sales).toBe("avg");
   await click("Удалить метрику · Средний чек");
-  expect(current.y).toEqual(["orders", "sales"]);
-  expect(current.analysis?.formulas).toBeUndefined();
+  expect(getSpec().y).toEqual(["orders", "sales"]);
+  expect(getSpec().analysis?.formulas).toBeUndefined();
 });

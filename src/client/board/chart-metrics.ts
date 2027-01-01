@@ -1,7 +1,7 @@
 import {
   chartAggregateLabels, chartFormula, hasChartAggregation, metricAggregate, metricSource,
 } from "../../shared/chart-aggregates";
-import { CHART_SERIES_COLOR_KEY_LIMIT } from "../../shared/chart-appearance";
+import { CHART_SERIES_COLOR_KEY_LIMIT, isCalendarHeatmap } from "../../shared/chart-appearance";
 import { isNumericColumn } from "../../shared/column-types";
 import type { ChartAggregate, ChartFormula, ChartSpec, Column } from "../../shared/types";
 
@@ -25,7 +25,7 @@ export function quickAggregate(column: Column): ChartAggregate {
 // Keep the row's appearance when replacing its input. Series keys are
 // [metric, breakdown, value] tuples, including for a single-colour series.
 function moveMetricStyle(spec: ChartSpec, from: string, to?: string): Partial<ChartSpec> {
-  const virtual = !to || metricSource(spec, from) !== from;
+  const virtual = !to || !!chartFormula(spec, from) || metricSource(spec, from) !== from;
   const prefix = "[" + JSON.stringify(from) + ",";
   const target = to && "[" + JSON.stringify(to) + ",";
   function seriesKey(key: string) {
@@ -45,6 +45,7 @@ function moveMetricStyle(spec: ChartSpec, from: string, to?: string): Partial<Ch
   }
   const metricKey = (id: string) => id === from ? to : id === to ? undefined : id;
   return {
+    ...(spec.metricNames && { metricNames: rename(spec.metricNames, metricKey) }),
     ...(spec.metricStyles && { metricStyles: rename(spec.metricStyles, metricKey) }),
     ...(spec.metricAxes && { metricAxes: rename(spec.metricAxes, metricKey) }),
     ...(spec.seriesColors && { seriesColors: rename(spec.seriesColors, seriesKey) }),
@@ -109,6 +110,10 @@ export function withMetricSelection(before: ChartSpec, next: ChartSpec, columns:
       if (method) methods[id] = method;
     }
   }
+  if (next.metricNames) {
+    const names = Object.entries(next.metricNames).filter(([id]) => next.y.includes(id));
+    next = { ...next, metricNames: names.length ? Object.fromEntries(names) : undefined };
+  }
   const grouped = !!(Object.keys(methods).length || Object.keys(formulas).length);
   if (!grouped && !next.analysis) return next;
   return {
@@ -123,12 +128,14 @@ export function withMetricSelection(before: ChartSpec, next: ChartSpec, columns:
   };
 }
 
-export function withChartFormula(
-  spec: ChartSpec, formula: ChartFormula, id: string, single: boolean,
-): Partial<ChartSpec> {
+export function withChartFormula(spec: ChartSpec, formula: ChartFormula, replacing?: string): Partial<ChartSpec> {
+  const editing = replacing && chartFormula(spec, replacing);
+  const id = replacing && editing ? replacing : "calc:" + crypto.randomUUID();
+  const y = replacing ? spec.y.map(old => old === replacing ? id : old) : [...spec.y, id];
   return {
     countRows: undefined,
-    y: single ? [id] : spec.y.includes(id) ? spec.y : [...spec.y, id],
+    ...(replacing && !editing && moveMetricStyle(spec, replacing, id)),
+    y: editing ? spec.y : isCalendarHeatmap(spec) ? [id] : y,
     analysis: {
       ...spec.analysis,
       formulas: { ...spec.analysis?.formulas, [id]: formula },

@@ -44,6 +44,13 @@ export function supportsChartStacking(kind: ChartKind) {
   return kind === "bar" || kind === "line" || kind === "area";
 }
 
+export function chartMetricName(spec: ChartSpec, id: string): string | undefined {
+  const names = spec.metricNames;
+  if (!names || !Object.hasOwn(names, id) || !spec.y.includes(id)) return;
+  if (spec.kind === "gantt" || spec.kind === "histogram" || (spec.countRows && spec.kind !== "scatter")) return;
+  return names[id].trim() || undefined;
+}
+
 export function composedMetricStyle(
   spec: Pick<ChartSpec, "metricStyles" | "y">,
   metricId: string,

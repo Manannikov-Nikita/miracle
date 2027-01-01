@@ -1,5 +1,4 @@
 import { ArrowDown, ArrowUp, X } from "@phosphor-icons/react";
-import type { ReactNode } from "react";
 import type {
   ChartSpec,
   ChartMetricStyle,
@@ -19,8 +18,8 @@ import { Select } from "../components/Select";
 import SurfaceColorPicker from "./SurfaceColorPicker";
 import ChartPaletteColorPicker from "./ChartPaletteColorPicker";
 import { focusMetricAxis } from "./ChartYColumnPicker";
-import { chartFormula, metricSource } from "../../shared/chart-aggregates";
-import { selectMetricColumn } from "./chart-metrics";
+import { metricSource } from "../../shared/chart-aggregates";
+import { MetricNameField, MetricSourceField } from "./ChartMetricControls";
 import { NumberField, SurfaceIcon, SurfacePaddingField } from "./ShapeSettings";
 import { resolveChartSurface, type SeriesInk } from "./chart-surface";
 import { useRoleColors } from "../colors/role-colors";
@@ -100,10 +99,10 @@ export function MetricRows({
   spec,
   metrics,
   columns,
-  renderAggregate,
+  allColumns,
   disabled,
   onChange,
-}: Props & { metrics: Column[]; columns: Column[]; renderAggregate: (metric: Column) => ReactNode }) {
+}: Props & { metrics: Column[]; columns: Column[]; allColumns: Column[] }) {
   const composed = spec.kind === "composed";
   const options = columns.map(column => ({
     value: column.id, label: column.name,
@@ -116,6 +115,7 @@ export function MetricRows({
   const metricAxes = Object.fromEntries(
     spec.y.map((id) => [id, metricAxis(spec, id)]),
   );
+  const styled = composed ? { ...spec, metricAxes, metricStyles } : spec;
   function move(index: number, offset: number) {
     const y = [...spec.y];
     const dest = index + offset;
@@ -138,12 +138,11 @@ export function MetricRows({
   }
   return (
     <div className="chart-metric-list">
-      {metrics.map(metric => {
+      {metrics.map((metric, row) => {
         const { id } = metric;
         const index = spec.y.indexOf(id);
-        const source = metricSource(spec, id);
-        const name = source === id ? metric.name : metric.name + " · " + (index + 1);
-        const formula = chartFormula(spec, id);
+        const repeated = metricSource(spec, id) !== id || metrics.findIndex(m => m.name === metric.name) !== row;
+        const name = repeated ? metric.name + " · " + (index + 1) : metric.name;
         const key = chartSeriesColorKey(id, undefined, undefined);
         const style = spec.seriesStyles?.[key];
         const full =
@@ -182,19 +181,7 @@ export function MetricRows({
                   }
                 />
               )}
-              {formula ? <span title={name}>{name}</span> : (
-                <Select
-                  className="chart-metric-column"
-                  aria-label={"Столбец метрики · " + name}
-                  disabled={disabled}
-                  value={source}
-                  placeholder={metric.name}
-                  options={options}
-                  onValueChange={column => onChange(selectMetricColumn(
-                    composed ? { ...spec, metricAxes, metricStyles } : spec, column, id,
-                  ))}
-                />
-              )}
+              <MetricNameField spec={spec} metric={metric} label={name} disabled={disabled} onChange={onChange} />
               {metrics.length > 1 &&
                 ([-1, 1] as const).map((offset) => {
                   const Icon = offset < 0 ? ArrowUp : ArrowDown;
@@ -230,9 +217,8 @@ export function MetricRows({
                 <X size={14} aria-hidden="true" />
               </button>
             </div>
-            {formula && renderAggregate(metric)}
-            <div className="chart-metric-fields">
-              {!formula && renderAggregate(metric)}
+            <MetricSourceField spec={styled} metric={metric} columns={allColumns} options={options}
+              label={name} disabled={disabled} onChange={onChange}>
               {composed && (
                 <>
                   <Select
@@ -272,7 +258,7 @@ export function MetricRows({
                   />
                 </>
               )}
-            </div>
+            </MetricSourceField>
           </div>
         );
       })}

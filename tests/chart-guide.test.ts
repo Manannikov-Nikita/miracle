@@ -6,6 +6,7 @@ import {
   composedMetricStyle,
 } from "../src/shared/chart-appearance";
 import { chartSpecSchema } from "../src/shared/board-schema";
+import { formatMarkdownResult, parseMarkdownResult } from "../src/shared/markdown-result";
 import { chartSeries } from "../src/client/board/model";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -171,6 +172,27 @@ it("round-trips the new chart kinds and composed marks through the advertised sc
     chartSpecSchema.safeParse({ ...chart, metricStyles: tooMany }).success,
   ).toBe(false);
   expect(chartInputSchema.properties.metricStyles.maxProperties).toBe(20);
+});
+
+it("preserves bounded chart-only names through the guide, storage and Markdown", () => {
+  const spec = chartGuide.example.chart;
+  const validate = new Ajv({ strict: false, validateFormats: false }).compile(chartInputSchema);
+  const saved = chartSpecSchema.parse({ ...spec, metricNames: { [spec.y[0]]: "  Продажи  " } });
+  expect(saved.metricNames).toEqual({ [spec.y[0]]: "Продажи" });
+  expect(validate(saved)).toBe(true);
+  const markdown = formatMarkdownResult({
+    resultSetId: "00000000-0000-4000-8000-000000000001", view: "chart", chart: saved,
+  });
+  expect(parseMarkdownResult(markdown)?.chart).toEqual(saved);
+  for (const metricNames of [
+    { revenue: "" }, { revenue: "x".repeat(201) },
+    Object.fromEntries(Array.from({ length: 21 }, (_, i) => [String(i), "Alias"])),
+  ]) {
+    expect(validate({ ...spec, metricNames })).toBe(false);
+    expect(chartSpecSchema.safeParse({ ...spec, metricNames }).success).toBe(false);
+  }
+  for (const metricNames of [{ revenue: "  " }, { ["__proto__"]: "x" }, { constructor: "x" }])
+    expect(chartSpecSchema.safeParse({ ...spec, metricNames }).success).toBe(false);
 });
 
 it("keeps optional resize priorities in sync with the agent contract", () => {

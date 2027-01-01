@@ -235,6 +235,8 @@ export interface ChartSpec {
   countRows?: boolean;
   /** Number of equal-width histogram intervals; omit for automatic binning. */
   binCount?: number;
+  /** Chart-only display names keyed by Y metric ID, independent of source column names. */
+  metricNames?: Record<string, string>;
   /** A composed chart uses the same mark for all breakdowns of a metric. */
   metricStyles?: Record<string, ChartMetricStyle>;
   metricAxes?: Record<string, ChartAxisSide>;

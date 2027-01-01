@@ -28,6 +28,7 @@ import type {
   ResultSet,
 } from "../../shared/types";
 import {
+  chartMetricName,
   chartSeriesColorKey,
   isCalendarHeatmap,
   metricAxis,
@@ -393,13 +394,18 @@ function seriesNames(spec: ChartSpec) {
     }
   }
   return (metric: Column, group: string) => {
+    const alias = chartMetricName(spec, metric.id);
+    const label = group.trim() ? group : "Без значения";
+    if (alias) {
+      if (isCalendarHeatmap(spec)) return { name: alias, caption: "" };
+      return { name: spec.series ? `${alias} · ${label}` : alias };
+    }
     const method = compared.get(metric.id);
     const labelName = method ? `${method} · ${metric.name}` : metric.name;
     const name = group ? `${labelName} · ${group}` : labelName;
     // The Y-axis titles use the metric names. Keep them in the legend
     // whenever the user needs to distinguish metrics, including across axes.
     if (multipleMetrics) return { name };
-    const label = group.trim() ? group : "Без значения";
     return { name, caption: spec.series ? label : "" };
   };
 }
@@ -458,7 +464,7 @@ export function chartSeries(
         { id: metricId, name: "Количество строк", type: "UInt64" },
       ],
       Array.from(grouped.values(), ({ values, count }) => [...values, count]),
-      { ...spec, countRows: false, y: [metricId] },
+      { ...spec, countRows: false, metricNames: undefined, y: [metricId] },
       formatCell,
     );
   }

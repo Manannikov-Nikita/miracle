@@ -7,6 +7,8 @@ type Props = {
   columns: readonly { id: string; name: string; aggregateLabel?: string; repeatable?: boolean }[];
   value: readonly string[];
   onAdd: (column: string) => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   disabled?: boolean;
 };
 
@@ -22,13 +24,17 @@ export function ChartYColumnPicker({
   columns,
   value,
   onAdd,
+  open: controlledOpen,
+  onOpenChange,
   disabled = false,
 }: Props) {
   const panelId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const options = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const open = controlledOpen ?? localOpen;
+  const setOpen = onOpenChange ?? setLocalOpen;
   const [query, setQuery] = useState("");
   const selected = new Set(value);
   const fresh = columns.filter(({ id }) => !selected.has(id));

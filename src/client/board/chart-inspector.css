@@ -53,18 +53,76 @@
   justify-content: space-between;
   color: var(--board-muted);
 }
-.chart-metric-name > span {
-  flex: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .chart-metric-name {
   gap: 4px;
 }
-.chart-metric-name .chart-metric-column {
+.chart-metric-title {
+  position: relative;
+  min-width: 0;
   flex: 1;
-  font-weight: 500;
+}
+.chart-metric-title > svg {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--board-muted);
+  pointer-events: none;
+}
+.chart-metric-title:focus-within > svg {
+  visibility: hidden;
+}
+:is(.board-workspace, .md-result-settings) .chart-metric-title > input {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 23px 3px 5px;
+  height: 27px;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  text-overflow: ellipsis;
+}
+:is(.board-workspace, .md-result-settings) .chart-metric-title > input:hover {
+  border-color: var(--board-border);
+}
+:is(.board-workspace, .md-result-settings) .chart-metric-title > input:focus {
+  padding-right: 5px;
+  background: var(--board-control);
+  border-color: var(--board-accent);
+  outline: none;
+}
+.chart-metric-source {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  font-size: 13px;
+}
+.chart-metric-source > :is(.chart-metric-column, .chart-metric-expression) {
+  flex: 1;
+}
+.chart-metric-switch {
+  display: flex;
+  flex: none;
+  background: var(--board-control);
+  border-radius: 6px;
+  padding: 2px;
+}
+:is(.board-workspace, .md-result-settings) .chart-metric-switch > button {
+  min-height: 24px;
+  width: 27px;
+  padding: 0;
+  border-radius: 4px;
+  color: var(--board-muted);
+}
+:is(.board-workspace, .md-result-settings) .chart-metric-switch > button[aria-pressed="true"] {
+  color: var(--board-accent);
+  background: color-mix(in srgb, var(--board-accent) 18%, var(--board-bg));
+}
+.chart-metric-row > .chart-formula-editor {
+  padding: 0;
 }
 :is(.board-workspace, .md-result-settings) .chart-metric-row .select-trigger {
   min-width: 0;
@@ -131,6 +189,9 @@
   grid-column: 1 / -1;
   margin-top: -6px;
 }
+.chart-metric-actions > .chart-formula-editor {
+  grid-column: 1 / -1;
+}
 .chart-metric-actions:has(.chart-metric-picker) .chart-metric-formula-add {
   grid-area: 1 / 2;
 }
@@ -162,6 +223,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+:is(.board-workspace, .md-result-settings) .board-chart-settings .chart-metric-formula-add[aria-expanded="true"] {
+  background: var(--board-bg);
+  border-style: solid;
 }
 .chart-field-pair > * {
   min-width: 0;

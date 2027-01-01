@@ -25,69 +25,45 @@ const propertySchema = (key: string) => {
   const property = generatedChartSchema.properties?.[key];
   return typeof property === "object" && property !== null ? property : {};
 };
+// Keep the full schema in one guide response. Both sides use composedAxis,
+// and mark rules use the same markStyleSchema as seriesStyles. Reuse those
+// definitions by reference and leave detailed field descriptions in controls.
+const axes = propertySchema("composedAxes").properties;
+if (axes?.left && axes.right)
+  axes.right = { $ref: "#/properties/composedAxes/properties/left" };
+const rule = propertySchema("markRules").items;
+if (typeof rule === "object" && !Array.isArray(rule) && rule.properties?.style)
+  rule.properties.style = { $ref: "#/properties/seriesStyles/additionalProperties" };
+
 export const chartInputSchema = {
   ...generatedChartSchema,
   description:
     "Replace data.chart in full. Read current settings first. Bind column IDs.",
   properties: {
     ...generatedChartSchema.properties,
-    axisSettings: {
-      ...propertySchema("axisSettings"),
-      description: "Source units, min < max.",
-    },
-    surface: {
-      ...propertySchema("surface"),
-      description: "Default: inherit canvas.",
-    },
-    binCount: {
-      ...propertySchema("binCount"),
-      description: "Omit for auto.",
-    },
-    showTotals: {
-      ...propertySchema("showTotals"),
-      description: "Absolute stacks only.",
+    metricNames: {
+      ...propertySchema("metricNames"),
+      maxProperties: CHART_METRIC_LIMIT,
+      description: "Chart-only names keyed by Y ID.",
     },
     metricStyles: {
       ...propertySchema("metricStyles"),
       maxProperties: CHART_METRIC_LIMIT,
-      description:
-        "Composed marks by metric ID.",
     },
     metricAxes: {
       ...propertySchema("metricAxes"),
       maxProperties: CHART_METRIC_LIMIT,
-      description:
-        "Composed axes by metric ID.",
     },
     seriesColors: {
       ...propertySchema("seriesColors"),
       maxProperties: CHART_SERIES_COLOR_LIMIT,
-      description:
-        "Active palette HEX. See chart_guide seriesColors for keys.",
     },
     seriesStyles: {
       ...propertySchema("seriesStyles"),
       maxProperties: CHART_SERIES_COLOR_LIMIT,
-      description:
-        "Keys as seriesColors. Palette colors only. Borders accept any HEX.",
     },
-    markRules: {
-      ...propertySchema("markRules"),
-      description:
-        "Ordered rules. See chart_guide markAppearance.",
-    },
-    xLabel: {
-      ...propertySchema("xLabel"),
-      deprecated: true,
-      description:
-        "Legacy. Axis names come from selected columns.",
-    },
-    yLabel: {
-      ...propertySchema("yLabel"),
-      deprecated: true,
-      description:
-        "Legacy. Axis names come from selected columns.",
-    },
+    xLabel: { ...propertySchema("xLabel"), deprecated: true },
+    yLabel: { ...propertySchema("yLabel"), deprecated: true },
   },
 };
 
@@ -221,15 +197,17 @@ export const chartGuide = {
     calendarMonths:
       "Month view only. Show 1 (default), 2 or 3 months side by side.",
     binCount:
-      "For a histogram, bind x to the numeric observation column and send y: []. Frequencies count non-null observations after table transformations. A series breakdown uses common bin edges for all groups. Groups overlap by default; set stacked:true to accumulate counts. Omit binCount for automatic binning or set an integer from 1 to 100. sort does not affect interval order.",
+      "For histograms use numeric x and y: []. Count non-null observations after table transforms. Groups share bin edges and overlap unless stacked:true. Choose 1–100 bins or omit for auto. sort leaves bins in order.",
+    metricNames:
+      "Set metricNames:{sales:'Revenue','metric:mean':'Average'} by Y ID for chart-only legends, tooltips and axis titles. Omit a key to reset it. Keep table columns unchanged.",
     metricStyles:
-      "For composed charts, use metric column IDs as keys with bar, line or area values. The first metric defaults to bar and others to line.",
+      "Composed marks by Y ID. Use bar, line or area. Defaults to bar for the first metric, line for others.",
     metricAxes:
-      "Assign each composed metric to left or right Y by column ID. All breakdowns of the metric use that scale.",
+      "Composed Y ID to left or right, shared across breakdowns.",
     composedAxes:
-      "Use left/right.visible to override showYAxis per side. The older left/right.numberFormat is a fallback. Only sides with visible metrics are drawn.",
+      "left/right.visible overrides showYAxis. left/right.numberFormat is a fallback. Only visible metrics draw axes.",
     x: "Category column ID; scatter and histogram require a numeric X column. On horizontal bars this category is placed on physical Y.",
-    y: "For gantt use exactly [startId,endId]. Otherwise an array of numeric metric column IDs, up to 20. Use [] for histograms or countRows:true. Other charts need at least one metric.",
+    y: "Use 1–20 numeric metric IDs, [startId,endId] for gantt or [] for histograms and countRows:true.",
     bindings:
       "Use distinct numeric fields for X and Y in a scatter plot. Preserve saved bindings when a column disappears. Restore the field or confirm a replacement before changing the metric.",
     countRows:
@@ -237,7 +215,7 @@ export const chartGuide = {
     series:
       "Optional breakdown column ID. Omit to remove breakdown; do not send null.",
     stacked:
-      "Stack breakdown groups within each metric. Set series to the breakdown column. Stacked bars sum repeated values per category and group, ignoring nulls. Stacked lines and areas require one row per category and group. Stacked histograms add group counts per bin. Unstacked categorical charts keep repeated observations, which can overlap.",
+      "Stack series within each metric. Bars sum non-null values per category and group. Lines and areas need one row per category and group. Histograms add counts per bin. Unstacked repeats may overlap.",
     stackMode:
       "With stacked:true and series, use absolute (default) or percent for bar, line, area and histogram. Percent computes shares per metric and category or bin across visible groups. Positive and negative values have separate totals. An all-zero stack has no defined share. Only decimals applies to the share axis. Tooltips include source values. Rules compare values before normalization.",
     showXAxis:
@@ -257,24 +235,24 @@ export const chartGuide = {
     showLabels:
       "Boolean, default false. Values on bars, points or heatmap cells. Sparkline labels its latest value. Uses numberFormat, hides overlaps and omits nulls. Stacked labels show each segment's value, not cumulative totals.",
     labelColumn:
-      "Optional projected column ID for data labels. Set showLabels:true. Uses that column's formatting while metrics, scales, tooltips and totals keep their values. Blank or conflicting labels on a grouped mark are omitted. Omit labelColumn to restore metric labels.",
+      "With showLabels:true use a formatted projected column for labels only. Grouped marks omit blank or conflicting labels. Omit to restore metric labels.",
     animate:
       "Optional entry animation. Defaults off on slides and on elsewhere. Reduced motion takes precedence.",
     showTotals:
-      "Boolean, default true for absolute stacked bars with a series breakdown. Controls totals independently of showLabels. Other views, including percent stacks, retain this preference without drawing totals.",
+      "Totals on absolute stacked bars with series. Default true, independent of showLabels. Retained but hidden elsewhere.",
     labelPosition:
       "auto (default), outside or inside for bars. Auto places stacked bar values inside and other bars outside. Line/area/scatter labels sit above points. Long labels may truncate in narrow blocks; tooltip retains full value.",
     legend:
-      "Required boolean. legendPosition is top (default), bottom, left or right and legendAlign is start, center (default) or end. One metric without a breakdown has no legend. With a breakdown, captions show the group, adding metric names for multiple metrics on the same axis. One metric on each side uses left/right qualifiers. Hiding a series recomputes percent shares and preserves captions.",
+      "Required boolean. legendPosition top (default), bottom, left or right. legendAlign start, center (default) or end. Show metric then group for named or multiple metrics. One unnamed metric shows groups only, if any. Hiding series updates shares and keeps captions.",
     legendPriority:
-      "Default true gives the legend room before growing the plot. Set false for a compact scrollable legend without visible scrollbars. Check legendScroll for actual overflow.",
+      "Default true prioritizes legend space. False enables compact scrolling without scrollbars. Check legendScroll for overflow.",
     numberFormat:
-      "compact (default), auto, integer, decimal (up to 2 decimals), percent (0.12 → 12%) or percent100 (12 → 12%). Formatting preserves stored values. Use axisSettings[side].numberFormat to override inherited table formatting explicitly. A shared axis cannot reconcile fractions and percentage points. Normalize the source or use separate composed axes.",
+      "compact (default), auto, integer, decimal (up to 2 decimals), percent (0.12 → 12%) or percent100 (12 → 12%). axisSettings[side].numberFormat overrides table formatting. Normalize mixed percentage units or use separate composed axes.",
     axisSettings:
-      "Use left for metrics even on horizontal bars, right for a second composed scale, x for scatter coordinates or histogram observations and frequency for histogram counts. Set numberFormat, decimals (0–8), unit (suffix) and scale (none, thousand, million, billion). Percent formats ignore scale. For numeric axes min, max and positive step use source units. Set min below max. Bounds clip the view. A step producing over 100 intervals falls back to automatic. Use nonnegative integer frequency bounds, a positive maximum and integer steps. Sparkline and heatmap use left formatting only. See research for examples.",
+      "Use left for metrics even on horizontal bars, right for a second composed scale, x for scatter or histogram observations, frequency for histogram counts. Set numberFormat, decimals (0–8), unit suffix and scale (none, thousand, million, billion). Percent ignores scale. Bounds in source units clip the view. Use min < max and positive step (auto above 100 intervals). Frequency requires nonnegative integers, max > 0. Sparkline and heatmap use left formatting only.",
     surface:
       "Default or mode:'transparent' inherits the background. Preserve explicit fills. Auto may add contrast on gradients or low contrast. For mode:'solid' use color:'#RRGGBB'. padding and radius are 0–64 px. For independent insets use padding:{top:8,right:12,bottom:8,left:16}. Check contrast after styling.",
-    kpi: "For sparkline set enabled:true to show the latest value and optional change. comparison is previous (default), first or none. delta is relative (default), absolute or both. Absolute changes of percentages use percentage points. direction is up (default), down or neutral for favorable movement. Supply one value per category and group. Missing or duplicate observations cannot be used for comparison. A zero baseline has no relative change.",
+    kpi: "Sparkline enabled:true shows latest and optional change. comparison previous (default), first or none. delta relative (default), absolute or both. Percent differences use percentage points. direction up (default), down or neutral for favorable movement. Comparisons need one value per category and group. Zero baselines omit relative change.",
     sort: "none(default: SQL row order), asc or desc by category/X or by start time for gantt.",
     palette:
       "Built-ins are default, cool, warm and vivid. Base series colors come only from the active palette and repeat in order. When switching palettes, clear seriesColors and remove only color from each seriesStyles entry. Keep other styles, markRules and surface.",

@@ -15,6 +15,7 @@ import {
   CHART_PALETTES,
   CHART_SERIES_COLOR_LIMIT,
   CHART_SERIES_COLOR_KEY_LIMIT,
+  chartMetricName,
   chartPalette,
   chartSeriesColor,
   chartSeriesColorKey,
@@ -201,7 +202,7 @@ export default function ChartColors({
             return column
               ? [
                   {
-                    name: column.name,
+                    name: chartMetricName(spec, id) ?? column.name,
                     colorKey: chartSeriesColorKey(id, undefined, undefined),
                   },
                 ]
