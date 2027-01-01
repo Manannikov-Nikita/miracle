@@ -8,13 +8,15 @@ Miracle — локальная среда для работы с данными.
 
 ## Быстрый старт
 
-**[Miracle 0.29.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.29.0)** доступен как [настольное приложение](docs/desktop.md) и как локальный сервер с интерфейсом в браузере.
+**[Miracle 0.30.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.30.0)** доступен как [настольное приложение](docs/desktop.md) и как локальный сервер с интерфейсом в браузере.
 
 - **Mac с Apple Silicon.** Установите [Miracle.app](docs/desktop.md#macos-на-apple-silicon) через Homebrew или вручную. Сервер уже внутри приложения.
 
   ```sh
   brew install --cask Manannikov-Nikita/tap/miracle
   ```
+
+  Приложение подписано локально и не проходило нотариальное заверение Apple. Если macOS не может проверить разработчика, прочитайте [инструкцию для первого запуска](docs/desktop.md#macos-на-apple-silicon).
 
 - **Windows x64.** Установите Desktop через Scoop в PowerShell или распакуйте ZIP для Windows. Нужны [WebView2 в Windows и CLI в WSL 2](docs/desktop.md#windows-x64-с-wsl-2). Версии CLI и Desktop должны совпадать.
 
@@ -97,17 +99,17 @@ Miracle хранит данные проекта локально. При обр
 
 **Проверьте права подключений перед обновлением.** С версии 0.28.0 SQL-запросы, в том числе запросы агентов, могут изменять данные и схему в пределах прав пользователя базы данных. Для аналитики без записи используйте роль только для чтения. [Что изменилось в 0.28.0](.github/release-notes/0.28.0.md)
 
-Чтобы [обновить CLI с 0.28.2 до 0.29.0](docs/local-installation.md#переход-на-0290), выполните команды в папке проекта.
+Чтобы [обновить CLI с 0.29.0 до 0.30.0](docs/local-installation.md#переход-на-0300), выполните команды в папке проекта.
 
 ```sh
 miracle stop
-miracle backup ../miracle-backup-0.28.2
-miracle update --check --to 0.29.0
-miracle update --to 0.29.0
+miracle backup ../miracle-backup-0.29.0
+miracle update --check --to 0.30.0
+miracle update --to 0.30.0
 miracle --version
 ```
 
-**Сохраните копию до обновления.** В 0.29.0 на доске помещается до 1 000 блоков. Если их станет больше 200, версия 0.28.2 такую доску не откроет. Для возврата понадобится прежняя копия. [Что изменилось в 0.29.0](.github/release-notes/0.29.0.md)
+**Сохраните копию до обновления.** Схема SQLite осталась на версии 13. Miracle 0.29.0 может не открыть документы с новыми типами блоков. Для возврата восстановите копию проекта и его обычные файлы. [Что изменилось в 0.30.0](.github/release-notes/0.30.0.md) · [Проверки выпуска](docs/release-validation.md)
 
 Для перехода с бета-версии на стабильную используйте команду без флага `--beta`. [Как обновить Desktop](docs/desktop.md#обновление-desktop).
 
