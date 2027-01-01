@@ -415,10 +415,11 @@ try {
       provider: "codex",
       command: "not-installed-upgrade-fixture",
     });
+    const hasPermissionMode = oldVersion === "0.29.0";
     const chat = await api("/api/chats", {
       profileId: profile.id,
       title: "Chat before upgrade",
-      autoApprove: true,
+      ...(hasPermissionMode ? { permissionMode: "auto" } : { autoApprove: true }),
     });
     await run("stop", ...storageArgs);
     // Seed a completed historical turn in this isolated fixture without ever
@@ -521,6 +522,7 @@ try {
     await run("start", "--port", String(port), ...storageArgs);
     await session();
     const savedConversation = await api(`/api/chats/${chat.id}`);
+    if (hasPermissionMode) assert.equal(savedConversation.chat.permissionMode, "auto");
     assert.equal(savedConversation.messages[0].content, history.content);
     const protectedBefore = await protectedState();
 
@@ -710,16 +712,18 @@ try {
       assert.equal(profiles[0].id, profile.id);
       assert.equal(profiles[0].command, profile.command);
       assert.equal(profiles[0].trusted, trusted);
-      // A legacy approval for Miracle actions cannot grant native CLI permissions.
+      // Only a permission explicitly set in this workspace survives the update.
+      // Restored copies and legacy approvals cannot grant native CLI permissions.
+      const permissionMode = hasPermissionMode && projectPath === project ? "auto" : "manual";
       const { autoApprove, ...originalChat } = savedConversation.chat;
       assert.deepEqual(await api(`/api/chats/${chat.id}`), {
-        ...savedConversation, chat: { ...originalChat, permissionMode: "manual" },
+        ...savedConversation, chat: { ...originalChat, permissionMode },
       });
-      const legacyChat = (await api("/api/chats")).find(
+      const previousChat = (await api("/api/chats")).find(
         (item) => item.id === chat.id,
       );
-      assert.equal(legacyChat.permissionMode, "manual");
-      assert.equal(legacyChat.modelSettings, undefined);
+      assert.equal(previousChat.permissionMode, permissionMode);
+      assert.equal(previousChat.modelSettings, undefined);
       await execute(); // Proves the encrypted password/CA remain usable.
     }
     await verifyStored();
