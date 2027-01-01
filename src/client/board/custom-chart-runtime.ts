@@ -198,7 +198,11 @@ function sandboxBootstrap() {
       style.textContent = value.spec.css;
       document.head.append(style);
       root.innerHTML = value.spec.html;
+      // Browsers paint an opaque canvas behind a transparent frame if its
+      // colour scheme differs from the host. Match the theme given to the
+      // renderer so light SVG labels stay legible on dark board surfaces.
       document.documentElement.dataset.theme = value.theme;
+      document.documentElement.style.colorScheme = value.theme;
       const result = new Function("api", value.spec.javascript)({
         root,
         columns: value.data.columns,

@@ -293,7 +293,7 @@ export const miracleTools = [
   {
     ...tool(
       "inspect_board_view",
-      "Check 1–4 visible board or slide nodes in the requesting browser without moving focus. Returns bounds, overflow, sampled headers and chart labels. Only chart.status=rendered confirms a native plot. Inspect plotScroll and legendScroll per axis. Missing means unknown. initialized only confirms custom startup. Never open a document without user direction.",
+      "Check 1–4 visible board or slide nodes in the requesting browser without moving focus. Check textOverflow including Markdown, clippedCellSamples, clippedHeaders and chart.truncatedAxisNames. table.expandedWidth/expandedHeight are actual document pixels when larger than saved. Only chart.status=rendered confirms a native plot. Inspect plotScroll and legendScroll per axis. Missing means unknown. initialized only confirms custom startup. Never open a document without user direction.",
     ),
     inputSchema: toolInputSchema(inspectBoardInput),
   },
@@ -435,7 +435,7 @@ export const miracleTools = [
   ),
   tool(
     "save_query",
-    "Create/update a saved query. For update provide id and baseRevision. mutationId deduplicates retries.",
+    "Create/update a saved query. Use response:'document' to obtain formatted SQL for execution in one call. For update provide id and baseRevision. mutationId deduplicates retries.",
     { id, ...mutation, ...documentFields, response: mutationResponse },
     ["name", "sql", "connectionId", "mutationId"],
     "destructive",
@@ -517,14 +517,14 @@ export const miracleTools = [
   {
     ...tool(
       "read_board_scene",
-      "Painted bounds and layers in document pixels (+x right, +y down). Omit slideId to list slides. memberCount counts explicit frame children only. Use nodeIds with includeContents:true for groups and enclosed blocks. Page at one revision. See presentation_guide positioning.",
+      "Bounds in document pixels (+x right, +y down). Check free space with area:{x,y,width,height}, nodes only. remainingNodes covers the whole document. Omit slideId to list slides. memberCount counts explicit frame children only. Use nodeIds with includeContents:true for groups and enclosed blocks. Page at one revision. See presentation_guide positioning.",
     ),
     inputSchema: sceneInputSchema,
   },
   {
     ...tool(
       "read_board_items",
-      "Supply at least one of nodeIds, edgeIds, slideIds (slide metadata and speaker notes). For a setting, pass dataFields such as ['chart'] to read its whole value without unrelated content. Omit for complete items. Concatenate jsonChunk pages at the same revision until nextOffset is null, then parse JSON.",
+      "Supply at least one of nodeIds, edgeIds, slideIds (slide metadata and speaker notes). For a setting, pass dataFields such as ['chart'] to read its whole value without unrelated content. Omit for complete items. limit counts UTF-8 bytes (default 4096, max 49152), not items. Use 16384 for several cards. Concatenate jsonChunk pages at the same revision until nextOffset is null, then parse JSON.",
     ),
     inputSchema: itemsInputSchema,
   },
@@ -736,7 +736,7 @@ const canvasSchemas = new Map([
     "begin_entity_work",
     {
       description:
-        "Claim exact objects. response:'items' also reads them. Use revision for board_patch, not lockRevision.",
+        "Claim existing objects with entities:[{kind:'board-node',boardId,id}]. No claim for fresh IDs. response:'items' also reads objects. For the board name or slide order use {kind:'board',id} without items. Use revision for board_patch, not lockRevision.",
       inputSchema: toolInputSchema(boardWorkInput.extend({ response: beginWorkInput.shape.response })),
     },
   ],

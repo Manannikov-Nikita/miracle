@@ -83,7 +83,7 @@ function overflows(text: HTMLElement, area = text) {
   );
 }
 
-function inspectTable(body: HTMLElement, bounds: Bounds) {
+function inspectTable(node: HTMLElement, body: HTMLElement, bounds: Bounds) {
   const grid = body.querySelector<HTMLElement>(
     ".board-sql-table .sql-table-grid",
   );
@@ -129,11 +129,19 @@ function inspectTable(body: HTMLElement, bounds: Bounds) {
   const cells = table.querySelectorAll(
     grid ? ".ag-cell:not(.ag-cell-inline-editing)" : ".table-view-row > td",
   );
+  let clippedCellSamples = 0;
   for (let i = 0; i < Math.min(cells.length, 8); i++) {
     const cell = cells[i];
     if (cell.querySelector("input, textarea, [contenteditable=true]")) continue;
-    sample(cell.querySelector(".table-cell-text, .ag-cell-value") ?? cell);
+    const value = cell.querySelector<HTMLElement>(".table-cell-text, .ag-cell-value");
+    if (value && value.clientWidth && value.scrollWidth > value.clientWidth + 1 &&
+        visible(value) && intersection(value.getBoundingClientRect(), bounds)) clippedCellSamples++;
+    sample(value ?? cell);
   }
+  // Compare CSS layout pixels, independently of camera zoom or rotation. A
+  // non-scrollable grid can outgrow its saved rectangle with no scroll bar.
+  const width = node.style.width.endsWith("px") ? parseFloat(node.style.width) : 0;
+  const height = node.style.height.endsWith("px") ? parseFloat(node.style.height) : 0;
   return {
     ...(Number.isSafeInteger(columnCount) && columnCount > 0
       ? { columnCount }
@@ -141,6 +149,9 @@ function inspectTable(body: HTMLElement, bounds: Bounds) {
     renderedHeaders,
     clippedHeaders,
     horizontalOverflow: viewport.scrollWidth > viewport.clientWidth + 1,
+    ...(width > 0 && node.offsetWidth > width + 1 && { expandedWidth: node.offsetWidth }),
+    ...(height > 0 && node.offsetHeight > height + 1 && { expandedHeight: node.offsetHeight }),
+    ...(clippedCellSamples && { clippedCellSamples }),
     ...(samples ? { lowContrastSamples } : {}),
   };
 }
@@ -253,14 +264,19 @@ function inspectChart(body: HTMLElement, bounds: Bounds): ChartObservation | und
   }
   if (!svg || !area) return status("not_visible");
   const axisNames: string[] = [];
+  let truncatedAxisNames = 0;
   for (const label of svg.querySelectorAll("text.bk-axis-name")) {
     if (!intersection(label.getBoundingClientRect(), area) || !visible(label))
       continue;
-    const name = label.textContent
-      ?.trim()
-      .slice(0, 80)
-      .replace(/[\uD800-\uDBFF]$/, "");
-    if (name) axisNames.push(name);
+    // truncateTick puts the ellipsis on the painted name. Exclude nested
+    // tooltips and check before limiting the text included in the response.
+    const name = Array.from(label.childNodes)
+      .filter(node => node.nodeType === Node.TEXT_NODE)
+      .map(node => node.nodeValue)
+      .join("").trim();
+    if (!name) continue;
+    if (name.endsWith("…")) truncatedAxisNames++;
+    axisNames.push(name.slice(0, 80).replace(/[\uD800-\uDBFF]$/, ""));
     if (axisNames.length === 3) break;
   }
   const legend = native!.querySelector(".bk-legend");
@@ -269,6 +285,7 @@ function inspectChart(body: HTMLElement, bounds: Bounds): ChartObservation | und
     plotScroll: chartScroll(plot.querySelector(".trend-scroll, .bk-gantt-scroll")),
     legendScroll: legend && visible(legend) ? chartScroll(legend) : null,
     axisNames,
+    ...(truncatedAxisNames && { truncatedAxisNames }),
     ...inspectChartLabels(plot, plotBounds),
   };
 }
@@ -366,7 +383,7 @@ function inspectNodes(flow: HTMLElement, nodeIds: string[]): AgentNodeObservatio
     const rect = el.getBoundingClientRect();
     const bounds = intersection(rect, viewport);
     if (!bounds) return unseen(nodeId);
-    const table = inspectTable(body, bounds);
+    const table = inspectTable(el, body, bounds);
     const chart = inspectChart(body, bounds);
     // On sticky notes the inner text grows freely. The outer note clips it.
     const area = body.querySelector<HTMLElement>(
@@ -375,6 +392,13 @@ function inspectNodes(flow: HTMLElement, nodeIds: string[]): AgentNodeObservatio
     const text = area?.querySelector<HTMLElement>(
       ".board-text-value, .board-shape-text",
     );
+    // CodeMirror keeps its own scroll viewport inside a fixed-size card.
+    const markdown = body.querySelector<HTMLElement>(".board-markdown-editor .cm-scroller");
+    const textOverflow = area && text && visible(text)
+      ? overflows(text, area)
+      : markdown && markdown.clientWidth && markdown.clientHeight && visible(markdown)
+        ? overflows(markdown)
+        : undefined;
     return {
       nodeId,
       observed: true,
@@ -385,9 +409,7 @@ function inspectNodes(flow: HTMLElement, nodeIds: string[]): AgentNodeObservatio
         rect.top < viewport.top ||
         rect.right > viewport.right ||
         rect.bottom > viewport.bottom,
-      ...(area && text && visible(text)
-        ? { textOverflow: overflows(text, area) }
-        : {}),
+      ...(textOverflow !== undefined && { textOverflow }),
       ...(table && { table }),
       ...(chart && { chart }),
     };

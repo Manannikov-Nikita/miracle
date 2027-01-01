@@ -36,6 +36,9 @@ export const agentNodeObservation = z.discriminatedUnion("observed", [
         renderedHeaders: count,
         clippedHeaders: count,
         horizontalOverflow: z.boolean(),
+        expandedWidth: count.optional(),
+        expandedHeight: count.optional(),
+        clippedCellSamples: count.optional(),
         lowContrastSamples: count.optional(),
       })
       .optional(),
@@ -45,6 +48,7 @@ export const agentNodeObservation = z.discriminatedUnion("observed", [
         plotScroll: chartScroll.optional(),
         legendScroll: chartScroll.nullable().optional(),
         axisNames: z.array(z.string().max(80)).max(3),
+        truncatedAxisNames: z.number().int().min(1).max(3).optional(),
         labelsChecked: count.optional(),
         overlappingLabels: count.optional(),
         truncatedLabels: count.optional(),

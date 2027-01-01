@@ -267,7 +267,8 @@ it("accepts chart scroll measurements only for the requested revision and strict
   });
   const chart = {
     status: "rendered",
-    axisNames: ["День"],
+    axisNames: ["День…"],
+    truncatedAxisNames: 1,
     plotScroll: { horizontal: false, vertical: true },
     legendScroll: { horizontal: true, vertical: false },
   };
@@ -285,6 +286,7 @@ it("accepts chart scroll measurements only for the requested revision and strict
     { legendScroll: { ...chart.legendScroll, text: "private" } },
     { plotScroll: { ...chart.plotScroll, offset: 1 } },
     { axisNames: ["x".repeat(81)] },
+    { truncatedAxisNames: 4 },
   ]) {
     const nodes = [{ ...plot, chart: { ...chart, ...change } }];
     expect(() => broker.reply(view, id, { ...receipt, nodes })).toThrow();

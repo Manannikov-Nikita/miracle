@@ -521,6 +521,10 @@ it.each([
   ["Построй комбинированный график и проверь его", "kind:'composed'", "functionPlot"],
   ["Поменяй цвет графика", "inspect_board_charts", "create_linked_charts"],
   ["Построй график функции y = sin(x)", "functionPlot", "create_linked_charts"],
+  ["Построй интервальный график с 95% ДИ", "custom_chart_guide section intervals", "create_linked_charts"],
+  ["Draw a forest plot", "read_board_scene({id,area", "create_linked_charts"],
+  ["Рассчитай 95% ДИ в SQL", "nonempty weighted strata", "custom_chart_guide section intervals"],
+  ["Усиль контрасты на слайдах", "board_patch", "assignment uniqueness"],
   ["Проверь, отрисовался ли график", "inspect_board_charts", "create_linked_charts"],
   ["Проверь построенный график на скролл", "inspect_board_charts", "create_linked_charts"],
   ["Измени созданный график", "inspect_board_charts", "create_linked_charts"],
@@ -536,6 +540,15 @@ it.each([
   const prompt = vi.mocked(startAgentTurn).mock.calls[0][0].prompt;
   expect(prompt).toContain(include);
   expect(prompt).not.toContain(exclude);
+});
+
+it("includes statistical design checks without suggesting board edits for a standalone analysis", async () => {
+  manager.start(chatId, { ...payload({}), content: "Проверь гипотезы и примени поправку Холма" });
+  await manager.active!.completion;
+  const prompt = vi.mocked(startAgentTurn).mock.calls[0][0].prompt;
+  expect(prompt).toContain("assignment uniqueness");
+  expect(prompt).toContain("chart_guide section inference");
+  expect(prompt).not.toContain("custom_chart_guide section intervals");
 });
 
 it("prefers inspecting and preserving the selected chart over creating a second chart", async () => {

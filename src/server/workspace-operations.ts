@@ -27,6 +27,7 @@ import {
 } from "../shared/board-card-heading.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
 import { refreshedSqlCard } from "./board-sql-source.js";
+import { createTableSpec } from "../shared/tableModel.js";
 import { DEFAULT_CHART_SIZE, firstChartFrame } from "../shared/chart-size.js";
 import {
   changedFrameMembers,
@@ -79,6 +80,7 @@ const newQueryEditor = editorFields.omit({ queryId: true, queryRevision: true, b
 }).strict();
 const name = z.string().trim().min(1).max(200);
 const slideId = presentationSlideSchema.shape.id;
+const snapshotId = z.uuid();
 // Nodes and edges may be completed by later operations in the atomic batch.
 const newBoardItem = z.looseObject({ id: slideId });
 const patchDocumentNodes = z.object({
@@ -973,6 +975,34 @@ export class WorkspaceOperations {
       };
     });
   }
+  // Only for new snapshot cards. Resolve omitted metadata after composing
+  // the batch, inside the mutation receipt boundary. Existing cards, explicit
+  // fields and computed sheets still go through their normal validation.
+  private bindNewSnapshots(nodes: BoardNode[], additions: WeakMap<object, number>) {
+    const metadata = new Map<string, { source: QuerySource; table: ReturnType<typeof createTableSpec> }>();
+    for (const node of nodes) {
+      if (!additions.has(node)) continue;
+      const data = node.data;
+      if (data?.kind !== "result" || data.linkedTableId || data.visualTable ||
+          typeof data.resultSetId !== "string" || !snapshotId.safeParse(data.resultSetId).success) continue;
+      const table = data.table;
+      const needsDefaults = table && typeof table === "object" && !Array.isArray(table) &&
+        (table.sourceSchema === undefined || table.version === undefined);
+      if (data.source !== undefined && !needsDefaults) continue;
+      let saved = metadata.get(data.resultSetId);
+      if (!saved) {
+        const row = this.db.query("SELECT source,columns FROM result_sets WHERE id=?1", [data.resultSetId]).rows[0];
+        if (!row) throw problem(400, "Результат блока не найден");
+        saved = { source: row.source, table: createTableSpec(row.columns) };
+        metadata.set(data.resultSetId, saved);
+      }
+      node.data = {
+        ...data,
+        ...(data.source === undefined && { source: saved.source }),
+        ...(needsDefaults && { table: { ...saved.table, ...table } }),
+      };
+    }
+  }
   patchBoard(id: string, input: unknown): Board {
     const b = z
       .object({
@@ -1165,6 +1195,7 @@ export class WorkspaceOperations {
       // validation. Invalid new IDs still fail the relationship checks.
       // Validate individual node payloads before resolving their geometry.
       try {
+        this.bindNewSnapshots(document.nodes, additions);
         const nodes = patchDocumentNodes.parse({ document }).document.nodes;
         return this.updateBoard(id, {
           baseRevision: b.baseRevision,

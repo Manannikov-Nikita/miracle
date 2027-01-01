@@ -10,6 +10,7 @@ import { formatAgentObjectLink } from "../src/shared/agent-object-link";
 import { getNodeRotation, getNodeVisualBounds } from "../src/shared/board-geometry";
 import { placeBoardNode, resizeBoardNode } from "../src/shared/board-layout";
 import { boardDocumentSchema } from "../src/shared/board-schema";
+import { BOARD_NODE_LIMIT } from "../src/shared/board-limits";
 import { Database, migrate } from "../src/server/db";
 import { ProjectStore } from "../src/server/project-store";
 import { SecretBox } from "../src/server/secrets";
@@ -152,6 +153,42 @@ it.each(["text", "image"] as const)("places and resizes rotated %s from its visi
   expect(getNodeVisualBounds(resized).y).toBeCloseTo(40);
   expect(resized.data.rotation).toBe(315);
   if (kind === "image") expect(resized.data.image).toEqual(image);
+});
+
+it("pages only the painted nodes occupying a proposed dashboard area, preserving original layers", () => {
+  const { id, revision } = ops.createBoard({
+    name: "Dense",
+    document: {
+      schemaVersion: 1,
+      nodes: [
+        note("touch", -100, 0), note("above", 0, -80), note("right", 100, 50),
+        note("cross", 99, 99), note("below", 0, 100),
+        { ...note("rotated", 15, 105), data: { kind: "text", title: "", rotation: 90 } },
+      ],
+      edges: [{ id: "edge", source: "cross", target: "touch" }],
+    },
+  });
+  const area = { x: 0, y: 0, width: 100, height: 100 };
+  const first = boardAgent.readBoardScene(ops, { id, area, limit: 1 });
+  expect(first).toMatchObject({
+    area, totalItems: 2, nextOffset: 1, remainingNodes: BOARD_NODE_LIMIT - 6, edgesNotChecked: 1,
+    items: [{ id: "cross", layer: 4 }],
+  });
+  const second = { id, area, offset: first.nextOffset };
+  expect(() => boardAgent.readBoardScene(ops, second)).toThrow();
+  expect(boardAgent.readBoardScene(ops, { ...second, revision })).toMatchObject({
+    nextOffset: null, items: [{ id: "rotated", layer: 6 }],
+  });
+  expect(boardAgent.readBoardScene(ops, { id, area: { ...area, x: -300 } })).toMatchObject({
+    totalItems: 0, items: [], nextOffset: null, edgesNotChecked: 1,
+  });
+  for (const extra of [{ nodeIds: ["cross"] }, { edgeIds: ["edge"] }, { includeContents: true },
+    { area: { ...area, width: 0 } }])
+    expect(() => boardAgent.readBoardScene(ops, { id, area, ...extra })).toThrow();
+  const deck = ops.createBoard({ name: "Slides", kind: "presentation" });
+  expect(() => boardAgent.readBoardScene(ops, { id: deck.id, area })).toThrow();
+  expect(boardAgent.readBoardScene(ops, { id: deck.id, area, slideId: deck.document.slides![0].id }))
+    .toMatchObject({ items: [], remainingNodes: BOARD_NODE_LIMIT });
 });
 
 it("reports painted geometry, focused gaps and incident links without exposing node payloads", () => {
@@ -446,6 +483,47 @@ it("keeps a dense scene within its serialized budget while producing a continuat
   expect(
     Buffer.byteLength(JSON.stringify(JSON.stringify(all))),
   ).toBeLessThanOrEqual(48 * 1024);
+});
+
+it("binds new SQL cards by snapshot without copying SQL or reconstructing a schema in the patch", () => {
+  const source = { connectionId: randomUUID(), sql: "SELECT 12 AS sales", schema: "reporting" };
+  const resultSetId = randomUUID();
+  const columns = [{ id: "0", name: "sales", type: "INTEGER" }];
+  db.query(
+    "INSERT INTO result_sets(id,columns,row_count,byte_count,source) VALUES(?1,?2,?3,?4,?5)",
+    [resultSetId, columns, 1, 10, source],
+  );
+  const { id, revision } = ops.createBoard({ name: "Snapshot" });
+  const add = (name: string, extra = {}) => ({
+    type: "add_node",
+    node: { ...note(name, 0, 0), data: { kind: "result", title: name, resultSetId, ...extra } },
+  });
+  const patch = {
+    baseRevision: revision, mutationId: randomUUID(),
+    operations: [
+      add("raw"),
+      add("formatted", { table: { version: 1, columns: { "0": { decimals: 2 } } } }),
+      add("minimal", { table: { scrollable: false } }),
+    ],
+  };
+  const input = structuredClone(patch);
+  const stored = ops.patchBoard(id, patch);
+  expect(patch).toEqual(input);
+  expect(ops.patchBoard(id, input)).toEqual(stored);
+  expect(ops.board(id).document.nodes.map(n => n.data)).toMatchObject([
+    { source, resultSetId },
+    { source, resultSetId, table: { sourceSchema: '[["0","sales","INTEGER"]]', columns: { "0": { decimals: 2 } } } },
+    { source, resultSetId, table: { version: 1, sourceSchema: '[["0","sales","INTEGER"]]', scrollable: false } },
+  ]);
+  for (const invalid of [
+    { resultSetId: randomUUID() }, { source: null }, { table: { version: 1, sourceSchema: [] } },
+    { table: { version: 2 } }, { table: { version: null } },
+  ]) {
+    expect(() => ops.patchBoard(id, {
+      baseRevision: stored.revision, mutationId: randomUUID(), operations: [add("partial"), add("bad", invalid)],
+    })).toThrow();
+    expect(ops.board(id)).toEqual(stored);
+  }
 });
 
 it("omits stored SQL and local table rows even when the scene includes text previews", () => {

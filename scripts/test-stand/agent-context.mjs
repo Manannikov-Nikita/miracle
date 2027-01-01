@@ -9,7 +9,7 @@ import { estimateContextText } from "../../src/server/agents/context-tokenizer.t
 import { promptComments, sessionInstructions } from "../../src/server/agents/prompt.ts";
 import { boardAgentInstructions } from "../../src/server/agents/board-context.ts";
 import { AgentManager } from "../../src/server/agents/manager.ts";
-import { commentBatch, measureDiscovery } from "./agent-discovery.ts";
+import { commentBatch, experimentSearch, measureDiscovery } from "./agent-discovery.ts";
 
 function size(value) {
   const serialized = typeof value === "string" ? value : JSON.stringify(value);
@@ -38,6 +38,8 @@ console.log(
       comments: { full: size(comments), prompt: size(promptComments(comments)) },
       discovery: measureDiscovery(miracleTools),
       economicalDiscovery: measureDiscovery(economical),
+      experimentDiscovery: measureDiscovery(miracleTools, experimentSearch),
+      economicalExperimentDiscovery: measureDiscovery(economical, experimentSearch),
       boardTopic: size(board),
       topicsWithAttachedDocument: Object.fromEntries(
         Object.entries({

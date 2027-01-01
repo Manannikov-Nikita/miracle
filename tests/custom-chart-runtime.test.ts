@@ -125,6 +125,7 @@ describe("custom chart sandbox protocol", () => {
       theme: "dark",
     });
     expect(dom.window.document.querySelector("output")?.textContent).toBe(cell);
+    expect(dom.window.document.documentElement.style.colorScheme).toBe("dark");
     expect((dom.window as any).injected).toBeUndefined();
     expect(reports).toContainEqual({
       channel: "miracle-custom-chart",

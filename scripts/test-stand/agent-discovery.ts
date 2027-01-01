@@ -80,8 +80,28 @@ const cases = [
   { actions: ["render_widget"], queries: ["виджет в чате", "markdown widget"] },
 ];
 
-export function measureDiscovery(tools: Parameters<typeof searchTools>[0]) {
-  const results = cases.flatMap(({ actions, queries }) => queries.map(query => {
+// Separate cohort so comparisons with the release's original 60 queries
+// remain reproducible.
+export const experimentSearch = [
+  {
+    actions: ["custom_chart_guide", "read_custom_chart_status", "board_patch", "read_board_scene", "read_board_items"],
+    queries: [
+      "доверительные интервалы", "95% CI", "forest plot", "error bars", "point range",
+      "интервальный график", "график взаимодействия", "confidence interval", "график с 95% ДИ",
+      "доверительный интервал на графике", "confidence band",
+    ],
+  },
+  {
+    actions: ["run_query", "read_schema", "save_query", "read_result"],
+    queries: [
+      "проверка гипотез", "статистическая значимость", "p-value Holm",
+      "контрасты E24", "hypothesis testing", "поправка Холма",
+    ],
+  },
+];
+
+export function measureDiscovery(tools: Parameters<typeof searchTools>[0], queriesByAction = cases) {
+  const results = queriesByAction.flatMap(({ actions, queries }) => queries.map(query => {
     const reply = searchTools(tools, { query });
     const names = new Set("items" in reply ? reply.items?.map(item => item.name) : []);
     const missing = actions.filter(action => !names.has(action));

@@ -209,6 +209,19 @@ it("counts distinct overlapping and truncated chart labels without exposing valu
   expect(JSON.stringify(result)).not.toMatch(/secret|42|hidden|outside/);
 });
 
+it("reports abbreviated axis names separately from point labels and ignores tooltip text", () => {
+  const result = inspectLabels(`
+    <text class="bk-axis-name" data-rect="102,100,30,12">Выручка…<title>Полное имя</title></text>
+    <text class="bk-axis-name" data-rect="102,116,30,12">Период<title>Скрыто…</title></text>
+    <text class="bk-axis-name" data-rect="325,116,30,12">Невидимая…</text>
+    <text class="bk-value" data-rect="150,140,35,12">15,3%</text>
+  `);
+  expect(result).toHaveProperty("chart", {
+    ...rendered, axisNames: ["Выручка…", "Период"], truncatedAxisNames: 1,
+    labelsChecked: 1, overlappingLabels: 0, truncatedLabels: 0,
+  });
+});
+
 it("excludes unseen labels and distinguishes panning from chart clipping", () => {
   expect(
     inspectLabels(
@@ -434,6 +447,21 @@ it("waits for the resized custom frame before reporting its scroll state", async
   }
 });
 
+it("reports Markdown overflow only from a visible editor without reading its contents", () => {
+  const editor = '<div class="board-markdown-editor"><div class="cm-scroller">private text</div></div>';
+  document.body.innerHTML = canvas(
+    node("short", editor) + node("tall", editor) + node("preview", '<div hidden>' + editor + '</div>') +
+    node("other", '<div class="cm-scroller">unrelated</div>'),
+  );
+  for (const id of ["short", "tall", "preview", "other"])
+    dimensions(`[data-id="${id}"] .cm-scroller`, {
+      clientWidth: 300, scrollWidth: 300, clientHeight: id === "tall" ? 80 : 50, scrollHeight: 70,
+    });
+  const observed = inspectBoardView("one", ["short", "tall", "preview", "other"], [board]);
+  expect(observed.map(item => item.observed && item.textOverflow)).toEqual([true, false, undefined, undefined]);
+  expect(JSON.stringify(observed)).not.toContain("private text");
+});
+
 it("measures sticky text against the scrollable note even when the inner text grows", () => {
   document.body.innerHTML = canvas(
     node(
@@ -482,6 +510,24 @@ it("distinguishes virtual AG Grid headers from column count and samples only rel
       },
     },
   ]);
+});
+
+it("reports expansion in document pixels and clipped cell samples without exposing values", () => {
+  document.body.innerHTML = canvas(node("table",
+    '<div class="board-sql-table"><div class="sql-table-grid"><div class="ag-grid-viewport">' +
+    '<div class="ag-cell"><span class="ag-cell-value">private p value</span></div></div></div></div>'));
+  const element = document.querySelector<HTMLElement>(".react-flow__node")!;
+  element.style.cssText = "width:792px;height:180px";
+  dimensions(".react-flow__node", { offsetWidth: 1122, offsetHeight: 213 });
+  dimensions(".ag-cell-value", { clientWidth: 85, scrollWidth: 129 });
+  const observed = inspectBoardView("one", ["table"], [board])[0];
+  expect(agentNodeObservation.parse(observed)).toMatchObject({
+    width: 200, height: 100,
+    table: { expandedWidth: 1122, expandedHeight: 213, clippedCellSamples: 1, horizontalOverflow: false },
+  });
+  expect(JSON.stringify(observed)).not.toContain("private");
+  element.style.cssText = "width:1122px;height:213px";
+  expect(inspectBoardView("one", ["table"], [board])[0]).not.toHaveProperty("table.expandedWidth");
 });
 
 it("measures HTML header labels independently of horizontal scrolling and omits uncertain contrast", () => {

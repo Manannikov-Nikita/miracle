@@ -1132,10 +1132,10 @@ export class AgentManager {
       instructions.push(active.economical ? notebookEditingInstructions : notebookInstructions);
     if (board || canvasComments) {
       instructions.push(active.economical ? boardEditingInstructions : boardAgentInstructions);
-      instructions.push(...chartHints.instructions);
       if (!targets.browserViewId)
         instructions.push("No browser for this message. Skip inspect_board_view. Verify saved data and bounds only. Rendering and scroll remain unknown.");
     }
+    instructions.push(...chartHints.instructions);
     if (active.economical)
       instructions.push("Economical mode: work alone. Do not delegate. Group compatible changes in one patch, then verify only the affected objects.");
     const header = instructions.join("\n");

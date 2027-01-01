@@ -12,6 +12,7 @@ import {
 } from "./prompt.js";
 import {
   boardDiscovery, boardDiscoveryBase, mentionsFunctionPlot, mentionsChartSetting, paletteGuidance,
+  inferenceInstructions, intervalInstructions, mentionsHypothesis, mentionsIntervalPlot,
 } from "./board-context.js";
 
 type InputFields = {
@@ -175,6 +176,14 @@ const groups = {
   ],
   drawing: ["presentation_guide", "read_board_items", "board_patch", "board_spatial", "get_color_palette"],
   functionPlot: ["chart_guide", "board_patch", "read_board_items", "read_board_scene", "get_color_palette"],
+  intervals: [
+    "custom_chart_guide", "read_custom_chart_status", "chart_guide", "board_patch", "read_board_scene",
+    "read_board_items", "inspect_board_view", "get_color_palette", "preview_board_table", "read_result",
+  ],
+  inference: [
+    "read_schema", "run_query", "save_query", "read_result", "chart_guide", "custom_chart_guide",
+    "list_connections", "query_status", "read_project_file",
+  ],
   chart: [
     "inspect_board_charts",
     "create_linked_charts",
@@ -310,6 +319,8 @@ const aliases: [RegExp, keyof typeof groups | "all" | "guides" | "jupyter" | "re
   [/тип и sql[- ]выражен|таблиц.*ячейк|ячейк.*таблиц|табличн[а-я]* ячейк|диапазон|заливк[а-я]* яче|форматир[а-я]* яче|порядок строк|перенос (строк|текста)|\b(cell range|cell styles?|row order|wrap text)\b/u, "table"],
   [/jupyter|notebook|kernel|ноутбук|юпитер|ядр|запуск яче|выполн[а-я]* яче|python.*ячейк|ячейк.*python/u, "jupyter"],
   [mentionsFunctionPlot, "functionPlot"],
+  [mentionsIntervalPlot, "intervals"],
+  [mentionsHypothesis, "inference"],
   [/^scrollable$|(?:скролл|прокрутк|scroll).*(?:sql|результат)|(?:sql|результат).*(?:скролл|прокрутк|scroll)|тип[а-я]* (?:столб|колон).*(?:sql таблиц|результат)/u, "table"],
   [/условн[а-я]* форматир|цветов[а-я]* порог|порог[а-я]* (?:цвет|столб|колон)|conditional formatting|colou?r thresholds?|\b(?:pivot|reshape|colorscale)\b|сводн[а-я]* таблиц|(?:ширин[а-я]* (?:столб|колон)|column width).*(?:sql|результат)/u, "table"],
   [/inspect_board_charts|create_linked_charts|(?:проверк|проверить|создать|добавить|связанн).*?(?:график|диаграм)|\blinked charts?\b/u, "chart"],
@@ -470,6 +481,8 @@ export function searchTools(
             image: "Read presentation_guide section images. Import a project file with add_board_image. For edits preserve the stored image metadata and replace data.image in full. Rotation belongs to data.rotation.",
             drawing: "Read presentation_guide section drawing. Use one drawing artifact per stroke with local samples. Move or resize with board_spatial.",
             functionPlot: "Read chart_guide section functionPlot. Use board_patch with a function-plot artifact for mathematical curves on a board or slide. No table or SQL required.",
+            intervals: intervalInstructions,
+            inference: inferenceInstructions,
             jupyter: notebook +
               "To browse a remote directory use jupyter_list_files and advance offset by entries.length until total. Project file actions only accept local project paths.",
             ui: "Navigate only on request. Get windowIds on the initiating page via list_open_windows or closed targets via search_project. Tile in one arrange_windows({windows:[{column:1,windowId:a},{column:2,windowId:b}]}) with optional row, line or focus. Also supports move, resize, close and restore. Verify directly from the returned windows (gridColumn, row, visible, focused, selectedLine for SQL) and confirmed targets. Use focus_window for one tab, open_object for a document, show_panel for panels or start_walkthrough for guided steps. Pass the steer messageId when provided.",

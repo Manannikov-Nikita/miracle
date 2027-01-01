@@ -11,7 +11,7 @@ import { sessionInstructions, sqlAnalysisInstructions, sqlInstructions } from ".
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb";
 import { boardAgentInstructions, linkedChartInstructions, mentionsChart } from "../src/server/agents/board-context";
 import Ajv2020 from "ajv/dist/2020";
-import { measureDiscovery } from "../scripts/test-stand/agent-discovery";
+import { experimentSearch, measureDiscovery } from "../scripts/test-stand/agent-discovery";
 
 const serialized = (data: unknown) => JSON.stringify(data);
 const tokens = (data: unknown) => estimateContextText(serialized(data));
@@ -28,6 +28,17 @@ it("finds actions for new and ambiguous requests on the first compact page in bo
   expect(search("график функции")).toMatchObject({ guidance: expect.stringContaining("functionPlot") });
   expect(serialized(search("график функции"))).not.toContain("create_linked_charts");
   expect(search("подписи данных")).toMatchObject({ guidance: expect.stringContaining("labelColumn") });
+});
+
+it("routes uncertainty plots and hypothesis tests without hijacking SQL intervals", () => {
+  const economy = AgentManager.prototype.availableTools({ economical: true } as ActiveAgent);
+  for (const tools of [miracleTools, economy]) {
+    const report = measureDiscovery(tools, experimentSearch);
+    expect(report).toMatchObject({ hits: 17, total: 17, misses: [] });
+    expect(report.maxTokens).toBeLessThan(900);
+  }
+  expect(search("forest plot")).toMatchObject({ guidance: expect.stringContaining("section intervals") });
+  expect(serialized(search("SQL интервалы в днях"))).not.toContain("section intervals");
 });
 
 it("keeps the bootstrap independent of the catalog, with bounded topical reads", () => {

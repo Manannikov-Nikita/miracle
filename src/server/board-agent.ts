@@ -42,6 +42,7 @@ import {
 import { boardLayerStacks, moveBoardLayers, moveEdgeLayer } from "../shared/board-layers.js";
 import { frameGestureIds, resizeFrameContents } from "../shared/frame-gestures.js";
 import { savedBoardSqlTable } from "../shared/board-table-layout.js";
+import { BOARD_NODE_LIMIT } from "../shared/board-limits.js";
 import type { BoardDocument, BoardEdge, BoardNode } from "../shared/types.js";
 import { problem } from "./project-store.js";
 import type { WorkspaceOperations } from "./workspace-operations.js";
@@ -66,6 +67,12 @@ const page = {
 const sceneInput = z
   .strictObject({
     ...page,
+    area: z.strictObject({
+      x: z.number(), y: z.number(),
+      width: z.number().positive(), height: z.number().positive(),
+    }).optional().describe(
+      "Only visible nodes whose saved painted bounds intersect this rectangle in document pixels. No edges, hidden sources or focus IDs. Supply slideId on a presentation.",
+    ),
     slideId: id
       .optional()
       .describe(
@@ -758,6 +765,9 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
   const board = pagedBoard(ops, args);
   const document = board.document;
   const kind = boardKind(document);
+  const { area } = args;
+  if (area && (args.nodeIds || args.edgeIds || args.includeContents || (kind === "presentation" && !args.slideId)))
+    throw problem(400, "Для area укажите один холст без фокуса на объектах. На презентации нужен slideId.", "INVALID_SCENE_AREA");
   const boardNodes = byId(document.nodes);
   const parents = new Map(
     document.nodes.flatMap((node) =>
@@ -861,7 +871,16 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
     typeof compactNode | typeof compactEdge | typeof toSlide
   >;
   let candidateItems: (() => SceneItem)[];
-  if (kind === "presentation" && !slide) {
+  if (area) {
+    // Keep original layer numbers and pagination order. Touching a boundary
+    // without covering the interior does not occupy space in the rectangle.
+    const right = area.x + area.width, bottom = area.y + area.height;
+    candidateItems = nodes.filter(node => {
+      if (node.data.sourceOnly) return false;
+      const box = nodeBounds(node);
+      return box.x < right && box.right > area.x && box.y < bottom && box.bottom > area.y;
+    }).map(node => () => compactNode(node));
+  } else if (kind === "presentation" && !slide) {
     candidateItems = (document.slides ?? []).map((item) => () => toSlide(item));
   } else {
     if (focus.length || focusEdges.length) {
@@ -921,6 +940,8 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
     revision: board.revision,
     kind,
     name: truncated(board.name, 100),
+    remainingNodes: BOARD_NODE_LIMIT - document.nodes.length,
+    ...(area && { area, edgesNotChecked: edges.length }),
     slideId,
     ...(slide && {
       design: {

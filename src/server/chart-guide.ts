@@ -89,9 +89,9 @@ const example: ChartSpec = {
 export const chartGuide = {
   version: 1,
   rendering:
-    "After creating or editing a chart check rendering.nodes, or call inspect_board_view({id,nodeIds}) on up to four visible blocks in the requesting browser. No navigation. Only chart.status rendered confirms a native SVG in view. loading, preview, empty, error, not_visible and observed:false do not. For custom charts initialized only means startup succeeded. Check partlyOutside, overlappingLabels and truncatedLabels. plotScroll and legendScroll give horizontal and vertical booleans independently, even without scrollbars. null legendScroll means no visible legend. Omitted fields are unknown. Never infer rendering or scroll from saved data.",
+    "After creating or editing a chart check rendering.nodes, or call inspect_board_view({id,nodeIds}) on up to four visible blocks in the requesting browser. No navigation. Only chart.status rendered confirms a native SVG in view. loading, preview, empty, error, not_visible and observed:false do not. For custom charts initialized only means startup succeeded. Check partlyOutside, overlappingLabels, truncatedLabels and truncatedAxisNames. For an abbreviated value axis shorten metricNames or increase its available length. plotScroll and legendScroll give horizontal and vertical booleans independently, even without scrollbars. null legendScroll means no visible legend. Omitted fields are unknown. Never infer rendering or scroll from saved data.",
   contract:
-    "Use type:'artifact', data.view:'chart' and data.chart. On boards, share an existing table or result via data.kind:'table', linkedTableId:ownerNodeId and chart.analysis:{} without copying source, resultSetId, visualTable or table. Never chain links. Switch data.view between 'table' and 'chart'. Use board_table_patch on the link for local filters or pivot and on the owner for cells or formulas. For standalone SQL keep data.kind:'result', a completed resultSetId and the exact source. For manual or notebook tables keep data.kind:'table' and visualTable. Use preview_board_table({id,nodeId}) to verify projected column IDs and values after filters, formulas or pivot. Preserve the sheet and data.table. Do not rerun SQL for styling or resizing. For programmable view:'custom', edit customChart source using custom_chart_guide.",
+    "Use type:'artifact', data.view:'chart' and data.chart. On boards, share an existing table or result via data.kind:'table', linkedTableId:ownerNodeId and chart.analysis:{} without copying source, resultSetId, visualTable or table. Never chain links. Switch data.view between 'table' and 'chart'. Use board_table_patch on the link for local filters or pivot and on the owner for cells or formulas. For standalone SQL board_patch add_node use data.kind:'result' and a completed resultSetId. Omit source and table.sourceSchema for a new snapshot without visualTable. Preserve source on existing cards. For manual or notebook tables keep data.kind:'table' and visualTable. Use preview_board_table({id,nodeId}) to verify projected column IDs and values after filters, formulas or pivot. Preserve the sheet and data.table. Do not rerun SQL for styling or resizing. For programmable view:'custom', edit customChart source using custom_chart_guide.",
   linked: {
     usage:
       "Add this node on the same board as the conversion card from table_guide section example. Replace the owner and column IDs for other data. Omit visibleColumns and slideTable as well as source data. Use copy_board_items to transfer a standalone copy to a slide.",
@@ -145,6 +145,14 @@ export const chartGuide = {
       labelColumn: "region", showLabels: true, labelPosition: "outside",
       legendPriority: false, animate: false,
     } satisfies ChartSpec,
+  },
+  inference: {
+    design:
+      "Follow the study protocol. Check randomization and analysis units, eligibility, exposure window endpoints, duplicates and missing outcomes. When one assignment per unit is required, check unique non-null IDs and start times. Verify each weighted stratum exists in each arm before joining weights. Surface invalid inputs in reusable queries. Keep denominators explicit. Separate crude from standardized rates. Use a prespecified contrast and describe its direction.",
+    uncertainty:
+      "For an independent linear contrast sum(c_i * estimate_i), propagate variances with squared coefficients, including fixed standardization weights. Account for covariance or pairing when present. Match the planned test and interval. Keep full precision in SQL and round only for display. Verify tail functions exist in the selected database.",
+    reporting:
+      "State the null, uncertainty level, multiplicity family and adjustment. Keep nominal intervals and adjusted test decisions distinct. A nonsignificant difference does not establish equivalence. For interactions show conditional effects. For interval plots see custom_chart_guide section intervals.",
   },
   research: {
     selection:
