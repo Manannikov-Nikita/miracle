@@ -1,5 +1,6 @@
 @import url("/fonts/fonts.css");
 @import "./agents/agent-work.css";
+@import "./motion.css";
 :root {
   --block-radius: 6px;
   font-family: var(--font-sans, "Inter Variable", Inter, system-ui, sans-serif);
@@ -384,8 +385,7 @@ svg {
   color: var(--accent);
   background: var(--surface-raised);
 }
-.activity-bar .icon-button.active::before,
-.activity-bar .icon-button[aria-pressed="true"]::before {
+.activity-bar .icon-button::before {
   content: "";
   position: absolute;
   left: -6px;
@@ -393,6 +393,24 @@ svg {
   width: 2px;
   background: var(--accent);
   border-radius: 2px;
+  pointer-events: none;
+  opacity: 0;
+  transform: scaleY(.4);
+}
+.activity-bar .icon-button.active::before,
+.activity-bar .icon-button[aria-pressed="true"]::before {
+  opacity: 1;
+  transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .activity-bar .icon-button {
+    transition: color var(--motion-fast) var(--motion-ease-out),
+                background-color var(--motion-enter) var(--motion-ease-out);
+  }
+  .activity-bar .icon-button::before {
+    transition: opacity var(--motion-fast) var(--motion-ease-out),
+                transform var(--motion-enter) var(--motion-ease-out);
+  }
 }
 .activity-brand .brand {
   justify-content: center;
@@ -543,6 +561,34 @@ svg {
   flex: 1;
   min-width: 0;
   min-height: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* The workbench gets its final width immediately. Only the contents move. */
+  .explorer-panel-content {
+    animation: explorer-open var(--motion-panel) var(--motion-ease-out);
+  }
+  /* Change the animation name without remounting the search or scroll container. */
+  .explorer-panel-content > .explorer {
+    animation: explorer-section var(--motion-enter) var(--motion-ease-out);
+  }
+  .explorer-panel-content > [data-explorer-section="sources"] {
+    animation-name: explorer-sources;
+  }
+  .explorer-panel-content > [data-explorer-section="history"] {
+    animation-name: explorer-history;
+  }
+  @keyframes explorer-open {
+    from { opacity: .35; translate: -5px 0; }
+  }
+  @keyframes explorer-section {
+    from { opacity: .45; }
+  }
+  @keyframes explorer-sources {
+    from { opacity: .45; translate: 0 -3px; }
+  }
+  @keyframes explorer-history {
+    from { opacity: .45; translate: 0 3px; }
+  }
 }
 /* Keep the 5px drag target, but paint only the edge of the panel. */
 .resize-separator.explorer-resize {

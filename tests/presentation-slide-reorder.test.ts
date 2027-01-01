@@ -140,7 +140,7 @@ describe("live presentation slide reordering", () => {
       },
     );
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-      function () {
+      function (this: HTMLElement) {
         const item = this.closest("li");
         if (
           item?.parentElement?.classList.contains("presentation-slide-list")
@@ -196,11 +196,21 @@ describe("live presentation slide reordering", () => {
     expect(onSelect).toHaveBeenLastCalledWith("c");
     const enter = new MouseEvent("pointerover", { bubbles: true });
     Object.defineProperty(enter, "pointerType", { value: "mouse" });
+    // Bounding rectangles can be scaled down during the reveal. Center the
+    // current slide with layout coordinates instead.
+    Object.defineProperty(strip, "clientHeight", { value: 160 });
+    Object.defineProperties(button("B").closest("li")!, {
+      offsetTop: { value: 128 },
+      offsetHeight: { value: 80 },
+    });
     await act(async () => { index.dispatchEvent(enter); });
     expect(strip.hidden).toBe(false);
+    expect(strip.hasAttribute("inert")).toBe(false);
+    expect(strip.scrollTop).toBe(88);
     await act(async () => button("D").click());
     expect(onSelect).toHaveBeenLastCalledWith("d");
     expect(strip.hidden).toBe(true);
+    expect(strip.hasAttribute("inert")).toBe(true);
     await act(async () => toggle.click());
     expect(strip.hidden).toBe(false);
     expect(host.querySelector(".presentation-compact-rail")).toBeNull();
@@ -303,7 +313,7 @@ describe("live presentation slide reordering", () => {
   it("uses horizontal positions when the slide list is a row", async () => {
     list().style.flexDirection = "row";
     vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(
-      function () {
+      function (this: HTMLElement) {
         const item = this.closest("li");
         const index = item ? visualItems().indexOf(item) : 0;
         const left = 100 + index * 100;

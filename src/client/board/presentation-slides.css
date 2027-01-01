@@ -263,12 +263,13 @@
   background: var(--board-accent);
   opacity: 1;
 }
-.presentation-slide-switcher[data-compact] .presentation-slides:not([hidden]) {
+.presentation-slide-switcher[data-compact] .presentation-slides {
   position: absolute;
   top: 50%;
   left: calc(100% - 1px);
-  transform: translateY(-50%);
-  display: flex;
+  /* Centering is layout, not part of the scale transition from pinned mode. */
+  translate: 0 -50%;
+  transform-origin: left center;
   flex-direction: column;
   align-items: stretch;
   width: min(222px, 76cqw);
@@ -279,6 +280,38 @@
   border-radius: 12px;
   box-shadow: 0 8px 26px #0003, 0 2px 6px #0002;
   overscroll-behavior: contain;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .presentation-slide-switcher:not([data-compact]) .presentation-slides {
+    animation: section-in var(--motion-enter) var(--motion-ease-out);
+  }
+  .presentation-slide-switcher[data-compact] .presentation-slides {
+    transition: scale var(--motion-panel) var(--motion-ease-out),
+                opacity var(--motion-fast) ease-out;
+  }
+  /* Keep the same anchor at both ends so reversing mid-flight is continuous.
+     The hidden strip stops intercepting input as soon as the pointer leaves. */
+  .presentation-slide-switcher[data-compact] .presentation-slides[hidden] {
+    opacity: 0;
+    scale: .18;
+    pointer-events: none;
+    transition: scale var(--motion-exit) var(--motion-ease-in),
+                opacity var(--motion-exit) var(--motion-ease-in),
+                display var(--motion-exit) allow-discrete;
+  }
+  @starting-style {
+    .presentation-slide-switcher[data-compact] .presentation-slides:not([hidden]) {
+      opacity: 0;
+      scale: .18;
+    }
+  }
+  .presentation-compact-index span::before {
+    transition: width var(--motion-enter) var(--motion-ease-out),
+                opacity var(--motion-fast), background-color var(--motion-fast);
+  }
+  .presentation-compact-rail, .presentation-notes-dock {
+    animation: surface-in var(--motion-enter) var(--motion-ease-out);
+  }
 }
 .presentation-slide-switcher[data-compact] .presentation-slide-list {
   flex-direction: column;

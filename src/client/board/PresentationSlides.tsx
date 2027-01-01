@@ -285,16 +285,18 @@ export default function PresentationSlides({
   useLayoutEffect(() => {
     const strip = stripRef.current;
     if (!strip || !compact || !showList || previewOrder) return;
-    const item = strip.querySelector<HTMLElement>('[aria-current="true"]');
+    const item = strip
+      .querySelector('.presentation-slide-thumbnail[aria-current="true"]')
+      ?.closest<HTMLElement>(".presentation-slide-item");
     if (!item) return;
-    const bounds = strip.getBoundingClientRect();
-    const rect = item.getBoundingClientRect();
-    strip.scrollTop += rect.top - bounds.top - (bounds.height - rect.height) / 2;
+    // The flyout scales from the rail. Use unscaled layout coordinates even
+    // when the user reopens it before the exit transition has finished.
+    strip.scrollTop = item.offsetTop - (strip.clientHeight - item.offsetHeight) / 2;
   }, [showList, compact, selected.id, previewOrder]);
   useLayoutEffect(() => {
     const strip = stripRef.current;
     const list = listRef.current;
-    if (!strip || !list) return;
+    if (!strip || !list || compact) return;
     const fitThumbnails = () => {
       if (!strip.clientHeight) return;
       // Include the top inset and any template label, independent of scroll position.
@@ -413,7 +415,9 @@ export default function PresentationSlides({
   useEffect(() => {
     const list = listRef.current;
     const strip = stripRef.current;
-    if (!list || !strip || !showList) return;
+    if (!list || !strip) return;
+    // Let visibility follow the rendered strip through its exit transition.
+    // The observer drops the scenes once display actually becomes none.
     const items = new Map<Element, string>(
       Array.from(list.children, (item) => [
         item,
@@ -480,7 +484,7 @@ export default function PresentationSlides({
       window.removeEventListener("resize", scan);
       observer?.disconnect();
     };
-  }, [slideNumbers, showList]);
+  }, [slideNumbers]);
   function focusThumbnail(id?: string) {
     if (stripRef.current?.hidden) {
       indexButton.current?.focus({ preventScroll: true });
@@ -526,7 +530,7 @@ export default function PresentationSlides({
 
   const thumbnails = (
     <nav className="presentation-slides" aria-label="Слайды презентации" ref={stripRef}
-      id={listId} hidden={!showList}>
+      id={listId} hidden={!showList} inert={!showList}>
       {document.isTemplate && (
         <div className="presentation-template-label">
           Шаблон
@@ -761,7 +765,7 @@ export default function PresentationSlides({
               boardId={boardId}
               document={document}
               slide={slide}
-              visible={showList && visible.has(slide.id) && slidesWithContent.has(slide.id)}
+              visible={visible.has(slide.id) && slidesWithContent.has(slide.id)}
             />
           </li>
         ))}

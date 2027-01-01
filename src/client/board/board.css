@@ -904,6 +904,51 @@
   color: var(--board-muted);
   font-size: 12px;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .board-inspector {
+    animation: inspector-in var(--motion-panel) var(--motion-ease-out);
+  }
+  @keyframes inspector-in {
+    from { opacity: 0; translate: 8px 0; }
+  }
+  .board-inspector-section > summary svg {
+    transition: transform var(--motion-enter) var(--motion-ease-out);
+  }
+  .board-inspector-section[open] > .board-inspector-section-fields,
+  .chart-section:not([hidden]),
+  .table-settings-tabs ~ :not([hidden]) {
+    animation: section-in var(--motion-enter) var(--motion-ease-out);
+  }
+  /* Only the inspector's small disclosures interpolate height. Leave the
+     surrounding workspace and the canvas at their actual layout size. */
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    :root:not([data-no-animations]) .board-inspector-section::details-content {
+      interpolate-size: allow-keywords;
+      block-size: 0;
+      overflow: clip;
+      transition: block-size var(--motion-enter) var(--motion-ease-out),
+                  content-visibility var(--motion-enter) allow-discrete;
+    }
+    :root:not([data-no-animations]) .board-inspector-section[open]::details-content {
+      block-size: auto;
+    }
+  }
+  .canvas-format-bar,
+  .board-edge-toolbar,
+  .drawing-tray {
+    animation: surface-in var(--motion-enter) var(--motion-ease-out);
+  }
+  :where(
+    .board-tools-icon, .canvas-format-bar button, .board-edge-toolbar button,
+    .board-view-tabs button, .chart-sections button, .table-settings-tabs button,
+    .table-segments button, .shape-settings-segments button, .board-inspector-section > summary,
+    .presentation-compact-rail button, .presentation-slide-thumbnail
+  ) {
+    transition-property: background-color, border-color, color, box-shadow;
+    transition-duration: var(--motion-fast);
+    transition-timing-function: var(--motion-ease-out);
+  }
+}
 .board-inspector {
   --board-inspector-top: 16px;
   --board-inspector-bottom: 80px;

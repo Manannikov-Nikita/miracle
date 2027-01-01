@@ -255,6 +255,25 @@ it("fits landscape and portrait previews into the same strip without stretching"
   expect(parseFloat(tall.style.height)).toBeCloseTo(63);
 });
 
+it("keeps the closing strip painted until its thumbnails leave view", async () => {
+  await render();
+  const toggle = host.querySelector<HTMLButtonElement>('[aria-label="Компактная панель слайдов"]')!;
+  await act(async () => toggle.click());
+  try {
+    const index = host.querySelector<HTMLButtonElement>(".presentation-compact-index")!;
+    await act(async () => index.click());
+    await setVisible("План", true);
+    expect(previewTexts()).toEqual(["Обновить прогноз"]);
+    await act(async () => thumbnail("План").click());
+    expect(index.getAttribute("aria-expanded")).toBe("false");
+    expect(previewTexts()).toEqual(["Обновить прогноз"]);
+    await setVisible("План", false);
+    expect(previewTexts()).toEqual([]);
+  } finally {
+    localStorage.removeItem("miracle.presentation.compactSlides");
+  }
+});
+
 it("renders slide content only while its thumbnail is visible, including live edits", async () => {
   await render();
   expect(previewTexts()).toEqual([]);

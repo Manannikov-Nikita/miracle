@@ -1,0 +1,61 @@
+/* The app's animation switch in appearance.css also covers these transitions. */
+:root {
+  --motion-ease-out: cubic-bezier(.18, .82, .25, 1);
+  --motion-ease-in: cubic-bezier(.42, 0, .8, .45);
+  --motion-panel: 220ms;
+  --motion-enter: 160ms;
+  --motion-exit: 120ms;
+  --motion-fast: 110ms;
+}
+
+@keyframes surface-in {
+  from { opacity: 0; translate: 0 4px; }
+}
+@keyframes menu-in {
+  from { opacity: 0; transform: scale(.965); }
+}
+@keyframes section-in {
+  from { opacity: .48; }
+}
+@keyframes backdrop-in {
+  from { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Animate the positioned surface only. Radix owns the wrapper transform
+     and must release focus and pointer capture immediately on dismissal. */
+  :is(.dropdown-menu, .menu-surface, .agent-menu)[data-side][data-state="open"] {
+    transform-origin: var(--radix-popper-transform-origin, center);
+    animation: menu-in var(--motion-enter) var(--motion-ease-out);
+  }
+  :is(.modal-backdrop, .board-dialog-overlay, .agent-dialog-overlay)[data-state="open"] {
+    animation: backdrop-in var(--motion-enter) ease-out;
+  }
+  :is(.modal, .board-dialog)[data-state="open"] {
+    animation: surface-in var(--motion-panel) var(--motion-ease-out);
+  }
+  .toast,
+  .comment-editor,
+  .comment-hint,
+  .miracle-color-picker[data-state="open"] {
+    animation: surface-in var(--motion-enter) var(--motion-ease-out);
+  }
+  .settings-layout [role="tabpanel"]:not([hidden]),
+  .settings-no-results {
+    animation: section-in var(--motion-enter) var(--motion-ease-out);
+  }
+
+  /* Limit hover feedback to controls. Data cells and the canvas can have
+     thousands of elements beneath the pointer during a single gesture. */
+  :where(
+    .query-tab, .query-tab > [role="tab"], .query-tabs > .icon-button,
+    .column-heading .icon-button, .settings-tabs button, .workspace-search-tabs button,
+    .select-trigger, .select-item, .dropdown-menu [role^="menuitem"],
+    .menu-surface [role^="menuitem"], .agent-icon-button, .comment-chip,
+    .modal-actions button, .board-dialog-actions button
+  ) {
+    transition-property: background-color, border-color, color;
+    transition-duration: var(--motion-fast);
+    transition-timing-function: var(--motion-ease-out);
+  }
+}
