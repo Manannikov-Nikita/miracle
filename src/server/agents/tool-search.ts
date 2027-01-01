@@ -10,7 +10,9 @@ import {
   sqlInstructions,
   markdownInstructions,
 } from "./prompt.js";
-import { boardDiscovery, boardDiscoveryBase, paletteGuidance } from "./board-context.js";
+import {
+  boardDiscovery, boardDiscoveryBase, mentionsFunctionPlot, mentionsChartSetting, paletteGuidance,
+} from "./board-context.js";
 
 type InputFields = {
   properties?: Record<string, unknown>;
@@ -166,10 +168,13 @@ const groups = {
   ],
   image: [
     "add_board_image",
+    "presentation_guide",
     "read_board_items",
     "board_patch",
     "board_spatial",
   ],
+  drawing: ["presentation_guide", "read_board_items", "board_patch", "board_spatial", "get_color_palette"],
+  functionPlot: ["chart_guide", "board_patch", "read_board_items", "read_board_scene", "get_color_palette"],
   chart: [
     "inspect_board_charts",
     "create_linked_charts",
@@ -304,14 +309,19 @@ const aliases: [RegExp, keyof typeof groups | "all" | "guides" | "jupyter" | "re
   [/research|исслед|ресерч|end.to.end|workflow|анализ данных/u, "research"],
   [/тип и sql[- ]выражен|таблиц.*ячейк|ячейк.*таблиц|табличн[а-я]* ячейк|диапазон|заливк[а-я]* яче|форматир[а-я]* яче|порядок строк|перенос (строк|текста)|\b(cell range|cell styles?|row order|wrap text)\b/u, "table"],
   [/jupyter|notebook|kernel|ноутбук|юпитер|ядр|запуск яче|выполн[а-я]* яче|python.*ячейк|ячейк.*python/u, "jupyter"],
+  [mentionsFunctionPlot, "functionPlot"],
+  [/^scrollable$|(?:скролл|прокрутк|scroll).*(?:sql|результат)|(?:sql|результат).*(?:скролл|прокрутк|scroll)|тип[а-я]* (?:столб|колон).*(?:sql таблиц|результат)/u, "table"],
+  [/условн[а-я]* форматир|цветов[а-я]* порог|порог[а-я]* (?:цвет|столб|колон)|conditional formatting|colou?r thresholds?|\b(?:pivot|reshape|colorscale)\b|сводн[а-я]* таблиц|(?:ширин[а-я]* (?:столб|колон)|column width).*(?:sql|результат)/u, "table"],
   [/inspect_board_charts|create_linked_charts|(?:проверк|проверить|создать|добавить|связанн).*?(?:график|диаграм)|\blinked charts?\b/u, "chart"],
   [sqlEngine, "sql"],
   [
     /\bsql\b|query|queries|schema|запрос|схем|соединен|источник|\beda\b/u,
     "sql",
   ],
-  [/\bimage|изображ|картин/u, "image"],
+  [/\b(?:images?|photos?|pictures?)\b|изображ|картин|фото/u, "image"],
+  [/\b(?:freehand|drawing|brush strokes?|pencil)\b|рисунок|рисунк|карандаш|штрих|мазок/u, "drawing"],
   [/widget|виджет|visualize|визуализац/u, "markdown"],
+  [mentionsChartSetting, "chart"],
   [/chart|diagram|график|диаграм/u, "chart"],
   [/table|таблиц|формул|ячейк|вложенн[а-я]* строк|nested rows|\b(nesting|cells?)\b/u, "table"],
   [/templates?|шаблон[а-я]* (слайд|презент)|^шаблон[а-я]*$/u, "presentation"],
@@ -381,13 +391,18 @@ export function searchTools(
   let topic = !named
     ? aliases.find(([pattern]) => pattern.test(text))?.[1]
     : undefined;
-  if (!named && topic !== "research" && asksForWorkspace(parts))
+  const chatWidget = topic === "markdown" && /widget|виджет/u.test(text);
+  if (!named && topic !== "research" && !chatWidget && asksForWorkspace(parts))
     topic = "ui";
   // A scoped metadata lookup can include the word "research" without
   // needing the full cross-document research workflow.
   if (topic === "research" && sqlEngine.test(text) && /schema|columns?|схем|столбц|колонк/u.test(text))
     topic = "sql";
   const helpers = byName.has("board_task_status");
+  const noCanvasView = !targets.browserViewId && (targets.boardId ||
+    targets.comments?.some(comment => comment.target.kind !== "notebook"));
+  const onSlide = /\b(?:slides?|presentations?)\b|слайд|презентаци/u.test(text) ||
+    (!!targets.slideId && !/\bboards?\b|доск[аеуи]/u.test(text));
   if (topic === "research" && !worker)
     return { workflow: helpers ? research + parallelResearch : research };
   let matches: Entry[];
@@ -396,8 +411,15 @@ export function searchTools(
   else if (topic === "jupyter")
     matches = tools.filter(t => t.name.startsWith("jupyter_") || t.name === "delegate_notebook_task");
   else if (named) matches = names.flatMap(name => byName.get(name) ?? []);
-  else if (topic && topic !== "research")
-    matches = groups[topic].flatMap(name => byName.get(name) ?? []);
+  else if (topic && topic !== "research") {
+    const actions = topic === "chart" && onSlide
+      ? groups.chart.flatMap(name => name === "create_linked_charts" ? ["copy_board_items", "read_board_scene"] : name)
+      : groups[topic];
+    // Hide uncallable viewport checks in topical suggestions only. Exact
+    // lookups remain available for a later message with its own browser view.
+    matches = actions.flatMap(name =>
+      noCanvasView && name === "inspect_board_view" ? [] : byName.get(name) ?? []);
+  }
   else {
     matches = tools.filter(t => parts.length > 0 && parts.every(p =>
       (t.name + " " + t.description.toLowerCase()).includes(p),
@@ -445,6 +467,9 @@ export function searchTools(
             presentation: "Read presentation_guide sections as needed: templates for presentation_template, layouts for editable slides, positioning for geometry, text for styled headings. List slides with read_board_scene({id}), then read each slideId separately. Use slideId on every slide node and edge. Verify saved bounds.",
             text: "Read presentation_guide with section text, sticky, shapes or typography, also for boards. Use get_text_styles for named presets and get_color_palette for colors. Read existing fields before board_patch; replace nested objects and textRuns in full. Ranges use UTF-16 offsets, end excluded.",
             layout: "Read presentation_guide section positioning. Use read_board_scene for painted bounds in document pixels (+x right, +y down); request includeContents:true with nodeIds before group/frame edits. board_spatial place uses painted top-left, move uses dx/dy. Check overlap and slide limits at the saved revision.",
+            image: "Read presentation_guide section images. Import a project file with add_board_image. For edits preserve the stored image metadata and replace data.image in full. Rotation belongs to data.rotation.",
+            drawing: "Read presentation_guide section drawing. Use one drawing artifact per stroke with local samples. Move or resize with board_spatial.",
+            functionPlot: "Read chart_guide section functionPlot. Use board_patch with a function-plot artifact for mathematical curves on a board or slide. No table or SQL required.",
             jupyter: notebook +
               "To browse a remote directory use jupyter_list_files and advance offset by entries.length until total. Project file actions only accept local project paths.",
             ui: "Navigate only on request. Get windowIds on the initiating page via list_open_windows or closed targets via search_project. Tile in one arrange_windows({windows:[{column:1,windowId:a},{column:2,windowId:b}]}) with optional row, line or focus. Also supports move, resize, close and restore. Verify directly from the returned windows (gridColumn, row, visible, focused, selectedLine for SQL) and confirmed targets. Use focus_window for one tab, open_object for a document, show_panel for panels or start_walkthrough for guided steps. Pass the steer messageId when provided.",
@@ -452,11 +477,13 @@ export function searchTools(
             guides: "Omit section for each guide's index. Request a section by name. When json is returned, concatenate pages using nextOffset as offset until null, then parse the result.",
             markdown: markdownInstructions,
             chart:
-              "Use inspect_board_charts({id,sourceId?}) then create_linked_charts. Verify saved charts with inspect_board_charts({id,chartIds}). Check rendering.nodes[].chart status, plotScroll and legendScroll. Missing means unknown. Use get_color_palette for named colors. Read chart_guide controls for axes and labels, research for examples. Check custom status separately.",
+              (onSlide ? "On slides use copy_board_items or add a standalone chart with slideId."
+                : "For new charts on boards use inspect_board_charts({id,sourceId?}) then create_linked_charts.") +
+              " Preserve the complete chart on edits. Read chart_guide linked for aggregates and formulas, labels for labelColumn and metricNames, controls for axes, Gantt and legend. Verify via inspect_board_charts({id,chartIds}). Check rendering.nodes[].chart status, plotScroll and legendScroll. Missing means unknown. Check custom status separately.",
             palette:
               paletteGuidance + " Series use chart palette HEX values.",
             table:
-              "Get stable IDs via preview_board_table. Read table_guide section formatting for board_table_format (ranges, wrapping and row order), edit for board_table_patch (values, formulas, columns). Verify values and format:'styles' at the saved revision.",
+              "Get stable IDs via preview_board_table, also after pivot. Read table_guide columns for thresholds and color scales, edit for board_table_patch (values, formulas, columns, scrollable), formatting for board_table_format (ranges, wrapping and row order). Verify at the saved revision.",
             parallel: helpers
               ? "Native helpers are for reading only. For parallel changes, managed helpers share reservations and edit assigned disjoint IDs unless proposalOnly:true. Limit: two concurrent jobs per project. For a scoped check use delegate_review. Finish your own work and end your response. Miracle resumes you with results automatically. Do not poll. Verify saved changes even on failure. For chat tabs search ui."
               : "Helpers are unavailable in this mode. Use inspect_entity_work to identify other chats. For chat tabs search ui.",

@@ -19,7 +19,7 @@ import type { ChartSpec } from "../shared/types.js";
 // Use the persistence schema for discovery too; avoid a second list of fields.
 const { $schema: _dialect, ...generatedChartSchema } = toolInputSchema(
   chartSpecSchema,
-  { target: "draft-7", compactEnums: true },
+  { target: "draft-7", compact: true },
 );
 const propertySchema = (key: string) => {
   const property = generatedChartSchema.properties?.[key];
@@ -101,6 +101,21 @@ export const chartGuide = {
       "For two aggregates of the same column, keep its ID in y and add a unique metric: ID for the second series. Map the extra ID directly to the input column in analysis.metricSources. Example: y:['sales','metric:mean'], analysis:{metricSources:{'metric:mean':'sales'},metricAggregates:{sales:'sum','metric:mean':'avg'}}. Use the separate IDs for styles and axes.",
     formulas:
       "Put each calculated metric ID in y and define it in analysis.formulas. Use a unique calc: ID and a name. Expressions allow sum, avg, min, max, median, count, + - * / and parentheses. Use @[id] for stable references or [name] for unique input names. count(*) counts all rows, count(field) skips nulls. Division by zero returns null. Do not bind a formula to X or series. Example: y:['orders','calc:ticket'], analysis:{metricAggregates:{orders:'sum'},formulas:{'calc:ticket':{name:'Average order',expression:'sum(@[revenue]) / sum(@[orders])'}}}.",
+    change:
+      "Use sum for a new grouped metric unless asked otherwise. Keep raw observations on existing charts unless aggregation is requested. To switch between a field and a formula replace its Y ID, move its metricNames, metricAxes, metricStyles and labelColumn references, and remove obsolete definitions. Never set metricAggregates for a formula.",
+    mixedMarks:
+      "Use kind:'composed' for columns plus a line or two Y scales. In create_linked_charts use this spec as charts[i].chart. Check the returned kind, Y IDs and scales against the request.",
+    composed: {
+      kind: "composed", x: "region", y: ["orders", "calc:rate"], legend: true,
+      analysis: {
+        metricAggregates: { orders: "sum" },
+        formulas: { "calc:rate": { name: "Conversion", expression: "sum(@[orders]) / sum(@[visits])" } },
+      },
+      metricNames: { orders: "Purchases" },
+      metricStyles: { orders: "bar", "calc:rate": "line" },
+      metricAxes: { orders: "left", "calc:rate": "right" },
+      axisSettings: { right: { numberFormat: "percent" } },
+    } satisfies ChartSpec,
     operation: {
       type: "add_node",
       node: {
@@ -116,6 +131,20 @@ export const chartGuide = {
         },
       },
     },
+  },
+  labels: {
+    source:
+      "Use projected column IDs from preview_board_table. labelColumn supplies formatted text without changing the measure or grouping. Omit it to restore metric labels (progress or dates for Gantt). Blank and conflicting grouped captions are omitted. KPI mode hides point labels.",
+    display:
+      "Enable showLabels for all marks or preserve selective showLabel rules in seriesStyles and markRules. labelPosition controls bar placement. Check rendering for truncation and overlap. In the editor choose the column under Data → Labels and adjust appearance separately.",
+    legend:
+      "metricNames maps Y IDs to chart-only names for legends, tooltips and axis titles. Leave the source headings alone. Set legendPriority:false to scroll a crowded legend without scrollbars. Check legendScroll separately from plotScroll.",
+    example: {
+      kind: "bar", x: "region", y: ["orders"], legend: true,
+      analysis: { aggregate: "sum" }, metricNames: { orders: "Purchases" },
+      labelColumn: "region", showLabels: true, labelPosition: "outside",
+      legendPriority: false, animate: false,
+    } satisfies ChartSpec,
   },
   research: {
     selection:
@@ -167,7 +196,7 @@ export const chartGuide = {
       "Composed and sparkline examples assume one row per day and conversion as a fraction. For 12 meaning 12% use percent100 and bounds in 0–100 units. Shares use one row per day and channel. Replace illustrative IDs and units, check bindingWarnings and verify metric values against the saved rows. A successful patch alone cannot verify a rendered chart.",
   },
   functionPlot: {
-    usage: "For mathematical curves independent of data use an artifact with kind function-plot on a board or slide. Provide real bounds with min < max. Each expression is the right hand side only. Variable x gives y=f(x), variable y gives x=f(y). Up to 12 curves, 256 characters each. Use arithmetic, ^, sin, cos, tan, exp, ln, sqrt, abs, pi and e.",
+    usage: "Add a node with type:'artifact', position, width, height and the data below. On slides set node.slideId. Provide real bounds with min < max. Each expression is the right hand side only. Variable x gives y=f(x), variable y gives x=f(y). Up to 12 curves, 256 characters each. Use arithmetic, ^, sin, cos, tan, exp, ln, sqrt, abs, pi and e.",
     data: {
       kind: "function-plot", title: "Graph",
       functionPlot: {
@@ -245,7 +274,7 @@ export const chartGuide = {
     legend:
       "Required boolean. legendPosition top (default), bottom, left or right. legendAlign start, center (default) or end. Show metric then group for named or multiple metrics. One unnamed metric shows groups only, if any. Hiding series updates shares and keeps captions.",
     legendPriority:
-      "Default true prioritizes legend space. False enables compact scrolling without scrollbars. Check legendScroll for overflow.",
+      "Default true prioritizes legend space. Set false for compact scrolling without scrollbars. Check legendScroll for overflow.",
     numberFormat:
       "compact (default), auto, integer, decimal (up to 2 decimals), percent (0.12 → 12%) or percent100 (12 → 12%). axisSettings[side].numberFormat overrides table formatting. Normalize mixed percentage units or use separate composed axes.",
     axisSettings:

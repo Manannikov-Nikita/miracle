@@ -38,7 +38,7 @@ import {
 } from "../shared/visual-table-format.js";
 import type { AgentToolServices } from "./agents/manager.js";
 import { toolInputSchema } from "./agents/tool-schema.js";
-import { previewTableData } from "./board-table-preview.js";
+import { validateTableChanges } from "./board-table-preview.js";
 import { problem } from "./project-store.js";
 import type { WorkspaceOperations } from "./workspace-operations.js";
 
@@ -80,9 +80,10 @@ const tablePatch = z.strictObject({
     .nullable()
     .describe("Merge. null resets."),
   tableFillHeight: z.boolean().optional(),
+  scrollable: layout.scrollable.nullable(),
   slideTable: slideTableSchema
     .nullish()
-    .describe("Slide only. Replace. null resets."),
+    .describe("Slide only. null resets."),
   density: layout.density,
   wrap: layout.wrap,
   frozenColumns: layout.frozenColumns,
@@ -98,7 +99,7 @@ const tablePatch = z.strictObject({
     .max(limits.columns)
     .optional()
     .describe(
-      "Merge by id. type/formula only for non-source columns. null clears.",
+      "Merge by ID. Pivot output is style-only.",
     ),
   newColumns: z
     .array(
@@ -176,13 +177,13 @@ const tableFormat = z.strictObject({ ...tableTarget, ...formatChanges }).meta({
 type Patch = z.infer<typeof tablePatch> & Pick<z.infer<typeof tableFormat>,
   "formatting" | "moveRows" | "resetRowOrder">;
 export const tableFormatInputSchema = toolInputSchema(tableFormat, {
-  compactEnums: true,
+  compact: true,
 });
 
 // Keep repeated constraints in named definitions so discovery fits in 8 KiB.
 const appearance = layout.appearance.unwrap().shape;
 export const tablePatchInputSchema = toolInputSchema(tablePatch, {
-  compactEnums: true,
+  compact: true,
   metadata: z
     .registry<z.core.JSONSchemaMeta>()
     .add(appearance.headerFontFamily.unwrap(), { id: "font" })
@@ -307,6 +308,8 @@ function tableChanges(
   const editGrid = Boolean(args.formatting || args.moveRows || args.resetRowOrder);
   if ((editRows || editGrid) && data.linkedTableId)
     throw invalid("Измените строки, оформление ячеек, формулы или типы столбцов в исходной таблице.");
+  if (args.scrollable !== undefined && data.linkedTableId)
+    throw invalid("Настройте прокрутку в исходной таблице.");
   const height = args.tableFillHeight === undefined ? {} : { tableFillHeight: args.tableFillHeight };
   // A style or row move needs only the live sheet. Projecting it through the
   // layout would persist display defaults and even create an absent layout.
@@ -397,8 +400,13 @@ function tableChanges(
       type: _type,
       ...patch
     } of args.columns) {
-      if (!source.some((c) => c.id === id))
-        throw invalid("Укажите ID исходного столбца.");
+      if (!source.some((c) => c.id === id)) {
+        if (!after.pivot && !after.reshape)
+          throw invalid("Укажите ID исходного столбца.");
+        if (_formula !== undefined || _type !== undefined)
+          throw invalid("Тип и формулу можно менять только у редактируемых столбцов.");
+        // Generated IDs are checked against the actual projection before commit.
+      }
       columns[id] = Object.fromEntries(
         Object.entries({ ...columns[id], ...patch }).filter(
           ([, value]) => value !== null,
@@ -406,6 +414,13 @@ function tableChanges(
       );
     }
     after.columns = columns;
+  }
+  // The editable grid and a projected table have independent scroll controls.
+  // Match the owner used by SqlTableView and TableView respectively.
+  if (args.scrollable !== undefined) {
+    if (grid && !after.pivot && !after.reshape && !after.nesting)
+      grid = { ...grid, scrollable: args.scrollable ?? undefined };
+    else after.scrollable = args.scrollable ?? undefined;
   }
   if (grid) {
     grid = applyVisualTableLayout(grid, before, after, result?.columns);
@@ -493,23 +508,10 @@ async function editBoardTable(
     } else Object.assign(patch, next);
     // Check formulas and transformation conflicts before committing. Do not
     // hold an SQLite write transaction across DuckDB or a result read.
-    const preview = await previewTableData(
-      services,
-      { ...data, ...next },
-      {
-        id,
-        nodeId,
-        revision: baseRevision,
-        slide,
-        validateAll: true,
-        format: "rows",
-        offset: 0,
-        limit: 1,
-        columnOffset: 0,
-        columnLimit: 1,
-      },
-    );
-    if ("total" in preview) rowCount = preview.total;
+    // Validate only explicitly requested IDs. A saved pivot may still carry
+    // the order of categories that are absent from this snapshot.
+    const editedIds = [...(args.order ?? []), ...(args.columns ?? []).map(column => column.id)];
+    rowCount = await validateTableChanges(services, { ...data, ...next }, slide, editedIds, result);
   }
   return ops.store.once(scope, mutationId, args, () => {
     if (ops.board(id).revision !== baseRevision) conflict();

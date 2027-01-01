@@ -390,8 +390,12 @@ export function resolveBoardSqlTable(
       )
         return undefined;
     }
+    // Transient SQL grids have no saved sheet yet. Carry a snapshot's explicit
+    // scroll setting into the grid and through its first persistent edit.
     const grid = applyVisualTableLayout(
-      base,
+      table.scrollable === undefined || table.pivot || table.reshape || table.nesting
+        ? base
+        : { ...base, scrollable: table.scrollable },
       createTableSpec(result.columns),
       table,
       result.columns,

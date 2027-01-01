@@ -6,9 +6,10 @@ import {
   searchTools,
 } from "../../src/server/agents/tool-search.ts";
 import { estimateContextText } from "../../src/server/agents/context-tokenizer.ts";
-import { sessionInstructions } from "../../src/server/agents/prompt.ts";
+import { promptComments, sessionInstructions } from "../../src/server/agents/prompt.ts";
 import { boardAgentInstructions } from "../../src/server/agents/board-context.ts";
 import { AgentManager } from "../../src/server/agents/manager.ts";
+import { commentBatch, measureDiscovery } from "./agent-discovery.ts";
 
 function size(value) {
   const serialized = typeof value === "string" ? value : JSON.stringify(value);
@@ -19,6 +20,7 @@ function size(value) {
   };
 }
 const board = searchTools(miracleTools, { query: "board" });
+const comments = commentBatch();
 const actions = miracleTools.filter(tool => tool.name !== "permission_prompt");
 const reads = actions.filter(tool => tool.annotations.readOnlyHint).length;
 const economical = AgentManager.prototype.availableTools({ economical: true })
@@ -33,6 +35,9 @@ console.log(
       claude: size(exposedTools(miracleTools, true)),
       instructions: size(sessionInstructions()),
       boardInstructions: size(boardAgentInstructions),
+      comments: { full: size(comments), prompt: size(promptComments(comments)) },
+      discovery: measureDiscovery(miracleTools),
+      economicalDiscovery: measureDiscovery(economical),
       boardTopic: size(board),
       topicsWithAttachedDocument: Object.fromEntries(
         Object.entries({

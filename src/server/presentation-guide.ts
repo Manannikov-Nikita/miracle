@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { boardFrameSchema } from "../shared/board-frames.js";
+import { boardImageSchema } from "../shared/board-images.js";
+import { drawingSchema } from "../shared/drawing.js";
 import { presentationGridSchema } from "../shared/board-schema.js";
 import {
   DEFAULT_PRESENTATION_GRID,
@@ -30,7 +32,7 @@ export const presentationGuide = {
       { type: "align", nodeIds: ["detail"], anchorId: "heading", action: "top" },
     ],
     contents:
-      "memberCount counts explicit children only. Moving a frame carries them. Preview scale or move/place/resize withContents:true (resize only for free frames) using nodeIds and includeContents:true. Check included items across pages. Groups of explicit children expand recursively. Free frames also include fully enclosed blocks and groups, skipping partial groups without explicit members. scale takes a factor and absolute anchor {x,y}. Check saved sizes and connections.",
+      "memberCount counts explicit children only. Moving a frame carries them. Resize a free frame alone by default. frame.lockAspectRatio controls interactive proportions. To include enclosed items use move/place/resize withContents:true (resize only for free frames). Preview with nodeIds and includeContents:true and check included items across pages. Groups of explicit children expand recursively. Free frames also include fully enclosed blocks and groups, skipping partial groups without explicit members. scale takes a factor and absolute anchor {x,y}. Check saved sizes and connections.",
     stacking:
       "Use group/ungroup for groupId membership, frame.childIds for layout. layer starts at 1 at the back, separately for regular blocks, each frameDepth and connectors. Use {type:'layer',nodeIds:['card'],direction:'up'} for one step forward, 'down' for back. Use edge_layer with edgeId for connectors. Include swapped neighbors in the work scope.",
     check:
@@ -216,6 +218,37 @@ export const presentationGuide = {
     schema: z.toJSONSchema(shapeSpecSchema),
   },
   frame: z.toJSONSchema(boardFrameSchema),
+  images: {
+    import:
+      "Use add_board_image with a project-relative path, nodeId, x, y, width, height and slideId on slides. See cards for file limits. Pass crop, cornerRadius, borderWidth, borderColor and rotation directly when importing.",
+    edit:
+      "Read dataFields:['image','rotation']. For update_node replace data.image in full, preserving id, name, mimeType, size, alt, fit and unrelated fields. Set clockwise rotation (0–360 degrees) separately in data.rotation. Use copy_board_items to reuse an image.",
+    crop:
+      "Crop fractions refer to the unrotated original. x + width and y + height must each be at most 1. Omit crop to show the full image. Use pixel cornerRadius or {percent:0..50} of the shorter visible side. 50% inscribes a circle. Set borderWidth to 0 to hide the border.",
+    appearance: {
+      crop: { x: 0.1, y: 0.2, width: 0.8, height: 0.6 },
+      cornerRadius: { percent: 50 }, borderWidth: 2, borderColor: "#518DF2",
+    },
+    schema: z.toJSONSchema(boardImageSchema),
+  },
+  drawing: {
+    usage:
+      "One freehand stroke per artifact. Points are [x,y,pressure] in the original local drawing rectangle, inclusive of its edges. Pressure is 0–1. Size is 1, 2 or 3. Set node.slideId on slides. Move or resize the artifact while keeping the samples and drawing.width/height unchanged. Use remove_node to erase a stroke.",
+    operation: {
+      type: "add_node",
+      node: {
+        id: "underline", type: "artifact", position: { x: 80, y: 100 }, width: 160, height: 24,
+        data: {
+          kind: "drawing", title: "Underline",
+          drawing: {
+            brush: "marker", size: 2, color: "#518DF2", width: 160, height: 24,
+            points: [[6, 14, 0.5], [72, 10, 0.8], [154, 12, 0.5]],
+          },
+        },
+      },
+    },
+    schema: z.toJSONSchema(drawingSchema),
+  },
   surfaces: {
     background:
       "Use #RRGGBB for slide.background and frame backgrounds. Set backgroundGradient to {endColor:'#27354a',angle:135} for a two-stop gradient; set it to null to restore a solid fill. Check text contrast at both ends.",

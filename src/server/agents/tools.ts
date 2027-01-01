@@ -531,7 +531,7 @@ export const miracleTools = [
   {
     ...tool(
       "inspect_board_charts",
-      "Prepare linked charts from sourceId (optional for one table). With chartIds check saved bindings, data, overlaps and visible rendering in the requesting browser. No SQL.",
+      "Prepare linked charts from sourceId (optional for one table). Page preview.nextColumnOffset as columnOffset with revision. With chartIds check saved bindings, data, overlaps and visible rendering. No SQL.",
     ),
     inputSchema: inspectChartsSchema,
   },
@@ -640,7 +640,7 @@ export const miracleTools = [
   {
     ...tool(
       "board_table_patch",
-      "Edit table data, formulas, filters, sorting, nesting or layout. See table_guide edit. For styles and row moves use board_table_format.",
+      "Edit table data, formulas, filters and layout (table_guide edit). For cells' styles or row moves use board_table_format.",
       {},
       [],
       "destructive",
@@ -679,7 +679,7 @@ export const miracleTools = [
   ),
   tool(
     "presentation_guide",
-    "Boards and slides: positioning, grid, frames, shapes, text, sticky notes, typography, surfaces, layouts and templates. Omit section for index.",
+    "Boards and slides. See canvas for slide dimensions, grid, positioning, frame, shapes, images, drawing, text, sticky, typography, surfaces, layouts and templates. Omit section for index.",
     slideGuide.properties,
   ),
   {
@@ -693,7 +693,7 @@ export const miracleTools = [
   ),
   tool(
     "chart_guide",
-    "Native charts. Read controls for axes, units, 100% stacks, legends, series colors and backgrounds. See linked for a chart sharing a table, research for sparkline KPI and composed examples, schema for exact fields.",
+    "Native charts. Read linked for table bindings, aggregates and formulas, labels for labelColumn and metricNames, controls for axes, Gantt, legend and animation, research for examples, schema for exact fields. Use functionPlot for math curves.",
     standardCharts.properties,
   ),
   tool(

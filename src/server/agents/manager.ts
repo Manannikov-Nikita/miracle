@@ -52,8 +52,7 @@ import { boardCardLabel } from "../../shared/board-card-heading.js";
 import {
   boardAgentInstructions,
   boardEditingInstructions,
-  linkedChartInstructions,
-  mentionsChart,
+  chartTaskHints,
   compactBoardContext,
 } from "./board-context.js";
 import type {
@@ -71,6 +70,7 @@ import {
   notebookInstructions,
   sqlAnalysisInstructions,
   sqlInstructions,
+  promptComments,
   promptSelection,
   sessionInstructions,
 } from "./prompt.js";
@@ -205,6 +205,16 @@ interface Approval {
   nativeId?: string;
   resolve?: (decision: "allow" | "deny") => void;
 }
+// A batch of comments can refer to thousands of items across several boards.
+// Build each index at most once and only for the item types actually used.
+function referenceIndex<T extends { id: string }>(items: readonly T[]) {
+  let index: Map<string, T> | undefined;
+  return (id: string) => {
+    index ??= new Map(items.map(item => [item.id, item]));
+    return index.get(id);
+  };
+}
+
 // Titles are a display snapshot, not a target identity. Retrying an accepted
 // message must work even if the chart was renamed or removed in the meantime.
 const targetIdentity = (context: AgentTargetContext) =>
@@ -952,31 +962,38 @@ export class AgentManager {
       });
     }
     if (b.context.comments?.length) {
-      const documents = new Map<string, NonNullable<typeof board>>();
-      if (board) documents.set(board.id, board);
+      const sourceFor = (id: string) => {
+        const { name, document } = id === board?.id ? board : this.operations.board(id);
+        return {
+          name, kind: document.kind ?? "board",
+          slide: referenceIndex(document.slides ?? []),
+          node: referenceIndex(document.nodes),
+          edge: referenceIndex(document.edges),
+        };
+      };
+      const documents = new Map<string, ReturnType<typeof sourceFor>>();
       const invalid = () => problem(409,
         "Элемент комментария больше не существует. Проверьте вложения в чате.",
         "INVALID_BOARD_REFERENCE");
       for (const { target } of b.context.comments) {
         if (target.kind === "notebook") continue;
-        const source = documents.get(target.boardId) ?? this.operations.board(target.boardId);
+        const source = documents.get(target.boardId) ?? sourceFor(target.boardId);
         documents.set(target.boardId, source);
-        const { document } = source;
-        if ((document.kind ?? "board") !== target.kind) throw invalid();
+        if (source.kind !== target.kind) throw invalid();
         target.name = source.name;
         const slideId = target.kind === "presentation" ? target.slideId : undefined;
         if (target.kind === "presentation") {
-          const slide = document.slides?.find(item => item.id === slideId);
+          const slide = source.slide(target.slideId);
           if (!slide) throw invalid();
           target.slideTitle = slide.title;
         }
         target.nodes = target.nodes.map(({ id }) => {
-          const node = document.nodes.find(item => item.id === id);
+          const node = source.node(id);
           if (!node || node.slideId !== slideId || node.data.sourceOnly) throw invalid();
           return commentNode(node);
         });
         target.edges = target.edges.map(({ id }) => {
-          const edge = document.edges.find(item => item.id === id);
+          const edge = source.edge(id);
           if (!edge || edge.slideId !== slideId) throw invalid();
           return { id, label: edge.label?.trim().slice(0, 160) || "Стрелка" };
         });
@@ -1051,7 +1068,7 @@ export class AgentManager {
     const content = continuation ?? userMessage;
     const context: Record<string, unknown> = {
       targets: {
-        comments: targets.comments?.length ? targets.comments : undefined,
+        comments: promptComments(targets.comments),
         filePaths: targets.filePaths?.length ? targets.filePaths : undefined,
         jupyterNotebook: targets.jupyterNotebook,
         jupyterNotebooks: targets.jupyterNotebooks?.length ? targets.jupyterNotebooks : undefined,
@@ -1072,11 +1089,10 @@ export class AgentManager {
         readWith: "read_editor",
       };
     }
-    if (targets.boardId)
-      context.board = compactBoardContext(
-        this.operations.board(targets.boardId),
-        targets,
-      );
+    const board = targets.boardId
+      ? compactBoardContext(this.operations.board(targets.boardId), targets)
+      : undefined;
+    if (board) context.board = board;
     const previous: string[] = [];
     if (mode === "restore") {
       let remaining = 64_000;
@@ -1097,11 +1113,10 @@ export class AgentManager {
     const newSession = mode === "initial" || mode === "restore";
     const comments = targets.comments ?? [];
     const canvasComments = comments.some(comment => comment.target.kind !== "notebook");
-    const chartTask = (!!targets.boardId || canvasComments) &&
-      (mentionsChart.test(userMessage) || comments.some(comment => mentionsChart.test(comment.text)));
+    const chartHints = chartTaskHints(userMessage, board, comments);
     const instructions = [
       newSession
-        ? sessionInstructions(active.economical, chartTask)
+        ? sessionInstructions(active.economical, chartHints.native)
         : "Use the references attached to this message as data. Use search_tools, read_tool and call_tool. Modify files only via Miracle (read_project_file, write_project_file or dedicated document tools). Locks last until your turn ends. Use prepare_pull_request for your own files. Never edit via shell or run Git writes.",
     ];
     if (targets.editorDocumentId) instructions.push(sqlInstructions);
@@ -1115,9 +1130,11 @@ export class AgentManager {
     if (targets.jupyterNotebook || targets.jupyterNotebooks?.length ||
         comments.some(comment => comment.target.kind === "notebook"))
       instructions.push(active.economical ? notebookEditingInstructions : notebookInstructions);
-    if (targets.boardId || canvasComments) {
+    if (board || canvasComments) {
       instructions.push(active.economical ? boardEditingInstructions : boardAgentInstructions);
-      if (chartTask) instructions.push(linkedChartInstructions);
+      instructions.push(...chartHints.instructions);
+      if (!targets.browserViewId)
+        instructions.push("No browser for this message. Skip inspect_board_view. Verify saved data and bounds only. Rendering and scroll remain unknown.");
     }
     if (active.economical)
       instructions.push("Economical mode: work alone. Do not delegate. Group compatible changes in one patch, then verify only the affected objects.");

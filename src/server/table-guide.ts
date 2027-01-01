@@ -148,7 +148,7 @@ export const tableGuide = {
   appearance: {
     fonts: fontGuide,
     board:
-      "Use board_spatial resize to change card width. Spare room is distributed proportionally across visible columns, including fixed and frozen columns. Keep authored widths, rows and padding intact. The default card surface contrasts with the board in each theme. Preserve custom colors and avoid hardcoded backgrounds unless requested.",
+      "Use board_spatial resize to change card width. Spare room is distributed proportionally across visible columns, including fixed and frozen columns. Use board_table_patch scrollable:false to fit all rows, true for internal scrolling, null for automatic behavior. Keep large results scrollable unless asked. For a pivot this changes the output only. Check overflow with inspect_board_view. Keep custom colors, authored widths and padding intact.",
     heading:
       `Set title:'' by default. Optional data.subtitle, titleFontSize and subtitleFontSize (${BOARD_CARD_HEADING_SIZES.min}–${BOARD_CARD_HEADING_SIZES.max} px), titleColor and subtitleColor (#RRGGBB, match savedColors by name in get_color_palette). For board tables set data.tablePadding to 0–64 px or {top:8,right:12,bottom:8,left:16}. Slide tables support the same values in slideTable.surface.padding. Set tableFillHeight:true to distribute surplus height across rows.`,
     controls:
@@ -171,6 +171,8 @@ export const tableGuide = {
     },
   },
   columns: {
+    output:
+      "After pivot or reshape, preview the current revision. Pass an exact generated result.columns[].id to board_table_patch in columns. Use nextColumnOffset for more fields. Never guess an ID from its heading or use a truncated ID. Type and formula changes belong on the editable input.",
     colorScale:
       "Set display:'color-scale' on a numeric column and colorScale:{min:'#E54D4D',max:'#16AE78'} to tint cells at both extremes of the filtered range. The midpoint, NULLs and constant columns stay neutral. Reverse the colors when lower is better.",
     layout:
@@ -178,7 +180,7 @@ export const tableGuide = {
     formats:
       "Use dataType:'date' for date semantics on an existing field. Use percent for fractions, percent100 for values already in percent. Set currency to RUB, USD or EUR for currency. decimals is 0–12. Mapping values are strings or null. A mapping takes precedence over formatting and thresholds.",
     thresholds:
-      "Each threshold takes a decimal string value, color (#RRGGBB or a named mapping color) and optional op (gt, lt, eq, gte, lte, neq). Default gte. Only numbers match. Equality wins, then the tightest matching lower and upper bounds, then neq. The later rule wins ties and overlaps between the two bounds.",
+      "Use display:'color-text' or 'color-background'. Each threshold takes a decimal string value, color (#RRGGBB or a named mapping color) and optional op (gt, lt, eq, gte, lte, neq). Default gte. Only numbers match. Equality wins, then the tightest matching lower and upper bounds, then neq. The later rule wins ties and overlaps between the two bounds. Use thresholds:[] to clear.",
     display:
       "Editable sheets show empty cells for null by default and checkboxes for booleans. preview_board_table with format:'display' returns text (Да/Нет for plain booleans), with format:'rows' returns raw booleans and null. Use nullText or mappings for explicit labels. Omit width for automatic sizing by heading and cell content.",
     example: {
@@ -186,7 +188,7 @@ export const tableGuide = {
         format: "percent",
         decimals: 1,
         display: "color-background",
-        thresholds: [{ value: "0.1", color: "green" }],
+        thresholds: [{ op: "gte", value: "0.1", color: "#16AE78" }],
         mappings: [{ value: null, text: "No visits" }],
       },
     },
@@ -197,7 +199,7 @@ export const tableGuide = {
     pivot:
       "Use table.pivot:{row,column,value,aggregate} to aggregate repeated keys by sum, avg, min, max or count. For unique coordinates use table.reshape:{kind:'pivot',rows:['date'],column:'platform',value:'dau',includeValueName:true} with actual column IDs. This yields one row per date with headings like 'dau iOS'. Omit includeValueName for bare platform headings. For long form use {kind:'melt',columns:[...],keyName,valueName}. Never set both pivot and reshape. Preview again after reshaping to learn generated IDs.",
   },
-  layoutSchema: toolInputSchema(tableSpecSchema),
+  layoutSchema: toolInputSchema(tableSpecSchema, { compact: true }),
   nesting:
     "Set nesting:{multilevel:true,groupBy:['date','country'],column:'platform',root:'total'} in board_table_patch or data.table. Use distinct source IDs in hierarchy order, ending with column. A shared raw marker identifies subtotals by trailing fields. Use root:null for SQL NULL or an exact string. Rows nest under the nearest unique subtotal with the same prefix. For one level omit multilevel and group by the exact groupBy tuple ([] for one group). Nesting adds no aggregates and pauses during pivot or melt. preview_board_table keeps flat rows with result.parentOffsets per row (zero-based global row offset after filtering and sorting, null for top level). Send nesting:null to disable.",
   visualSchema: toolInputSchema(visualTableSpecSchema),

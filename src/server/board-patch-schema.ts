@@ -44,7 +44,8 @@ const settings = z.object({});
 const uuid = z.string();
 const grid = z.object({});
 const slideInput = presentationSlideSchema.extend({ grid: grid.optional() }).partial();
-const newSlide = z.unknown();
+const newSlide = slideInput.clone();
+const updatedSlide = slideInput.clone();
 const nodeData = artifact.extend({
   kind: z.enum([...artifact.shape.kind.options, "frame", "notebook-output", "function-plot", "drawing"]),
   drawing: settings.optional(),
@@ -89,7 +90,7 @@ const operations = z.discriminatedUnion("type", [
   }),
   operation("update_slide", {
     id: slide.id,
-    patch: slideInput.and(z.object({ id: z.never().optional() })),
+    patch: updatedSlide,
   }),
   z.strictObject({
     type: z.literal(["remove_node", "remove_edge", "remove_slide"]),
@@ -131,7 +132,8 @@ const fields = z
   .add(edge.appearance.unwrap(), { id: "line" })
   .add(edge.sourceHandle.unwrap(), { id: "port" })
   .add(slideInput, { id: "slide" })
-  .add(newSlide, { $ref: "#/$defs/slide", required: ["id", "title", "background"] })
+  .add(newSlide, { required: ["id", "title", "background"] })
+  .add(updatedSlide, { not: { required: ["id"] } })
   .add(position.shape.x, { id: "xy" })
   .add(nodeData.shape.textStyle.unwrap().shape.fontFamily.unwrap(), {
     id: "font",
@@ -173,11 +175,14 @@ export const boardPatchInputSchema = z.toJSONSchema(
     override: ({ zodSchema, jsonSchema: schema }) => {
       // Keep field constraints while omitting redundant JSON Schema keywords.
       if (zodSchema === operations && schema.oneOf) {
-        // Every operation is an object with a required discriminator.
+        // Only the matching oneOf branch evaluates its properties. Draft
+        // 2020-12 can close the union once instead of closing every branch.
         schema.type = "object";
         schema.required = ["type"];
+        schema.unevaluatedProperties = false;
         for (const variant of schema.oneOf) {
           delete variant.type;
+          delete variant.additionalProperties;
           variant.required = variant.required?.filter(key => key !== "type");
         }
       }

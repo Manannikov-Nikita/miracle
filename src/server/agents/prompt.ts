@@ -76,9 +76,32 @@ export function promptSelection(
   };
 }
 
+// The chat keeps the full display snapshot. Send the exact references and all
+// user text, without copying arbitrary document text once per selected item.
+export function promptComments(comments: AgentTargetContext["comments"]) {
+  if (!comments?.length) return undefined;
+  return comments.map(({ text, target }) => {
+    const { kind, box } = target;
+    if (target.kind === "notebook") {
+      const { connectionId, path, cells } = target;
+      return { text, target: { kind, connectionId, path, box, cells } };
+    }
+    return {
+      text,
+      target: {
+        kind, boardId: target.boardId, box,
+        ...(target.kind === "presentation" && { slideId: target.slideId }),
+        ...(target.nodes.length && { nodeIds: target.nodes.map(node => node.id) }),
+        ...(target.edges.length && { edgeIds: target.edges.map(edge => edge.id) }),
+      },
+    };
+  });
+}
+
 export function compactTargets(context: AgentTargetContext, messageId: string) {
   return {
     ...context,
+    comments: promptComments(context.comments),
     selection: promptSelection(context.selection, messageId),
     boardNodes: context.boardNodes?.map(({ id, title }, i) =>
       i < 12 ? { id, title: title?.slice(0, 120) } : { id },

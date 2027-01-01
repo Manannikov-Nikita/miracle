@@ -64,7 +64,7 @@ const chartFields = chartSpecSchema
   })
   .loose()
   .describe(
-    "Native ChartSpec. Use column IDs. metricNames maps Y IDs to chart-only labels. For analysis.metricAggregates, analysis.metricSources and analysis.formulas see chart_guide linked. Full schema in chart_guide.",
+    "Native ChartSpec. Use column IDs. Mixed marks or two Y scales need kind:'composed'. metricNames maps Y IDs to chart-only labels. For analysis.metricAggregates, analysis.metricSources and analysis.formulas see chart_guide linked. Full schema in chart_guide.",
   );
 export const inspectChartsSchema = toolInputSchema(inspectInput);
 export const createChartsSchema = toolInputSchema(
@@ -294,7 +294,10 @@ export async function inspectBoardCharts(
   return {
     ...header(board),
     source: card(source),
-    preview: { ...preview, columns: result.columns, partial: result.partial },
+    preview: {
+      ...preview, columns: result.columns, partial: result.partial,
+      ...(result.resultSetId && { resultSetId: result.resultSetId }),
+    },
     otherBlocks: nodes.filter(
       (n) => n !== source && !n.data.sourceOnly && n.slideId === source.slideId,
     ).length,
@@ -327,6 +330,17 @@ export async function createLinkedCharts(
       "BOARD_REQUIRED",
     );
   const source = requireSource(board, sourceId);
+  // A fresh chart would silently ignore those overrides. Older charts can
+  // retain dormant styles after a kind change, so keep reads unrestricted.
+  for (const [i, { chart }] of charts.entries()) {
+    if (chart.kind === "composed") continue;
+    if (chart.y.some(id =>
+      (chart.metricStyles && Object.hasOwn(chart.metricStyles, id) && chart.metricStyles[id] !== chart.kind) ||
+      chart.metricAxes?.[id] === "right"
+    )) {
+      throw problem(422, `charts[${i}]: Mixed marks or a right axis require kind:'composed'. See chart_guide linked.`, "INVALID_CHART_DATA");
+    }
+  }
   const additions: BoardNode[] = charts.map(
     ({ id, title, x, y, width, height, chart }) => ({
       id,

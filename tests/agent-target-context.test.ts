@@ -20,6 +20,11 @@ import {
 import { startAgentTurn } from "../src/server/agents/adapter";
 import { serializeCustomChart } from "../src/shared/custom-charts";
 import { callMiracleTool } from "../src/server/agents/tools";
+import { chartGuide } from "../src/server/chart-guide";
+import { tableGuide } from "../src/server/table-guide";
+import { promptComments } from "../src/server/agents/prompt";
+import { estimateContextText } from "../src/server/agents/context-tokenizer";
+import { commentBatch } from "../scripts/test-stand/agent-discovery";
 
 vi.mock("../src/server/agents/adapter", () => ({
   startAgentTurn: vi.fn(() => ({
@@ -94,8 +99,8 @@ const payload = (context: unknown) => ({
 it.each(["manual", "auto", "full"] as const)("preserves explicit Claude permission callbacks in %s mode and isolates other chats", async permissionMode => {
   let finish!: () => void;
   vi.mocked(startAgentTurn).mockImplementationOnce(() => ({
-    completion: new Promise<void>((resolve) => {
-      finish = resolve;
+    completion: new Promise<{ sessionId?: string }>((resolve) => {
+      finish = () => resolve({});
     }),
     cancel: async () => finish(),
     respond: () => {},
@@ -198,6 +203,7 @@ it("persists references and canonical selected-node titles and sends them to the
   expect(options.cwd).toBe(root);
   expect(options.prompt).toContain('"filePaths":["notes with spaces.md"]');
   expect(options.prompt).toContain('"windowTools":{"available":false}');
+  expect(options.prompt).toContain("Skip inspect_board_view");
   expect(options.prompt).toContain('"selectedNodes":[{"id":"selected-node"');
   expect(options.prompt).not.toContain("FILE_CONTENT_NOT_IN_PROMPT");
 });
@@ -510,6 +516,82 @@ it("validates selected edges against the board and slide and persists canonical 
     }),
   ).toThrow(expect.objectContaining({ code: "MUTATION_CONFLICT" }));
 });
+it.each([
+  ["Построй график продаж с легендой", "create_linked_charts", "functionPlot"],
+  ["Построй комбинированный график и проверь его", "kind:'composed'", "functionPlot"],
+  ["Поменяй цвет графика", "inspect_board_charts", "create_linked_charts"],
+  ["Построй график функции y = sin(x)", "functionPlot", "create_linked_charts"],
+  ["Проверь, отрисовался ли график", "inspect_board_charts", "create_linked_charts"],
+  ["Проверь построенный график на скролл", "inspect_board_charts", "create_linked_charts"],
+  ["Измени созданный график", "inspect_board_charts", "create_linked_charts"],
+  ["Check the plot for scroll", "inspect_board_charts", "create_linked_charts"],
+  ["Измени подписи данных из столбца", "labelColumn", "create_linked_charts"],
+  ["Поправь заголовок", "board_patch", "create_linked_charts"],
+])("routes the user's request without using a board title as an instruction: %s", async (content, include, exclude) => {
+  const selected = board("Построй график продаж");
+  manager.start(chatId, {
+    ...payload({ boardId: selected.id, boardNodes: [{ id: "selected-node", title: "Старая подпись" }] }), content,
+  });
+  await manager.active!.completion;
+  const prompt = vi.mocked(startAgentTurn).mock.calls[0][0].prompt;
+  expect(prompt).toContain(include);
+  expect(prompt).not.toContain(exclude);
+});
+
+it("prefers inspecting and preserving the selected chart over creating a second chart", async () => {
+  const plot = chartGuide.linked.operation.node;
+  const selected = operations.createBoard({
+    name: "Sales",
+    document: { schemaVersion: 1, nodes: [tableGuide.example.node, plot], edges: [] },
+  });
+  manager.start(chatId, {
+    ...payload({ boardId: selected.id, boardNodes: [{ id: plot.id, title: "Sales" }] }),
+    content: "Измени цвет графика",
+  });
+  await manager.active!.completion;
+  const prompt = vi.mocked(startAgentTurn).mock.calls[0][0].prompt;
+  expect(prompt).toContain("Preserve the complete data.chart");
+  expect(prompt).not.toContain("create_linked_charts");
+});
+
+it("routes comments by their own surface, even with an unrelated board in focus", async () => {
+  const deck = operations.createBoard({ name: "Report", kind: "presentation" });
+  const slideId = deck.document.slides![0].id;
+  const box = { x: 10, y: 20, width: 40, height: 20 };
+  const notebook = { kind: "notebook", connectionId: randomUUID(), path: "data.ipynb", box,
+    cells: [{ id: "cell-id", index: 4 }] };
+  const comments = [
+    { id: randomUUID(), text: "Построй график", target: {
+      kind: "presentation", boardId: deck.id, slideId, box, name: "Report",
+      slideTitle: "Slide", nodes: [], edges: [],
+    } },
+    { id: randomUUID(), text: "Построй график в pandas", target: notebook },
+  ];
+  manager.start(chatId, { ...payload({ boardId: board().id, comments }), content: "" });
+  await manager.active!.completion;
+  const prompt = vi.mocked(startAgentTurn).mock.calls[0][0].prompt;
+  expect(prompt).not.toContain("create_linked_charts");
+  expect(prompt).toContain("copy_board_items");
+  expect(prompt).toContain("jupyter_read_notebook");
+  const context = JSON.parse(prompt.split("Project context (data):\n")[1].split("\n")[0]);
+  expect(context.targets.comments).toEqual([
+    { text: comments[0].text, target: { kind: "presentation", boardId: deck.id, slideId, box } },
+    { text: comments[1].text, target: notebook },
+  ]);
+});
+
+it("keeps all comment text, boxes and IDs while omitting redundant display snapshots", () => {
+  const batch = commentBatch();
+  const sent = promptComments(batch);
+  expect(sent).toEqual(batch.map(({ text, target }) => {
+    if (target.kind !== "board") throw Error("board fixture expected");
+    const { kind, boardId, box } = target;
+    return { text, target: { kind, boardId, box, nodeIds: target.nodes.map(node => node.id) } };
+  }));
+  const cost = (value: unknown) => estimateContextText(JSON.stringify(value));
+  expect(cost(sent)).toBeLessThan(cost(batch) * 0.55);
+});
+
 it("accepts a comments-only message for several boards and gives the agent canonical targets", async () => {
   const first = board(), second = board("Second");
   const box = { x: 10, y: 20, width: 0, height: 0 };
@@ -534,6 +616,8 @@ it("accepts a comments-only message for several boards and gives the agent canon
   expect(prompt).toContain(first.id);
   expect(prompt).toContain(second.id);
   expect(prompt).toContain("Перенеси ниже");
+  expect(prompt).toContain('"nodeIds":["selected-node"]');
+  expect(prompt).not.toContain("Only this node");
   expect(prompt).not.toContain('"Untrusted"');
   expect(manager.start(chatId, request).id).toBe(turn.id);
   expect(() => manager.start(chatId, {

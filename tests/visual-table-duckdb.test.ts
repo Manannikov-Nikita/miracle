@@ -268,11 +268,17 @@ describe("Visual table validation and previews", () => {
     await expect(
       evaluateVisualTable({ table, limit: 1, validateAll: true }),
     ).rejects.toThrow(/строка 4.*NULLIF/);
+    await expect(
+      evaluateVisualTableSnapshot({ table, validateAll: true }),
+    ).rejects.toThrow(/строка 4.*NULLIF/);
     table.columns[2].type = "text";
     table.columns[2].formula = `"BMW" || "BMW"`;
     table.rows![3].values.name = "😀".repeat(2501);
     await expect(
       evaluateVisualTable({ table, limit: 1, validateAll: true }),
+    ).rejects.toThrow(/строка 4.*10 000/);
+    await expect(
+      evaluateVisualTableSnapshot({ table, validateAll: true }),
     ).rejects.toThrow(/строка 4.*10 000/);
   });
 

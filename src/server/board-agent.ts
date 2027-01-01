@@ -4,6 +4,7 @@ import { detachChart, resolveChart } from "../shared/linked-charts.js";
 import { basename, extname } from "node:path";
 import { readProjectImageBytes } from "./project-files.js";
 import { storeBoardImage } from "./board-image-routes.js";
+import { boardImageSchema } from "../shared/board-images.js";
 import { toolInputSchema } from "./agents/tool-schema.js";
 import {
   getNodeLineEndpoints,
@@ -163,6 +164,10 @@ const boardImageInput = z.strictObject({
   title: z.string().max(500).optional(),
   alt: z.string().max(2000).optional(),
   fit: z.enum(["contain", "cover"]).default("contain"),
+  crop: boardImageSchema.shape.crop,
+  cornerRadius: boardImageSchema.shape.cornerRadius,
+  borderWidth: boardImageSchema.shape.borderWidth,
+  borderColor: boardImageSchema.shape.borderColor,
   rotation: shapeSpecSchema.shape.rotation.describe("Clockwise degrees around the image block center."),
 });
 const copyBoardInput = z.strictObject({
@@ -432,7 +437,10 @@ export function addBoardImage(ops: WorkspaceOperations, input: unknown) {
         kind: "image",
         title: args.title ?? image.name,
         rotation: args.rotation,
-        image: { ...image, fit: args.fit, alt: args.alt },
+        image: {
+          ...image, fit: args.fit, alt: args.alt, crop: args.crop,
+          cornerRadius: args.cornerRadius, borderWidth: args.borderWidth, borderColor: args.borderColor,
+        },
       },
     };
     const saved = ops.patchBoard(id, {

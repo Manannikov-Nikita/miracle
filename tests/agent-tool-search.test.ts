@@ -11,11 +11,24 @@ import { sessionInstructions, sqlAnalysisInstructions, sqlInstructions } from ".
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb";
 import { boardAgentInstructions, linkedChartInstructions, mentionsChart } from "../src/server/agents/board-context";
 import Ajv2020 from "ajv/dist/2020";
+import { measureDiscovery } from "../scripts/test-stand/agent-discovery";
 
 const serialized = (data: unknown) => JSON.stringify(data);
 const tokens = (data: unknown) => estimateContextText(serialized(data));
 const search = (query: string, schema = false) =>
   searchTools(miracleTools, { query, schema });
+
+it("finds actions for new and ambiguous requests on the first compact page in both modes", () => {
+  const economy = AgentManager.prototype.availableTools({ economical: true } as ActiveAgent);
+  for (const tools of [miracleTools, economy]) {
+    const report = measureDiscovery(tools);
+    expect(report.misses).toEqual([]);
+    expect(report.maxTokens).toBeLessThan(900);
+  }
+  expect(search("график функции")).toMatchObject({ guidance: expect.stringContaining("functionPlot") });
+  expect(serialized(search("график функции"))).not.toContain("create_linked_charts");
+  expect(search("подписи данных")).toMatchObject({ guidance: expect.stringContaining("labelColumn") });
+});
 
 it("keeps the bootstrap independent of the catalog, with bounded topical reads", () => {
   const exposed = exposedTools(miracleTools, false);
@@ -138,7 +151,7 @@ it("respects scope and schema projections for every action in a batch", () => {
 
 it("avoids repeating an attached document's instructions and keeps unrelated guidance", () => {
   const targets = {
-    boardId: "board", editorDocumentId: "editor",
+    boardId: "board", editorDocumentId: "editor", browserViewId: "view",
     jupyterNotebook: { connectionId: "connection", path: "analysis.ipynb" },
   };
   for (const query of ["sql", "board", "jupyter"]) {
@@ -195,6 +208,34 @@ it("keeps the chart workflow and ready-made links specific to chart requests", (
   expect(linkedChartInstructions).toContain("inspect_board_charts");
   expect(linkedChartInstructions).toContain("create_linked_charts");
   expect(tokens(linkedChartInstructions)).toBeLessThan(400);
+});
+
+it("offers standalone charts on slides and still resolves an explicit board request", () => {
+  const targets = { boardId: "deck", slideId: "slide" };
+  for (const result of [
+    searchTools(miracleTools, { query: "график" }, false, targets),
+    search("диаграмма Ганта на слайде"),
+  ]) {
+    expect(result).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ name: "copy_board_items" })]),
+    });
+    expect(serialized(result)).not.toContain("create_linked_charts");
+  }
+  const board = searchTools(miracleTools, { query: "график на доске" }, false, targets);
+  expect(serialized(board)).toContain("create_linked_charts");
+});
+
+it("only suggests viewport checks for attached boards with a browser, keeping exact lookups for steers", () => {
+  const board = { boardId: "deck", slideId: "slide" };
+  for (const query of ["presentation", "chart", "table", "board", "text", "layout"]) {
+    const option = expect.objectContaining({ name: "inspect_board_view" });
+    const offline = searchTools(miracleTools, { query }, false, board);
+    const live = searchTools(miracleTools, { query }, false, { ...board, browserViewId: "view" });
+    expect(offline, query).toMatchObject({ items: expect.not.arrayContaining([option]) });
+    expect(live, query).toMatchObject({ items: expect.arrayContaining([option]) });
+  }
+  const exact = { query: "inspect_board_view", schema: true };
+  expect(searchTools(miracleTools, exact, false, board)).toEqual(search(exact.query, true));
 });
 
 it("discovers bounded linked chart schemas and restricts board reviewers to inspection", () => {
@@ -470,7 +511,7 @@ function catalog(available: typeof miracleTools, query: string, worker = false) 
 
 it("lists and resolves exactly the scoped actions and schemas in every assignment", () => {
   const modes = [
-    {}, { economical: true },
+    {}, { economical: true }, { nativeReader: true },
     ...[false, true].flatMap(proposalOnly => [
       { worker: { proposalOnly } },
       { worker: { notebook: {}, proposalOnly } },
@@ -478,8 +519,9 @@ it("lists and resolves exactly the scoped actions and schemas in every assignmen
     ...["result", "notebook", "board"].map(kind => ({ worker: { review: { kind } } })),
   ];
   for (const mode of modes) {
-    const worker = "worker" in mode;
-    const scoped = AgentManager.prototype.availableTools(mode as ActiveAgent);
+    const nativeReader = "nativeReader" in mode;
+    const worker = "worker" in mode || nativeReader;
+    const scoped = AgentManager.prototype.availableTools(mode as ActiveAgent, nativeReader);
     const actions = scoped.filter(({ name }) => name !== "permission_prompt");
     const names = actions.map(({ name }) => name);
     const entries = catalog(scoped, "all", worker);
@@ -487,9 +529,14 @@ it("lists and resolves exactly the scoped actions and schemas in every assignmen
     expect(new Set(names).size).toBe(names.length);
     const gateways = ["search_tools", "read_tool"];
     if (actions.some(t => !t.annotations.readOnlyHint)) gateways.push("call_tool");
+    if (nativeReader) {
+      expect(gateways).not.toContain("call_tool");
+      expect(names).not.toContain("prepare_pull_request");
+      expect(names).toContain("inspect_board_charts");
+    }
     for (const claude of [false, true]) {
       expect(exposedTools(scoped, claude).map(t => t.name)).toEqual(
-        claude ? [...gateways, "permission_prompt"] : gateways,
+        claude && scoped.some(t => t.name === "permission_prompt") ? [...gateways, "permission_prompt"] : gateways,
       );
     }
     for (const { name, via, ...args } of entries) {

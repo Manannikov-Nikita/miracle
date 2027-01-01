@@ -1,5 +1,5 @@
 // Runs real Codex prompts via an isolated Miracle project.
-// Usage: node --import tsx scripts/test-stand/agent-latency.mjs --live [repetitions] [--subagents|--native-read|--analytics|--analytics-free]
+// Usage: node --import tsx scripts/test-stand/agent-latency.mjs --live [repetitions] [--subagents|--native-read|--analytics|--analytics-free|--mcp=case]
 import {
   mkdtempSync,
   realpathSync,
@@ -17,16 +17,18 @@ const reader = process.argv[4] === "--native-read";
 const freeChoice = process.argv[4] === "--analytics-free";
 const analytics = freeChoice || process.argv[4] === "--analytics";
 const subagents = reader || process.argv[4] === "--subagents";
+const mcp = /^--mcp=(metrics|gantt|charts|comments|curves)$/.exec(process.argv[4] ?? "")?.[1];
 const repeats = Number(process.argv[3] ?? 1);
 if (
   process.argv[2] !== "--live" ||
-  (process.argv[4] && !subagents && !analytics) ||
+  (process.argv[4] && !subagents && !analytics && !mcp) ||
+  (mcp && repeats !== 1) ||
   !Number.isInteger(repeats) ||
   repeats < 1 ||
   repeats > 10
 )
   throw Error(
-    "Use --live [1..10] [--subagents|--native-read|--analytics|--analytics-free]. Each repetition consumes Codex usage.",
+    "Use --live [1..10] [--subagents|--native-read|--analytics|--analytics-free] or --live 1 --mcp=metrics|gantt|charts|comments|curves. Each repetition consumes Codex usage.",
   );
 const root = realpathSync(
   mkdtempSync(join(tmpdir(), "miracle-agent-comparison-")),
@@ -158,7 +160,9 @@ try {
   ];
   writeFileSync(join(project, "region.txt"), "719\n");
   for (let i = 0; i < repeats; i++) {
-    const groups = analytics
+    const groups = mcp
+      ? [[await (await import("./mcp-scenarios.mjs")).scenario(api, mcp)]]
+      : analytics
       ? analyticsScenarios(project, freeChoice)
       : reader
         ? [
@@ -179,11 +183,13 @@ try {
           : [control];
     for (const tasks of groups) {
       parentThread = undefined;
-      const { id } = await api("chats", {
+      const { id, modelSettings } = await api("chats", {
         title: "Agent comparison " + (i + 1),
         profileId: profile.id,
         ...(analytics && { permissionMode: "manual" }),
+        ...(mcp && { permissionMode: "auto", modelSettings: { economical: true } }),
       });
+      if (mcp && !modelSettings?.economical) throw Error("MCP scenarios require economical mode");
       for (const [
         j,
         [task, expected, scenario, context = {}],
@@ -197,7 +203,9 @@ try {
           content: analytics
             ? task
             : task +
-              (subagents
+              (mcp
+                ? " Работай самостоятельно только через Miracle на указанных объектах. Без помощников, shell и внешних сервисов. Ответь кратко."
+                : subagents
                 ? " Используй только данные задачи и Miracle, без shell и внешних сервисов."
                 : " Используй только указанные данные. Не изменяй проект, не используй shell и внешние сервисы."),
           context,
@@ -217,10 +225,10 @@ try {
           if (answer) first ??= elapsed;
           const stopped =
             state.status === "waiting" ||
-            elapsed > (subagents ? 230000 : 75000);
+            elapsed > (subagents || mcp ? 230000 : 75000);
           if (stopped) {
             await api("agent-turns/" + turn.id + "/cancel", {});
-            if (!analytics)
+            if (!analytics && !mcp)
               throw Error(
                 "agent " +
                   state.status +
@@ -258,10 +266,18 @@ try {
             const final = events
               .findLast((e) => e.role === "assistant")
               ?.content.trim();
+            // Validate actual persisted objects independently of the model's answer.
+            // JSON omits undefined fields. Keep failed optional settings in
+            // the report even when the agent omitted the property entirely.
+            const checks = mcp
+              ? Object.fromEntries(Object.entries(await expected(api, tools)).map(([key, value]) => [key, value === true]))
+              : undefined;
             const correct =
               !stopped &&
               state.status === "completed" &&
-              (analytics
+              (checks
+                ? Object.values(checks).every(value => value === true)
+                : analytics
                 ? final === expected &&
                   (shellRuns > 0 ||
                     (freeChoice && fileReads >= (scenario === "orders" ? 2 : 1)))
@@ -288,7 +304,7 @@ try {
               output > 0 &&
               !!parentThread &&
               childUsage.length === children.size &&
-              (!analytics || children.size === 0) &&
+              (!(analytics || mcp) || children.size === 0) &&
               (!["native", "native-read"].includes(scenario) ||
                 children.size === 1) &&
               (scenario !== "board-edit" || children.size === 2);
@@ -302,6 +318,18 @@ try {
                 calls,
                 tools,
                 scenario,
+                ...(mcp && {
+                  checks,
+                  ...(stopped && {
+                    stopped: state.status === "waiting"
+                      ? events.filter(e => ["approval", "question"].includes(e.role)).map(e => ({
+                        role: e.role, method: e.details?.method, server: e.details?.serverName === "miracle" ? "miracle" : undefined,
+                      }))
+                      : "timeout",
+                  }),
+                  failedTools: events.filter(e => e.details?.source === "miracle" &&
+                    e.details.phase === "completed" && e.details.status !== "completed").map(e => e.details.tool),
+                }),
                 ...(analytics && {
                   shellRuns,
                   fileReads,
@@ -328,7 +356,7 @@ try {
             );
             if (!ok) {
               process.exitCode = 1;
-              if (!subagents && !analytics) throw Error("Unexpected result");
+              if (!subagents && !analytics && !mcp) throw Error("Unexpected result");
             }
             break;
           }

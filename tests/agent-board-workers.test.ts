@@ -153,6 +153,21 @@ it("gives a worker one complete snapshot or only its scope for a large target", 
   expect(proposal).not.toMatch(/board_patch|call_tool|board_spatial/);
 });
 
+it("points workers at the relevant guides within their assigned scope", () => {
+  const scope = {
+    id: randomUUID(), name: "check", color: 0, boardId, nodeIds: ["c"], edgeIds: [], proposalOnly: true,
+  };
+  for (const [task, section] of [
+    ["Поменяй подписи данных", "labelColumn"],
+    ["График функции y = cos(x)", "functionPlot"],
+    ["Условное форматирование сводной", "preview_board_table"],
+  ]) {
+    const prompt = workerPrompt(operations, scope, task);
+    expect(prompt).toContain(section);
+    expect(prompt).not.toMatch(/create_linked_charts|inspect_board_view|board_patch|call_tool/);
+  }
+});
+
 it("keeps the explicit edge first and bounds implicit edges even for multibyte IDs", () => {
   const prompt = workerPrompt(operations, {
     id: randomUUID(), name: "edge", color: 0, boardId, nodeIds: ["a"],

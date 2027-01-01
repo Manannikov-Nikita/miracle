@@ -73,14 +73,85 @@ export function compactBoardContext(board: Board, targets: AgentTargetContext) {
 export const paletteGuidance =
   "Call get_color_palette before choosing colors. Match savedColors by name to the intended use and apply the exact HEX.";
 
-// Show the fast path only for chart requests, never based on saved board text.
-export const mentionsChart = /график|диаграм|гистограмм|(?:^|[^а-яё])гант|визуализац|спарклайн|\b(?:charts?|plots?|histograms?|sparklines?|heatmaps?|gantt|visuali[sz]ations?)\b/iu;
+const terms = (...patterns: RegExp[]) => new RegExp(patterns.map(p => p.source).join("|"), "iu");
+
+// The plot tool has no table binding, even when the request says "chart".
+export const mentionsFunctionPlot = terms(
+  /\b(?:function[- ]?plots?|plot (?:a )?function)/,
+  /\b[xy]\s*=\s*(?:[xy]\s*[\^*/+-]|(?:sin|cos|tan|ln|exp|sqrt)\s*\()/,
+  /(?:график|диаграмм)[а-яё]* (?:математическ[а-яё]* )?функци|функци[а-яё]* на ос[ия]/,
+);
+export const mentionsChartSetting = terms(
+  /\b(?:labelColumn|metric(?:Names|Axes|Styles|Aggregates|Sources)|ganttProgress|legend(?:Priority|Scroll)?|plotScroll)\b/,
+  /\b(?:data labels?|column for (?:data )?labels?|rename (?:a |the )?metric|metric (?:formula|aggregation|alias|name)s?)\b/,
+  /подпис[а-яё]* (?:данн|из (?:колон|столб))|(?:столб|колон)[а-яё]* для подпис|легенд/,
+  /(?:формул|агрегат|переимен)[а-яё ]{0,30}метрик|метрик[а-яё ]{0,30}формул/,
+  /агрегат[а-яё]* (?:одного |по )?(?:столб|колон)/,
+);
+export const mentionsChart = terms(
+  /график|диаграм|гистограмм|(?:^|[^а-яё])гант|визуализац|спарклайн/,
+  /\b(?:charts?|plots?|histograms?|sparklines?|heatmaps?|gantt|visuali[sz]ations?)\b/,
+);
+// "Проверь построенный график" and "check the plot" refer to existing charts.
+const requestsChartCreation = terms(
+  /(?:^|[^а-яё])(?:постро(?:й(?:те)?|ить|им)|созда(?:й(?:те)?|ть|дим))(?![а-яё])/,
+  /добав[а-яё]* (?:нов[а-яё]* )?(?:график|диаграмм)/,
+  /\b(?:create|build|new chart)\b|^\s*(?:please )?plot\b/,
+);
+const requestsChartEdit = /провер|скролл|отрисова|поменя|измени|исправ|обнови|\b(?:inspect|check|rendered|scroll|edit|change|update|fix)\b/iu;
+
 export const linkedChartInstructions = [
-  "For native charts from an existing board table use these two actions directly. No claims, search or SQL. Source is read-only.",
-  '1. read_tool {name:"inspect_board_charts",arguments:{id:boardId,sourceId?}}. Omit sourceId for a sole table. Respect selection. Use returned revision, source geometry and preview.columns IDs. For otherBlocks check placement via read_board_scene if needed.',
-  '2. call_tool {name:"create_linked_charts",arguments:{id:boardId,sourceId:source.id,baseRevision:revision,mutationId,charts:[{id,title,x,y,width,height,chart:{kind,x,y:[metricId],series?,legend,showLabels?}}]}}. Batch up to 8, fresh node IDs, document pixels. Use kind "line" or "bar" (vertical by default, stacked:true for absolute stacks), series is a column ID. For gantt use x:taskId, y:[startId,endId], optional ganttProgress:percentColumnId (0..100). Omit colors and unit suffixes unless requested.',
-  "Check committed specs, data, warnings, overlaps and rendering.nodes[].chart. Reuse markdown. For existing charts read_tool inspect_board_charts({id,chartIds}). Only status:rendered confirms a visible plot. Check plotScroll and legendScroll separately, truncatedLabels and overlappingLabels. Missing means unknown. If pending or absent use inspect_board_view({id,nodeIds}) for up to 4 visible nodes when available.",
+  "New linked charts on boards only. Read-only source. Skip claims, search and SQL.",
+  '1. read_tool {name:"inspect_board_charts",arguments:{id:boardId,sourceId?}}. Omit sourceId for a sole table. Respect selection. Use revision, source geometry and preview.columns IDs. For otherBlocks check placement via read_board_scene if needed.',
+  '2. call_tool {name:"create_linked_charts",arguments:{id:boardId,sourceId:source.id,baseRevision:revision,mutationId,charts:[{id,title,x,y,width,height,chart:{kind,x,y:[metricId],series?,legend,showLabels?}}]}}. Batch up to 8 fresh IDs in document pixels. Use line or bar (vertical, stacked:true for absolute stacks), series is a column ID. For gantt use x:taskId, y:[startId,endId], optional ganttProgress:percentColumnId (0..100), no aggregation.',
+  "For grouped metrics set analysis.aggregate:'sum'. For formulas or multiple aggregates read chart_guide({section:'linked'}) once. Mixed marks or two scales REQUIRE kind:'composed'. Key metricStyles (bar/line), metricAxes (left/right) and metricNames (aliases) by Y ID. Use showLabels:true with labelColumn, legendPriority:false for scrollable legends and animate:false to disable animation.",
+  "Check each returned chart kind, axes, data, warnings and overlaps. For existing charts inspect_board_charts({id,chartIds}). Check rendering.nodes[].chart for truncatedLabels and overlappingLabels. Missing means unknown. Skip inspect_board_view if windowTools.available is false. Otherwise inspect up to 4 visible nodes if pending.",
 ].join("\n");
+
+export const plotInstructions =
+  "For mathematical curves read chart_guide({section:'functionPlot'}). Use data.kind:'function-plot' with data.functionPlot. No source table or SQL required.";
+export const chartEditInstructions =
+  "For existing charts inspect_board_charts({id,chartIds}). Preserve the complete data.chart when editing. Use chart_guide sections linked (aggregates, formulas), labels (metricNames, labelColumn), controls (Gantt, legendPriority, animate). On slides use standalone charts or copy_board_items. Check rendering at the saved revision.";
+
+// Hints are additive across user-authored requests. A comment on a slide
+// must never inherit the active board's chart creation path, or vice versa.
+export function chartTaskHints(
+  message: string,
+  board: ReturnType<typeof compactBoardContext> | undefined,
+  comments: AgentTargetContext["comments"],
+) {
+  const hints = new Set<string>();
+  const add = (text: string, surface: string, kinds: (string | undefined)[]) => {
+    if (!text) return;
+    const setting = mentionsChartSetting.test(text);
+    if (mentionsFunctionPlot.test(text) || (kinds.includes("function-plot") && !setting)) {
+      hints.add(plotInstructions);
+      return;
+    }
+    const existing = kinds.includes("chart");
+    const chart = mentionsChart.test(text);
+    if (!existing && !setting && !chart) return;
+    const create = requestsChartCreation.test(text);
+    const edit = requestsChartEdit.test(text);
+    const link = surface === "board" && chart && (create || (!edit && !setting && !existing));
+    hints.add(link ? linkedChartInstructions : chartEditInstructions);
+  };
+  if (board) {
+    const kinds = board.selectedNodes.map(node =>
+      "kind" in node ? (node.view === "chart" ? "chart" : node.kind) : undefined);
+    add(message, board.kind, kinds);
+  }
+  for (const { text, target } of comments ?? []) {
+    if (target.kind === "notebook") continue;
+    const kinds = target.nodes.map(node => node.kind);
+    add(text, target.kind, kinds);
+    if (!board) add(message, target.kind, kinds);
+  }
+  return {
+    native: hints.has(linkedChartInstructions) || hints.has(chartEditInstructions),
+    instructions: hints,
+  };
+}
 
 const geometry =
   "Start placement with read_board_scene. Use document pixels (+x right, +y down), one slide at a time. board_spatial place targets painted top-left, move uses deltas. Search layout for frames, layers and alignment.";
@@ -99,9 +170,9 @@ export const boardDiscovery = boardDiscoveryBase +
   " Optional delegate_board_task supports parallel edits on disjoint IDs.";
 
 export const boardEditingInstructions = [
-  'Respect selection. For simple edits to node IDs supplied by user or selection, skip search_tools and scene lookup. Use exactly two call_tool calls on success:\n1. {name:"begin_entity_work",arguments:{entities:[{kind:"board-node",boardId,id}],response:"items"}} for all targets. Check items.\n2. {name:"board_patch",arguments:{id:boardId,baseRevision:revision,mutationId,operations:[{type:"update_node",id,patch:{data:{text,textStyle:{fontSize,textAlign}}}}],response:"items"}}. Use revision from step 1. Patch requested fields only, preserving nested styles. Verify against committed items in reply, then finish. Locks release automatically. If itemsOmitted read_board_items at revision.',
+  'Respect selection. For simple edits to supplied node IDs skip search_tools and scene lookup. Use exactly two call_tool calls per board on success:\n1. {name:"begin_entity_work",arguments:{entities:[{kind:"board-node",boardId,id}],response:"items"}} for all targets on ONE board. Check items.\n2. {name:"board_patch",arguments:{id:boardId,baseRevision:revision,mutationId,operations:[{type:"update_node",id,patch:{data:{text,textStyle:{fontSize,textAlign}}}}],response:"items"}}. Use revision from step 1. Patch requested fields only, preserving nested styles. Verify committed items, then finish. Locks release automatically. If itemsOmitted read_board_items at revision.',
   "Claim board-edge/board-slide similarly, board for name/order. Slide deletion removes contents. Discovery/placement via read_board_scene, geometry via board_spatial. Search layout, text, table or presentation.",
-  "Use preview_board_table, board_table_patch for values and board_table_format for styles.",
+  "Use preview_board_table for column IDs (including pivot), board_table_patch for values and column settings, board_table_format for cell styles.",
   paletteGuidance,
   "Preserve fills. On free text OMIT textColor in both textStyle and textRuns unless requested or set by a preset or saved color. Put headings in text.",
   "For charts check rendering or inspect_board_view when available. Only rendered confirms a native plot. Check plotScroll and legendScroll. Check read_custom_chart_status for custom errors (max three fixes).",

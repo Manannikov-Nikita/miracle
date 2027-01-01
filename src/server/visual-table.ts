@@ -1177,7 +1177,7 @@ async function executeVisualTable(
         }
       }
       checkActive();
-      if (snapshot)
+      if (snapshot && !input.validateAll)
         return await readSnapshot(connection, plan, table.columns, checkActive, input.includeRowIds);
       summaryReader = await connection.runAndReadAll(
         plan.summarySql,
@@ -1194,7 +1194,6 @@ async function executeVisualTable(
           `«${column.name}», исходная строка ${Number(failedRow) + 1} — ${reason}`,
         );
       });
-      const rows = await readCalculatedPage(connection, plan, table.columns, checkActive);
       const summaries = Object.fromEntries(
         plan.summaries.map((column, index) => [
           column.id,
@@ -1211,6 +1210,11 @@ async function executeVisualTable(
           ranges[column.id] = { min: String(min), max: String(max) };
       });
       checkActive();
+      // Mutation checks must cover failures hidden by filters before streaming
+      // the transformed input. Reuse this connection and compiled plan.
+      if (snapshot)
+        return await readSnapshot(connection, plan, table.columns, checkActive, input.includeRowIds);
+      const rows = await readCalculatedPage(connection, plan, table.columns, checkActive);
       return {
         columns: table.columns,
         rows,
