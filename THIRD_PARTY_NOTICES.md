@@ -14165,7 +14165,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 
-## ws 8.23.2
+## ws 8.23.4
 
 License: MIT
 Source: git+https://github.com/websockets/ws.git
