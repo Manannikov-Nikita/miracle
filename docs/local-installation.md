@@ -8,6 +8,8 @@ Miracle работает локально. Для запуска в браузе
 
 Для работы в отдельном окне можно установить Miracle Desktop через [Homebrew на Mac](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md#macos-на-apple-silicon) или [Scoop на Windows x64](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md#windows-x64-с-wsl-2). На Mac сервер входит в приложение. На Windows нужны WebView2 и отдельный CLI в WSL 2 той же версии, что и Desktop.
 
+На Mac с Apple Silicon начиная с 0.30.1 можно [собрать Desktop и CLI одной командой Homebrew](desktop.md#сборка-через-homebrew). В этом случае оба компонента обновляются через `brew upgrade --formula Manannikov-Nikita/tap/miracle`. Устанавливать CLI ещё раз по инструкции ниже не требуется.
+
 ## macOS и Linux
 
 Нужны настольный браузер, curl и стандартные средства распаковки/проверки SHA-256. Поддерживаются macOS на Apple Silicon (ARM64) и GNU/Linux x64/ARM64. Alpine/musl не поддерживается. Команда ниже устанавливает последний стабильный выпуск. Для ручной установки используйте архив, контрольную сумму и установщик из одного [GitHub Release](https://github.com/Manannikov-Nikita/miracle/releases).

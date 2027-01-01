@@ -18,6 +18,8 @@ Miracle — локальная среда для работы с данными.
 
   Приложение подписано локально и не проходило нотариальное заверение Apple. Если macOS не может проверить разработчика, прочитайте [инструкцию для первого запуска](docs/desktop.md#macos-на-apple-silicon).
 
+  Для версии 0.30.1 подготовлена [сборка Desktop и CLI из исходников через Homebrew](docs/desktop.md#сборка-через-homebrew). Команда `miracle-desktop .` открывает текущий каталог в приложении, а `miracle` управляет тем же сервером из терминала.
+
 - **Windows x64.** Установите Desktop через Scoop в PowerShell или распакуйте ZIP для Windows. Нужны [WebView2 в Windows и CLI в WSL 2](docs/desktop.md#windows-x64-с-wsl-2). Версии CLI и Desktop должны совпадать.
 
   ```powershell
