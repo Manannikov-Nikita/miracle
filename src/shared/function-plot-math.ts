@@ -3,15 +3,33 @@ type PlotFunction = (t: number) => number;
 
 export const PLOT_EXPRESSION_LIMIT = 256;
 
-const functions = new Map<string, PlotFunction>([
-  ["sin", Math.sin], ["cos", Math.cos], ["tan", Math.tan], ["tg", Math.tan],
-  ["asin", Math.asin], ["acos", Math.acos], ["atan", Math.atan],
-  ["sinh", Math.sinh], ["cosh", Math.cosh], ["tanh", Math.tanh],
-  ["sqrt", Math.sqrt], ["cbrt", Math.cbrt], ["abs", Math.abs],
-  ["exp", Math.exp], ["ln", Math.log], ["log", Math.log],
-  ["log2", Math.log2], ["log10", Math.log10],
-  ["floor", Math.floor], ["ceil", Math.ceil], ["round", Math.round], ["sign", Math.sign],
-]);
+function unaryFunction(name: string): PlotFunction | undefined {
+  switch (name) {
+    case "sin": return Math.sin;
+    case "cos": return Math.cos;
+    case "tan":
+    case "tg": return Math.tan;
+    case "asin": return Math.asin;
+    case "acos": return Math.acos;
+    case "atan": return Math.atan;
+    case "sinh": return Math.sinh;
+    case "cosh": return Math.cosh;
+    case "tanh": return Math.tanh;
+    case "sqrt": return Math.sqrt;
+    case "cbrt": return Math.cbrt;
+    case "abs": return Math.abs;
+    case "exp": return Math.exp;
+    case "ln":
+    case "log": return Math.log;
+    case "log2": return Math.log2;
+    case "log10": return Math.log10;
+    case "floor": return Math.floor;
+    case "ceil": return Math.ceil;
+    case "round": return Math.round;
+    case "sign": return Math.sign;
+    default: return undefined;
+  }
+}
 
 /** Parse once. The only callable names in the expression are unary math functions. */
 export function compilePlotFunction(expression: string, variable: Variable): PlotFunction {
@@ -38,7 +56,7 @@ export function compilePlotFunction(expression: string, variable: Variable): Plo
       if (!Number.isFinite(value)) throw new Error("Проверьте запись числа.");
       return () => value;
     }
-    const fn = functions.get(token);
+    const fn = unaryFunction(token);
     if (fn) {
       if (tokens[index++] !== "(") throw new Error(`После ${token} нужны скобки.`);
     } else if (token !== "(") {

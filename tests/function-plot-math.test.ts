@@ -23,6 +23,11 @@ describe("function plot expressions", () => {
     expect(compilePlotFunction("sin(x)^2 + cos(x)^2", "x")(2)).toBeCloseTo(1);
   });
 
+  it("keeps aliases and rejects names outside the supported math functions", () => {
+    expect(compilePlotFunction("tg(x) + log(x)", "x")(2)).toBeCloseTo(Math.tan(2) + Math.log(2));
+    expect(() => compilePlotFunction("random(x)", "x")).toThrow("Неизвестное обозначение");
+  });
+
   it.each([
     "", "x+", "()", "x)", "(x", "1.2.3", "3 4", "1e999", "sin x", "sin()", "y",
     "x = 2", "x;42", "Math.sin(x)", "constructor(x)", "toString()", "x[0]",
