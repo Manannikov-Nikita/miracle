@@ -723,7 +723,7 @@ function Workspace({
     active,
     store.missing,
   ]);
-  const selectNodes = (ids: ReadonlySet<string>) => {
+  const selectNodes = useCallback((ids: ReadonlySet<string>) => {
     looseArrows.current.clear();
     const nodes = store.current.current?.document.nodes.filter(
       node => node.slideId === slideRef.current,
@@ -740,13 +740,13 @@ function Workspace({
           node.data.kind === "image" || node.data.kind === "drawing" || node.data.kind === "frame") && selection.has(node.id))) {
       setInspecting(false);
     }
-  };
-  const selectEdge = (id: string) => {
+  }, [store.current]);
+  const selectEdge = useCallback((id: string) => {
     setSelectedEdge(id);
     setSelected(null);
     selectNodes(new Set());
     setInspecting(false);
-  };
+  }, [setSelectedEdge, selectNodes]);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const movingIds = useRef<ReadonlySet<string> | null>(null);
   const movePreview = useRef<((move: GroupMove | null) => void) | null>(null);
@@ -3371,29 +3371,35 @@ function Workspace({
     setGuides([]);
   };
   const multipleSelection = selectedIds.size > 1;
-  const selection = multipleSelection
+  const selection = useMemo(() => multipleSelection
     ? visibleContent?.nodes.filter(node => selectedIds.has(node.id)) ?? []
-    : [];
+    : [], [multipleSelection, visibleContent, selectedIds]);
   const canUngroup = selection.some(node => node.groupId);
   const canGroup = !canUngroup || selection.some(node => node.groupId !== selection[0].groupId);
   const selectionLocked = !!store.conflict || selection.some(node =>
     !store.canEditNode(node.id) || (node.groupId && pinnedGroups.has(node.groupId)));
-  const resizeIds = multipleSelection
-    ? frameGestureIds(visibleContent?.nodes ?? [], selectedIds, tables?.heights, tables?.widths)
-    : new Set<string>();
-  const resizeMembers = multipleSelection
-    ? visibleContent?.nodes.filter(node => resizeIds.has(node.id)).map(node => withTableSize(node, tables)) ?? []
-    : [];
-  const arrows = multipleSelection
-    ? selectionEdges(resizeMembers, visibleContent?.edges ?? [], resizeIds)
-    : [];
-  const arrowIds = new Set(arrows.map(edge => edge.id));
-  const groups = new Map(visibleContent?.nodes.map(node => [node.id, node.groupId]));
-  const arrowGroup = (edge: BoardEdge) => {
+  // Picking up or dropping a selection only changes the gesture state.
+  // Keep the frame geometry, routes and label callbacks stable across it.
+  const { resizeIds, resizeMembers, arrows, arrowIds } = useMemo(() => {
+    const nodes = visibleContent?.nodes ?? [];
+    const resizeIds = multipleSelection
+      ? frameGestureIds(nodes, selectedIds, tables?.heights, tables?.widths)
+      : new Set<string>();
+    const resizeMembers = multipleSelection
+      ? nodes.filter(node => resizeIds.has(node.id)).map(node => withTableSize(node, tables))
+      : [];
+    const arrows = multipleSelection
+      ? selectionEdges(resizeMembers, visibleContent?.edges ?? [], resizeIds)
+      : [];
+    return { resizeIds, resizeMembers, arrows, arrowIds: new Set(arrows.map(edge => edge.id)) };
+  }, [visibleContent, multipleSelection, selectedIds, tables]);
+  const groups = useMemo(() => new Map(visibleContent?.nodes.map(node => [node.id, node.groupId])),
+    [visibleContent?.nodes]);
+  const arrowGroup = useCallback((edge: BoardEdge) => {
     if (edge.groupId) return edge.groupId;
     const group = edge.source && groups.get(edge.source);
     return group && edge.target && group === groups.get(edge.target) ? group : undefined;
-  };
+  }, [groups]);
   const canResize = editable && !selectionLocked && resizeMembers.length > 1 &&
     resizeMembers.every(node => store.canEditNode(node.id)) &&
     arrows.every(edge => store.canEditEdge(edge.id));
@@ -3535,7 +3541,7 @@ function Workspace({
       if (next) change(next);
     };
   }, [board?.id, slideId, store.current, store.canEditNode, store.canEditEdge, change]);
-  const updateEdge = (
+  const updateEdge = useCallback((
     boardId: string,
     id: string,
     patch: Partial<Pick<BoardEdge, "label" | "appearance">>,
@@ -3565,7 +3571,7 @@ function Workspace({
           : edge,
       ),
     });
-  };
+  }, [store.current, store.canEditEdge, change]);
   const removeEdge = (boardId: string, id: string) => {
     const current = store.current.current;
     if (
@@ -3583,7 +3589,7 @@ function Workspace({
     setEditingEdge(null);
     workspaceRef.current?.focus({ preventScroll: true });
   };
-  const updateEdgeGeometry = (
+  const updateEdgeGeometry = useCallback((
     boardId: string,
     id: string,
     patch: BoardEdgeGeometryPatch,
@@ -3634,7 +3640,67 @@ function Workspace({
         item.id === id ? next : item,
       ),
     });
-  };
+  }, [store.current, store.canEditEdge, store.canEditNode, change]);
+  const edgeBoardId = board?.id;
+  const renderEdge = useCallback(
+    ({ edge: e, source, target }: ReturnType<typeof toBoardFlow>["edges"][number]): BoardFlowEdge => ({
+      ...e,
+      source,
+      target,
+      ariaLabel: e.label ? `Стрелка: ${e.label}` : "Стрелка",
+      sourceHandle: e.sourceHandle ?? "right",
+      targetHandle: e.targetHandle ?? "left",
+      selected: e.id === selectedEdge,
+      type: "board",
+      domAttributes: {
+        onKeyDownCapture: (event) => {
+          if (
+            event.target !== event.currentTarget ||
+            event.nativeEvent.isComposing ||
+            (event.key !== "Enter" && event.key !== " ")
+          )
+            return;
+          // An explicit keyboard selection must bypass the
+          // marquee filter, even when a node is selected.
+          event.preventDefault();
+          event.stopPropagation();
+          selectEdge(e.id);
+        },
+      },
+      data: {
+        edge: e,
+        inSelection: arrowIds.has(e.id),
+        crossesSelection: multipleSelection && !arrowIds.has(e.id) &&
+          selectedIds.has(source) !== selectedIds.has(target),
+        grouped: !!arrowGroup(e),
+        gestureScope: `${workspaceId}:${cameraId}`,
+        editable: editable && !workIndex?.edges.has(e.id),
+        work: workIndex?.edges.get(e.id),
+        editing: editingEdge === e.id,
+        onSelect: () => selectEdge(e.id),
+        onEdit: () => {
+          if (!editable || !store.canEditEdge(e.id)) return;
+          selectEdge(e.id);
+          setEditingEdge(e.id);
+        },
+        onFinishEdit: () =>
+          setEditingEdge((current) =>
+            current === e.id ? null : current,
+          ),
+        onChange: (patch) => { if (edgeBoardId) updateEdge(edgeBoardId, e.id, patch); },
+        onGeometryChange: (patch, expected) => {
+          if (edgeBoardId) updateEdgeGeometry(edgeBoardId, e.id, patch, expected);
+        },
+        onClose: () => {
+          setSelectedEdge(null);
+          setEditingEdge(null);
+          workspaceRef.current?.focus({ preventScroll: true });
+        },
+      },
+    }),
+    [selectedEdge, selectEdge, setSelectedEdge, arrowIds, multipleSelection, selectedIds, arrowGroup,
+      workspaceId, cameraId, editable, workIndex, editingEdge, store.canEditEdge, edgeBoardId, updateEdge, updateEdgeGeometry],
+  );
   const openDialog = (
     kind: NonNullable<typeof dialog>,
     trigger = document.activeElement as HTMLElement | null,
@@ -4825,60 +4891,7 @@ function Workspace({
                   graph: renderedBoard,
                   selection: selectedIds,
                   selectedEdge,
-                  renderEdge: ({ edge: e, source, target }): BoardFlowEdge => ({
-                    ...e,
-                    source,
-                    target,
-                    ariaLabel: e.label ? `Стрелка: ${e.label}` : "Стрелка",
-                    sourceHandle: e.sourceHandle ?? "right",
-                    targetHandle: e.targetHandle ?? "left",
-                    selected: e.id === selectedEdge,
-                    type: "board",
-                    domAttributes: {
-                      onKeyDownCapture: (event) => {
-                        if (
-                          event.target !== event.currentTarget ||
-                          event.nativeEvent.isComposing ||
-                          (event.key !== "Enter" && event.key !== " ")
-                        )
-                          return;
-                        // An explicit keyboard selection must bypass the
-                        // marquee filter, even when a node is selected.
-                        event.preventDefault();
-                        event.stopPropagation();
-                        selectEdge(e.id);
-                      },
-                    },
-                    data: {
-                      edge: e,
-                      inSelection: arrowIds.has(e.id),
-                      crossesSelection: multipleSelection && !arrowIds.has(e.id) &&
-                        selectedIds.has(source) !== selectedIds.has(target),
-                      grouped: !!arrowGroup(e),
-                      gestureScope: `${workspaceId}:${cameraId}`,
-                      editable: editable && !workIndex?.edges.has(e.id),
-                      work: workIndex?.edges.get(e.id),
-                      editing: editingEdge === e.id,
-                      onSelect: () => selectEdge(e.id),
-                      onEdit: () => {
-                        if (!editable || !store.canEditEdge(e.id)) return;
-                        selectEdge(e.id);
-                        setEditingEdge(e.id);
-                      },
-                      onFinishEdit: () =>
-                        setEditingEdge((current) =>
-                          current === e.id ? null : current,
-                        ),
-                      onChange: (patch) => updateEdge(board.id, e.id, patch),
-                      onGeometryChange: (patch, expected) =>
-                        updateEdgeGeometry(board.id, e.id, patch, expected),
-                      onClose: () => {
-                        setSelectedEdge(null);
-                        setEditingEdge(null);
-                        workspaceRef.current?.focus({ preventScroll: true });
-                      },
-                    },
-                  }),
+                  renderEdge,
                 }}
                 nodeTypes={nodeTypes}
                 edgeTypes={edgeTypes}
@@ -5102,7 +5115,7 @@ function Workspace({
                 }}
                 onPaneClick={event => {
                   clearCanvasSelection();
-                  if (!slide || !slideMetadataEditable || event.button !== 0 || event.detail > 1 ||
+                  if (!slide || !cameraId || !slideMetadataEditable || event.button !== 0 || event.detail > 1 ||
                       event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || toolDrag.picked ||
                       toolDrag.dragging || flowStore.getState().connection.inProgress) return;
                   const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });

@@ -30,7 +30,7 @@ import { BoardActions } from "./board-actions";
 import { GroupMoveContext } from "./group-move";
 import { CanvasCameraContext } from "./board-chart-overview";
 import { resolveBoardEdgeColors } from "../../shared/board-role-colors";
-import { edgeAppearance, edgeBendPoint, edgeGeometry } from "./edge-appearance";
+import { edgeAppearance, edgeBendPoint, edgeGeometry, hasExactEdgeMidpoint } from "./edge-appearance";
 import {
   canonicalEdgeGeometry,
   pointAlongPath,
@@ -433,8 +433,10 @@ export function useEdgeLabelPoint(
 export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
   const data = props.data;
   const camera = useContext(CanvasCameraContext);
+  // Group members have no individual editing grips. Their captions can
+  // follow the shared overlay scale, even while the whole group is selected.
   const needsZoom = data?.work || (data?.editable && (props.selected || data.editing))
-    || (camera && (props.selected || data?.inSelection));
+    || (camera && props.selected);
   const sharedScale = !!camera && !needsZoom;
   const zoom = useStore(needsZoom ? selectZoom : data?.edge.label && !sharedScale ? selectLabelZoom : unitZoom);
   const toolbar = useRef<HTMLDivElement>(null);
@@ -487,8 +489,9 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
     data?.work ||
     (props.selected && data?.editable)
   );
+  const midpoint = labelPosition === 0.5 && hasExactEdgeMidpoint(geometry, renderedAppearance, renderedBend);
   const labelPoint = useEdgeLabelPoint(
-    edgeGroup, needsLabelPoint && !previewAnchor ? data?.edge : undefined, path, labelPosition,
+    edgeGroup, needsLabelPoint && !previewAnchor && !midpoint ? data?.edge : undefined, path, labelPosition,
   );
   useLayoutEffect(() => {
     const element = labelRef.current;

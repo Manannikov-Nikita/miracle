@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { boardDocumentSchema } from "../src/shared/board-schema";
 import { DRAWING_POINT_LIMIT, drawingBrushes, drawingSchema, type DrawingPoint } from "../src/shared/drawing";
-import { appendSample, drawingNode, erasesStroke, nibPath, smoothPath } from "../src/client/board/drawing-geometry";
+import { appendSample, drawingNode, erasesStroke, nibPath, smoothPath, strokePaths } from "../src/client/board/drawing-geometry";
 
 const style = { brush: "pen", size: 2, color: "#93c9fe" } as const;
 
@@ -20,6 +20,19 @@ it.each(drawingBrushes)("persists %s strokes with local coordinates and pressure
   expect(presentation.nodes[0]).toMatchObject(slideNode);
   expect(smoothPath(slideNode.data.drawing.points)).not.toContain("NaN");
   expect(nibPath(stroke.data.drawing)).toMatch(/^M.*Q.*Z$/);
+});
+
+it("reuses exact paths between preview and live cards without reusing a previous pointer sample", () => {
+  const samples: DrawingPoint[] = [[1, 2, .3]];
+  const dot = drawingNode(samples, style, "ink").data.drawing;
+  expect(strokePaths(dot)).toEqual({ line: smoothPath(dot.points) });
+  samples.push([20, 10, .7], [30, 50, 1]);
+  const stroke = drawingNode(samples, style, "ink").data.drawing;
+  const paths = strokePaths(stroke);
+  expect(strokePaths(stroke)).toBe(paths);
+  expect(paths).toEqual({ line: smoothPath(stroke.points), outline: nibPath(stroke) });
+  expect(strokePaths({ ...stroke, brush: "marker" }).outline).toBeUndefined();
+  expect(strokePaths({ ...stroke, size: 3 }).outline).not.toEqual(paths.outline);
 });
 
 it("filters subpixel movements and keeps both ends of a long pen gesture", () => {

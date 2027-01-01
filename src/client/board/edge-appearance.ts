@@ -33,6 +33,10 @@ export function edgeGeometry(
     y: (props.sourceY + props.targetY) / 2 + bend.y,
   };
   if (appearance?.path === "bezier") {
+    // When the handles face one another on the same axis both control
+    // points lie inside the segment. Drawing the identical line avoids
+    // tessellating hundreds of wide, degenerate cubics on selection.
+    if (!bend && isAlignedSegment(props)) return getStraightPath(props);
     const base = getBezierPath(props);
     if (!point) return base;
     const n = numbers(base[0]);
@@ -55,6 +59,30 @@ export function edgeGeometry(
     Math.abs(anchor.x - props.sourceX),
     Math.abs(anchor.y - props.sourceY),
   ] as const;
+}
+
+export function isAlignedSegment({ sourcePosition: from, targetPosition: to, sourceX, sourceY, targetX, targetY }: EdgeGeometry) {
+  if (sourceY === targetY)
+    return (from === "right" && to === "left" && sourceX < targetX) ||
+      (from === "left" && to === "right" && sourceX > targetX);
+  return sourceX === targetX && (
+    (from === "bottom" && to === "top" && sourceY < targetY) ||
+    (from === "top" && to === "bottom" && sourceY > targetY)
+  );
+}
+
+// For opposing handles the automatic cubic has mirrored control points
+// and the automatic elbows have equal-length legs and corner radii.
+// In either case edgeGeometry already returned the half-length anchor.
+export function hasExactEdgeMidpoint(
+  { sourcePosition: from, targetPosition: to }: EdgeGeometry,
+  appearance?: BoardEdgeAppearance,
+  bend?: BoardEdge["bend"],
+) {
+  if (appearance?.path === "straight") return true;
+  if (bend || from === to) return false;
+  const horizontal = (side: typeof from) => side === "left" || side === "right";
+  return horizontal(from) === horizontal(to);
 }
 
 const numbers = (path: string) =>

@@ -72,10 +72,28 @@ export function nibPath(stroke: Drawing) {
   return smoothPath(left) + smoothPath(right.reverse()).replace(/^M/, "L") + "Z";
 }
 
-const distanceToSegment = (p: XY, a: XY, b: XY) => {
+// Windowing can mount the same drawing several times (preview, live card,
+// return trip). The document never mutates a saved stroke. Pointer samples
+// are copied into a new local drawing by drawingNode before reaching here.
+type StrokePaths = { line: string; outline?: string };
+const paths = new WeakMap<Drawing, StrokePaths>();
+export function strokePaths(stroke: Drawing): StrokePaths {
+  const cached = paths.get(stroke);
+  if (cached) return cached;
+  const nib = stroke.brush === "pen" || stroke.brush === "brush";
+  const result = {
+    line: smoothPath(stroke.points),
+    outline: nib && stroke.points.length > 1 ? nibPath(stroke) : undefined,
+  };
+  paths.set(stroke, result);
+  return result;
+}
+
+const squaredDistanceToSegment = (p: XY, a: XY, b: XY) => {
   const dx = b.x - a.x, dy = b.y - a.y;
   const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
-  return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+  const x = p.x - a.x - t * dx, y = p.y - a.y - t * dy;
+  return x * x + y * y;
 };
 const side = (a: XY, b: XY, p: XY) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 
@@ -88,13 +106,13 @@ export function erasesStroke(node: BoardNode, a: XY, b: XY, radius: number) {
   if (Math.max(a.x, b.x) + radius < x || Math.min(a.x, b.x) - radius > x + width ||
       Math.max(a.y, b.y) + radius < y || Math.min(a.y, b.y) - radius > y + height) return false;
   const sx = width / stroke.width, sy = height / stroke.height;
-  const tolerance = radius + strokeWidth(stroke) * Math.sqrt(sx * sy) / 2;
+  const tolerance2 = (radius + strokeWidth(stroke) * Math.sqrt(sx * sy) / 2) ** 2;
   let previous: XY | undefined;
   for (const [u, v] of stroke.points) {
     const point = { x: x + u * sx, y: y + v * sy };
-    if (distanceToSegment(point, a, b) <= tolerance) return true;
-    if (previous && (distanceToSegment(a, previous, point) <= tolerance ||
-        distanceToSegment(b, previous, point) <= tolerance ||
+    if (squaredDistanceToSegment(point, a, b) <= tolerance2) return true;
+    if (previous && (squaredDistanceToSegment(a, previous, point) <= tolerance2 ||
+        squaredDistanceToSegment(b, previous, point) <= tolerance2 ||
         (side(a, b, point) * side(a, b, previous) < 0 && side(previous, point, a) * side(previous, point, b) < 0))) return true;
     previous = point;
   }

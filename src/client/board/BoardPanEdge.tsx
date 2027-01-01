@@ -2,19 +2,19 @@ import { BaseEdge } from "@xyflow/react";
 import { memo, useRef, type RefObject } from "react";
 import type { BoardEdge } from "../../shared/types";
 import { useBoardEdgePaint, useEdgeLabelPoint } from "./BoardEdgeView";
-import { edgeGeometry } from "./edge-appearance";
-import type { BoardCanvasNode } from "./edge-flow";
-import { documentEdgeGeometry } from "./edge-geometry";
-import { marqueeNode } from "./marquee-geometry";
+import { edgeGeometry, hasExactEdgeMidpoint } from "./edge-appearance";
+import { flowEdgeGeometry, type BoardCanvasNode } from "./edge-flow";
 
-function PanLabel({ edge, root, path, fallbackX, fallbackY }: {
+function PanLabel({ edge, root, path, fallbackX, fallbackY, midpoint }: {
   edge: BoardEdge;
   root: RefObject<SVGSVGElement | null>;
   path: string;
   fallbackX: number;
   fallbackY: number;
+  midpoint: boolean;
 }) {
-  const point = useEdgeLabelPoint(root, edge, path, edge.labelPosition ?? 0.5);
+  const position = edge.labelPosition ?? 0.5;
+  const point = useEdgeLabelPoint(root, position === 0.5 && midpoint ? undefined : edge, path, position);
   const left = (point?.x ?? fallbackX) + (edge.labelOffset?.x ?? 0);
   const top = (point?.y ?? fallbackY) + (edge.labelOffset?.y ?? 0);
   return <span className="board-edge-label" style={{ left, top, pointerEvents: "none" }}>{edge.label}</span>;
@@ -28,11 +28,7 @@ export default memo(function BoardPanEdge({ edge, source, target }: {
 }) {
   const root = useRef<SVGSVGElement>(null);
   const { marker, line } = useBoardEdgePaint(edge);
-  // Restore local frames for rotated endpoints. Loose ends live on the edge itself.
-  const nodes = [];
-  if (source.type === "artifact") nodes.push(marqueeNode(source));
-  if (target.type === "artifact") nodes.push(marqueeNode(target));
-  const geometry = documentEdgeGeometry(edge, nodes);
+  const geometry = flowEdgeGeometry(edge, source, target);
   if (!geometry) return null;
   const [path, fallbackX, fallbackY] = edgeGeometry(geometry, edge.appearance, edge.bend);
   return (
@@ -42,7 +38,8 @@ export default memo(function BoardPanEdge({ edge, source, target }: {
         {marker}
         <BaseEdge path={path} interactionWidth={0} {...line} />
       </svg>
-      {edge.label && <PanLabel edge={edge} root={root} path={path} fallbackX={fallbackX} fallbackY={fallbackY} />}
+      {edge.label && <PanLabel edge={edge} root={root} path={path} fallbackX={fallbackX} fallbackY={fallbackY}
+        midpoint={hasExactEdgeMidpoint(geometry, edge.appearance, edge.bend)} />}
     </>
   );
 });

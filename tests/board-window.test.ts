@@ -77,6 +77,59 @@ it("keeps the editor window stable during a swipe, restores the pressed card fir
   }
 });
 
+it("keeps a pinch on the preview layer, activates the pressed stack and trims after zooming back in", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const nodes = [node("start", 20), ...Array.from({ length: 120 }, (_, i) => node(String(i), 1200 + i * 5))];
+  const graph = toBoardFlow({ schemaVersion: 1, nodes, edges: [] }, new Set());
+  const pan = createPanWindow();
+  let shown!: typeof graph;
+  let store!: ReturnType<typeof useStoreApi>;
+  function Scene() {
+    store = useStoreApi();
+    shown = useWindowedBoard(graph, "board", null, pan);
+    return null;
+  }
+  const zoom = (z: number) => act(async () => store.setState({ ...view, transform: [0, 0, z] }));
+  try {
+    await act(async () => root.render(createElement(ReactFlowProvider, { children: createElement(Scene) })));
+    await zoom(1);
+    const first = shown;
+    pan.moving = pan.zooming = true;
+    await zoom(0.35);
+    await zoom(0.2);
+    expect(shown).toBe(first);
+    expect(windowBoard(graph, pan.snapshot()!.area, null).nodes).toHaveLength(121);
+    await act(async () => pan.finish({ x: 1201, y: 62, right: 1202, bottom: 63 }));
+    expect(shown.nodes.map(n => n.id)).toEqual(["start", "0"]);
+    expect(pan.zooming).toBe(false);
+    // Interrupt restoration before the farthest visible card mounts.
+    await act(async () => vi.advanceTimersByTimeAsync(17));
+    const partial = shown;
+    expect(partial.nodes.length).toBeLessThan(121);
+    pan.moving = pan.zooming = true;
+    await zoom(0.21);
+    await act(async () => vi.advanceTimersByTimeAsync(60));
+    expect(shown).toBe(partial);
+    expect(windowBoard(graph, pan.snapshot()!.area, null).nodes).toHaveLength(121);
+    await act(async () => pan.finish());
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(shown.nodes).toHaveLength(121);
+    expect(pan.snapshot()).toBeUndefined();
+    pan.moving = pan.zooming = true;
+    await zoom(1);
+    expect(shown.nodes).toHaveLength(121);
+    expect(pan.snapshot()).toBeUndefined();
+    await act(async () => pan.finish());
+    expect(shown.nodes).toEqual(first.nodes);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps the overscan out of snapping, including rotated text and expanded tables at the boundary", () => {
   const rotated = node("rotated", 140, 160);
   rotated.width = 120;
@@ -93,6 +146,15 @@ it("keeps the overscan out of snapping, including rotated text and expanded tabl
     .toEqual(["outside", "partial", "rotated", "table"]);
 });
 
+it("keeps offscreen connections within the selection ready to move with the group", () => {
+  const graph = toBoardFlow({ schemaVersion: 1, nodes: [node("a", 900), node("b", 1200), node("c", 1500)], edges: [
+    { id: "inside", source: "a", target: "b" }, { id: "outside", source: "b", target: "c" },
+  ] }, new Set(["a", "b"]));
+  const shown = windowBoard(graph, { x: 0, y: 0, right: 200, bottom: 200 }, null);
+  expect(shown.nodes.map(n => n.id)).toEqual(["a", "b"]);
+  expect(shown.edges.map(item => item.edge.id)).toEqual(["inside"]);
+});
+
 it("preserves selected, dragged and draft nodes even while the viewport is changing", () => {
   const nodes = ["selected", "moving", "draft", "far"].map(id => node(id, 900));
   const graph = toBoardFlow({ schemaVersion: 1, nodes, edges: [] }, new Set(["selected"]));
@@ -100,6 +162,16 @@ it("preserves selected, dragged and draft nodes even while the viewport is chang
   graph.nodes[2].selectable = false;
   expect(windowBoard(graph, undefined, null).nodes.map(n => n.id)).toEqual(["selected", "moving", "draft"]);
   expect(graph.nodes).toHaveLength(4);
+});
+
+it("restores the top of a deep stack on press without publishing the whole stack", () => {
+  const nodes = Array.from({ length: 60 }, (_, i) => node(String(i), 50));
+  const graph = toBoardFlow({ schemaVersion: 1, nodes, edges: [] }, new Set());
+  graph.nodes[3].zIndex = 5;
+  graph.nodes[59].zIndex = -100;
+  const first = nextBoardBatch(graph, graph, undefined, { x: 0, y: 0, right: 200, bottom: 200 },
+    null, 3, 0, { x: 51, y: 62, right: 52, bottom: 63 });
+  expect(first.nodes.map(n => n.id)).toEqual(["3", "57", "58"]);
 });
 
 it("fills the centre first without changing stacking or leaving arrows without endpoints", () => {

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useStoreApi } from "@xyflow/react";
 import type { BoardNode } from "../../shared/types";
 import type { VisualBounds } from "./shape-geometry";
@@ -45,8 +45,8 @@ function covers(outer: VisualBounds, inner: VisualBounds) {
 
 // Keep a short return trip warm. Never retain the whole trajectory of a long
 // swipe, or load the space between distant camera positions.
-function extendPan(view: View, previous?: VisualBounds) {
-  const next = boardView(view, 96);
+function extendPan(view: View, margin: number, previous?: VisualBounds) {
+  const next = boardView(view, margin);
   if (!previous) return next;
   const union = {
     x: Math.min(previous.x, next.x), y: Math.min(previous.y, next.y),
@@ -60,28 +60,38 @@ function extendPan(view: View, previous?: VisualBounds) {
 // existing nodes, handles and edge lookups until the gesture ends.
 export function createPanWindow() {
   const listeners = new Set<() => void>();
-  let paint: { area: VisualBounds; zoom: number } | undefined;
+  let paint: { area: VisualBounds } | undefined;
   const notify = () => listeners.forEach(callback => callback());
   return {
     moving: false,
+    zooming: false,
     restore: undefined as ((focus?: VisualBounds) => void) | undefined,
     subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },
     snapshot: () => paint,
     extend(view: View) {
-      if (paint && covers(paint.area, boardView(view))) return;
-      paint = { area: extendPan(view, paint?.area), zoom: view.transform[2] };
+      // On a pinch, warm a narrower strip and release distant previews
+      // as the view shrinks. Keep a margin so tiny reversals are free.
+      const margin = this.zooming ? 56 : 96;
+      const shrink = paint && this.zooming &&
+        (paint.area.right - paint.area.x) * view.transform[2] > (view.width + margin * 2) * 1.25;
+      if (paint && !shrink && covers(paint.area, boardView(view))) return;
+      paint = { area: extendPan(view, margin, shrink ? undefined : paint?.area) };
       notify();
     },
     settle(view: View) {
       if (!paint) return;
       // Discard the return path before replacing previews with live nodes.
       // Otherwise cards being unmounted off screen get painted a second time.
-      paint = { area: boardView(view), zoom: view.transform[2] };
+      paint = { area: boardView(view) };
       notify();
     },
     finish(focus?: VisualBounds) {
+      // Zooming in may never leave the old live area. Trim it once at
+      // the end even when no extra objects had to be painted.
+      const restore = this.zooming || paint;
       this.moving = false;
-      if (paint) this.restore?.(focus);
+      this.zooming = false;
+      if (restore) this.restore?.(focus);
     },
     clear() {
       if (!paint) return;
@@ -116,10 +126,14 @@ export function useBoardWindow(scope: string | undefined, panWindow?: PanWindow)
       if (!view.width || !view.height) return;
       const zoom = view.transform[2];
       const mode = zoom <= overviewZoom ? overviewBand : zoom >= restoreZoom ? detailBand : band;
-      const panning = panWindow?.moving && lastZoom === zoom;
+      const panning = panWindow?.moving && (lastZoom === zoom || panWindow.zooming);
       lastZoom = zoom;
       if (area && panWindow && panning) {
-        if (!covers(area, boardView(view, 32))) panWindow.extend(view);
+        band = mode;
+        // `area` is the requested window. A second gesture can start while
+        // the first is still restoring its cards. Keep that artwork until
+        // live nodes actually cover the screen, even inside the same area.
+        if (panWindow.snapshot() || !covers(area, boardView(view, 32))) panWindow.extend(view);
         return;
       }
       panWindow?.clear();
@@ -136,7 +150,9 @@ export function useBoardWindow(scope: string | undefined, panWindow?: PanWindow)
     };
     if (panWindow) panWindow.restore = focus => {
       const current = store.getState();
-      panWindow.settle(current);
+      // pointerdown must finish before the browser hit-tests mousedown.
+      // Leave offscreen cleanup to the frame queue, outside that event.
+      if (!focus) panWindow.settle(current);
       commit(current, focus);
     };
     update(store.getState());
@@ -166,7 +182,9 @@ export function windowBoard(graph: BoardGraph, area: VisualBounds | undefined, s
   const edges = graph.edges.filter(({ edge, source, target }) => {
     const a = byId.get(source), b = byId.get(target);
     if (!a || !b) return false;
-    if (edge.id !== selectedEdge) {
+    // The full selection can move into view without a camera change.
+    // Keep its internal arrows pinned along with their two endpoints.
+    if (edge.id !== selectedEdge && !(a.selected && b.selected)) {
       if (!area) return false;
       // Include elbow clearance, the displaced control polygon and labels.
       const dx = 40 + Math.abs(edge.bend?.x ?? 0) * 2 + Math.abs(edge.labelOffset?.x ?? 0);
@@ -201,10 +219,25 @@ export function nextBoardBatch(
   if (previous?.nodes === target.nodes) return target;
   const active = new Set(previous?.nodes.map(node => node.id));
   const wanted = new Set(target.nodes.map(node => node.id));
-  const arriving = target.nodes.filter(node => !active.has(node.id));
+  let arriving = target.nodes.filter(node => !active.has(node.id));
   const leaving = (previous?.nodes ?? []).filter(node => !wanted.has(node.id));
   if (arriving.length <= addLimit && leaving.length <= removeLimit) return target;
 
+  if (focus) {
+    // A hit on a card needs just that stack of objects. A hit between
+    // cards can be a connector, so include its two anchors as well.
+    const stack = arriving.filter(node => hits(node, focus));
+    if (stack.length) {
+      // The last object at a given z-index is painted on top. If a
+      // stack exceeds the synchronous budget, restore its front first.
+      arriving = stack.length > addLimit
+        ? stack.reverse().sort((a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0))
+        : stack;
+    } else {
+      const anchors = new Set(windowBoard(target, focus, selectedEdge).nodes.map(node => node.id));
+      arriving = arriving.filter(node => anchors.has(node.id));
+    }
+  }
   if (addLimit && arriving.length > addLimit) {
     // Both endpoints of an arrow crossing the view can lie far beyond
     // it. Reserve part of the batch for those pairs, in edge order.
@@ -277,15 +310,21 @@ export function useWindowedBoard(graph: BoardGraph, scope: string | undefined, s
   if (batch.target !== target || batch.scope !== scope) {
     const previous = batch.scope === scope ? batch.shown : undefined;
     const pending = previous && batch.pending;
-    const budget = region && batch.area !== area ? region.budget : defaultBudget;
+    let budget = region && batch.area !== area ? region.budget : defaultBudget;
+    // Publishing a new list rebuilds the flow lookups and rechecks every
+    // subscriber. Avoid rebuilding a near-complete overview 80+ times.
+    if (budget === resumeBudget && target.nodes.length > 100)
+      budget = { add: Math.ceil(Math.sqrt(target.nodes.length) * 2), remove: Math.max(16, Math.ceil((previous?.nodes.length ?? 0) / 8)) };
     const focus = batch.area !== area ? region?.focus : undefined;
     const shown = area
       ? nextBoardBatch(graph, target, previous, area, selectedEdge,
-          pending && !focus ? 0 : budget.add, budget.remove, focus)
+          focus ? resumeBudget.add : pending ? 0 : budget.add, focus ? 0 : budget.remove, focus)
       : target;
     setBatch({ scope, target, area, graph, selectedEdge, budget, ...visibleBatch(previous, shown, target) });
   }
-  useLayoutEffect(() => {
+  // React Flow installs the final node/edge arrays in its child effect.
+  // Clearing in a layout effect can leave the last batch blank for a frame.
+  useEffect(() => {
     if (!batch.pending && !panWindow?.moving) panWindow?.clear();
   }, [batch, panWindow]);
   useLayoutEffect(() => {

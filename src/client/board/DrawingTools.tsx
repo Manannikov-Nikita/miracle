@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useReactFlow } from "@xyflow/react";
 import { X } from "@phosphor-icons/react";
 import { drawingBrushes, type DrawingBrush, type DrawingPoint, type DrawingStyle } from "../../shared/drawing";
@@ -24,6 +24,7 @@ type Gesture = {
   samples: DrawingPoint[];
   erased: Set<string>;
   faded: HTMLElement[];
+  cards?: Map<string, HTMLElement>;
   previous?: { x: number; y: number };
   frame?: number;
 };
@@ -115,6 +116,14 @@ export default function DrawingTools({ ink, nodes, slideId, bounds, canErase, on
   const [preview, setPreview] = useState<Stroke>();
   const eraserTip = useRef<HTMLDivElement>(null);
   const radius = [6, 12, 22][selected.size - 1];
+  // A single pen event can contain several samples. Cache the painted
+  // boxes once and reject distant strokes before looking up IDs or points.
+  const drawings = useMemo(() => tool === "eraser" ? nodes.flatMap(node => {
+    if (node.data.kind !== "drawing" || node.slideId !== slideId) return [];
+    const { x, y } = node.position;
+    return [{ node, x, y, right: x + (node.width ?? node.data.drawing.width),
+      bottom: y + (node.height ?? node.data.drawing.height) }];
+  }).sort((a, b) => a.x - b.x) : [], [nodes, slideId, tool]);
   function reset() {
     const current = gesture.current;
     if (current?.frame !== undefined) cancelAnimationFrame(current.frame);
@@ -123,9 +132,7 @@ export default function DrawingTools({ ink, nodes, slideId, bounds, canErase, on
   }
   useLayoutEffect(() => reset, []);
 
-  function sample(event: PointerEvent, active: Gesture, canvas: HTMLElement) {
-    const zoom = flow.getZoom();
-    const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }, { snapToGrid: false });
+  function sample(event: PointerEvent, point: { x: number; y: number }, zoom: number, active: Gesture, canvas: HTMLElement) {
     if (active.style) {
       if (bounds) {
         const pad = strokeWidth(active.style) / 2 + 1;
@@ -137,11 +144,23 @@ export default function DrawingTools({ ink, nodes, slideId, bounds, canErase, on
       appendSample(active.samples, point, event.pointerType === "pen" ? event.pressure : 0, zoom);
       return;
     }
-    for (const node of nodes) {
-      if (node.data.kind !== "drawing" || node.slideId !== slideId || active.erased.has(node.id) ||
-          !erasesStroke(node, active.previous ?? point, point, radius / zoom) || !canErase(node.id)) continue;
+    const from = active.previous ?? point, pad = radius / zoom;
+    const left = Math.min(from.x, point.x) - pad, right = Math.max(from.x, point.x) + pad;
+    const top = Math.min(from.y, point.y) - pad, bottom = Math.max(from.y, point.y) + pad;
+    for (const box of drawings) {
+      if (box.x > right) break;
+      if (box.right < left || box.y > bottom || box.bottom < top) continue;
+      const { node } = box;
+      if (active.erased.has(node.id) || !erasesStroke(node, from, point, pad) ||
+          !canErase(node.id)) continue;
       active.erased.add(node.id);
-      const element = canvas.querySelector<HTMLElement>('[data-board-card-menu="' + CSS.escape(node.id) + '"]');
+      // A sweep can erase hundreds of strokes. Index the painted cards once
+      // and only look again if windowing has since replaced a card.
+      active.cards ??= new Map(Array.from(canvas.querySelectorAll<HTMLElement>("[data-board-card-menu]"),
+        card => [card.dataset.boardCardMenu!, card] as const));
+      const cached = active.cards.get(node.id);
+      const element = cached?.isConnected ? cached :
+        canvas.querySelector<HTMLElement>('[data-board-card-menu="' + CSS.escape(node.id) + '"]');
       if (element) {
         element.dataset.erasing = "";
         active.faded.push(element);
@@ -158,8 +177,19 @@ export default function DrawingTools({ ink, nodes, slideId, bounds, canErase, on
     const active = gesture.current;
     if (!active || active.id !== event.pointerId) return;
     const canvas = event.currentTarget.parentElement!;
-    for (const point of event.nativeEvent.getCoalescedEvents?.() ?? []) sample(point, active, canvas);
-    sample(event.nativeEvent, active, canvas);
+    // Read the canvas bounds once per event, even when a pen reports
+    // multiple pressure samples between two paints.
+    const zoom = flow.getZoom();
+    const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }, { snapToGrid: false });
+    const previous = active.samples.at(-1);
+    for (const input of event.nativeEvent.getCoalescedEvents?.() ?? []) {
+      sample(input, {
+        x: point.x + (input.clientX - event.clientX) / zoom,
+        y: point.y + (input.clientY - event.clientY) / zoom,
+      }, zoom, active, canvas);
+    }
+    sample(event.nativeEvent, point, zoom, active, canvas);
+    if (previous === active.samples.at(-1)) return;
     if (!active.style || !active.samples.length || active.frame !== undefined) return;
     active.frame = requestAnimationFrame(() => {
       active.frame = undefined;

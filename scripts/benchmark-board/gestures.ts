@@ -172,27 +172,41 @@ async function flicks(scene: HTMLElement, pane: HTMLElement, flow: Camera, nodes
 
 // Drag a real selected shape through XYFlow. Compare its on-screen displacement
 // with the entire selection overlay, including any transient CSS translations.
-async function groupDrag(scene: HTMLElement, pane: HTMLElement, flow: Camera, count: number) {
+export async function groupDrag(scene: HTMLElement, pane: HTMLElement, flow: Camera, count: number, all = false) {
   const map = count === 134;
-  await flow.setViewport(map ? { x: -430, y: -65, zoom: 0.31 } : gestureViewport(count));
-  await wait(600);
+  await flow.setViewport(all ? { x: 0, y: 0, zoom: 0.15 }
+    : map ? { x: -430, y: -65, zoom: 0.31 } : gestureViewport(count));
+  await wait(all ? 1500 : 600);
   const r = pane.getBoundingClientRect();
   const pointer = (type: string, x: number, y: number) => pane.dispatchEvent(new PointerEvent(type, {
     bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, pointerType: "mouse",
     button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: r.x + x, clientY: r.y + y,
   }));
-  pointer("pointerdown", map ? 194 : 100, map ? 147 : 100);
+  // An extended marquee can include cards outside the mounted viewport.
+  const [left, top, right, bottom] = all ? [0, 0, 1200, 735] : map ? [194, 147, 995, 504] : [100, 100, 1040, 710];
+  pointer("pointerdown", left, top);
   await frame();
-  pointer("pointermove", map ? 995 : 1040, map ? 504 : 710);
+  pointer("pointermove", right, bottom);
+  const beforeSelection = await frame();
+  pointer("pointerup", right, bottom);
+  // Committing a large marquee and moving it are distinct costs. Allow
+  // one paint after pointerup, matching the release measurement below.
   await frame();
-  pointer("pointerup", map ? 995 : 1040, map ? 504 : 710);
+  const selection = ms(await frame() - beforeSelection);
   await wait(300);
 
-  const [x, y] = map ? [686, 289] : count === 481 ? [372, 254] : [583, 434];
+  // The marquee auto-pans at the window boundary. Aim at the actual
+  // centre of the same shape after this movement, clear of edge labels.
+  const target = all && scene.querySelector('.react-flow__node[data-id="252"]')?.getBoundingClientRect();
+  const [x, y] = target ? [target.x + target.width / 2 - r.x, target.y + target.height / 2 - r.y]
+    : map ? [686, 289] : count === 481 ? [372, 254] : [583, 434];
   const hit = document.elementFromPoint(r.x + x, r.y + y);
   const card = hit?.closest(".board-shape-content")?.closest(".react-flow__node.selected");
   const outline = scene.querySelector(".board-group-bounds");
   const selected = scene.querySelectorAll(".react-flow__node.selected").length;
+  const links = scene.querySelectorAll("[data-board-group-edge] .react-flow__edge-path").length;
+  if (all && selected !== count) throw Error("Выбрано " + selected + " из " + count);
+  if (all && card?.getAttribute("data-id") !== "252") throw Error("Фигура для переноса закрыта");
   if (!hit || !card || !outline || selected < 2) throw Error("Проверьте выделение и положение фигуры");
   const mouse = (type: string, dx: number, dy: number) =>
     (type === "mousedown" ? hit : window).dispatchEvent(new MouseEvent(type, {
@@ -200,15 +214,34 @@ async function groupDrag(scene: HTMLElement, pane: HTMLElement, flow: Camera, co
       clientX: r.x + x + dx, clientY: r.y + y + dy,
     }));
   const initial = card.getBoundingClientRect(), box = outline.getBoundingClientRect();
+  const landmarks = all ? [
+    scene.querySelector("[data-board-group-edge] .react-flow__edge-path"),
+    scene.querySelector(".board-edge-label[data-board-group-edge]"),
+    scene.querySelector(".react-flow__node.selected:last-child"),
+  ].filter((el): el is Element => el !== null).map(el => ({ el, origin: el.getBoundingClientRect() })) : [];
   const gaps: number[] = [];
   let bad = 0, drift = 0, distance = 0, updates = 0;
   let previous = initial;
-  mouse("mousedown", 0, 0);
-  // XYFlow records the pointer origin only after crossing its drag threshold.
-  mouse("mousemove", 5, 0);
-  let last = await frame();
+  // D3 listens on the window during a drag. A hardware hover without any
+  // buttons pressed can otherwise replace the synthetic drag coordinates
+  // and start auto-panning. Leave clicks and actual user drags alone.
+  const hover = (event: MouseEvent) => {
+    if (event.isTrusted && event.buttons === 0) event.stopImmediatePropagation();
+  };
+  let interrupted = false;
+  const cancel = () => { interrupted = true; };
+  window.addEventListener("mousemove", hover, true);
+  window.addEventListener("blur", cancel);
+  let last: number, pickup: number;
   try {
+    const beforePickup = await frame();
+    mouse("mousedown", 0, 0);
+    // XYFlow records the pointer origin only after crossing its drag threshold.
+    mouse("mousemove", 5, 0);
+    last = await frame();
+    pickup = ms(last - beforePickup);
     for (let i = 1; i <= 80; i++) {
+      if (interrupted) throw Error("Окно потеряло фокус во время переноса");
       const angle = i * Math.PI / 40;
       mouse("mousemove", 5 + Math.round(160 * Math.sin(angle)), Math.round(96 * Math.sin(2 * angle)));
       const now = await frame();
@@ -218,18 +251,27 @@ async function groupDrag(scene: HTMLElement, pane: HTMLElement, flow: Camera, co
       if (p.x !== previous.x || p.y !== previous.y) updates++;
       previous = p;
       const dx = p.x - initial.x, dy = p.y - initial.y;
-      const error = Math.hypot(dx - (b.x - box.x), dy - (b.y - box.y));
+      let error = Math.hypot(dx - (b.x - box.x), dy - (b.y - box.y));
+      for (const { el, origin } of landmarks) {
+        const now = el.getBoundingClientRect();
+        error = Math.max(error, Math.hypot(dx - (now.x - origin.x), dy - (now.y - origin.y)));
+      }
       if (error > 0.5) bad++;
       drift = Math.max(drift, error);
       distance = Math.max(distance, Math.hypot(dx, dy));
     }
-  } finally { mouse("mouseup", 5, 0); }
+  } finally {
+    window.removeEventListener("mousemove", hover, true);
+    window.removeEventListener("blur", cancel);
+    mouse("mouseup", 5, 0);
+  }
   await frame();
   const up = ms(await frame() - last);
   await wait(250);
   if (distance < 100 || !card.isConnected) throw Error("Перенос группы не состоялся");
   const end = card.getBoundingClientRect();
-  return { n: count, w: r.width, h: r.height, selected, drag: stats(gaps), up, updates, bad,
+  return { n: count, w: r.width, h: r.height, selected, links, selection, pickup, drag: stats(gaps), up, updates, bad,
+    landmarks: all ? landmarks.length : undefined,
     drift: ms(drift), distance: ms(distance), end: [ms(end.x - initial.x), ms(end.y - initial.y)] };
 }
 

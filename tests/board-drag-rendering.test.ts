@@ -20,6 +20,7 @@ import {
 // XYFlow change boundary and editor renders; only browser layout and HTTP are fake.
 const probe = vi.hoisted(() => ({
   flow: {} as ReactFlowProps,
+  renderEdge: undefined as unknown,
   renders: new Map<string, number>(),
 }));
 vi.mock("../src/client/board/BoardFlow", async (load) => {
@@ -28,6 +29,7 @@ vi.mock("../src/client/board/BoardFlow", async (load) => {
   return {
     default: (props: Parameters<typeof BoardFlow>[0]) => {
       probe.flow = props as ReactFlowProps;
+      probe.renderEdge = props.scene?.renderEdge;
       return createElement(BoardFlow, { ...props, width: 1000, height: 800 });
     },
   };
@@ -468,6 +470,38 @@ it("snaps a group, translates its internal arrows and only reroutes the external
   expect(outer()).toBe(preview);
   for (const el of shifted) expect(el.style.translate).toBe("");
   expect(probe.flow.nodes!.map(n => n.position.x)).toEqual([80, 680, 80]);
+});
+
+it("translates a fully selected board once in screen pixels and releases the viewport on drop", async () => {
+  board.document.nodes = Array.from({ length: 24 }, (_, i) => ({
+    ...board.document.nodes[0], id: String(i), width: 120, height: 80,
+    position: { x: i % 6 * 130, y: Math.floor(i / 6) * 90 },
+    data: { kind: "shape" as const, title: "", shape: { type: "rectangle" as const } },
+  }));
+  const nodes = board.document.nodes;
+  board.document.edges = nodes.slice(1).map(({ id }, i) => ({
+    id: "arrow-" + i, source: nodes[i].id, target: id,
+  }));
+  board.document.viewport = { x: 0, y: 0, zoom: 0.5 };
+  await open(false, 0);
+  await act(async () => probe.flow.onNodesChange!(nodes.map(({ id }) => ({ type: "select", id, selected: true }))));
+  const renderer = probe.renderEdge;
+  expect(host.querySelector(".react-flow[data-board-dense-edges]")).toBeTruthy();
+  await act(async () => probe.flow.onNodeDragStart!(new MouseEvent("mousedown"), probe.flow.nodes![0], probe.flow.nodes!));
+  expect(probe.renderEdge).toBe(renderer);
+  const drag = (dragging: boolean) => act(async () => probe.flow.onNodesChange!(
+    nodes.map(({ id, position: { x, y } }) => ({
+      type: "position", id, position: { x: x + 60, y: y + 40 }, dragging,
+    })),
+  ));
+  await drag(true);
+  const viewport = host.querySelector<HTMLElement>(".react-flow__viewport")!;
+  expect(viewport.style.translate).toBe("30px 20px");
+  expect(host.querySelector<HTMLElement>(".react-flow__node.selected")!.style.translate).toBe("");
+  await drag(false);
+  expect(viewport.style.translate).toBe("");
+  expect(viewport.classList.contains("board-group-moving")).toBe(false);
+  expect(probe.flow.nodes!.map(n => n.position)).toEqual(nodes.map(({ position: { x, y } }) => ({ x: x + 60, y: y + 40 })));
 });
 
 it.each(["Escape", "blur", "pointercancel"])("discards a group preview on %s including late mouseup", async event => {

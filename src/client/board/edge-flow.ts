@@ -8,9 +8,42 @@ import type {
 } from "../../shared/types";
 import type { ArtifactFlowNode } from "./ArtifactNode";
 import { toArtifactFlowNode } from "./flow-nodes";
+import { isAlignedSegment } from "./edge-appearance";
+import { documentEdgeGeometry } from "./edge-geometry";
+import { marqueeNode } from "./marquee-geometry";
 
 export type EdgeAnchorFlowNode = Node<Record<string, never>, "edge-anchor">;
 export type BoardCanvasNode = ArtifactFlowNode | EdgeAnchorFlowNode;
+
+// Restore local frames for rotated endpoints. Loose ends live on the edge itself.
+export function flowEdgeGeometry(edge: BoardEdge, source: BoardCanvasNode, target: BoardCanvasNode) {
+  const nodes = [];
+  if (source.type === "artifact") nodes.push(marqueeNode(source));
+  if (target.type === "artifact") nodes.push(marqueeNode(target));
+  return documentEdgeGeometry(edge, nodes);
+}
+
+// At low zoom, promoting a viewport full of curved SVGs or wide selection
+// strokes can be much more expensive than painting at display size. Decide
+// once per graph, including previews outside the currently mounted window.
+export function hasDenseEdgeLayer(graph: ReturnType<typeof toBoardFlow>) {
+  if (graph.edges.length <= 20) return false;
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  let count = 0;
+  for (const { edge, source, target } of graph.edges) {
+    const a = nodes.get(source), b = nodes.get(target);
+    if (!a || !b) continue;
+    if (!(a.selected && b.selected)) {
+      if (edge.appearance?.path === "straight") continue;
+      if (!edge.bend) {
+        const geometry = flowEdgeGeometry(edge, a, b);
+        if (!geometry || isAlignedSegment(geometry)) continue;
+      }
+    }
+    if (++count > 20) return true;
+  }
+  return false;
+}
 
 const highlights = new WeakMap<BoardCanvasNode, BoardCanvasNode>();
 export function withSourceHighlight(node: BoardCanvasNode): BoardCanvasNode {

@@ -4,13 +4,10 @@
 .image-tools-layer[data-cropping] .image-tools button[aria-pressed="true"] {
   --accent: color-mix(in srgb, var(--image-crop-accent) 72%, var(--board-text));
 }
-.board-canvas:has(> .image-tools-layer[data-cropping]) .board-artifact-image.board-artifact-selected {
-  opacity: 0;
-  pointer-events: none;
-}
-.board-canvas:has(> .image-tools-layer[data-cropping]) .board-artifact-image.board-artifact-selected * {
-  pointer-events: none;
-}
+/* Hide the original and its hit targets without changing its measured size.
+   A universal descendant after :has() invalidates the entire board on
+   every node insertion, even when no image is present. */
+.board-canvas:has(> .image-tools-layer[data-cropping]) .board-artifact-image.board-artifact-selected,
 .board-canvas:has(> .image-tools-layer[data-cropping]) .react-flow__minimap {
   visibility: hidden;
 }

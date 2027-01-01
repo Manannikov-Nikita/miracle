@@ -128,13 +128,18 @@
   color: var(--board-text);
 }
 /* Composite the dense overview at its current scale across successive pans.
-   The Z offset has no perspective and leaves XYFlow's inline transform intact. */
-:root:not([data-miracle-macos]) [data-board-camera-overview] .react-flow__viewport {
+   The Z offset has no perspective and leaves XYFlow's inline transform intact.
+   With many curved or highlighted arrows a promoted surface can rasterise their
+   strokes at full size even at 15%. Keep those at the actual display scale. */
+:root:not([data-miracle-macos]) [data-board-camera-overview]:not([data-board-dense-edges]) .react-flow__viewport {
   translate: 0 0 1px;
 }
-/* Caching at a different raster scale makes text flash on press/release.
-   Only cache while zooming. WKWebView can retain blurry grids even afterwards. */
-:root:not([data-miracle-macos]) .react-flow__viewport.board-camera-zooming {
+/* Composite fractional pans of a zoomed-out board as one layer too.
+   At reading size keep text at its current raster scale during pans.
+   WKWebView can retain blurry grids even after the gesture. */
+:root:not([data-miracle-macos]) .react-flow:not([data-board-dense-edges]) .board-group-moving,
+:root:not([data-miracle-macos]) [data-board-camera-overview]:not([data-board-dense-edges]) .react-flow__viewport.board-camera-moving,
+:root:not([data-miracle-macos]) .react-flow:not([data-board-dense-edges]) .react-flow__viewport.board-camera-zooming {
   will-change: transform;
 }
 /* Keep the canvas background and toolbars steady when a document is revealed. */
@@ -1717,8 +1722,11 @@
   border-color: var(--board-border);
   border-radius: 0;
 }
-.board-artifact[data-canvas-table]:has(.board-sql-table[data-format-selection]) > .board-node-body {
-  border-radius: 0;
+/* The top corners already belong to the heading (or inherit on a
+   captionless table). Only the table's own body follows its bottom edge. */
+.board-artifact[data-board-table-card] > .board-node-body {
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
 }
 .board-artifact[data-canvas-table]:has(.board-sql-table[data-format-selection])::before {
   content: none;

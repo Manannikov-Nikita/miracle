@@ -1,18 +1,15 @@
-import { memo, useId, useMemo } from "react";
+import { memo, useId } from "react";
 import type { Drawing } from "../../shared/drawing";
 import { resolveRoleColor } from "../../shared/color-roles";
 import { useRoleColors } from "../colors/role-colors";
-import { nibPath, smoothPath, strokeWidth } from "./drawing-geometry";
+import { strokePaths, strokeWidth } from "./drawing-geometry";
 import "./drawing.css";
 
 export default memo(function DrawingStroke({ stroke }: { stroke: Drawing }) {
   const id = useId().replace(/:/g, "");
   const color = resolveRoleColor(stroke.color, useRoleColors());
   const width = strokeWidth(stroke);
-  const dot = stroke.points.length === 1;
-  const nib = stroke.brush === "pen" || stroke.brush === "brush";
-  const line = useMemo(() => smoothPath(stroke.points), [stroke.points]);
-  const outline = useMemo(() => nib && !dot ? nibPath(stroke) : undefined, [stroke, nib, dot]);
+  const { line, outline } = strokePaths(stroke);
   return (
     <svg className="board-drawing" viewBox={`0 0 ${stroke.width} ${stroke.height}`} preserveAspectRatio="none"
       aria-label="Рисунок" role="img" width="100%" height="100%" color={color} fill="none" strokeLinecap="round" strokeLinejoin="round">
@@ -32,7 +29,7 @@ export default memo(function DrawingStroke({ stroke }: { stroke: Drawing }) {
           opacity={stroke.brush === "marker" ? .43 : stroke.brush === "crayon" ? .27 : 1} />
       )}
       {stroke.brush === "crayon" && <path d={line} stroke={`url(#${id})`} strokeWidth={width} />}
-      {stroke.brush === "brush" && !dot && <path d={line} stroke="currentColor" strokeWidth={width * .11} opacity=".55" />}
+      {stroke.brush === "brush" && outline && <path d={line} stroke="currentColor" strokeWidth={width * .11} opacity=".55" />}
       <path d={line} className="board-drawing-target" stroke="transparent" strokeWidth={Math.max(10, width)} />
     </svg>
   );

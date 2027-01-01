@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import BoardPanEdge from "../src/client/board/BoardPanEdge";
 import { BoardActions } from "../src/client/board/board-actions";
 import { edgeGeometry } from "../src/client/board/edge-appearance";
-import { toBoardFlow } from "../src/client/board/edge-flow";
+import { hasDenseEdgeLayer, toBoardFlow } from "../src/client/board/edge-flow";
 import { documentEdgeGeometry } from "../src/client/board/edge-geometry";
 import { themeRoleColors } from "../src/shared/color-roles";
 import type { BoardEdge, BoardNode } from "../src/shared/types";
@@ -27,6 +27,20 @@ function Scene({ edges, sceneNodes = nodes }: { edges: BoardEdge[]; sceneNodes?:
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("keeps aligned connectors cheap and detects dense curves or selected strokes", () => {
+  const sceneNodes: BoardNode[] = Array.from({ length: 64 }, (_, i) => ({
+    ...nodes[1], id: String(i), position: { x: i * 320, y: 0 },
+  }));
+  const edges: BoardEdge[] = sceneNodes.slice(1).map(({ id }, i) => ({
+    id: "edge-" + i, source: String(i), target: id, appearance: { path: "bezier" },
+  }));
+  const doc = { schemaVersion: 1 as const, nodes: sceneNodes, edges };
+  expect(hasDenseEdgeLayer(toBoardFlow(doc, new Set()))).toBe(false);
+  expect(hasDenseEdgeLayer(toBoardFlow(doc, new Set(sceneNodes.map(n => n.id))))).toBe(true);
+  const staggered = sceneNodes.map((n, i) => ({ ...n, position: { ...n.position, y: i % 2 * 20 } }));
+  expect(hasDenseEdgeLayer(toBoardFlow({ ...doc, nodes: staggered }, new Set()))).toBe(true);
+});
 
 it("renders attached, loose and bent pan arrows without an XYFlow provider or interaction layer", async () => {
   const edges: BoardEdge[] = [
@@ -89,6 +103,19 @@ it("reuses label distances on reentry and invalidates them when the path moves",
     await render([edge], [{ ...nodes[1], position: { x: 600, y: 420 } }]);
     expect(measure).toHaveBeenCalledTimes(2);
     expect(label.style.left).toBe("231px");
+    // Automatic paths with opposing handles have an exact half-length
+    // anchor. Neither the preview nor the live handoff needs to read SVG.
+    for (const path of ["straight", "bezier", "smoothstep"] as const) {
+      const centered: BoardEdge = {
+        id: "middle", sourcePoint: { x: 100, y: 480 }, target: "text", targetHandle: "left",
+        sourceHandle: "right", appearance: { path }, label: "Центр",
+      };
+      await render([centered]);
+      const caption = host.querySelector<HTMLElement>(".board-edge-label")!;
+      expect(caption.style.left).toBe("300px");
+      expect(caption.style.top).toBe("480px");
+      expect(measure).toHaveBeenCalledTimes(2);
+    }
   } finally {
     await act(() => root.unmount());
     Reflect.deleteProperty(SVGElement.prototype, "getTotalLength");

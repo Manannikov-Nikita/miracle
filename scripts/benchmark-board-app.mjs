@@ -1,15 +1,17 @@
 // node --import tsx scripts/benchmark-board-app.mjs
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import fastifyStatic from "@fastify/static";
 import { build } from "vite";
 import { benchmarkBoard, localBoard } from "./benchmark-board/fixtures.ts";
 import { gestureViewport } from "./benchmark-board/gestures.ts";
 import { diagramBoard } from "./benchmark-board/diagram.ts";
+import { stressBoard } from "./benchmark-board/stress-fixtures.ts";
 
 const host = "127.0.0.1";
 const gestures = process.env.BOARD_BENCH_GESTURES === "1";
+const stress = process.env.BOARD_BENCH_STRESS === "1";
 const local = process.env.BOARD_BENCH_LOCAL === "1";
 const port = Number(process.env.BOARD_BENCH_PORT ?? 5292);
 const origin = `http://${host}:${port}`;
@@ -33,7 +35,7 @@ await build({
       if (!id.endsWith("/src/client/board/BoardFlow.tsx")) return;
       const hook = "props.onInit?.(instance);";
       if (!source.includes(hook)) throw new Error("Missing BoardFlow onInit");
-      const harness = gestures ? "gestures" : local ? "local-drag" : "application";
+      const harness = stress ? "stress" : gestures ? "gestures" : local ? "local-drag" : "application";
       return `import { instrumentBoard } from "/scripts/benchmark-board/${harness}.ts";\n` +
         source.replace(hook, hook + "\nif (host.current) instrumentBoard(host.current, instance, gestureScope, props.nodes?.length, props.nodes);");
     },
@@ -42,6 +44,20 @@ await build({
 const { buildApp } = await import("../src/server/app.ts");
 const app = await buildApp({ projectRoot, dataDir: join(projectRoot, ".miracle"), appOrigin: origin, serveStatic: false });
 await app.register(fastifyStatic, { root: outDir });
+// Only the isolated stress server exposes this endpoint. Reports live next
+// to the build, outside both the synthetic project and the static directory.
+if (stress) {
+  let serial = 0;
+  app.post("/api/board-benchmark", { bodyLimit: 65536 }, async (req, reply) => {
+    const report = req.body;
+    if (!["links", "curves", "mixed", "ink"].includes(report?.kind) || !Array.isArray(report.results))
+      return reply.code(400).send({ error: "Некорректный отчёт" });
+    const file = join(home, report.kind + "-" + ++serial + ".json");
+    await writeFile(file, JSON.stringify(report, null, 2) + "\n", { flag: "wx" });
+    console.log("Report", file);
+    return { file: relative(process.cwd(), file) };
+  });
+}
 const boards = new Map();
 // After sending a save or load, compare the whole document with the file.
 // Never log the body or touch projects outside this run's private folder.
@@ -73,9 +89,14 @@ const headers = { host: new URL(origin).host, origin };
 const session = await app.inject({ url: "/api/session", headers });
 headers.cookie = String(session.headers["set-cookie"]).split(";")[0];
 headers["x-csrf-token"] = session.json().csrfToken;
-for (const count of gestures ? [1000, 26, 418, 481, 134] : [local ? 40 : 400, 1000]) {
+const cases = stress ? ["ink", "mixed", "curves", "links"] : gestures ? [1000, 26, 418, 481, 134] : [local ? 40 : 400, 1000];
+for (const fixture of cases) {
+  const count = stress ? 1000 : fixture;
   let name, document;
-  if (gestures) {
+  if (stress) {
+    name = ({ ink: "Штрихи", mixed: "Смешанная", curves: "Кривые", links: "Связи" })[fixture];
+    document = stressBoard(fixture);
+  } else if (gestures) {
     name = ({ 418: "Панорама", 26: "Карта", 481: "Схема", 134: "Секции", 1000: "Масштаб" })[count];
     const viewport = gestureViewport(count);
     if (count === 1000) document = benchmarkBoard(count, viewport.zoom);
