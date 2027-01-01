@@ -9,9 +9,8 @@ import {
   type CSSProperties,
 } from "react";
 import type { ChartSpec } from "../../../shared/types";
-import type { cartesianGeometry } from "./cartesian-geometry";
 import { formatAxisNumber } from "../chart-number";
-import { barRect, type Sample } from "./cartesian-focus";
+import { barRect, type Geometry, type Sample } from "./cartesian-focus";
 import { denseBarPaths, denseBarThreshold } from "./dense-bars";
 import { observationTicks } from "./observation-ticks";
 import "./hover-bar.css";
@@ -21,6 +20,65 @@ import { LinePath } from "./bklit/line-path";
 import { truncateTick } from "./cartesian-geometry";
 import { dataLabelLayout } from "./data-label-layout";
 
+// On crowded plots an explicit label column can still annotate local peaks.
+// Choose one visible point per band across all series, then fit its caption
+// around authored labels. The dense bar path and hover index stay intact.
+function sparseColumnLabels(
+  g: Geometry,
+  width: number,
+  position: ChartSpec["labelPosition"],
+  reserve = dataLabelLayout(),
+) {
+  const spacing = g.horizontal ? 20 : 76;
+  const peaks = new Map<number, {
+    label: string;
+    at: number;
+    end: number;
+    size: number;
+    sign: number;
+  }>();
+  for (const mark of g.marks) {
+    if (mark.style === "bar" && position === "inside") continue;
+    const offset = mark.style === "bar" ? mark.offset + g.barWidth / 2 : 0;
+    for (const point of mark.points) {
+      if (
+        point.value === null ||
+        point.clipped ||
+        !point.label ||
+        point.style?.showLabel !== undefined
+      )
+        continue;
+      const band = Math.floor((point.category * g.slot) / spacing);
+      const size = Math.abs(point.endPx - point.basePx);
+      if ((peaks.get(band)?.size ?? -1) >= size) continue;
+      peaks.set(band, {
+        label: point.label,
+        at: g.center(point.category) + offset,
+        end: point.endPx,
+        size,
+        sign: point.value < 0 ? -1 : 1,
+      });
+    }
+  }
+  return Array.from(peaks, ([band, { label, at, end, sign }]) => {
+    const anchor = g.horizontal ? (sign < 0 ? "end" : "start") : "middle";
+    const x = g.horizontal ? end + sign * 4 : at;
+    const y = g.horizontal ? at + 3 : end + (sign < 0 ? 12 : -5);
+    const room = g.horizontal
+      ? Math.min(width * 0.14, sign < 0 ? x : width - x)
+      : Math.min(spacing - 4, 2 * x, 2 * (width - x));
+    if (room < 12) return null;
+    const caption = truncateTick(label, room);
+    if (!reserve(caption, x, y, anchor)) return null;
+    return (
+      <text key={band} className="bk-value" x={x} y={y} textAnchor={anchor}>
+        {caption}
+        {caption !== label && <title>{label}</title>}
+      </text>
+    );
+  });
+}
+
 export default memo(function CartesianMarks({
   geometry: g,
   spec,
@@ -28,7 +86,7 @@ export default memo(function CartesianMarks({
   emphasizedBars,
   paint,
 }: {
-  geometry: ReturnType<typeof cartesianGeometry>;
+  geometry: Geometry;
   spec: ChartSpec;
   width: number;
   emphasizedBars: readonly Sample[];
@@ -88,9 +146,9 @@ export default memo(function CartesianMarks({
       spec.kind === "composed" &&
       spec.surface?.mode === "auto" &&
       g.marks.some((mark) => mark.style === "bar");
+    const labelRoom = g.slot >= (g.horizontal ? 13 : 20);
     const marks = g.marks.map((m) => {
       const inside = spec.labelPosition === "inside" && m.style === "bar";
-      const labelRoom = g.slot >= (g.horizontal ? 13 : 20);
       const ticks = observationTicks(g, m);
       const notches = ticks && (
         <g
@@ -307,6 +365,13 @@ export default memo(function CartesianMarks({
         </g>
       );
     });
+    if (!labelRoom && spec.showLabels && spec.labelColumn) {
+      marks.push(
+        <g key="column-labels" pointerEvents="none" stroke="var(--bk-surface)">
+          {sparseColumnLabels(g, width, spec.labelPosition, reserve)}
+        </g>,
+      );
+    }
     if (!crop) return marks;
     return (
       <>

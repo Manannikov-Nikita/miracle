@@ -55,6 +55,55 @@ it("keeps labels on the matching points when lines are reordered and hides colli
   expect(textNodes(chart.host, ".bk-value")).toEqual(["Пик", "Старт"]);
 });
 
+it.each(["bar", "composed", "line"] as const)(
+  "keeps a sparse set of column labels on a dense %s plot without changing its data",
+  async (kind) => {
+    const dense: ChartSeriesItem = {
+      name: item.name,
+      metricId: "y",
+      data: Array.from({ length: 500 }, (_, i) => [i, i === 250 ? 1000 : i + 1]),
+      displayData: Array.from({ length: 500 }, (_, i) => ({
+        x: String(i),
+        value: i === 250 ? "1000 шт." : `${i + 1} шт.`,
+        label: i === 250 ? "Пик" : `Точка ${i}`,
+      })),
+    };
+    await render({ kind }, [dense]);
+    const captions = textNodes(chart.host, ".bk-value");
+    expect(captions).toContain("Пик");
+    expect(captions.length).toBeGreaterThan(1);
+    expect(captions.length).toBeLessThan(12);
+    expect(await tooltip("End")).toContain("500 шт.");
+    const path = chart.host.querySelector("path.bk-bar");
+    if (kind === "bar") {
+      expect(path).not.toBeNull();
+      await render({ kind, labelPosition: "inside" }, [dense]);
+      expect(textNodes(chart.host, ".bk-value")).toEqual([]);
+    }
+    await render({ kind, showLabels: false }, [dense]);
+    expect(textNodes(chart.host, ".bk-value")).toEqual([]);
+    if (kind === "bar") expect(chart.host.querySelector("path.bk-bar")).toBe(path);
+  },
+);
+
+it("skips empty and explicitly hidden captions when sampling a crowded series", async () => {
+  const dense: ChartSeriesItem = {
+    name: item.name,
+    metricId: "y",
+    data: Array.from({ length: 100 }, (_, i) => [i, i + 1]),
+    displayData: Array.from({ length: 100 }, (_, i) => ({
+      x: String(i),
+      value: String(i + 1),
+      label: i === 20 ? "Видно" : i === 21 ? "Скрыто" : "",
+    })),
+    pointStyles: Array.from({ length: 100 }, (_, i) =>
+      i === 21 ? { showLabel: false } : undefined,
+    ),
+  };
+  await render({ kind: "bar", orientation: "horizontal" }, [dense]);
+  expect(textNodes(chart.host, ".bk-value")).toEqual(["Видно"]);
+});
+
 it("keeps stack totals and percentage tooltips numeric when segments have labels", async () => {
   const series = [2, 8].map((n, i): ChartSeriesItem => ({
     name: String(i),
