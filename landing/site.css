@@ -179,16 +179,46 @@ a {
   letter-spacing: -0.027em;
   text-wrap: balance;
 }
+.intro .install-platforms {
+  display: flex;
+  width: fit-content;
+  margin: 20px auto 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  gap: 4px;
+}
+.intro .install-platforms button {
+  padding: 7px clamp(8px, 1.4vw, 15px);
+  font-size: 13px;
+}
+.intro .install-platforms button[aria-pressed="true"] {
+  background: #94d9c817;
+  color: #b6e8dc;
+}
 .intro .command {
-  margin: 24px auto 10px;
+  min-height: 54px;
+  margin: 0 auto 10px;
+  padding-block: 5px;
+}
+.intro .command span {
+  pointer-events: none;
 }
 .quick-start {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   color: #b7c1c4;
   font-size: 13px;
   letter-spacing: -0.015em;
+}
+.quick-start span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.quick-start span::before {
+  content: "·";
 }
 .quick-start:hover {
   color: white;
@@ -674,8 +704,8 @@ a {
   .intro p {
     font-size: 18px;
   }
-  .intro .command {
-    margin-top: 17px;
+  .intro .install-platforms {
+    margin-top: 14px;
   }
 }
 @media (max-width: 1000px) {
@@ -691,6 +721,13 @@ a {
   }
 }
 @media (max-width: 760px) {
+  .quick-start {
+    flex-direction: column;
+    gap: 3px;
+  }
+  .quick-start span::before {
+    content: none;
+  }
   .command {
     gap: 7px;
     padding-left: 12px;

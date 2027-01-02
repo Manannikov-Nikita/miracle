@@ -66,8 +66,9 @@ function InstallCommand({ command }: { command: string }) {
       await navigator.clipboard.writeText(command);
       setStatus("Скопировано");
     } catch {
+      if (!code.current) return;
       const range = document.createRange();
-      range.selectNodeContents(code.current!);
+      range.selectNodeContents(code.current);
       window.getSelection()?.removeAllRanges();
       window.getSelection()?.addRange(range);
       setStatus("Нажмите ⌘C или Ctrl+C");
@@ -92,10 +93,54 @@ function InstallCommand({ command }: { command: string }) {
 }
 
 const platforms = [
-  { name: "macOS", icon: AppleLogo },
-  { name: "Windows", icon: WindowsLogo },
-  { name: "Linux", icon: LinuxLogo },
+  {
+    name: "macOS",
+    icon: AppleLogo,
+    command: formula,
+    description: "Desktop и CLI для Mac с Apple Silicon",
+    next: "Все способы установки",
+  },
+  {
+    name: "Windows",
+    icon: WindowsLogo,
+    command: scoop,
+    description: "Desktop через Scoop в PowerShell",
+    next: "Далее установите CLI в WSL 2",
+  },
+  {
+    name: "Linux",
+    icon: LinuxLogo,
+    command: cli,
+    description: "CLI для Linux x64 и ARM64",
+    next: "Как запустить Miracle в браузере",
+  },
 ] as const;
+
+type Platform = (typeof platforms)[number];
+type PlatformProps = {
+  platform: Platform;
+  onChange: (platform: Platform) => void;
+};
+
+function PlatformSwitch({ platform, onChange }: PlatformProps) {
+  return (
+    <div
+      className="install-platforms"
+      role="group"
+      aria-label="Операционная система"
+    >
+      {platforms.map((option) => (
+        <button
+          key={option.name}
+          aria-pressed={option.name === platform.name}
+          onClick={() => onChange(option)}
+        >
+          <option.icon size={18} /> {option.name}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function BrowserInstall() {
   return (
@@ -113,27 +158,12 @@ function BrowserInstall() {
   );
 }
 
-function Install() {
-  const [platform, setPlatform] =
-    useState<(typeof platforms)[number]["name"]>("macOS");
+function Install(props: PlatformProps) {
+  const platform = props.platform.name;
   return (
     <section className="install wrap" id="install">
       <h2>Установить Miracle</h2>
-      <div
-        className="install-platforms"
-        role="group"
-        aria-label="Операционная система"
-      >
-        {platforms.map(({ name, icon: Icon }) => (
-          <button
-            key={name}
-            aria-pressed={name === platform}
-            onClick={() => setPlatform(name)}
-          >
-            <Icon size={18} /> {name}
-          </button>
-        ))}
-      </div>
+      <PlatformSwitch {...props} />
       <div className="install-guide" key={platform}>
         {platform === "macOS" && (
           <>
@@ -225,6 +255,7 @@ function Install() {
 }
 
 function Site() {
+  const [platform, setPlatform] = useState<Platform>(platforms[0]);
   return (
     <>
       <header className="topline">
@@ -258,10 +289,13 @@ function Site() {
             От SQL-запроса до готовой презентации. Исследуйте данные
             <br /> вместе с Codex и Claude Code в одном рабочем окне.
           </p>
-          <InstallCommand command={formula} />
+          <PlatformSwitch platform={platform} onChange={setPlatform} />
+          <InstallCommand key={platform.name} command={platform.command} />
           <a className="quick-start" href="#install">
-            Desktop и CLI для Mac с Apple Silicon · Все способы установки{" "}
-            <ArrowRight />
+            {platform.description}
+            <span>
+              {platform.next} <ArrowRight />
+            </span>
           </a>
         </header>
         <div className="wrap showcase">
@@ -293,7 +327,7 @@ function Site() {
           <Features />
         </Suspense>
         <Changelog />
-        <Install />
+        <Install platform={platform} onChange={setPlatform} />
       </main>
       <footer className="foot">
         <div className="wrap">
