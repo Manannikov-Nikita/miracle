@@ -12,7 +12,7 @@ import {
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { create as createTar, extract as extractTar } from "tar";
 const releaseVersion = JSON.parse(
@@ -281,6 +281,8 @@ function copyPublisher(folder: string) {
     "install-macos.sh.in",
     "miracle.rb.in",
     "miracle.json.in",
+    "miracle-source.rb.in",
+    "node-checksums.json",
   ]) {
     copyFileSync(
       resolve(import.meta.dirname, "../release", name),
@@ -288,6 +290,19 @@ function copyPublisher(folder: string) {
     );
   }
   const script = join(scripts, "publish-release.mjs");
+  copyFileSync(
+    resolve(import.meta.dirname, "../scripts/homebrew-source.mjs"),
+    join(scripts, "homebrew-source.mjs"),
+  );
+  // Model a tagged checkout, with other files in the working directory
+  // that must never appear in the source tarball.
+  writeFileSync(join(folder, "package.json"), '{"version":"0.8.0"}');
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: folder, stdio: "pipe" });
+  git("init", "--quiet");
+  git("add", "package.json", "release");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org",
+      "commit", "--no-gpg-sign", "-qm", "test source");
   copyFileSync(
     resolve(import.meta.dirname, "../scripts/publish-release.mjs"),
     script,
@@ -319,7 +334,7 @@ it("publishes the numbered beta with both desktop archives and never marks it la
     expect(result.status, result.stderr).toBe(0);
     const args = result.stdout.split("\n");
     expect(args).toEqual(expect.arrayContaining(["create", tag, "--prerelease", "--latest=false", "--verify-tag"]));
-    for (const manifest of ["miracle.rb", "miracle.json"]) {
+    for (const manifest of ["miracle.rb", "miracle.json", "miracle-source.rb", "miracle-0.26.0-beta.1-source.tar.gz"]) {
       expect(args).not.toContain(join(folder, manifest));
       expect(existsSync(join(folder, manifest))).toBe(false);
     }
@@ -384,13 +399,30 @@ it("refuses to replace assets of an existing GitHub release", () => {
 function expectDesktopPackages(folder: string, uploaded: string[]) {
   const cask = join(folder, "miracle.rb");
   const scoop = join(folder, "miracle.json");
-  expect(uploaded).toEqual(expect.arrayContaining([cask, scoop]));
+  const source = join(folder, "miracle-0.8.0-source.tar.gz");
+  const formula = join(folder, "miracle-source.rb");
+  expect(uploaded).toEqual(expect.arrayContaining([cask, scoop, source, formula]));
   const ruby = readFileSync(cask, "utf8");
   const json = readFileSync(scoop, "utf8");
   const base =
     "https://github.com/Manannikov-Nikita/miracle/releases/download/v0.8.0";
   const mac = createHash("sha256").update("macos-arm64").digest("hex");
   const windows = createHash("sha256").update("windows-x64").digest("hex");
+  const recipe = readFileSync(formula, "utf8").replaceAll("#{version}", "0.8.0");
+  expect(recipe).toContain("class Miracle < Formula");
+  expect(recipe).toContain('system "npm", "run", "desktop:build", "--", "--homebrew"');
+  expect(recipe).toContain('export MIRACLE_HOMEBREW_FORMULA="#{full_name}"');
+  expect(recipe).toContain('(bin/"miracle-desktop").write');
+  expect(recipe).not.toMatch(/xattr|spctl|--no-quarantine|\.zip"/);
+  expect(recipe).toContain(`url "${base}/miracle-0.8.0-source.tar.gz"`);
+  expect(recipe).toContain(`sha256 "${createHash("sha256").update(readFileSync(source)).digest("hex")}"`);
+  expect(recipe).not.toMatch(/__[A-Z0-9_]+__|\/latest\//);
+  const node = JSON.parse(readFileSync(join(folder, "release/node-checksums.json"), "utf8"));
+  expect(recipe).toContain(`node-v${node.version}-darwin-arm64.tar.gz`);
+  expect(recipe).toContain(node["darwin-arm64"]);
+  const entries = execFileSync("tar", ["-tzf", source], { encoding: "utf8" });
+  expect(entries).toContain("miracle-0.8.0-source/package.json");
+  expect(entries).not.toMatch(/install\.sh$|\.local\/|\.git\/|mutation\.json|\/tools\//m);
   expect(ruby + json).not.toMatch(/__[A-Z0-9]+__|\/latest\//);
   expect(ruby).toContain('cask "miracle" do');
   expect(ruby).toContain('version "0.8.0"');
@@ -457,7 +489,7 @@ it.each([undefined, "darwin-arm64", "linux-arm64", "linux-x64"])(
         expect(result.status, result.stderr).toBe(0);
         const uploaded = readFileSync(mutation, "utf8").split("\n");
         expect(uploaded.filter((arg) => arg.endsWith(".tar.gz"))).toHaveLength(
-          3,
+          4,
         );
         expect(uploaded.filter((arg) => arg.endsWith(".sha256"))).toHaveLength(6);
         expect(uploaded.filter((arg) => arg.endsWith(".zip"))).toHaveLength(2);

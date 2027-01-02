@@ -68,8 +68,8 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           version="$(node -p 'JSON.parse(require("fs").readFileSync("package.json")).version')"
-          previous="0.29.0"
-          if [[ "$version" == "$previous" ]]; then previous="0.28.2"; fi
+          previous="0.30.0"
+          if [[ "$version" == "$previous" ]]; then previous="0.29.0"; fi
           directory=".local/update-source/$previous"
           mkdir -p "$directory"
           base="https://github.com/Manannikov-Nikita/miracle/releases/download/v$previous"
@@ -104,6 +104,40 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           path: .local/desktop/Miracle-*-macos-arm64.zip*
+  homebrew:
+    name: Homebrew source install and first launch
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.2
+      - name: Build the stable formula on a fresh Mac
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./package.json").version')"
+          if [[ "$version" == *-beta.* ]]; then exit 0; fi
+          out="$(mktemp -d)"
+          node scripts/homebrew-source.mjs "$version" "$out"
+          tap="$out/tap"
+          git init -q "$tap"
+          mkdir "$tap/Formula"
+          # Only replace the source URL. Homebrew must verify the generated SHA.
+          sed -E "s|^  url .*|  url \"file://$out/miracle-$version-source.tar.gz\"|" \
+            "$out/miracle-source.rb" > "$tap/Formula/miracle.rb"
+          git -C "$tap" add Formula/miracle.rb
+          git -C "$tap" -c user.name=CI -c user.email=ci@example.org commit -qm "Test source formula"
+          brew tap miracle-local/source "file://$tap"
+          formula=miracle-local/source/miracle
+          brew install --formula "$formula"
+          node tests/desktop-macos-smoke.mjs --homebrew "$(brew --prefix "$formula")"
+          brew test "$formula"
   windows:
     name: Windows x64 Desktop for WSL 2
     runs-on: windows-latest

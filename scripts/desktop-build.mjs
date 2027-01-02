@@ -18,6 +18,8 @@ const target = resolve(process.env.CARGO_TARGET_DIR || join(desktop, "target"));
 const out = join(root, ".local/desktop");
 const cross = process.argv.includes("--windows-gnu");
 const mac = !cross && process.platform === "darwin" && process.arch === "arm64";
+const homebrew = process.argv.includes("--homebrew");
+if (homebrew && !mac) throw new Error("Homebrew builds require macOS arm64.");
 if (
   !mac &&
   !cross &&
@@ -44,7 +46,8 @@ const run = (binary, args, cwd = root) =>
 await mkdir(out, { recursive: true });
 
 if (mac) {
-  if (!existsSync(tauri)) throw new Error("Run npm ci --prefix desktop first.");
+  if (!homebrew && !existsSync(tauri))
+    throw new Error("Run npm ci --prefix desktop first.");
   if (!process.argv.includes("--reuse-runtime")) {
     run("npm", ["run", "build"]);
     run(process.execPath, ["scripts/desktop-runtime.mjs"]);
@@ -75,21 +78,23 @@ run(
 if (mac) {
   // Package resources once. Keep large runtime assets out of cargo test and
   // incremental shell rebuilds. This local build never needs a developer ID.
-  run(
-    process.execPath,
-    [
-      tauri,
-      "bundle",
-      "--bundles",
-      "app",
-      "--no-sign",
-      "--no-binary-patching",
-      "--config",
-      JSON.stringify({ bundle: { resources: { "runtime/": "runtime/" } } }),
-    ],
-    desktop,
-  );
   const app = join(target, "release/bundle/macos/Miracle.app");
+  if (homebrew) await bundleHomebrewApp(app);
+  else
+    run(
+      process.execPath,
+      [
+        tauri,
+        "bundle",
+        "--bundles",
+        "app",
+        "--no-sign",
+        "--no-binary-patching",
+        "--config",
+        JSON.stringify({ bundle: { resources: { "runtime/": "runtime/" } } }),
+      ],
+      desktop,
+    );
   const shell = join(
     app,
     "Contents/Resources/runtime/dist/server/server/terminal-shell/.zshenv",
@@ -98,8 +103,9 @@ if (mac) {
     throw new Error("Terminal resources missing from Miracle.app");
   run("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", app]);
   run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
-  run("/usr/bin/ditto", ["-c", "-k", "--keepParent", app, archive]);
   console.log(app);
+  if (homebrew) process.exit(0);
+  run("/usr/bin/ditto", ["-c", "-k", "--keepParent", app, archive]);
 } else {
   const built = join(target, ...(cross ? [triple] : []), "release");
   const dir = await mkdtemp(join(out, "windows-"));
@@ -138,3 +144,65 @@ await writeFile(
   `${hash.digest("hex")}  ${basename(archive)}\n`,
 );
 console.log(archive, archive + ".sha256");
+
+// Tauri CLI 2.13 opens an FSEvents watcher on Cargo.toml even for "bundle".
+// Homebrew's build sandbox forbids it. Assemble the same native app from the
+// locked Cargo build and the shared runtime using macOS packaging tools.
+async function bundleHomebrewApp(app) {
+  const config = JSON.parse(
+    await readFile(join(desktop, "tauri.conf.json"), "utf8"),
+  );
+  const { bundle } = JSON.parse(
+    await readFile(join(desktop, "tauri.macos.conf.json"), "utf8"),
+  );
+  const icon = config.bundle.icon.find((file) => file.endsWith(".icns"));
+  const executable = "miracle-desktop";
+  const contents = join(app, "Contents");
+  const defaults = JSON.parse(
+    execFileSync(
+      "/usr/bin/plutil",
+      ["-convert", "json", "-o", "-", join(desktop, "Info.plist")],
+      { encoding: "utf8" },
+    ),
+  );
+  const info = {
+    CFBundleDevelopmentRegion: "English",
+    CFBundleDisplayName: config.productName,
+    CFBundleExecutable: executable,
+    CFBundleIconFile: basename(icon),
+    CFBundleIdentifier: config.identifier,
+    CFBundleInfoDictionaryVersion: "6.0",
+    CFBundleName: config.productName,
+    CFBundlePackageType: "APPL",
+    CFBundleShortVersionString: version,
+    CFBundleVersion: version,
+    CSResourcesFileMapped: true,
+    LSApplicationCategoryType: "public.app-category.developer-tools",
+    LSMinimumSystemVersion: bundle.macOS.minimumSystemVersion,
+    LSRequiresCarbon: true,
+    NSHighResolutionCapable: true,
+    ...defaults,
+  };
+  await rm(app, { recursive: true, force: true });
+  await mkdir(join(contents, "MacOS"), { recursive: true });
+  await mkdir(join(contents, "Resources"), { recursive: true });
+  execFileSync(
+    "/usr/bin/plutil",
+    ["-convert", "xml1", "-o", join(contents, "Info.plist"), "-"],
+    {
+      input: JSON.stringify(info),
+    },
+  );
+  await copyFile(
+    join(target, "release", executable),
+    join(contents, "MacOS", executable),
+  );
+  await copyFile(
+    join(desktop, icon),
+    join(contents, "Resources", basename(icon)),
+  );
+  run("/usr/bin/ditto", [
+    join(desktop, "runtime"),
+    join(contents, "Resources/runtime"),
+  ]);
+}

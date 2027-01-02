@@ -1,0 +1,93 @@
+class Miracle < Formula
+  desc "Local SQL workspace, analytical boards and presentations"
+  homepage "https://github.com/Manannikov-Nikita/miracle"
+  version "__VERSION__"
+  url "https://github.com/Manannikov-Nikita/miracle/releases/download/v#{version}/miracle-#{version}-source.tar.gz"
+  sha256 "__SHA256__"
+  license "Apache-2.0"
+
+  depends_on arch: :arm64
+  depends_on macos: :ventura
+
+  # Keep the compiler and npm in the build directory. Use the same verified
+  # Node archive to build the UI and package the shared Desktop/CLI runtime.
+  resource "node" do
+    url "https://nodejs.org/dist/v__NODE_VERSION__/node-v__NODE_VERSION__-darwin-arm64.tar.gz"
+    sha256 "__NODE_SHA256__"
+  end
+
+  resource "rustc" do
+    url "https://static.rust-lang.org/dist/2026-12-24/rustc-1.101.0-aarch64-apple-darwin.tar.xz"
+    sha256 "363255fc6383e76914f449499d3262fffa7cedbd1f3141f43a042656372ed1f4"
+  end
+
+  resource "rust-std" do
+    url "https://static.rust-lang.org/dist/2026-12-24/rust-std-1.101.0-aarch64-apple-darwin.tar.xz"
+    sha256 "7122678529507c84881fe191fa2be6d28014b9cbf73723853d161680bffe2b0d"
+  end
+
+  resource "cargo" do
+    url "https://static.rust-lang.org/dist/2026-12-24/cargo-1.101.0-aarch64-apple-darwin.tar.xz"
+    sha256 "b0605e3bfa84d23e6566f91c8b7451b75f45ea20bb43ebb86c646c48ddfc6d37"
+  end
+
+  # Changing DuckDB's @rpath install name after codesign breaks the app seal.
+  preserve_rpath
+  skip_clean "libexec/Miracle.app"
+
+  def install
+    odie "Miracle requires macOS 13.5 or later" if MacOS.full_version < "13.5"
+    tools = buildpath/".local/toolchain"
+    resource("node").stage { tools.install Dir["*"] }
+    cache = buildpath/".local/desktop-toolchain"
+    cache.mkpath
+    cp resource("node").cached_download, cache/"node-v__NODE_VERSION__-darwin-arm64.tar.gz"
+    %w[rustc rust-std cargo].each do |component|
+      resource(component).stage do
+        system "./install.sh", "--prefix=#{tools}", "--disable-ldconfig"
+      end
+    end
+    ENV.prepend_path "PATH", tools/"bin"
+    ENV["CARGO_HOME"] = buildpath/".local/cargo"
+    ENV["CARGO_TARGET_DIR"] = buildpath/"desktop/target"
+    ENV["npm_config_cache"] = buildpath/".local/npm"
+    ENV["npm_config_audit"] = "false"
+    ENV["npm_config_fund"] = "false"
+    system "npm", "ci", "--ignore-scripts"
+    system "npm", "run", "desktop:build", "--", "--homebrew"
+    libexec.install "desktop/target/release/bundle/macos/Miracle.app"
+
+    (bin/"miracle").write <<~SH
+      #!/bin/sh
+      export MIRACLE_HOMEBREW_FORMULA="#{full_name}"
+      runtime="#{opt_libexec}/Miracle.app/Contents/Resources/runtime"
+      exec "$runtime/bin/node" "$runtime/dist/server/server/cli.js" "$@"
+    SH
+    (bin/"miracle-desktop").write <<~SH
+      #!/bin/sh
+      app="#{opt_libexec}/Miracle.app"
+      if [ "$#" -eq 0 ]; then exec /usr/bin/open -n "$app"; fi
+      if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+        echo 'Usage: miracle-desktop [project-directory]' >&2
+        exit 1
+      fi
+      project=$(CDPATH= cd -- "$1" && pwd -P) || exit 1
+      exec /usr/bin/open -n "$app" --args --project-dir "$project"
+    SH
+    chmod 0755, [bin/"miracle", bin/"miracle-desktop"]
+  end
+
+  def caveats
+    <<~EOS
+      Launch the locally built app with miracle-desktop or miracle-desktop .
+      The miracle CLI uses the same server. Close the app and stop your
+      project servers before upgrading with brew upgrade --formula #{full_name}.
+    EOS
+  end
+
+  test do
+    assert_equal version.to_s, shell_output("#{bin}/miracle --version").strip
+    assert_match "brew upgrade --formula #{full_name}", shell_output("#{bin}/miracle --help")
+    system "/usr/bin/codesign", "--verify", "--deep", "--strict", libexec/"Miracle.app"
+  end
+end

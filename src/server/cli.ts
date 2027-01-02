@@ -231,6 +231,12 @@ async function acquireStartupLock(root: string, wait = false) {
 }
 
 async function main() {
+  const formula = process.env.MIRACLE_HOMEBREW_FORMULA;
+  // Only the Homebrew wrapper owns this flag. Do not pass it on to projects.
+  delete process.env.MIRACLE_HOMEBREW_FORMULA;
+  const brewHelp = formula
+    ? `Managed by Homebrew. Use brew outdated --formula ${formula} or brew upgrade --formula ${formula}.`
+    : undefined;
   const args = process.argv.slice(2);
   const command =
     args[0]?.startsWith("-") &&
@@ -254,12 +260,12 @@ Project
   restore DIRECTORY   Restore a backup into fresh project storage
 
 Installation
-  rollback            Return from a 0.26.0 or 0.26.1 beta to 0.25.3 without converting project files
   list [--json]       Show running projects and URLs from any directory (alias: ls)
+  ${brewHelp ?? `rollback            Return from a 0.26.0 or 0.26.1 beta to 0.25.3 without converting project files
   update              Install the latest stable release
     --check           Check availability without installing
     --beta            Include numbered beta releases
-    --to VERSION      Choose X.Y.Z or X.Y.Z-beta.N (betas require --beta)
+    --to VERSION      Choose X.Y.Z or X.Y.Z-beta.N (betas require --beta)`}
   --version           Print the installed version
   --help              Show this list
 
@@ -314,6 +320,7 @@ Project options
     return stopInstance(target, file);
   }
   if (command === "update" || command === "rollback") {
+    if (brewHelp) throw new Error(brewHelp);
     if (command === "rollback" && args.length)
       throw new Error("Usage: miracle rollback");
     const { updateInstallation } = await import("./update.js");

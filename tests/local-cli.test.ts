@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { resolve, join } from "node:path";
 import {
   mkdtempSync,
@@ -25,6 +25,26 @@ it("prints help without accessing or initializing a workspace", () => {
   const help = cli("--help");
   expect(help).toContain("backup DIRECTORY");
   expect(help).toContain("list [--json]");
+  expect(help).toContain("Install the latest stable release");
+});
+it("routes Homebrew CLI upgrades to the installed formula", () => {
+  const formula = "miracle-local/source/miracle";
+  const run = (command: string) =>
+    spawnSync(process.execPath, ["--import", loader, source, command], {
+      encoding: "utf8",
+      env: { ...process.env, MIRACLE_HOMEBREW_FORMULA: formula },
+      cwd: tmpdir(),
+    });
+  const help = run("--help");
+  expect(help.status).toBe(0);
+  expect(help.stdout).toContain(`brew upgrade --formula ${formula}`);
+  expect(help.stdout).not.toContain("Install the latest stable release");
+  expect(help.stdout).not.toContain("rollback");
+  for (const command of ["update", "rollback"]) {
+    const result = run(command);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`brew upgrade --formula ${formula}`);
+  }
 });
 it("reports installed version without a service", () => {
   const manifest = JSON.parse(readFileSync(resolve("package.json"), "utf8"));

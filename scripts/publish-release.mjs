@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
+import { homebrewSource } from "./homebrew-source.mjs";
 const [tag, directory] = process.argv.slice(2);
 if (!/^v\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?$/.test(tag || "") || !directory)
   throw Error(
@@ -86,6 +87,7 @@ function publish() {
   const windows = desktopDigest(output, version, "windows-x64");
   files.push(...macInstaller(version, output, beta, mac));
   if (!beta) {
+    files.push(...homebrewSource(version, output));
     for (const [name, digest] of [
       ["miracle.rb", mac],
       ["miracle.json", windows],
