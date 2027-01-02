@@ -495,8 +495,112 @@ a {
   border-top: 1px solid var(--line);
   padding-block: 58px 10px;
 }
-.install p {
+.install-platforms {
+  display: inline-flex;
+  background: #111214;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 4px;
+  margin: 12px auto 28px;
+  gap: 2px;
+}
+.install-platforms button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #b7b9bf;
+  border-radius: 8px;
+  padding: 10px clamp(8px, 2vw, 22px);
+  transition:
+    background 0.18s,
+    color 0.18s;
+}
+.install-platforms button:hover {
+  color: white;
+  background: #ffffff09;
+}
+.install-platforms button[aria-pressed="true"] {
+  background: #292a2d;
+  color: white;
+}
+.install-guide {
+  max-width: 720px;
+  text-align: left;
+  margin: 0 auto 15px;
+}
+.install-guide h3 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  font-size: clamp(19px, 2vw, 23px);
+  letter-spacing: -0.035em;
+  font-weight: 540;
+}
+.install-guide h3 span {
+  font-size: 12px;
+  color: #a0e3ce;
+  background: #94d9c813;
+  border-radius: 6px;
+  padding: 4px 8px;
+  letter-spacing: normal;
+}
+.install-guide p {
+  font-size: 15px;
+  text-wrap: pretty;
+  margin: 10px 0 15px;
+  color: #b4b6bd;
+  line-height: 1.6;
+}
+.install-guide p a {
+  color: #a0e3ce;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.install-guide p code {
+  border-radius: 4px;
+  background: #ffffff0d;
+  padding: 2px 4px;
+  box-decoration-break: clone;
+}
+.install-guide .command {
+  max-width: 100%;
+  margin: 16px 0;
+}
+.install-guide details {
+  border-top: 1px solid var(--line);
+}
+.install-guide details:first-of-type {
+  margin-top: 25px;
+}
+.install-guide details:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.install-guide summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  padding: 17px 0;
+  gap: 10px;
   font-size: 16px;
+  font-weight: 490;
+  letter-spacing: -0.025em;
+  color: #d7d9de;
+}
+.install-guide summary::-webkit-details-marker {
+  display: none;
+}
+.install-guide summary:hover {
+  color: white;
+}
+.install-guide summary svg {
+  flex: none;
+}
+.install-guide details[open] > summary svg {
+  transform: rotate(180deg);
 }
 .command {
   display: flex;
@@ -523,12 +627,27 @@ a {
   flex-shrink: 0;
   color: #94d9c8;
 }
+.command code {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  user-select: all;
+}
+.command button {
+  flex: none;
+}
 .command span {
   position: absolute;
-  top: calc(100% + 6px);
+  bottom: calc(100% + 3px);
   right: 0;
+  padding: 3px 8px;
+  background: #192722;
+  border-radius: 5px;
   font-size: 12px;
   color: #a5edd6;
+}
+.command span:empty {
+  display: none;
 }
 .foot {
   border-top: 1px solid var(--line);
@@ -572,6 +691,17 @@ a {
   }
 }
 @media (max-width: 760px) {
+  .command {
+    gap: 7px;
+    padding-left: 12px;
+  }
+  .command code {
+    font-size: 12px;
+  }
+  .install-platforms button {
+    font-size: 13px;
+    gap: 4px;
+  }
   .topline nav,
   .intro br,
   .foot .wrap > a:not(.logo, .github) {

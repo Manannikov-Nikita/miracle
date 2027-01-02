@@ -8,32 +8,51 @@ Miracle — локальная среда для работы с данными.
 
 ## Быстрый старт
 
-**[Miracle 0.30.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.30.0)** доступен как [настольное приложение](docs/desktop.md) и как локальный сервер с интерфейсом в браузере.
+### Mac с Apple Silicon · рекомендуем формулу Homebrew
 
-- **Mac с Apple Silicon.** Установите [Miracle.app](docs/desktop.md#macos-на-apple-silicon) через Homebrew или вручную. Сервер уже внутри приложения.
+[Miracle 0.30.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.30.1) можно собрать из исходников одной командой. Нужны macOS 13.5 или новее, [Homebrew](https://brew.sh/ru/) и актуальные Command Line Tools от Apple или Xcode.
 
-  ```sh
-  brew install --cask Manannikov-Nikita/tap/miracle
-  ```
+```sh
+brew install --formula Manannikov-Nikita/tap/miracle
+```
 
-  Приложение подписано локально и не проходило нотариальное заверение Apple. Если macOS не может проверить разработчика, прочитайте [инструкцию для первого запуска](docs/desktop.md#macos-на-apple-silicon).
+Формула устанавливает **Desktop и CLI вместе**. Они используют один сервер проекта и обновляются одной командой. На тестовом Mac сборка заняла около трёх минут, а первый запуск прошёл без подтверждения в настройках macOS. Время сборки зависит от компьютера и скорости сети.
 
-  Для версии 0.30.1 подготовлена [сборка Desktop и CLI из исходников через Homebrew](docs/desktop.md#сборка-через-homebrew). Команда `miracle-desktop .` открывает текущий каталог в приложении, а `miracle` управляет тем же сервером из терминала.
+| Что хотите сделать | Команда |
+| --- | --- |
+| Выбрать папку в приложении | `miracle-desktop` |
+| Открыть текущую папку в приложении | `miracle-desktop .` |
+| Открыть текущую папку в браузере | `miracle open` |
+| Проверить версию | `miracle --version` |
 
-- **Windows x64.** Установите Desktop через Scoop в PowerShell или распакуйте ZIP для Windows. Нужны [WebView2 в Windows и CLI в WSL 2](docs/desktop.md#windows-x64-с-wsl-2). Версии CLI и Desktop должны совпадать.
+**Если нужно только приложение без сборки**, [Homebrew Cask](docs/desktop.md#готовое-приложение) скачает готовую `Miracle.app` в `/Applications`. Команда `miracle` в терминале не появится. У готового приложения нет нотариального заверения Apple, поэтому macOS может запросить ручное подтверждение при первом запуске.
 
-  ```powershell
-  scoop bucket add miracle https://github.com/Manannikov-Nikita/homebrew-tap.git
-  scoop install miracle
-  ```
+```sh
+brew install --cask Manannikov-Nikita/tap/miracle
+```
 
-- **Браузер.** На macOS с Apple Silicon, GNU/Linux x64 или ARM64 и в WSL 2 выполните в терминале команду ниже. Установщик загрузит стабильную версию CLI вместе с Node.js.
+### Windows x64 · Desktop через Scoop
+
+В PowerShell установите приложение. Для работы нужны [WebView2 в Windows и CLI в WSL 2](docs/desktop.md#windows-x64-с-wsl-2).
+
+```powershell
+scoop bucket add miracle https://github.com/Manannikov-Nikita/homebrew-tap.git
+scoop install miracle
+```
+
+Установите CLI той же версии в терминале WSL 2 по инструкции ниже. Затем запустите Miracle из меню «Пуск».
+
+### Linux, macOS и WSL 2 · только CLI
+
+Выберите этот способ для работы в браузере. Поддерживаются GNU/Linux x64 и ARM64, WSL 2 и macOS на Apple Silicon. Скрипт устанавливает CLI вместе с Node.js. Если вы выбрали формулу Homebrew, этот шаг можно пропустить.
 
 ```sh
 curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/latest/download/install.sh | sh
 ```
 
-После установки CLI перейдите в папку своего проекта и выполните `~/.local/bin/miracle`. Откроется рабочая область на локальном адресе. В WSL 2 откройте напечатанную ссылку в браузере Windows. Если команда `miracle` недоступна по короткому имени, [добавьте её в PATH](docs/local-installation.md#если-терминал-пишет-miracle-command-not-found).
+В папке проекта выполните `~/.local/bin/miracle`. Откроется рабочая область на локальном адресе. В WSL 2 откройте напечатанную ссылку в браузере Windows. Если команда `miracle` недоступна по короткому имени, [добавьте её в PATH](docs/local-installation.md#если-терминал-пишет-miracle-command-not-found).
+
+### Первый проект
 
 Команда `miracle list` из любой папки покажет запущенные проекты, их ID и ссылки для браузера. Для остановки выбранного проекта выполните `miracle stop --id ID` из любой папки.
 
@@ -101,19 +120,17 @@ Miracle хранит данные проекта локально. При обр
 
 **Проверьте права подключений перед обновлением.** С версии 0.28.0 SQL-запросы, в том числе запросы агентов, могут изменять данные и схему в пределах прав пользователя базы данных. Для аналитики без записи используйте роль только для чтения. [Что изменилось в 0.28.0](.github/release-notes/0.28.0.md)
 
-Чтобы [обновить CLI с 0.29.0 до 0.30.0](docs/local-installation.md#переход-на-0300), выполните команды в папке проекта.
+Если вы установили Miracle через формулу Homebrew, обновите Desktop и CLI вместе.
 
 ```sh
-miracle stop
-miracle backup ../miracle-backup-0.29.0
-miracle update --check --to 0.30.0
-miracle update --to 0.30.0
+brew update
+brew upgrade --formula Manannikov-Nikita/tap/miracle
 miracle --version
 ```
 
-**Сохраните копию до обновления.** Схема SQLite осталась на версии 13. Miracle 0.29.0 может не открыть документы с новыми типами блоков. Для возврата восстановите копию проекта и его обычные файлы. [Что изменилось в 0.30.0](.github/release-notes/0.30.0.md) · [Проверки выпуска](docs/release-validation.md)
+Для [Cask, Scoop и ручной установки Desktop](docs/desktop.md#обновление-desktop) используйте исходный способ установки. Для [отдельного CLI](docs/local-installation.md#обновление) выполните `miracle update`. Для перехода с бета-версии на стабильную запустите эту команду без флага `--beta`.
 
-Для перехода с бета-версии на стабильную используйте команду без флага `--beta`. [Как обновить Desktop](docs/desktop.md#обновление-desktop).
+[Что изменилось в 0.30.1](.github/release-notes/0.30.1.md) · [Переход с 0.30.0](docs/local-installation.md#переход-на-0301) · [Переход с 0.29.0](docs/local-installation.md#переход-на-0300) · [Проверки выпуска](docs/release-validation.md)
 
 [Установка и восстановление](docs/local-installation.md) · [Эксплуатация](docs/operations.md) · [Тестовый стенд](docs/test-stand.md) · [Безопасность](SECURITY.md) · [Сообщить об ошибке](https://github.com/Manannikov-Nikita/miracle/issues/new/choose)
 

@@ -2,17 +2,29 @@
 
 [← Обзор](https://github.com/Manannikov-Nikita/miracle/blob/main/README.md) · [Руководство](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/usage.md)
 
-Miracle работает локально. Для запуска в браузере установите CLI по инструкции ниже. Node.js входит в комплект. PostgreSQL, Docker, npm и Git устанавливать не нужно. Для работы агентов установите Codex CLI или Claude Code отдельно.
+[Последний стабильный выпуск](https://github.com/Manannikov-Nikita/miracle/releases/latest) · [Переход с 0.30.0](#переход-на-0301) · [Переход с 0.29.0](#переход-на-0300) · [Проверка установки и обновления](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/release-validation.md)
 
-[Приложения для Mac и Windows](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md) · [Последний стабильный выпуск](https://github.com/Manannikov-Nikita/miracle/releases/latest) · [Переход с 0.29.0](#переход-на-0300) · [Проверка установки и обновления](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/release-validation.md)
+## Какой способ выбрать
 
-Для работы в отдельном окне можно установить Miracle Desktop через [Homebrew на Mac](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md#macos-на-apple-silicon) или [Scoop на Windows x64](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md#windows-x64-с-wsl-2). На Mac сервер входит в приложение. На Windows нужны WebView2 и отдельный CLI в WSL 2 той же версии, что и Desktop.
+**На Mac с Apple Silicon рекомендуем формулу Homebrew.** Для macOS 13.5 и новее установите [Homebrew](https://brew.sh/ru/) и актуальные Command Line Tools от Apple или Xcode. Затем выполните в Терминале
 
-На Mac с Apple Silicon начиная с 0.30.1 можно [собрать Desktop и CLI одной командой Homebrew](desktop.md#сборка-через-homebrew). В этом случае оба компонента обновляются через `brew upgrade --formula Manannikov-Nikita/tap/miracle`. Устанавливать CLI ещё раз по инструкции ниже не требуется.
+```sh
+brew install --formula Manannikov-Nikita/tap/miracle
+```
+
+Формула собирает приложение и CLI из исходников на вашем Mac. На тестовом компьютере сборка заняла около трёх минут. Введите `miracle-desktop` для выбора проекта, `miracle-desktop .` для текущей папки или `miracle open` для работы в браузере. [Приложение и CLI](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md#сборка-через-homebrew) используют один сервер. Дополнительно скачивать CLI не нужно.
+
+| Если вам нужно | Как установить |
+| --- | --- |
+| Готовое приложение на Mac без сборки | [Homebrew Cask или архив](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md#готовое-приложение). Команда `miracle` в терминале не появится. macOS может запросить подтверждение при первом запуске |
+| Приложение на Windows x64 | [Scoop и WebView2 в Windows](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md#windows-x64-с-wsl-2), отдельно CLI той же версии в WSL 2 |
+| Браузер на Linux, Mac с Apple Silicon или в WSL 2 | [Скрипт установки CLI](#macos-и-linux). Он устанавливает локальный сервер с Node.js без приложения Desktop |
+
+Miracle работает локально. Для работы агентов установите Codex CLI или Claude Code отдельно.
 
 ## macOS и Linux
 
-Нужны настольный браузер, curl и стандартные средства распаковки/проверки SHA-256. Поддерживаются macOS на Apple Silicon (ARM64) и GNU/Linux x64/ARM64. Alpine/musl не поддерживается. Команда ниже устанавливает последний стабильный выпуск. Для ручной установки используйте архив, контрольную сумму и установщик из одного [GitHub Release](https://github.com/Manannikov-Nikita/miracle/releases).
+**Только CLI.** Нужны настольный браузер, curl и стандартные средства распаковки/проверки SHA-256. Поддерживаются macOS на Apple Silicon (ARM64) и GNU/Linux x64/ARM64. Alpine/musl не поддерживается. Команда ниже устанавливает последний стабильный выпуск. Для ручной установки используйте архив, контрольную сумму и установщик из одного [GitHub Release](https://github.com/Manannikov-Nikita/miracle/releases).
 
 ```sh
 curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/latest/download/install.sh | sh
@@ -42,7 +54,9 @@ MIRACLE_MODIFY_PATH=no sh install.sh   # оставить настройки б�
 
 ## Если терминал пишет `miracle: command not found`
 
-Эта ошибка означает, что оболочка не находит команду в PATH. При стандартной установке проверьте программу по полному пути:
+Эта ошибка означает, что оболочка не находит команду в PATH. Для формулы Homebrew проверьте `"$(brew --prefix)/bin/miracle" --version` и настройки PATH для Homebrew. Cask устанавливает только приложение.
+
+Если вы установили CLI через `install.sh`, проверьте программу по полному пути.
 
 ```sh
 ~/.local/bin/miracle --version
@@ -107,7 +121,7 @@ fish_add_path "$HOME/.local/bin"
 
 ## Проект и первый запуск
 
-Запускайте Miracle из папки своего проекта:
+После установки через Homebrew запустите `miracle-desktop .` или `miracle open` в папке проекта. Для отдельного CLI используйте полный путь к команде.
 
 ```sh
 mkdir -p ~/projects/analysis
@@ -167,7 +181,7 @@ miracle status --project-dir ~/projects/analysis
 | macOS                | ~/Library/Application Support/Miracle    |
 | Linux, включая WSL 2 | ${XDG_DATA_HOME:-~/.local/share}/miracle |
 
-Код находится в `versions/`. Приватный реестр экземпляров — в `run/`, отдельные журналы проектов — в `logs/`. Эти каталоги общие для установки; данные каждого проекта по умолчанию лежат в `PROJECT/.miracle/`.
+Скрипт установки CLI хранит код в `versions/`. У формулы код приложения и CLI находится в каталоге Homebrew. В обоих случаях реестр запущенных серверов хранится в `run/`, а журналы проектов — в `logs/`. Данные каждого проекта по умолчанию лежат в `PROJECT/.miracle/`.
 
 В каталоге данных находятся `miracle.sqlite` и `encryption.key`. Ключ создаётся один раз. При потере или подмене ключа существующая база не переинициализируется: восстановите исходную пару из копии.
 
@@ -198,6 +212,13 @@ miracle open --project-dir ~/projects/restored-analysis
 Непустой каталог данных не перезаписывается. Не копируйте один SQLite-файл работающего сервиса. В файле WAL могут оставаться незаписанные изменения.
 
 После переноса в новую папку проверьте команды профилей и подтвердите их локально перед запуском агента. Разрешения хранятся на этом компьютере отдельно от копии. При восстановлении в те же каталоги проекта и данных у существующего чата могут сохраниться прежние права. Перед отправкой сообщения проверьте режим у значка щита.
+
+## Переход на 0.30.1
+
+Остановите серверы проектов и [сохраните резервные копии](#резервное-копирование-и-восстановление). Схема SQLite в 0.30.1 остаётся на версии 13.
+
+- **Переход с Cask на формулу.** [Установите формулу](#какой-способ-выбрать) и запускайте приложение командой `miracle-desktop`. Прежняя копия в `/Applications` сохранится. Если раньше вы отдельно установили CLI, проверьте `type -a miracle`, чтобы узнать, какая версия запускается первой.
+- **Сохранение текущего способа установки.** Для отдельного CLI выполните `miracle update --to 0.30.1` и проверьте `miracle --version`. Для Cask, Scoop или ZIP следуйте [инструкции для Desktop](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md#обновление-desktop).
 
 ## Переход на 0.30.0
 
@@ -249,7 +270,9 @@ miracle --version
 
 ## Обновление
 
-Команда `miracle update` обновляет отдельно установленный CLI. Для приложения используйте [инструкции по обновлению Desktop](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md#обновление-desktop).
+**Формула Homebrew.** После остановки проектов и резервного копирования выполните `brew update` и `brew upgrade --formula Manannikov-Nikita/tap/miracle`. Homebrew обновит Desktop и CLI вместе.
+
+**Отдельный CLI.** Команды `miracle update` ниже относятся к установке через `install.sh`. Для готового приложения используйте [инструкции по обновлению Desktop](https://github.com/Manannikov-Nikita/miracle/blob/main/docs/desktop.md#обновление-desktop).
 
 Проверить наличие стабильного выпуска можно без установки.
 

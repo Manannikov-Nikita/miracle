@@ -1,12 +1,16 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  AppleLogo,
   ArrowRight,
   ArrowUpRight,
+  CaretDown,
   Check,
   Copy,
   DownloadSimple,
+  LinuxLogo,
   Terminal,
+  WindowsLogo,
 } from "@phosphor-icons/react";
 import "@fontsource-variable/inter";
 import "@fontsource/jetbrains-mono/latin-400.css";
@@ -22,8 +26,13 @@ const BoardExamples = lazy(() => import("./BoardExamples"));
 const Features = lazy(() => import("./Features"));
 const repo = "https://github.com/Manannikov-Nikita/miracle";
 const docs = repo + "/blob/main/docs/";
-const command =
-  "curl -fsSL " + repo + "/releases/latest/download/install.sh | sh";
+const formula = "brew install --formula Manannikov-Nikita/tap/miracle";
+const cli = "curl -fsSL " + repo + "/releases/latest/download/install.sh | sh";
+const cask = "brew install --cask Manannikov-Nikita/tap/miracle";
+const scoop = [
+  "scoop bucket add miracle https://github.com/Manannikov-Nikita/homebrew-tap.git",
+  "scoop install miracle",
+].join("\n");
 
 function Logo() {
   return (
@@ -44,7 +53,7 @@ function Github() {
   );
 }
 
-function InstallCommand() {
+function InstallCommand({ command }: { command: string }) {
   const code = useRef<HTMLElement>(null);
   const [status, setStatus] = useState("");
   useEffect(() => {
@@ -71,7 +80,9 @@ function InstallCommand() {
       <button
         onClick={copy}
         className="control"
-        aria-label="Скопировать команду"
+        aria-label={
+          command.includes("\n") ? "Скопировать команды" : "Скопировать команду"
+        }
       >
         {status === "Скопировано" ? <Check /> : <Copy />}
       </button>
@@ -80,19 +91,134 @@ function InstallCommand() {
   );
 }
 
+const platforms = [
+  { name: "macOS", icon: AppleLogo },
+  { name: "Windows", icon: WindowsLogo },
+  { name: "Linux", icon: LinuxLogo },
+] as const;
+
+function BrowserInstall() {
+  return (
+    <>
+      <p>
+        Если вы работаете в браузере, достаточно CLI. Скрипт установит локальный
+        сервер и команду <code>miracle</code>.
+      </p>
+      <InstallCommand command={cli} />
+      <p>
+        В папке проекта выполните <code>miracle open</code>. Для обновления
+        используйте <code>miracle update</code>.
+      </p>
+    </>
+  );
+}
+
 function Install() {
+  const [platform, setPlatform] =
+    useState<(typeof platforms)[number]["name"]>("macOS");
   return (
     <section className="install wrap" id="install">
       <h2>Установить Miracle</h2>
-      <p>
-        Откройте терминал на macOS с Apple Silicon, Linux или Windows с WSL 2.
-      </p>
-      <InstallCommand />
-      <p>
-        Затем выполните <code>miracle start</code> в папке проекта.
-      </p>
-      <a href={docs + "local-installation.md"}>
-        Инструкция по установке <ArrowUpRight />
+      <div
+        className="install-platforms"
+        role="group"
+        aria-label="Операционная система"
+      >
+        {platforms.map(({ name, icon: Icon }) => (
+          <button
+            key={name}
+            aria-pressed={name === platform}
+            onClick={() => setPlatform(name)}
+          >
+            <Icon size={18} /> {name}
+          </button>
+        ))}
+      </div>
+      <div className="install-guide" key={platform}>
+        {platform === "macOS" && (
+          <>
+            <h3>
+              Desktop и CLI через Homebrew <span>Рекомендуем</span>
+            </h3>
+            <p>
+              Для Mac с Apple Silicon и macOS 13.5 или новее. Нужны{" "}
+              <a href="https://brew.sh/ru/">Homebrew</a> и актуальные Command
+              Line Tools или Xcode. Формула собирает приложение из исходников на
+              вашем Mac. Это займёт несколько минут.
+            </p>
+            <InstallCommand command={formula} />
+            <p>
+              Запустите <code>miracle-desktop</code>, чтобы выбрать проект, или{" "}
+              <code>miracle-desktop .</code>, чтобы открыть текущую папку.
+              Команда <code>miracle</code> работает с тем же сервером.
+            </p>
+            <p>
+              Обновление через{" "}
+              <code>brew upgrade --formula Manannikov-Nikita/tap/miracle</code>.
+            </p>
+            <details>
+              <summary>
+                Готовое приложение через Homebrew Cask <CaretDown />
+              </summary>
+              <p>
+                Быстрее, если хотите пропустить сборку. Cask помещает Miracle в
+                «Программы» и не добавляет CLI в терминал. У приложения нет
+                нотариального заверения Apple, поэтому при первом запуске macOS
+                может попросить подтверждение в настройках.
+              </p>
+              <InstallCommand command={cask} />
+              <p>
+                Обновление через{" "}
+                <code>brew upgrade --cask Manannikov-Nikita/tap/miracle</code>.
+              </p>
+            </details>
+            <details>
+              <summary>
+                Только CLI для работы в браузере <CaretDown />
+              </summary>
+              <BrowserInstall />
+            </details>
+          </>
+        )}
+        {platform === "Windows" && (
+          <>
+            <h3>Desktop через Scoop и CLI в WSL 2</h3>
+            <p>
+              Для Windows x64 нужны WebView2, Git, Scoop и дистрибутив Linux в
+              WSL 2. Установите приложение в PowerShell. Первую команду
+              достаточно выполнить один раз.
+            </p>
+            <InstallCommand command={scoop} />
+            <p>
+              Затем в терминале WSL установите CLI той же версии, что и
+              приложение. Он запускает сервер проекта внутри Linux.
+            </p>
+            <InstallCommand command={cli} />
+            <p>
+              Откройте Miracle из меню «Пуск». При обновлении выполните{" "}
+              <code>scoop update miracle</code> в PowerShell и{" "}
+              <code>miracle update</code> в WSL.
+            </p>
+          </>
+        )}
+        {platform === "Linux" && (
+          <>
+            <h3>CLI для Linux x64 и ARM64</h3>
+            <BrowserInstall />
+          </>
+        )}
+      </div>
+      <a
+        href={
+          docs +
+          (platform === "Linux"
+            ? "local-installation.md"
+            : platform === "Windows"
+              ? "desktop.md#windows-x64-с-wsl-2"
+              : "desktop.md#macos-на-apple-silicon")
+        }
+      >
+        Подробная инструкция для {platform} <ArrowUpRight />
       </a>
     </section>
   );
@@ -132,9 +258,10 @@ function Site() {
             От SQL-запроса до готовой презентации. Исследуйте данные
             <br /> вместе с Codex и Claude Code в одном рабочем окне.
           </p>
-          <InstallCommand />
+          <InstallCommand command={formula} />
           <a className="quick-start" href="#install">
-            Установка на macOS, Linux и Windows с WSL 2 <ArrowRight />
+            Desktop и CLI для Mac с Apple Silicon · Все способы установки{" "}
+            <ArrowRight />
           </a>
         </header>
         <div className="wrap showcase">
@@ -154,7 +281,14 @@ function Site() {
             </a>
           </div>
         </section>
-        <Suspense fallback={<><div id="examples" /><div id="features" /></>}>
+        <Suspense
+          fallback={
+            <>
+              <div id="examples" />
+              <div id="features" />
+            </>
+          }
+        >
           <BoardExamples />
           <Features />
         </Suspense>
